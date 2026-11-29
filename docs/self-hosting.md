@@ -304,5 +304,5 @@ To restore onto a fresh volume: set the same `.env` (the same `DB_*`, `API_DB_PA
 
 ## Stopping and redeploying the worker
 
-On `docker stop` or a redeploy the worker stops claiming jobs, lets the job it is running finish, and then exits. The compose file gives it `stop_grace_period: 120s` for that; if you run jobs that can take longer (a large backfill), raise it. A job still running when the grace period ends is killed and is recovered by the reclaim sweep after 30 minutes, which uses up one of its retries.
+On `docker stop` or a redeploy the worker stops claiming jobs, lets the job it is running finish, and then exits. The compose file gives it `stop_grace_period: 600s` for that (a security alert backfill of a large org can run for several minutes); if you run jobs that can take longer, raise it. The wait only applies while a job is running: an idle worker exits at once. A job still running when the grace period ends is killed and is recovered by the reclaim sweep after 30 minutes, which uses up one of its retries.
 
