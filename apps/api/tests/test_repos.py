@@ -684,7 +684,7 @@ def test_list_pulls_returns_summaries(repos_client):
     assert body["total"] == 1
     assert body["pulls"][0]["user"] == "octocat"
     mock_client.return_value.request_paginated.assert_called_once_with(
-        "/repos/acme/demo/pulls", params={"state": "open"}
+        "/repos/acme/demo/pulls", params={"state": "open"}, max_items=1000
     )
 
 
