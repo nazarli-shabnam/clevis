@@ -295,6 +295,25 @@ _deferred_failures: dict[str, int] = {}
 # short outage and drop a member removal; with it the attempts span about as long as the pending sweep's.
 _DEFERRED_FAILURE_BACKOFF_S = _RECLAIM_IDLE_MS / 1000
 _deferred_retry_at: dict[str, float] = {}
+# Deferred entries stay in this consumer's pending list, where a peer's _sweep_pending would see them go idle
+# past _RECLAIM_IDLE_MS while they wait out a long reconcile, claim and process them, and leave this process
+# to run them a second time from _deferred, possibly after newer events (#1684). _refresh_deferred re-claims
+# them for this consumer at most this often, well inside _RECLAIM_IDLE_MS, which resets their idle time.
+_DEFERRED_REFRESH_S = 10.0
+_deferred_refreshed_at = 0.0
+# Atomic per entry: re-claim it (JUSTID: no delivery attempt is counted) only while it is still pending for
+# this consumer, so a refresh can never take back an entry a peer already claimed. Returns the ids kept.
+_REFRESH_OWNED_LUA = """
+local kept = {}
+for i = 3, #ARGV do
+  local p = redis.call('XPENDING', KEYS[1], ARGV[1], ARGV[i], ARGV[i], 1)
+  if p[1] and p[1][2] == ARGV[2] then
+    redis.call('XCLAIM', KEYS[1], ARGV[1], ARGV[2], 0, ARGV[i], 'JUSTID')
+    kept[#kept + 1] = ARGV[i]
+  end
+end
+return kept
+"""
 
 
 def _tenant_key(fields: dict) -> str:
@@ -315,6 +334,32 @@ def _dispatch(pg_conn: psycopg.Connection, redis_client: redis.Redis, entry_id: 
     except TenantLockBusy:
         log.info("stream entry %s deferred: membership lock for tenant %s is busy", entry_id, key)
         _deferred.setdefault(key, deque()).append((entry_id, fields))
+
+
+def _refresh_deferred(redis_client: redis.Redis, *, force: bool = False) -> None:
+    """Keep this consumer's deferred entries from looking idle to a peer (see _DEFERRED_REFRESH_S), and
+    forget any it no longer owns: a peer that claimed one anyway (this process stalled past
+    _RECLAIM_IDLE_MS) now processes it, so running it here as well would apply it twice and out of order."""
+    global _deferred_refreshed_at
+    if not _deferred:
+        return
+    now = time.monotonic()
+    if not force and now - _deferred_refreshed_at < _DEFERRED_REFRESH_S:
+        return
+    ids = [entry_id for queue in _deferred.values() for entry_id, _ in queue]
+    owned = set(redis_client.eval(_REFRESH_OWNED_LUA, 1, _STREAM_KEY, _GROUP_NAME, _CONSUMER_NAME, *ids))
+    _deferred_refreshed_at = now
+    for key in list(_deferred):
+        kept = deque(item for item in _deferred[key] if item[0] in owned)
+        for entry_id, _ in _deferred[key]:
+            if entry_id not in owned:
+                log.warning("deferred stream entry %s was claimed by another consumer; leaving it to that consumer", entry_id)
+                _deferred_failures.pop(entry_id, None)
+                _deferred_retry_at.pop(entry_id, None)
+        if kept:
+            _deferred[key] = kept
+        else:
+            _deferred.pop(key, None)
 
 
 def _retry_deferred(pg_conn: psycopg.Connection, redis_client: redis.Redis) -> None:
@@ -559,6 +604,8 @@ def _sweep_pending(pg_conn: psycopg.Connection, redis_client: redis.Redis) -> No
         return
     claimed = redis_client.xclaim(_STREAM_KEY, _GROUP_NAME, _CONSUMER_NAME, min_idle_time=_RECLAIM_IDLE_MS, message_ids=to_claim)
     for entry_id, fields in claimed:
+        # Each entry can wait up to _TENANT_LOCK_WAIT_SECONDS, so a long batch must not let the deferred go idle.
+        _refresh_deferred(redis_client)
         try:
             _dispatch(pg_conn, redis_client, entry_id, fields)
         except Exception:
@@ -587,6 +634,7 @@ def run() -> None:
         group_missing = False
         try:
             with psycopg.connect(_DB_URL) as pg_conn:
+                _refresh_deferred(redis_client)
                 _retry_deferred(pg_conn, redis_client)
                 _sweep_pending(pg_conn, redis_client)
 
@@ -595,6 +643,7 @@ def run() -> None:
                 )
                 for _stream_key, entries in response or []:
                     for entry_id, fields in entries:
+                        _refresh_deferred(redis_client)
                         try:
                             _dispatch(pg_conn, redis_client, entry_id, fields)
                         except Exception:
