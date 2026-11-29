@@ -1,7 +1,7 @@
 from logging.config import fileConfig
 
 from alembic import context
-from sqlalchemy import engine_from_config, pool
+from sqlalchemy import engine_from_config, pool, text
 
 from src.core.config import settings
 from src.core.db import Base  # noqa: F401 — imports models, registers metadata
@@ -11,6 +11,12 @@ if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
 target_metadata = Base.metadata
+
+# Every API replica runs `alembic upgrade head` from entrypoint.sh on start. Without a lock two replicas
+# starting together both see the same pending revisions and race on the DDL (duplicate objects, or one
+# failing halfway). A session-level advisory lock makes the second wait until the first has committed, after
+# which it finds nothing left to do. Released explicitly below, and by Postgres if the connection dies.
+_MIGRATION_LOCK_SQL = "hashtext('clevis:alembic-migrations')"
 
 
 def run_migrations_offline() -> None:
@@ -33,9 +39,21 @@ def run_migrations_online() -> None:
         poolclass=pool.NullPool,
     )
     with connectable.connect() as connection:
-        context.configure(connection=connection, target_metadata=target_metadata, compare_server_default=True)
-        with context.begin_transaction():
-            context.run_migrations()
+        use_lock = connection.dialect.name == "postgresql"
+        if use_lock:
+            connection.execute(text(f"SELECT pg_advisory_lock({_MIGRATION_LOCK_SQL})"))
+            # End the implicit transaction the SELECT opened, so Alembic's own transaction below is the one
+            # that commits the migrations. The session-level lock outlives it.
+            connection.commit()
+        try:
+            context.configure(connection=connection, target_metadata=target_metadata, compare_server_default=True)
+            with context.begin_transaction():
+                context.run_migrations()
+        finally:
+            if use_lock:
+                connection.rollback()
+                connection.execute(text(f"SELECT pg_advisory_unlock({_MIGRATION_LOCK_SQL})"))
+                connection.commit()
 
 
 if context.is_offline_mode():

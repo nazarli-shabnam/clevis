@@ -303,8 +303,12 @@ $do$;
 -- hasn't run yet.
 DO $do$
 BEGIN
-  IF EXISTS (SELECT FROM pg_proc WHERE proname = 'resolve_installation_tenant_id') THEN
+  -- Migration 0096 replaced the integer signature with a bigint one; grant whichever this deployment has.
+  IF to_regprocedure('public.resolve_installation_tenant_id(integer)') IS NOT NULL THEN
     GRANT EXECUTE ON FUNCTION resolve_installation_tenant_id(integer) TO clevis_api;
+  END IF;
+  IF to_regprocedure('public.resolve_installation_tenant_id(bigint)') IS NOT NULL THEN
+    GRANT EXECUTE ON FUNCTION resolve_installation_tenant_id(bigint) TO clevis_api;
   END IF;
   -- Same pattern for migration 0047's invitation token -> tenant lookup.
   IF EXISTS (SELECT FROM pg_proc WHERE proname = 'invitation_tenant_by_token') THEN

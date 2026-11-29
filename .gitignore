@@ -1,5 +1,9 @@
 # Environment secrets — copy .env.example to .env and fill in values
 .env
+.env.*
+!.env.example
+# Private keys (e.g. a downloaded GitHub App key)
+*.pem
 
 # Local dev helpers — machine-specific, not used in prod
 docker-compose.override.yml

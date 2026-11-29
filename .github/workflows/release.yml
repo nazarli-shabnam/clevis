@@ -25,9 +25,13 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history, so the gate can check that the tagged commit is on main.
+          fetch-depth: 0
 
-      # Gate: a manual dispatch may only publish from main, and only a commit whose CI run
-      # passed -- so `:latest` can't be pushed from an arbitrary branch or an untested commit.
+      # Gate: a manual dispatch may only publish from main, a tag only from a commit that is on main,
+      # and only a commit whose CI run on main passed -- so `:latest` can't be pushed from an arbitrary
+      # branch or an untested commit.
       - name: Gate on branch and CI
         id: gate
         # Context values go through env, never interpolated into the script (a ref name is
@@ -40,7 +44,14 @@ jobs:
             echo "::error::Manual releases must be dispatched from main (got $GITHUB_REF)."
             exit 1
           fi
-          conclusion=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$GITHUB_SHA" --json conclusion,status --jq '[.[] | select(.status == "completed")][0].conclusion // ""')
+          # A tag can point at any commit, including one that only exists on a pull request branch.
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::Tag $GITHUB_REF_NAME points at $GITHUB_SHA, which is not on main."
+            exit 1
+          fi
+          # Only the push run on main counts: a pull_request run for the same SHA tested a merge with
+          # whatever its base was at the time, not this commit as it is on main.
+          conclusion=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$GITHUB_SHA" --branch main --event push --json conclusion,status --jq '[.[] | select(.status == "completed")][0].conclusion // ""')
           if [ "$conclusion" != "success" ]; then
             echo "::error::CI has not passed for $GITHUB_SHA (conclusion: '${conclusion:-none}')."
             exit 1
