@@ -4,6 +4,8 @@ import hashlib
 import hmac
 import json
 import socket
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
@@ -299,6 +301,66 @@ def test_send_revalidates_the_url_at_delivery_time(db, acme):
         ok, detail = notifications.send(dest, "test", "hi")
     assert ok is False and "public address" in detail
     post.assert_not_called()
+
+
+def _hanging_post(release, hang_url=None):
+    """A _post stand-in that blocks like an endpoint dripping its headers, until `release` is set
+    (only for `hang_url` when given; every other URL answers 200 at once)."""
+    def post(url, ip, body, headers):
+        if hang_url is None or url == hang_url:
+            release.wait(10)
+        return 200, True
+    return post
+
+
+def test_send_gives_up_on_an_endpoint_that_never_finishes_responding(db, acme):
+    dest_id = _create(_client(db, acme["admin"])).json()["id"]
+    dest = db.get(NotificationDestination, dest_id)
+    release = threading.Event()
+    try:
+        with _public_dns(), patch.object(notifications, "_DELIVERY_DEADLINE_SECONDS", 0.2), patch(
+            "src.services.notifications._post", side_effect=_hanging_post(release)
+        ):
+            started = time.monotonic()
+            assert notifications.send(dest, "test", "hi") == (False, "timed out")
+            assert time.monotonic() - started < 5
+    finally:
+        release.set()
+
+
+def test_send_still_maps_errors_raised_inside_the_delivery_thread(db, acme):
+    dest_id = _create(_client(db, acme["admin"])).json()["id"]
+    dest = db.get(NotificationDestination, dest_id)
+    with _public_dns(), patch("src.services.notifications._post", side_effect=httpx.ReadTimeout("slow")):
+        assert notifications.send(dest, "test", "hi") == (False, "request failed")
+
+
+def test_a_hanging_destination_does_not_stall_delivery_to_the_others(db, acme):
+    client = _client(db, acme["admin"])
+    other = "https://hooks.slack.com/services/T000/B000/OTHERSECRET"
+    hung_id = _create(client, name="slow", events=["waiver_expired"]).json()["id"]
+    ok_id = _create(client, name="fine", url=other, events=["waiver_expired"]).json()["id"]
+    release = threading.Event()
+    expired = [{"check_id": "branch_protection", "repos": ["api"], "owner": None, "reason": None}]
+    try:
+        with _public_dns(), patch.object(notifications, "_DELIVERY_DEADLINE_SECONDS", 0.2), patch(
+            "src.services.notifications._post", side_effect=_hanging_post(release, hang_url=HOOK)
+        ):
+            started = time.monotonic()
+            notifications.notify_waiver_expired(db, acme["org"].tenant_id, "acme", expired)
+            assert time.monotonic() - started < 5
+    finally:
+        release.set()
+
+    results = {
+        json.loads(log.payload)["destination_id"]: json.loads(log.payload)
+        for log in db.query(AuditLog).filter(AuditLog.action == "notification.sent")
+    }
+    assert (results[hung_id]["ok"], results[hung_id]["detail"]) == (False, "timed out")
+    assert (results[ok_id]["ok"], results[ok_id]["detail"]) == (True, "HTTP 200")
+    hung = db.get(NotificationDestination, hung_id)
+    db.refresh(hung)
+    assert hung.last_error == "timed out"
 
 
 # --- score drop ---
