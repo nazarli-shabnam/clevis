@@ -1,4 +1,4 @@
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AuthProvider, useAuth, type AuthUser } from "@/lib/auth-context";
@@ -424,6 +424,9 @@ describe("AuthProvider authUnconfirmed", () => {
   });
 
   afterEach(() => {
+    // Unmount each test's provider: one left mounted with a failed check keeps its "online" listener, and the
+    // next test's online event would then also run that provider's /auth/me re-check.
+    cleanup();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
     vi.useRealTimers();
