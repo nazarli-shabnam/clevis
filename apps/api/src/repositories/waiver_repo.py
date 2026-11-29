@@ -3,7 +3,7 @@
 
 from datetime import datetime, timedelta
 
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from src.core.db import CheckWaiver
@@ -63,8 +63,11 @@ def get(db: Session, tenant_id: int, waiver_id: int) -> CheckWaiver | None:
     ).scalar_one_or_none()
 
 
-def count_for_tenant(db: Session, tenant_id: int) -> int:
-    return len(list_for_tenant(db, tenant_id))
+def count_active_for_tenant(db: Session, tenant_id: int, now: datetime) -> int:
+    """Unexpired waivers only: an expired one no longer applies, so it must not hold a slot under the cap."""
+    return db.execute(
+        select(func.count()).select_from(CheckWaiver).where(CheckWaiver.tenant_id == tenant_id, CheckWaiver.expires_at > now)
+    ).scalar_one()
 
 
 def create(db: Session, **fields) -> CheckWaiver:

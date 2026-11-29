@@ -519,7 +519,10 @@ def org_failed_runs(
 
     client = GitHubClient(token)
     try:
-        repos = client.request_paginated(f"/orgs/{org_login}/repos", params={"type": "all", "sort": "pushed"})
+        # Only the most recently pushed _MAX_REPOS_FOR_FEED are read, so stop paging there.
+        repos = client.request_paginated(
+            f"/orgs/{org_login}/repos", params={"type": "all", "sort": "pushed"}, max_items=_MAX_REPOS_FOR_FEED
+        )
     except (httpx.HTTPStatusError, httpx.RequestError) as exc:
         raise _github_error(exc) from exc
     repo_names = [r["name"] for r in repos[:_MAX_REPOS_FOR_FEED]]
@@ -546,7 +549,10 @@ def org_release_timeline(
 
     client = GitHubClient(token)
     try:
-        repos = client.request_paginated(f"/orgs/{org_login}/repos", params={"type": "all", "sort": "pushed"})
+        # Only the most recently pushed _MAX_REPOS_FOR_FEED are read, so stop paging there.
+        repos = client.request_paginated(
+            f"/orgs/{org_login}/repos", params={"type": "all", "sort": "pushed"}, max_items=_MAX_REPOS_FOR_FEED
+        )
     except (httpx.HTTPStatusError, httpx.RequestError) as exc:
         raise _github_error(exc) from exc
     repo_names = [r["name"] for r in repos[:_MAX_REPOS_FOR_FEED]]

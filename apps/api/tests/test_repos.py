@@ -931,7 +931,10 @@ def test_personal_repo_pulls_works_for_an_account_with_no_org_row(repos_client):
 
     assert resp.status_code == 200
     assert resp.json()["total"] == 1 and resp.json()["pulls"][0]["number"] == 7
-    mock_client.return_value.request_paginated.assert_called_once_with("/repos/octocat/dotfiles/pulls", params={"state": "open"})
+    # Bounded: a repository's closed/all pull list can run to tens of thousands of pages' worth.
+    mock_client.return_value.request_paginated.assert_called_once_with(
+        "/repos/octocat/dotfiles/pulls", params={"state": "open"}, max_items=1000
+    )
 
 
 def test_personal_repo_security_works_for_an_account_with_no_org_row(repos_client):

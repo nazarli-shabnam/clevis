@@ -1099,7 +1099,9 @@ async def personal_analytics_cockpit(
     cached = _cockpit_cache.get(key)
     if cached and now - cached[0] < _COCKPIT_CACHE_TTL_SECONDS:
         return cached[1]
-    response = await _build_cockpit(owner, user, db, token)
+    # The caller's own token backs the read only when nothing else could (e.g. the installation token
+    # could not be minted); what it can see is not the org's view, so it must not land in the org's history.
+    response = await _build_cockpit(owner, user, db, token, record_history=token != x_github_token)
     if not response.degraded:
         _cockpit_cache[key] = (now, response)
     # Rotating installation tokens add a key each hour; sweep so the dict can't grow without bound.
@@ -1108,7 +1110,7 @@ async def personal_analytics_cockpit(
     return response
 
 
-async def _build_cockpit(owner: str, user: UserOut, db: Session, token: str) -> CockpitResponse:
+async def _build_cockpit(owner: str, user: UserOut, db: Session, token: str, record_history: bool = True) -> CockpitResponse:
 
     # Establish tenant context BEFORE any tenant-scoped read: scan_results is FORCE RLS, so reading it
     # first returns nothing under enforced RLS.
@@ -1184,7 +1186,12 @@ async def _build_cockpit(owner: str, user: UserOut, db: Session, token: str) -> 
 
     # Before the audit tenant is re-pointed below: today's total, for the Overview's growth chart.
     # Only a read that covered every repo is a comparable point.
-    if connected_tenant_id is not None and cache_bytes_ok and len(repo_names) <= _MAX_REPOS_FOR_AGGREGATES:
+    if (
+        record_history
+        and connected_tenant_id is not None
+        and cache_bytes_ok
+        and len(repo_names) <= _MAX_REPOS_FOR_AGGREGATES
+    ):
         await anyio.to_thread.run_sync(lambda: _record_cache_size(db, connected_tenant_id, total_cache_size_bytes))
 
     # Last: audit_tenant re-points the RLS tenant context, which every read above has already finished with.

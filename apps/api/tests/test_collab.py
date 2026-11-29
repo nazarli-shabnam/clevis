@@ -404,7 +404,7 @@ def test_members_non_member_forbidden(db):
 def test_outside_collaborators_maps_repos_per_login(admin_collab_client):
     # The per-repo collaborator fan-out runs concurrently (ThreadPoolExecutor), so
     # results must be keyed by request path rather than assumed call order.
-    def fake_request_paginated(path, params=None):
+    def fake_request_paginated(path, params=None, **_kwargs):
         if path == "/orgs/acme/outside_collaborators":
             return [_CAROL]
         if path == "/orgs/acme/repos":
@@ -431,7 +431,7 @@ def test_outside_collaborators_maps_repos_per_login(admin_collab_client):
 def test_outside_collaborators_caps_repo_scan_and_reports_totals(admin_collab_client):
     many_repos = [{"name": f"repo-{i}"} for i in range(60)]
 
-    def fake_request_paginated(path, params=None):
+    def fake_request_paginated(path, params=None, **_kwargs):
         if path == "/orgs/acme/outside_collaborators":
             return [_CAROL]
         if path == "/orgs/acme/repos":

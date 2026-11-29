@@ -138,7 +138,9 @@ def _dispatch(
         actor,
         "automation.workflow.dispatch",
         target,
-        {"ref": payload.ref, "inputs": payload.inputs or {}},
+        # Input names only: values can carry secrets (a token passed to the workflow), and the audit log is
+        # readable by every org admin and kept for months.
+        {"ref": payload.ref, "input_keys": sorted(payload.inputs or {})},
         tenant_id=tenant_id,
     )
     client = GitHubClient(token)

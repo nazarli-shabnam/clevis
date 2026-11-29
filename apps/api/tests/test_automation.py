@@ -1,5 +1,6 @@
 """Tests for the Automation router."""
 
+import json
 from unittest.mock import patch
 
 import httpx
@@ -221,6 +222,27 @@ def test_personal_dispatch_writes_audit_log_before_github_call(automation_client
     assert len(logs) == 1
     assert logs[0].actor == _USER.email
     assert logs[0].target == "acme/demo#1"
+
+
+def test_dispatch_audits_input_names_but_not_their_values(automation_client, db):
+    db.add(User(id=_USER.id, email=_USER.email, name=None, password_hash=None, is_workspace_admin=False))
+    db.commit()
+    with patch("src.routers.automation.GitHubClient") as mock_client:
+        mock_client.return_value.request.return_value = {}
+        resp = automation_client.post(
+            "/me/repos/acme/demo/workflows/1/dispatch",
+            json={
+                "token": "ghp_testtoken123456789012345678901234",
+                "ref": "main",
+                "inputs": {"deploy_token": "s3cr3t-value", "env": "prod"},
+            },
+        )
+    assert resp.status_code == 200
+    # GitHub still gets the values; only the audit row drops them.
+    assert mock_client.return_value.request.call_args.kwargs["json"]["inputs"] == {"deploy_token": "s3cr3t-value", "env": "prod"}
+    log = db.query(AuditLog).filter(AuditLog.action == "automation.workflow.dispatch").one()
+    assert json.loads(log.payload) == {"ref": "main", "input_keys": ["deploy_token", "env"]}
+    assert "s3cr3t-value" not in log.payload and "prod" not in log.payload
 
 
 def test_personal_dispatch_no_token_returns_400_and_still_no_github_call(automation_client):

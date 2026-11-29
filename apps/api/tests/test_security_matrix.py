@@ -898,6 +898,33 @@ def test_repo_security_row_uses_aggregate_alerts_when_connected(connected_client
     assert resp.json()["alerts_source"] == "aggregate"
 
 
+def test_stored_alerts_match_the_repo_whatever_casing_the_url_and_rows_use(connected_client, db, acme_org_with_installation):
+    # Stored from the webhook with GitHub's canonical casing; the URL is typed in lower case.
+    _insert_security_alert(
+        db, acme_org_with_installation.tenant_id, repo="Acme/API", kind="dependabot", number=1,
+        state="open", severity="critical", details={},
+    )
+
+    def _request(method, path, params=None):
+        if path == "/repos/acme/api":
+            return {"name": "API", "default_branch": "main"}
+        if path.endswith("/branches/main/protection"):
+            return {}
+        if path.endswith("/branches/main"):
+            return {"protected": True, "protection": {}}
+        if path.endswith("/code-scanning/alerts"):
+            return []
+        raise AssertionError(f"dependabot should come from security_alerts, not {path}")
+
+    with patch("src.routers.security.GitHubClient") as mock_client:
+        mock_client.return_value.request.side_effect = _request
+        resp = connected_client.get("/me/analytics/security-matrix/acme/api", headers={"X-GitHub-Token": "ghp_test"})
+
+    assert resp.status_code == 200
+    assert resp.json()["dependabot_critical_count"] == 1
+    assert resp.json()["alerts_source"] == "aggregate"
+
+
 def test_repo_security_row_github_error_maps_to_http_error(client):
     with patch("src.routers.security.GitHubClient") as mock_client:
         mock_client.return_value.request.side_effect = _branch_error(404)
