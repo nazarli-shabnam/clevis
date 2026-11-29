@@ -57,9 +57,8 @@ def connect_admin_org_from_token(
 
     set_session_user(db, user.id)
     org = org_repo.get_or_create(db, github_login=match.login, github_org_id=match.github_org_id)
-    membership = org_membership_repo.get_or_create(db, org_id=org.id, user_id=user.id, role="admin")
-    if membership.role != "admin":
-        org_membership_repo.update_role(db, org_id=org.id, user_id=user.id, role="admin")
+    # get_or_create also fixes a stale role on an existing row (tenant_repo.upsert_membership).
+    org_membership_repo.get_or_create(db, org_id=org.id, user_id=user.id, role="admin")
     audit_repo.write(
         db, user.email, "token.org_autolinked", match.login, {"role": "admin"},
         tenant_id=org.tenant_id,

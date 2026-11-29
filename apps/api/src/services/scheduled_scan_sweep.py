@@ -32,7 +32,7 @@ from src.services.analytics_service import get_overview, org_scores_hygiene
 from src.services.stored_identity import load_stored_identity
 from src.services.scan_schedule import CADENCE_INTERVAL, effective_cadence, instance_cadence
 from src.services.sweep_lock import try_acquire_sweep_slot
-from src.services.token_resolution import NoGitHubTokenAvailable, resolve_org_token
+from src.services.token_resolution import resolve_org_token
 
 logger = logging.getLogger(__name__)
 
@@ -104,11 +104,9 @@ def _scan_one(db: Session, org_id: int, tenant_id: int, org_login: str, cadence:
     org = db.get(Org, org_id)
     try:
         token = resolve_org_token(db, org_id=org_id, account_login=org_login, client_token=None, for_scan=True)
-    except NoGitHubTokenAvailable:
-        logger.info("scheduled scan: %s has no GitHub App installation token; skipping", org_login)
-        db.commit()
-        return False
     except Exception as exc:
+        # Includes NoGitHubTokenAvailable: only orgs with an installation are candidates, so this is a token that
+        # could not be minted. Recording it holds the org back for FAILURE_RETRY instead of retrying every tick.
         return _record_failure(db, tenant_id, org_login, exc)
     # Read what the scan needs first: any SELECT after the marker commit would open a transaction that stays
     # idle (pinning the vacuum horizon, killable by idle_in_transaction_session_timeout) for the whole scan.

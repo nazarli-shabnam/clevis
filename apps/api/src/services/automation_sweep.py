@@ -151,6 +151,9 @@ def _run_dependabot_triage(
             failed += 1
         for d in decisions:
             acted += d.action in ("approved", "merged")
+            if d.action == "skipped" and d.reason == dependabot_triage.NOT_DEPENDABOT_REASON:
+                # Every other open PR in the repo, on every scheduled run: thousands of rows that say nothing.
+                continue
             # audit_repo.write commits per call, so a decision already acted on GitHub is never left unaudited.
             audit_repo.write(
                 db, actor, f"dependabot_triage.{d.action}",
@@ -285,7 +288,9 @@ def _run_one(db: Session, auto: Automation, org_id: int, tenant_id: int, org_log
         db.commit()
         return False
     try:
-        token = resolve_org_token(db, org_id=org_id, account_login=org_login, client_token=None)
+        # One token backs the whole run (up to MAX_REPOS_PER_RUN repos): ask for one with the job TTL, not
+        # whatever is cached, which may expire a minute into the run.
+        token = resolve_org_token(db, org_id=org_id, account_login=org_login, client_token=None, for_job=True)
     except Exception as exc:
         # Includes NoGitHubTokenAvailable: record it so FAILURE_RETRY moves this org out of the candidates and
         # the next ones get their slot, instead of the same unmintable orgs being picked every tick.

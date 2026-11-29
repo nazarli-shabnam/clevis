@@ -129,16 +129,20 @@ def test_org_override_on_runs_even_when_the_instance_is_off(db):
     assert [c.kwargs["owner"] for c in get_overview.call_args_list] == ["ss-opt-in"]
 
 
-def test_an_org_without_an_installation_token_is_skipped_quietly(db):
+def test_an_installed_org_whose_token_cannot_be_minted_is_recorded_and_not_retried_every_tick(db):
     org = _org(db, "ss-notoken")
     with (
         patch("src.services.scan_schedule.get_config", return_value="daily"),
         patch.object(scheduled_scan_sweep, "get_overview") as get_overview,
-        patch.object(scheduled_scan_sweep, "resolve_org_token", side_effect=NoGitHubTokenAvailable("none")),
+        patch.object(
+            scheduled_scan_sweep, "resolve_org_token", side_effect=NoGitHubTokenAvailable("none")
+        ) as resolve,
     ):
         run_scheduled_scan_sweep(db)
+        run_scheduled_scan_sweep(db)
     get_overview.assert_not_called()
-    assert "scan.scheduled_failed" not in _actions(db, org)
+    assert _actions(db, org) == ["scan.scheduled_failed"]
+    assert resolve.call_count == 1  # the second tick waits out FAILURE_RETRY
 
 
 def test_a_failed_scan_is_recorded_and_not_retried_immediately(db):
