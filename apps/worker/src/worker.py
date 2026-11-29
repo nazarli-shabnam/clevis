@@ -26,7 +26,9 @@ logging.basicConfig(
 )
 log = logging.getLogger(__name__)
 
-# Touched each loop so the healthcheck can detect a hung (not just crashed) worker.
+# Touched by each loop iteration, and by _JobHeartbeat while a job runs, so the healthcheck can detect a hung
+# (not just crashed) worker. _JobHeartbeat stops touching it once a job passes _JOB_DEADLINE_SECONDS, so a
+# handler stuck somewhere the deadline cannot interrupt turns the container unhealthy instead of looking alive.
 HEARTBEAT_FILE = Path("/tmp/worker_heartbeat")
 # Healthcheck treats the heartbeat as stale past 60s; cap the live-editable poll
 # interval well below that so a normal sleep can't look like a hang.
@@ -60,6 +62,16 @@ RECLAIM_TIMEOUT_MINUTES = 30
 
 # Kept well below RECLAIM_TIMEOUT_MINUTES so a slow-but-alive job stays fresh.
 _JOB_HEARTBEAT_INTERVAL_SECONDS = 10
+# Longest one job attempt may run. Past it _JobHeartbeat stops refreshing heartbeat_at and the heartbeat file and
+# cancels the statement the job's connection is running, so a handler stuck in the database fails (and is
+# requeued) instead of looking alive forever. An hour is the lifetime of the installation token a job runs with,
+# so no attempt can still be doing useful GitHub work past it.
+_JOB_DEADLINE_SECONDS = 3600
+# Session limits on the job connection. Without them a handler waiting on a lock (the tenant membership lock, a
+# FOR UPDATE row) or a runaway statement blocks forever while the heartbeat thread keeps the job looking alive.
+# Generous on purpose: they bound a hang, not normal work. lock_timeout also bounds pg_advisory_lock waits.
+_JOB_STATEMENT_TIMEOUT = "5min"
+_JOB_LOCK_TIMEOUT = "2min"
 # Consecutive failed heartbeat writes after which the log escalates from warning to error: the job
 # row is then drifting toward "looks crashed" (the job lock below still keeps it from being reclaimed).
 _HEARTBEAT_FAILURES_BEFORE_ERROR = 3
@@ -261,6 +273,15 @@ def _token_expired(payload_raw: str) -> bool:
     return isinstance(expires_at, (int, float)) and time.time() >= expires_at - _TOKEN_EXPIRY_SKEW_SECONDS
 
 
+def _set_job_session_timeouts(conn: psycopg.Connection) -> None:
+    """Apply _JOB_STATEMENT_TIMEOUT/_JOB_LOCK_TIMEOUT to the job connection for its whole session (committed,
+    so a later rollback does not undo them)."""
+    with conn.cursor() as cur:
+        cur.execute(f"SET statement_timeout = '{_JOB_STATEMENT_TIMEOUT}'")
+        cur.execute(f"SET lock_timeout = '{_JOB_LOCK_TIMEOUT}'")
+    conn.commit()
+
+
 def process_job(conn: psycopg.Connection, job_id: int, job_type: str, payload_raw: str, retry_count: int = 0) -> None:
     handler = JOB_HANDLERS.get(job_type)
     if handler is None:
@@ -275,6 +296,12 @@ def process_job(conn: psycopg.Connection, job_id: int, job_type: str, payload_ra
         return
     try:
         handler(conn, job_id, payload_raw, retry_count)
+    except (psycopg.errors.QueryCanceled, psycopg.errors.LockNotAvailable) as error:
+        # statement_timeout, lock_timeout or the job deadline's cancel: likely a transient wait on another
+        # session, so retry later (bounded by MAX_RETRIES). Roll back first: the transaction is aborted.
+        conn.rollback()
+        log.warning("job %d timed out in the database (attempt %d): %s", job_id, retry_count + 1, error)
+        _requeue_for_retry(conn, job_id, retry_count, sanitize_error(error))
     except Exception as error:
         # Safety net for anything unhandled, so the job fails/retries now instead of
         # waiting for the reclaim sweep.
@@ -802,15 +829,40 @@ def _touch_job_heartbeat(job_id: int) -> bool:
 
 class _JobHeartbeat:
     """Context manager: touches jobs.heartbeat_at every _JOB_HEARTBEAT_INTERVAL_SECONDS on a
-    background thread while the block runs."""
+    background thread while the block runs, for at most _JOB_DEADLINE_SECONDS.
 
-    def __init__(self, job_id: int):
+    Past the deadline it stops touching anything and, given the job's connection, cancels the statement it
+    is running (``cancel_safe`` is the one psycopg call meant to be made from another thread)."""
+
+    def __init__(self, job_id: int, conn: psycopg.Connection | None = None):
         self._job_id = job_id
+        self._conn = conn
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._consecutive_failures = 0
+        self._started = time.monotonic()
+        self._expired = False
+
+    def _expire(self) -> None:
+        self._expired = True
+        log.error(
+            "job %d is still running after %ds; no longer reporting it alive and cancelling its current statement",
+            self._job_id,
+            _JOB_DEADLINE_SECONDS,
+        )
+        if self._conn is None:
+            return
+        try:
+            self._conn.cancel_safe(timeout=_JOB_HEARTBEAT_INTERVAL_SECONDS)
+        except Exception as exc:
+            log.warning("could not cancel the statement of job %d: %s", self._job_id, exc)
 
     def _tick(self) -> None:
+        if self._expired:
+            return
+        if time.monotonic() - self._started > _JOB_DEADLINE_SECONDS:
+            self._expire()
+            return
         if _touch_job_heartbeat(self._job_id):
             self._consecutive_failures = 0
             return
@@ -830,6 +882,7 @@ class _JobHeartbeat:
             self._tick()
 
     def __enter__(self) -> "_JobHeartbeat":
+        self._started = time.monotonic()
         self._tick()  # immediate first tick, don't wait a full interval
         self._thread.start()
         return self
@@ -895,6 +948,7 @@ def run() -> None:
         processed_a_job = False
         try:
             with psycopg.connect(_DB_URL) as conn:
+                _set_job_session_timeouts(conn)
                 _reclaim_stale_jobs(conn)
 
                 with conn.cursor() as cur:
@@ -932,7 +986,7 @@ def run() -> None:
                         _requeue_for_retry(conn, job_id, row[3], "another live worker holds this job")
                     else:
                         try:
-                            with _JobHeartbeat(job_id):
+                            with _JobHeartbeat(job_id, conn):
                                 process_job(conn, *row)
                             processed_a_job = True
                         finally:
