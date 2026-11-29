@@ -123,6 +123,8 @@ def test_run_drains_a_backlog_without_sleeping_between_jobs(worker_db, monkeypat
 
     # All three were claimed one poll after another; the only sleep is the empty poll after the last one.
     assert [c.args[1] for c in process.call_args_list] == job_ids
+    # The job row's tenant (NULL here) is handed over for the payload cross-check (#1688).
+    assert [c.kwargs for c in process.call_args_list] == [{"job_tenant_id": None}] * 3
     sleep.assert_called_once_with(5)
 
 
@@ -227,7 +229,7 @@ def test_a_job_in_flight_finishes_and_then_the_loop_exits_without_sleeping(worke
     monkeypatch.setattr(worker, "_wait", wait)
     monkeypatch.setattr(worker, "_read_poll_seconds", lambda: 5)
 
-    def finish_then_signal(c, jid, *args):
+    def finish_then_signal(c, jid, *args, **_kwargs):
         worker._mark_done(c, jid, {"ok": True}, args[-1] if args else 0)
         worker._request_shutdown(15, None)  # SIGTERM arrives while the job is running
 

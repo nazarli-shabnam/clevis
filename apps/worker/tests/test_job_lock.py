@@ -113,7 +113,7 @@ def test_run_holds_the_job_lock_while_processing_and_releases_it_after(worker_db
     job_id = _insert_job(conn, created_ids, status="queued", updated_at=datetime.now(timezone.utc))
     held_during = {}
 
-    def fake_process(c, jid, *rest):
+    def fake_process(c, jid, *rest, **_kwargs):
         with psycopg.connect(_DB_URL) as other:
             held_during["by_other"] = _acquire_job_lock(other, jid)  # False while the worker holds it
             if held_during["by_other"]:

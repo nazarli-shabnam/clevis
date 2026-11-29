@@ -62,13 +62,31 @@ def list_repos(client: httpx.Client, base: str, headers: dict, account_login: st
 
 def is_unreadable(error: httpx.HTTPStatusError) -> bool:
     """A genuine 4xx (e.g. 403: the token lacks the alerts permission): that (repo, kind) is unknown, so it is
-    skipped and never recorded as complete. Rate limits and 5xx are not, and propagate so the job is retried."""
+    skipped and never recorded as complete. Rate limits and 5xx are not, and propagate so the job is retried.
+    Nor is a 401: the token itself is no longer valid, so every other list would fail the same way and the job
+    must fail rather than finish "done" having read nothing."""
     resp = error.response
-    return 400 <= resp.status_code < 500 and resp.status_code != 429 and not _is_secondary_rate_limit(resp)
+    return (
+        400 <= resp.status_code < 500
+        and resp.status_code not in (401, 429)
+        and not _is_secondary_rate_limit(resp)
+    )
+
+
+def _no_code_scanning_analysis(resp: httpx.Response) -> bool:
+    """A code scanning 404 that GitHub explains as "no analysis found": code scanning never ran on the repo, so it
+    really has no alerts. Any other 404 (the repo went private, was removed from the installation or deleted)
+    says nothing about the alerts."""
+    try:
+        body = resp.json()
+    except ValueError:
+        return False
+    return isinstance(body, dict) and "no analysis found" in str(body.get("message", "")).lower()
 
 
 def fetch_open_alerts(client: httpx.Client, base: str, headers: dict, full_name: str, kind: str) -> list[dict]:
-    """Every open alert of one kind for a repo. A 404 (the feature is off for the repo) is a real "no alerts".
+    """Every open alert of one kind for a repo. A code scanning 404 "no analysis found" (code scanning never ran)
+    is a real "no alerts"; any other 404 is raised like other failures, so the stored alerts are not closed from it.
 
     Raises httpx.HTTPStatusError for any other failure (see is_unreadable) and IncompleteListing past the page cap."""
     url = f"{base}/repos/{full_name}/{_ALERT_PATHS[kind]}"
@@ -76,8 +94,8 @@ def fetch_open_alerts(client: httpx.Client, base: str, headers: dict, full_name:
     alerts: list[dict] = []
     for _ in range(_MAX_PAGES):
         resp = _get_with_retry(client, url, headers, params)
-        if resp.status_code == 404:
-            return []  # the feature is off for this repo: it has no alerts of this kind
+        if resp.status_code == 404 and kind == "code_scanning" and _no_code_scanning_analysis(resp):
+            return []
         resp.raise_for_status()
         page = resp.json()
         if not isinstance(page, list):
@@ -146,12 +164,14 @@ def close_missing(cur, *, tenant_id: int, repo: str, kind: str, open_numbers: li
     listing began: one ingested since is newer than what was read and must not be closed from it. The row's own
     ``updated_at`` (GitHub's, maintained by the webhook upsert) is guarded: an alert reopened by a webhook while
     the listing was being read has ``updated_at`` after ``fetched_before`` and is left open. The close still stamps
-    ``updated_at`` because the burn-down reads it as the close time."""
+    ``updated_at`` because the burn-down reads it as the close time, but with ``fetched_before`` rather than the
+    commit time: the alert was last seen closed then, and a reopen GitHub stamps after it must still win the
+    webhook upsert's ``updated_at`` comparison instead of being dropped as older than the close."""
     cur.execute(
-        "UPDATE security_alerts SET state = 'fixed', updated_at = NOW() "
+        "UPDATE security_alerts SET state = 'fixed', updated_at = %s "
         "WHERE tenant_id = %s AND repo = %s AND kind = %s AND state = 'open' "
         "AND NOT (number = ANY(%s)) AND ingested_at < %s AND updated_at < %s",
-        (tenant_id, repo, kind, open_numbers, fetched_before, fetched_before),
+        (fetched_before, tenant_id, repo, kind, open_numbers, fetched_before, fetched_before),
     )
 
 
@@ -164,13 +184,13 @@ def close_unlisted_repos(
 
     Scoped to the account's own repos (a personal tenant may hold webhook alerts for another installation), and
     like close_missing only to rows stored and last updated before the listing began. The caller must only pass a listing that
-    was read in full (not truncated at _MAX_REPOS)."""
+    was read in full (not truncated at _MAX_REPOS). The close is stamped with ``fetched_before``, as in close_missing."""
     cur.execute(
-        "UPDATE security_alerts SET state = 'fixed', updated_at = NOW() "
+        "UPDATE security_alerts SET state = 'fixed', updated_at = %s "
         "WHERE tenant_id = %s AND kind = ANY(%s) AND state = 'open' "
         "AND lower(split_part(repo, '/', 1)) = lower(%s) AND NOT (repo = ANY(%s)) AND ingested_at < %s "
         "AND updated_at < %s",
-        (tenant_id, list(_ALERT_PATHS), account_login, listed_repos, fetched_before, fetched_before),
+        (fetched_before, tenant_id, list(_ALERT_PATHS), account_login, listed_repos, fetched_before, fetched_before),
     )
 
 
@@ -188,3 +208,13 @@ def mark_synced(cur, *, tenant_id: int, repo: str, kind: str) -> None:
 
 def now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def db_now(conn) -> datetime:
+    """The database's current time, read in a transaction that is committed at once so no transaction stays open
+    across the GitHub calls that follow."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT clock_timestamp()")
+        value = cur.fetchone()[0]
+    conn.commit()
+    return value
