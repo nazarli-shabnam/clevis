@@ -81,11 +81,15 @@ test.describe("Security scan", () => {
   test("surfaces a clear error when the API has no installation token", async ({ page }) => {
     await loginAsAdmin(page)
 
-    await page.route(`${E2E_API_BASE}/me/analytics/overview`, async (route) => {
+    // Same URL as the scan really posts to (with ?async=1); without it this mock never matched and the test only
+    // passed because the real API happens to answer with the same message.
+    let mocked = false
+    await page.route(`${E2E_API_BASE}/me/analytics/overview?async=1`, async (route) => {
       if (route.request().method() !== "POST") {
         await route.continue()
         return
       }
+      mocked = true
       await route.fulfill({
         status: 400,
         contentType: "application/json",
@@ -102,5 +106,6 @@ test.describe("Security scan", () => {
     await page.getByRole("button", { name: "Run scan" }).click()
 
     await expect(page.getByTestId("scan-error")).toContainText(/No GitHub App installation found for 'missing-org'/i)
+    expect(mocked).toBe(true)
   })
 })
