@@ -57,18 +57,26 @@ def run_webhook_requeue_sweep(db: Session) -> None:
     # FOR UPDATE SKIP LOCKED so concurrent API replicas each claim a disjoint set of rows
     # instead of racing to re-XADD the same one. Held for the whole batch (single commit
     # at the end), not released mid-loop.
+    #
+    # queue_failed rows first: a stuck 'queued' row stays 'queued' after its re-XADD, so it matches again on
+    # every tick, and with plain id order a few hundred of them would fill every batch and starve the
+    # queue_failed rows (which never reached the stream at all). Stuck 'queued' rows are also only retried
+    # within _MAX_AGE_HOURS of receipt, so one the consumer never settles is not re-added forever; it keeps
+    # its status (it may still be in the stream) for the retention sweep.
     rows = db.execute(
         text(
             "SELECT id, tenant_id, event_type, received_at, status FROM webhook_deliveries "
             "WHERE status = 'queue_failed' OR ("
-            "  status = 'queued' AND received_at < :stuck_queued_cutoff"
+            "  status = 'queued' AND received_at < :stuck_queued_cutoff AND received_at >= :max_age_cutoff"
             "  AND tenant_id IS NOT NULL AND event_type != ALL(:not_yet_normalized)"
             ") "
-            "ORDER BY id LIMIT :limit FOR UPDATE SKIP LOCKED"
+            "ORDER BY CASE WHEN status = 'queue_failed' THEN 0 ELSE 1 END, id "
+            "LIMIT :limit FOR UPDATE SKIP LOCKED"
         ),
         {
             "limit": _BATCH_LIMIT,
             "stuck_queued_cutoff": stuck_queued_cutoff,
+            "max_age_cutoff": cutoff,
             "not_yet_normalized": list(_NOT_YET_NORMALIZED_EVENT_TYPES),
         },
     ).fetchall()

@@ -525,3 +525,39 @@ def test_personal_open_pr_requires_admin_of_a_connected_org(client, db, user):
         "/me/repos/acme/api/workflow-lint", json={"token": "ghp_x", "open_pr": True}
     )
     assert resp.status_code == 403
+
+
+def test_workflow_files_with_url_characters_in_their_name_are_fetched_and_fixed_by_their_quoted_path():
+    # "#" would otherwise cut the URL at the directory and stop the whole lint.
+    from unittest.mock import MagicMock
+
+    paths = []
+    name = ".github/workflows/deploy #1.yml"
+
+    def request(method, path, params=None, json=None):
+        paths.append((method, path))
+        if path.endswith("/contents/.github/workflows"):
+            return [{"name": "deploy #1.yml", "path": name}]
+        if path == "/repos/acme/api/contents/.github/workflows/deploy%20%231.yml":
+            return _blob(_BAD_PRT) if method == "GET" and params is None else {"sha": "s"}
+        if path == "/repos/acme/api":
+            return {"default_branch": "main"}
+        if "/git/ref/heads/" in path:
+            return {"object": {"sha": "basesha"}}
+        if method == "GET" and path.endswith("/pulls"):
+            return []
+        if method == "POST" and path.endswith("/pulls"):
+            return {"html_url": "https://github.com/acme/api/pull/1"}
+        if method == "POST" and path.endswith("/git/refs"):
+            return {}
+        raise AssertionError(f"unexpected request {method} {path}")
+
+    client = MagicMock()
+    client.request.side_effect = request
+    files = workflow_lint.fetch_workflows(client, "acme", "api")
+    assert [f.path for f in files] == [name]
+    result = lint(files[0])
+    assert workflow_lint.open_fix_pr(client, "acme", "api", result) == "https://github.com/acme/api/pull/1"
+    contents_calls = [(m, p) for m, p in paths if "/contents/.github/workflows/" in p]
+    assert ("PUT", "/repos/acme/api/contents/.github/workflows/deploy%20%231.yml") in contents_calls
+    assert all("#" not in p for _, p in contents_calls)

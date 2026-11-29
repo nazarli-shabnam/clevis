@@ -119,7 +119,9 @@ def test_comment_mode_skips_a_pr_already_nudged(client, db, user):
     set_config("pr_nudge_stale_days", "3")
     set_config("pr_nudge_mode", "comment")
     with patch("src.routers.pr_nudges.GitHubClient") as mock:
-        inst = _wire(mock, prs=[_pr(1, 10)], comments=[{"body": "ping <!-- clevis:pr-nudge -->"}])
+        inst = _wire(
+            mock, prs=[_pr(1, 10)], comments=[{"body": "ping <!-- clevis:pr-nudge -->", "user": {"type": "Bot"}}]
+        )
         resp = client.post("/me/repos/acme/api/pr-nudges", json={"token": "ghp_admin"})
     assert [r["action"] for r in resp.json()["results"]] == ["skipped-recent-nudge"]
     # no comment was posted
@@ -390,7 +392,7 @@ def test_dry_run_reports_what_would_be_posted_without_writing_or_notifying(clien
     set_config("pr_nudge_stale_days", "3")
     set_config("pr_nudge_mode", "comment")
     prs = [_pr(1, 10), _pr(2, 1), _pr(3, 10)]
-    comments_for = {3: [{"body": "ping <!-- clevis:pr-nudge -->"}]}
+    comments_for = {3: [{"body": "ping <!-- clevis:pr-nudge -->", "user": {"type": "Bot"}}]}
 
     with patch("src.routers.pr_nudges.GitHubClient") as mock, patch("src.routers.pr_nudges.notifications") as notif:
         inst = _wire(mock, prs=prs)
@@ -481,3 +483,24 @@ def test_label_mode_skips_already_labelled_prs_and_they_do_not_use_the_cap():
     actions = [r.action for r in results]
     assert actions[: pr_nudge._MAX_PER_SWEEP] == ["skipped-already-labeled"] * pr_nudge._MAX_PER_SWEEP
     assert actions[pr_nudge._MAX_PER_SWEEP :] == ["labeled"] * 5
+
+
+@pytest.mark.parametrize(
+    "comment, nudged",
+    [
+        ({"body": "x <!-- clevis:pr-nudge -->", "user": {"type": "Bot"}, "author_association": "NONE"}, True),
+        ({"body": "x <!-- clevis:pr-nudge -->", "user": {"type": "User"}, "author_association": "MEMBER"}, True),
+        ({"body": "x <!-- clevis:pr-nudge -->", "user": {"type": "User"}, "author_association": "COLLABORATOR"}, True),
+        # The PR's author (or anyone on a public repo) pasting the hidden marker must not switch nudges off.
+        ({"body": "x <!-- clevis:pr-nudge -->", "user": {"type": "User"}, "author_association": "CONTRIBUTOR"}, False),
+        ({"body": "x <!-- clevis:pr-nudge -->", "user": {"type": "User"}, "author_association": "NONE"}, False),
+        ({"body": "x <!-- clevis:pr-nudge -->", "user": None}, False),
+        ({"body": "just a comment", "user": {"type": "Bot"}}, False),
+    ],
+)
+def test_only_a_marker_from_the_app_or_a_writer_counts_as_an_earlier_nudge(comment, nudged):
+    class _Client:
+        def request_paginated(self, path, params=None):
+            return [comment, "not a comment object"]
+
+    assert pr_nudge._already_nudged(_Client(), "o", "r", 1) is nudged

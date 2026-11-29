@@ -74,6 +74,8 @@ def test_an_opted_in_org_is_nudged_and_triaged_with_installation_token_only(db, 
     assert m["triage"].call_args.kwargs["dry_run"] is False
     # an unattended run never accepts a caller-supplied token
     assert all(c.kwargs["client_token"] is None for c in m["token"].call_args_list)
+    # and one token backs the whole run, so it is minted with the long (job) lifetime
+    assert all(c.kwargs.get("for_job") is True for c in m["token"].call_args_list)
     audited = _actions(db, org)
     assert ("pr_nudge.scheduled", "system:pr_nudge") in audited
     assert ("dependabot_triage.scheduled", "system:dependabot_triage") in audited
@@ -326,3 +328,19 @@ def test_no_transaction_is_open_while_the_github_work_runs(db, org):
     ):
         run_automation_sweep(db)
     assert open_during == [False, False]
+
+
+def test_scheduled_triage_does_not_audit_every_pr_that_is_not_from_dependabot(db, org):
+    decisions = [
+        dependabot_triage.Decision(1, "feat: x", "skipped", dependabot_triage.NOT_DEPENDABOT_REASON),
+        dependabot_triage.Decision(2, "fix: y", "skipped", dependabot_triage.NOT_DEPENDABOT_REASON),
+        dependabot_triage.Decision(3, "Bump foo", "skipped", "draft PR"),
+        dependabot_triage.Decision(4, "Bump bar", "approved"),
+    ]
+    stack, m = _sweep()
+    with stack:
+        m["triage"].return_value = decisions
+        run_automation_sweep(db)
+    actions = [a for a, _ in _actions(db, org)]
+    assert actions.count("dependabot_triage.skipped") == 1  # the draft Dependabot PR, not the two human PRs
+    assert "dependabot_triage.approved" in actions
