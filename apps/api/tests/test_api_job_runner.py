@@ -57,8 +57,11 @@ def inline_jobs(db, monkeypatch):
             if v:
                 db.execute(text(f"SET {k} = {int(v)}"))
 
-    monkeypatch.setattr(api_job_runner._scan_pool, "executor", _Inline())
-    monkeypatch.setattr(api_job_runner._bulk_pool, "executor", _Inline())
+    # Fresh pools per test, so reservations a test leaves behind cannot leak into the next one.
+    for name in ("_scan_pool", "_bulk_pool"):
+        pool = api_job_runner._Pool(name, 1)
+        pool.executor = _Inline()
+        monkeypatch.setattr(api_job_runner, name, pool)
     monkeypatch.setattr(api_job_runner, "_open_session", shared_session)
 
 
@@ -213,8 +216,8 @@ EMPTY_OVERVIEW = {"owner": "acme", "score": 100, "total_checks": 0, "failed_chec
 @pytest.fixture()
 def held_jobs(inline_jobs, monkeypatch):
     pools = {"scan": _Held(), "bulk": _Held()}
-    monkeypatch.setattr(api_job_runner._scan_pool, "executor", pools["scan"])
-    monkeypatch.setattr(api_job_runner._bulk_pool, "executor", pools["bulk"])
+    api_job_runner._scan_pool.executor = pools["scan"]
+    api_job_runner._bulk_pool.executor = pools["bulk"]
     return pools
 
 
