@@ -9,6 +9,7 @@ import httpx
 
 from _crypto import encrypt_job_token
 from config import settings
+import worker
 from worker import TOKEN_EXPIRED_MESSAGE, MAX_RETRIES, RECLAIM_TIMEOUT_MINUTES, _mark_done, _mark_failed, _reclaim_stale_jobs, _requeue_for_retry, process_job
 
 
@@ -30,6 +31,7 @@ class _FakeCursor:
 class _FakeConn:
     def __init__(self):
         self.committed = False
+        self.rolled_back = False
         self._cursor = _FakeCursor()
 
     def cursor(self):
@@ -37,6 +39,9 @@ class _FakeConn:
 
     def commit(self):
         self.committed = True
+
+    def rollback(self):
+        self.rolled_back = True
 
 
 def _payload(**kwargs):
@@ -698,3 +703,129 @@ def test_process_job_holds_a_job_until_a_spent_primary_quota_resets():
     assert (new_retry_count, job_id, expected_retry_count) == (1, 7, 0)
     # ~1800 s to the reset + slack, less the 60 s the claim query adds back for retry 1.
     assert 1700 < held_for < 1800
+
+
+# --- #1688: safety-net rollback, tenant cross-check, redirects and non-JSON bodies ---------------------------------
+
+
+def _insert_processing_job(conn, created_ids):
+    with conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO jobs (job_type, payload, status, retry_count, updated_at) "
+            "VALUES ('test.half_done', '{}', 'processing', 0, NOW()) RETURNING id"
+        )
+        job_id = cur.fetchone()[0]
+    conn.commit()
+    created_ids.append(job_id)
+    return job_id
+
+
+def test_safety_net_discards_the_handlers_half_done_writes(worker_db):
+    """An unexpected error after the handler wrote something must not commit that write with the 'failed' status."""
+    conn, created_ids = worker_db
+    job_id = _insert_processing_job(conn, created_ids)
+
+    def half_done(c, jid, _payload_raw, _retry_count):
+        with c.cursor() as cur:
+            cur.execute("UPDATE jobs SET heartbeat_at = '2000-01-01T00:00:00Z' WHERE id = %s", (jid,))
+        raise KeyError("boom")
+
+    with patch.dict("worker.JOB_HANDLERS", {"test.half_done": half_done}):
+        process_job(conn, job_id, "test.half_done", "{}", 0)
+
+    with conn.cursor() as cur:
+        cur.execute("SELECT status, heartbeat_at FROM jobs WHERE id = %s", (job_id,))
+        status, heartbeat_at = cur.fetchone()
+    assert status == "failed"
+    assert heartbeat_at is None
+
+
+def test_safety_net_rolls_back_before_marking_failed():
+    conn = _FakeConn()
+    with patch.dict("worker.JOB_HANDLERS", {"test.boom": MagicMock(side_effect=RuntimeError("boom"))}):
+        process_job(conn, 5, "test.boom", "{}", 0)
+    assert conn.rolled_back is True
+    assert "status='failed'" in conn._cursor.calls[0][0]
+
+
+def test_a_payload_naming_another_tenant_than_the_job_row_is_failed_without_running():
+    handler = MagicMock()
+    conn = _FakeConn()
+    with patch.dict("worker.JOB_HANDLERS", {"github.backfill_repo_events": handler}):
+        process_job(conn, 6, "github.backfill_repo_events", json.dumps({"tenant_id": 7}), 0, job_tenant_id=8)
+    handler.assert_not_called()
+    sql, params = conn._cursor.calls[0]
+    assert "status='failed'" in sql
+    assert "tenant_id does not match" in params[0]
+
+
+@pytest.mark.parametrize(
+    "payload_raw, job_tenant_id",
+    [
+        (json.dumps({"tenant_id": 7}), 7),  # agrees
+        (json.dumps({"tenant_id": 7}), None),  # a job row from before jobs.tenant_id
+        (json.dumps({"owner": "acme"}), 7),  # a payload without a tenant (cache clear)
+        (json.dumps({"tenant_id": True}), 1),  # not an integer tenant id
+        ("not json", 7),
+        (json.dumps(["a list"]), 7),
+    ],
+)
+def test_a_payload_that_does_not_contradict_the_job_row_still_runs(payload_raw, job_tenant_id):
+    handler = MagicMock()
+    with patch.dict("worker.JOB_HANDLERS", {"github.backfill_repo_events": handler}):
+        process_job(_FakeConn(), 6, "github.backfill_repo_events", payload_raw, 0, job_tenant_id=job_tenant_id)
+    handler.assert_called_once()
+
+
+def test_handlers_follow_redirects_for_renamed_or_transferred_repos():
+    conn = _FakeConn()
+    with patch("worker.httpx.Client") as mock_client_cls:
+        mock_client_cls.return_value = _mock_client(delete=MagicMock(return_value=_resp(204)))
+        process_job(conn, 1, "github.clear_actions_cache", _payload())
+    assert mock_client_cls.call_args.kwargs["follow_redirects"] is True
+
+
+def _not_json():
+    return json.JSONDecodeError("Expecting value", "<html>", 0)
+
+
+def test_a_cache_listing_that_is_not_json_is_retried_not_failed():
+    conn = _FakeConn()
+    listing = _resp(200)
+    listing.json = MagicMock(side_effect=_not_json())
+    with patch("worker.httpx.Client") as mock_client_cls:
+        mock_client_cls.return_value = _mock_client(get=MagicMock(return_value=listing))
+        process_job(conn, 11, "github.clear_actions_cache", _global_payload())
+    sql, params = conn._cursor.calls[0]
+    assert "status='queued'" in sql
+    assert "not JSON" in params[1]
+
+
+def _backfill_payload(**kwargs):
+    enc = encrypt_job_token("secret", settings.job_secret_key.get_secret_value())
+    return json.dumps({"tenant_id": 1, "account_login": "acme", "account_type": "Organization", "token": enc, **kwargs})
+
+
+def test_an_events_page_that_is_not_json_is_retried_not_failed():
+    conn = _FakeConn()
+    with patch("worker.httpx.Client"), patch("worker.backfill.fetch_all_events", side_effect=_not_json()):
+        process_job(conn, 12, "github.backfill_repo_events", _backfill_payload())
+    assert "status='queued'" in conn._cursor.calls[0][0]
+
+
+def test_an_alert_listing_that_is_not_json_is_retried_not_failed():
+    conn = _FakeConn()
+    with (
+        patch("worker.httpx.Client"),
+        patch("worker.security_alerts_backfill.db_now", return_value=datetime.now(timezone.utc)),
+        patch("worker.security_alerts_backfill.list_repos", side_effect=_not_json()),
+    ):
+        process_job(conn, 13, "github.backfill_security_alerts", _backfill_payload())
+    assert "status='queued'" in conn._cursor.calls[0][0]
+
+
+def test_requeue_unreadable_body_keeps_the_reason():
+    conn = _FakeConn()
+    worker._requeue_unreadable_body(conn, 14, 0, _not_json())
+    sql, params = conn._cursor.calls[0]
+    assert "status='queued'" in sql and params[1].startswith("GitHub returned a response that is not JSON")

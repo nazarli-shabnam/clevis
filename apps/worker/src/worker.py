@@ -40,12 +40,14 @@ _shutdown = threading.Event()
 
 # Shared cap on retry_count for both reclaim-after-crash and transient-failure requeue.
 MAX_RETRIES = 5
-# Worst case ~23 min of total backoff across MAX_RETRIES -- well inside the 1h lifetime of
-# the installation token a job payload carries.
+# Worst case ~23 min of total backoff across MAX_RETRIES. That alone fits the 1h lifetime of the installation token a
+# job payload carries, but a spent-quota hold (below) can last up to an hour, so a retried job can still outlive its
+# token: with WORKER_API_TOKEN set the worker fetches a fresh one per attempt (_job_token), otherwise process_job
+# fails the job with TOKEN_EXPIRED_MESSAGE instead of running it with a dead token.
 _RETRY_BACKOFF_BASE_SECONDS = 30
 _RETRY_BACKOFF_CAP_SECONDS = 480
 # Extra seconds past GitHub's stated quota reset before the job is tried again, and the longest such hold (the
-# primary quota is hourly).
+# primary quota is hourly, so this hold can reach past the payload token's expiry; see the backoff note above).
 _QUOTA_RESET_SLACK_SECONDS = 5
 _MAX_QUOTA_WAIT_SECONDS = 3600
 # The token a job carries may lapse while the job waits in the queue or between retries, and the worker (which has
@@ -261,11 +263,35 @@ def _token_expired(payload_raw: str) -> bool:
     return isinstance(expires_at, (int, float)) and time.time() >= expires_at - _TOKEN_EXPIRY_SKEW_SECONDS
 
 
-def process_job(conn: psycopg.Connection, job_id: int, job_type: str, payload_raw: str, retry_count: int = 0) -> None:
+def _payload_tenant_mismatch(payload_raw: str, job_tenant_id: int | None) -> bool:
+    """Whether the payload names a different tenant than the job row it came with. The handlers write under the
+    payload's tenant_id (SET app.tenant_id), so a payload that disagrees with jobs.tenant_id must not run. A job row
+    without a tenant (one that predates the column) or a payload without an integer tenant_id is not judged here."""
+    if job_tenant_id is None:
+        return False
+    try:
+        payload_tenant = json.loads(payload_raw).get("tenant_id")
+    except (ValueError, AttributeError):
+        return False
+    return isinstance(payload_tenant, int) and not isinstance(payload_tenant, bool) and payload_tenant != job_tenant_id
+
+
+def process_job(
+    conn: psycopg.Connection,
+    job_id: int,
+    job_type: str,
+    payload_raw: str,
+    retry_count: int = 0,
+    job_tenant_id: int | None = None,
+) -> None:
     handler = JOB_HANDLERS.get(job_type)
     if handler is None:
         log.error("job %d has no handler registered for job_type %r", job_id, job_type)
         _mark_failed(conn, job_id, f"no handler registered for job_type {job_type!r}", retry_count)
+        return
+    if _payload_tenant_mismatch(payload_raw, job_tenant_id):
+        log.error("job %d: its payload names a different tenant than the job row (%d)", job_id, job_tenant_id)
+        _mark_failed(conn, job_id, "the job payload's tenant_id does not match the job's tenant", retry_count)
         return
     # With a refresh configured, an expired payload token is replaced per attempt (see _job_token, which still
     # fails the job if the refresh does not deliver); without one nothing can mint another, so refuse up front.
@@ -279,6 +305,9 @@ def process_job(conn: psycopg.Connection, job_id: int, job_type: str, payload_ra
         # Safety net for anything unhandled, so the job fails/retries now instead of
         # waiting for the reclaim sweep.
         log.error("job %d hit an unexpected error: %s", job_id, error)
+        # Discard whatever the handler wrote before it failed: _mark_failed commits, and would otherwise commit
+        # those half-done writes together with the 'failed' status.
+        conn.rollback()
         _mark_failed(conn, job_id, sanitize_error(error), retry_count)
 
 
@@ -324,6 +353,13 @@ def _github_response_is_error(conn: psycopg.Connection, job_id: int, retry_count
     return False
 
 
+def _requeue_unreadable_body(conn: psycopg.Connection, job_id: int, retry_count: int, error: ValueError) -> None:
+    """A GitHub answer whose body was not JSON (an HTML error page from a proxy or an outage) says nothing
+    about the job itself, so it is retried like a network error instead of failing the job for good."""
+    log.warning("job %d got a response that is not JSON (attempt %d): %s", job_id, retry_count + 1, error)
+    _requeue_for_retry(conn, job_id, retry_count, f"GitHub returned a response that is not JSON: {sanitize_error(error)}")
+
+
 def _handle_clear_actions_cache(conn: psycopg.Connection, job_id: int, payload_raw: str, retry_count: int) -> None:
     try:
         payload = ClearActionsCachePayload.model_validate_json(payload_raw)
@@ -348,7 +384,7 @@ def _handle_clear_actions_cache(conn: psycopg.Connection, job_id: int, payload_r
     }
 
     try:
-        with httpx.Client(timeout=20) as client:
+        with httpx.Client(timeout=20, follow_redirects=True) as client:
             if payload.key:
                 # Targeted clear: GitHub's DELETE-by-key does the work in one call.
                 params = {k: v for k, v in (("key", payload.key), ("ref", payload.ref)) if v}
@@ -388,6 +424,9 @@ def _handle_clear_actions_cache(conn: psycopg.Connection, job_id: int, payload_r
         log.warning("job %d hit a network error (attempt %d): %s", job_id, retry_count + 1, error)
         _requeue_for_retry(conn, job_id, retry_count, sanitize_error(error))
         return
+    except json.JSONDecodeError as error:
+        _requeue_unreadable_body(conn, job_id, retry_count, error)
+        return
 
     if _mark_done(conn, job_id, {"ok": True, "deleted": deleted}, retry_count):
         log.info("job %d done (%d cache entries deleted)", job_id, deleted)
@@ -417,7 +456,7 @@ def _handle_backfill_repo_events(conn: psycopg.Connection, job_id: int, payload_
 
     coverage = backfill.Coverage()
     try:
-        with httpx.Client(timeout=20) as client:
+        with httpx.Client(timeout=20, follow_redirects=True) as client:
             raw_events = backfill.fetch_all_events(
                 client, base, headers, payload.account_login, payload.account_type, coverage
             )
@@ -429,6 +468,9 @@ def _handle_backfill_repo_events(conn: psycopg.Connection, job_id: int, payload_
     except httpx.RequestError as error:
         log.warning("job %d hit a network error (attempt %d): %s", job_id, retry_count + 1, error)
         _requeue_for_retry(conn, job_id, retry_count, sanitize_error(error))
+        return
+    except json.JSONDecodeError as error:
+        _requeue_unreadable_body(conn, job_id, retry_count, error)
         return
 
     inserted_count = 0
@@ -526,9 +568,10 @@ def _handle_backfill_security_alerts(conn: psycopg.Connection, job_id: int, payl
 
     # (repo, kind) -> alerts, for every list that was read in full; anything unreadable is simply absent.
     complete: dict[tuple[str, str], list[dict]] = {}
-    fetch_started = security_alerts_backfill.now()
+    # The database's clock, like the ingested_at it is compared with in close_missing / close_unlisted_repos.
+    fetch_started = security_alerts_backfill.db_now(conn)
     try:
-        with httpx.Client(timeout=20) as client:
+        with httpx.Client(timeout=20, follow_redirects=True) as client:
             repos = security_alerts_backfill.list_repos(client, base, headers, payload.account_login, payload.account_type)
             for full_name in repos:
                 for kind in security_alerts_backfill._ALERT_PATHS:
@@ -553,6 +596,9 @@ def _handle_backfill_security_alerts(conn: psycopg.Connection, job_id: int, payl
         # repos nothing below can be trusted, so try again rather than store against a partial picture.
         log.warning("job %d could not read the repo listing (attempt %d): %s", job_id, retry_count + 1, error)
         _requeue_for_retry(conn, job_id, retry_count, sanitize_error(error))
+        return
+    except json.JSONDecodeError as error:
+        _requeue_unreadable_body(conn, job_id, retry_count, error)
         return
 
     received_at = security_alerts_backfill.now()
@@ -631,7 +677,7 @@ def _handle_reconcile_org_membership(conn: psycopg.Connection, job_id: int, payl
     synced_at = org_membership_store.acquire_tenant_lock(conn, payload.tenant_id)
     try:
         try:
-            with httpx.Client(timeout=20) as client:
+            with httpx.Client(timeout=20, follow_redirects=True) as client:
                 roster = membership_reconcile.fetch_org_roster(client, base, headers, payload.org_login)
         except httpx.HTTPStatusError as error:
             # A rate limit still in effect after _get_with_retry's backoff is requeued for a later
@@ -646,6 +692,9 @@ def _handle_reconcile_org_membership(conn: psycopg.Connection, job_id: int, payl
             # An untrustworthy roster would DELETE real members; requeue, likely transient.
             log.warning("job %d got an incomplete roster (attempt %d): %s", job_id, retry_count + 1, error)
             _requeue_for_retry(conn, job_id, retry_count, sanitize_error(error))
+            return
+        except json.JSONDecodeError as error:
+            _requeue_unreadable_body(conn, job_id, retry_count, error)
             return
 
         two_factor_disabled = roster["two_factor_disabled_logins"]
@@ -912,7 +961,7 @@ def run() -> None:
                             LIMIT 1
                             FOR UPDATE SKIP LOCKED
                         )
-                        RETURNING id, job_type, payload, retry_count
+                        RETURNING id, job_type, payload, retry_count, tenant_id
                     """, {"base": _RETRY_BACKOFF_BASE_SECONDS, "cap": _RETRY_BACKOFF_CAP_SECONDS})
                     row = cur.fetchone()
 
@@ -933,7 +982,7 @@ def run() -> None:
                     else:
                         try:
                             with _JobHeartbeat(job_id):
-                                process_job(conn, *row)
+                                process_job(conn, *row[:4], job_tenant_id=row[4])
                             processed_a_job = True
                         finally:
                             _release_job_lock(conn, job_id)
