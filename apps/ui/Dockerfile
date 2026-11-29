@@ -1,5 +1,6 @@
 # Keep the Bun version in sync with `bun-version` in .github/workflows/ci.yml.
-FROM oven/bun:1.4.4-alpine AS builder
+# Pinned by digest (the tag stays for readability); Dependabot's docker ecosystem bumps both.
+FROM oven/bun:1.4.4-alpine@sha256:4cf82f5686b196504fe119db3fcd9185b191f82ece82c40680e597228ec6070a AS builder
 WORKDIR /app
 
 COPY package.json bun.lock ./
@@ -18,7 +19,8 @@ ENV NEXT_PUBLIC_GITHUB_WEB_BASE=$NEXT_PUBLIC_GITHUB_WEB_BASE
 # next/font fetches Google Fonts here; Google occasionally answers with something the loader cannot parse (a rerun passes), so retry.
 RUN bun run build || (sleep 10 && bun run build) || (sleep 30 && bun run build)
 
-FROM node:26-alpine AS runner
+# Pinned by digest (the tag stays for readability); Dependabot's docker ecosystem bumps both.
+FROM node:26-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 # Bind to all interfaces so Traefik can reach the server via the Docker network --
@@ -27,8 +29,11 @@ ENV HOSTNAME=0.0.0.0
 
 # outputFileTracingRoot resolves to "/" in Docker, so Next.js nests standalone output
 # under app/ (server.js is at standalone/app/server.js, not standalone/server.js).
-COPY --from=builder --chown=node:node /app/.next/standalone/app ./
-COPY --from=builder --chown=node:node /app/.next/static         ./.next/static
+# Root-owned (COPY's default), so the server process cannot rewrite its own bundle. Next.js only writes to
+# .next/cache (image optimization, fetch cache), which is the one directory handed to the node user.
+COPY --from=builder /app/.next/standalone/app ./
+COPY --from=builder /app/.next/static         ./.next/static
+RUN mkdir -p .next/cache && chown node:node .next/cache
 
 USER node
 EXPOSE 3000
