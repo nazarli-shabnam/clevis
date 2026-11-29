@@ -9,6 +9,11 @@ AUTH_SECRET_TOO_SHORT = (
     f"AUTH_SECRET must be at least {AUTH_SECRET_MIN_LENGTH} characters (generate one with: openssl rand -hex 32)"
 )
 
+CORS_WILDCARD_REJECTED = (
+    'CORS_ORIGINS must list the UI origins explicitly (e.g. ["https://clevis.example.com"]); "*" is not allowed '
+    "because the API sends credentialed responses"
+)
+
 _root = Path(__file__).resolve().parent
 _env_file: str | None = None
 while _root != _root.parent:
@@ -66,6 +71,15 @@ class Settings(BaseSettings):
         # It signs every session JWT (HS256), so a short value can be brute-forced offline from one cookie.
         if len(v.get_secret_value()) < AUTH_SECRET_MIN_LENGTH:
             raise ValueError(AUTH_SECRET_TOO_SHORT)
+        return v
+
+    @field_validator("cors_origins")
+    @classmethod
+    def _cors_origins_are_explicit(cls, v: list[str]) -> list[str]:
+        # The API allows credentials, and with credentials Starlette answers a "*" entry by echoing back
+        # whatever Origin the browser sent, so any site could read cookie-authenticated GETs (/auth/me, ...).
+        if any(origin.strip() == "*" for origin in v):
+            raise ValueError(CORS_WILDCARD_REJECTED)
         return v
 
     @field_validator("github_app_private_key")

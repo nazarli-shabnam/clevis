@@ -1,4 +1,5 @@
 import base64
+import functools
 import hashlib
 
 from cryptography.fernet import Fernet
@@ -15,6 +16,9 @@ def _legacy_fernet(raw_key: str) -> Fernet:
     return Fernet(derived)
 
 
+# Deriving the key costs 480k PBKDF2 rounds (a few hundred ms), and every encrypt/decrypt needs it; the key
+# is fixed for the life of the process, so derive it once. A small bound still allows a second key in tests.
+@functools.lru_cache(maxsize=4)
 def _fernet_v2(raw_key: str) -> Fernet:
     kdf = PBKDF2HMAC(algorithm=hashes.SHA256(), length=32, salt=_PBKDF2_SALT, iterations=_PBKDF2_ITERATIONS)
     derived = base64.urlsafe_b64encode(kdf.derive(raw_key.encode()))

@@ -37,3 +37,24 @@ def test_wrong_key_fails_new_format():
 def test_wrong_key_fails_legacy_format():
     with pytest.raises(InvalidToken):
         decrypt_job_token(_legacy_encrypt("ghp_oldtoken", _KEY), "wrong-key")
+
+
+def test_the_v2_key_is_derived_once_per_key_not_on_every_call(monkeypatch):
+    from checks import crypto
+
+    crypto._fernet_v2.cache_clear()
+    calls = []
+    real = crypto.PBKDF2HMAC
+
+    def counting(*args, **kwargs):
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(crypto, "PBKDF2HMAC", counting)
+    for i in range(3):
+        assert decrypt_job_token(encrypt_job_token(f"ghp_{i}", _KEY), _KEY) == f"ghp_{i}"
+    assert len(calls) == 1
+    # A different key still gets its own derivation (and so cannot decrypt the first key's ciphertext).
+    with pytest.raises(InvalidToken):
+        decrypt_job_token(encrypt_job_token("ghp_x", _KEY), "another-key")
+    assert len(calls) == 2
