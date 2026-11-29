@@ -460,16 +460,18 @@ def _inactive_members_from_ingested(db: Session, ctx: OrgContext, org_login: str
     last-push-per-member. Strictly more accurate than the live path below, which only samples
     a few repos per member -- this checks every repo with an ingested push event in one query."""
     members = _ingested_org_members(db, ctx.org.tenant_id, "all")
-    logins = [m.login for m in members]
+    # Lower-cased on both sides: GitHub logins are case-insensitive, and the roster and the push events can
+    # carry different casings of the same login (a renamed account, an older event).
+    logins = [m.login.lower() for m in members]
     now = datetime.now(timezone.utc)
 
     last_push_by_login: dict[str, tuple[str, datetime]] = {}
     if logins:
         rows = db.execute(
             text(
-                "SELECT DISTINCT ON (actor) actor, repo, occurred_at FROM repo_events "
-                "WHERE tenant_id = :tenant_id AND event_type = 'push' AND actor = ANY(:logins) "
-                "ORDER BY actor, occurred_at DESC"
+                "SELECT DISTINCT ON (lower(actor)) lower(actor) AS actor, repo, occurred_at FROM repo_events "
+                "WHERE tenant_id = :tenant_id AND event_type = 'push' AND lower(actor) = ANY(:logins) "
+                "ORDER BY lower(actor), occurred_at DESC"
             ),
             {"tenant_id": ctx.org.tenant_id, "logins": logins},
         ).fetchall()
@@ -477,7 +479,7 @@ def _inactive_members_from_ingested(db: Session, ctx: OrgContext, org_login: str
 
     inactive: list[InactiveMember] = []
     for member in members:
-        last = last_push_by_login.get(member.login)
+        last = last_push_by_login.get(member.login.lower())
         repo_name, days_ago = None, None
         if last is not None:
             repo_name, occurred_at = last
@@ -520,7 +522,10 @@ def inactive_members(
     try:
         admins_raw = client.request_paginated(f"/orgs/{org_login}/members", params={"role": "admin"})
         members_raw = client.request_paginated(f"/orgs/{org_login}/members")
-        repos_raw = client.request_paginated(f"/orgs/{org_login}/repos", params={"type": "all", "sort": "pushed"})
+        # Only the most recently pushed few repos are sampled, so stop paging there.
+        repos_raw = client.request_paginated(
+            f"/orgs/{org_login}/repos", params={"type": "all", "sort": "pushed"}, max_items=_MAX_REPOS_SAMPLED_FOR_ACTIVITY
+        )
     except (httpx.HTTPStatusError, httpx.RequestError) as exc:
         raise _github_error(exc) from exc
 

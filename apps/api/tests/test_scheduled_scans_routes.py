@@ -112,6 +112,15 @@ def test_changes_classifies_checks_and_lists_affected_repos(db, world):
     assert [c["change"] for c in body["changes"]] == ["newly_failing", "still_failing", "newly_passing"]  # worst first
 
 
+def test_changes_skip_stored_check_elements_that_are_not_objects(db, world):
+    acme = world["acme"]
+    _scan(db, acme, ["junk", 3, None, _check("a", "pass")], 100, 2)
+    _scan(db, acme, [["nested"], _check("a", "fail", ["api"]), "x"], 50, 1)
+    resp = _client(db, world["users"]["member"]).get("/orgs/acme/analytics/changes")
+    assert resp.status_code == 200
+    assert {c["id"]: c["change"] for c in resp.json()["changes"]} == {"a": "newly_failing"}
+
+
 def test_a_waived_failing_check_is_not_listed_as_a_change(db, world):
     acme = world["acme"]
     _scan(db, acme, [_check("a", "pass"), _check("b", "pass")], 100, 2)

@@ -1,7 +1,7 @@
 import json
 from datetime import datetime, timezone
 
-from sqlalchemy import and_, func, or_, select, text
+from sqlalchemy import and_, exists, func, or_, text
 from sqlalchemy.orm import Session
 
 from src.core.db import Membership, ScanResult
@@ -72,12 +72,18 @@ def org_scope_filter(org_login: str, org_tenant_id: int):
     alone stops another tenant's row with the same ``owner``: ``POST /me/analytics/overview`` accepts
     any owner login the caller has a token for. The member clause covers scans a member ran through
     that personal route before they were stored under the org tenant; rows from non-members never
-    match. The membership subquery needs the org's RLS tenant context to see every member.
+    match, and neither do a member's scans from before they joined (run with their own token, possibly
+    a weaker one, they are not the org's history). The membership subquery needs the org's RLS tenant
+    context to see every member.
     """
-    member_ids = select(Membership.user_id).where(Membership.tenant_id == org_tenant_id)
+    scanned_as_member = exists().where(
+        Membership.tenant_id == org_tenant_id,
+        Membership.user_id == ScanResult.scanned_by_user_id,
+        Membership.created_at <= ScanResult.created_at,
+    )
     return and_(
         _owner_is(org_login),
-        or_(ScanResult.tenant_id == org_tenant_id, ScanResult.scanned_by_user_id.in_(member_ids)),
+        or_(ScanResult.tenant_id == org_tenant_id, scanned_as_member),
     )
 
 

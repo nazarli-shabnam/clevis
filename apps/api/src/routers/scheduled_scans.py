@@ -106,8 +106,9 @@ def org_scan_changes(
             org=ctx.org.github_login, has_previous=False, scanned_at=latest.created_at, score=latest.score
         )
     previous = rows[1]
-    new_checks = scan_results_repo._parse_checks(latest.checks_json)
-    old_checks = scan_results_repo._parse_checks(previous.checks_json)
+    # Stored blobs have no shape guarantee: a non-object element would make .get() raise (a 500).
+    new_checks = [c for c in scan_results_repo._parse_checks(latest.checks_json) if isinstance(c, dict)]
+    old_checks = [c for c in scan_results_repo._parse_checks(previous.checks_json) if isinstance(c, dict)]
     old_by_id = {c.get("id"): c for c in old_checks}
 
     changes: list[CheckChange] = []

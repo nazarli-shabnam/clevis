@@ -8,10 +8,10 @@ from typing import NamedTuple
 
 import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
-from pydantic import BaseModel, SecretStr
+from pydantic import BaseModel, Field, SecretStr, field_validator
 from sqlalchemy.orm import Session
 
-from src.core.path_params import Owner, Repo
+from src.core.path_params import OWNER_RE, REPO_NAME_RE, Owner, Repo
 from src.core.auth import UserOut, require_auth
 from src.core.db import get_db
 from src.core.rbac import OrgContext, assert_owner_matches_org, require_org_role
@@ -40,10 +40,24 @@ class SettingRequest(BaseModel):
     merge_method: str | None = None
 
 
+# Each entry is triaged (one GitHub sweep) and audited, so the list is bounded.
+_MAX_TRIAGE_REPOS = 200
+
+
 class TriageRequest(BaseModel):
     token: SecretStr | None = None
-    repos: list[str] | None = None
+    # "name" (in the org) or "owner/name"; the owner must be the org (checked in the handler).
+    repos: list[str] | None = Field(default=None, max_length=_MAX_TRIAGE_REPOS)
     dry_run: bool = False
+
+    @field_validator("repos")
+    @classmethod
+    def _repos_are_repo_names(cls, v: list[str] | None) -> list[str] | None:
+        for entry in v or []:
+            owner, sep, name = entry.rpartition("/")
+            if not REPO_NAME_RE.match(name) or (sep and not OWNER_RE.match(owner)):
+                raise ValueError(f"not a repository name: {entry[:120]!r}")
+        return v
 
 
 class DecisionOut(BaseModel):
@@ -152,6 +166,10 @@ def run_triage(
     if body.repos is None:
         target = [s.repo for s in settings.values()]
     else:
+        foreign = [r for r in body.repos if "/" in r and r.split("/", 1)[0].lower() != ctx.org.github_login.lower()]
+        if foreign:
+            # The org's token and the org's audit log are for the org's own repositories only.
+            raise HTTPException(status_code=422, detail=f"repos must belong to {ctx.org.github_login}: {foreign[0]}")
         seen: set[str] = set()
         target = [r for r in body.repos if not (r.lower() in seen or seen.add(r.lower()))]
     # A dry run touches nothing on GitHub, so it must not count as a run (the onboarding step reads this action).
