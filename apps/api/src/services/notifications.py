@@ -15,6 +15,7 @@ import json
 import logging
 import re
 import socket
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -50,6 +51,10 @@ EVENTS = (
     EVENT_SLA_BREACH,
 )
 _TIMEOUT_SECONDS = 5
+# httpx's timeout bounds each socket operation, not the whole request: an endpoint that drips its
+# response headers a byte every few seconds never trips it. This caps one delivery end to end, so such
+# an endpoint can't hold up the sweep (and every other tenant's alerts) waiting on it.
+_DELIVERY_DEADLINE_SECONDS = 15
 # Destinations are messaged in parallel so one slow endpoint can't stall a scan request for
 # (destinations x timeout).
 _MAX_PARALLEL_SENDS = 5
@@ -58,6 +63,10 @@ ALERT_COOLDOWN = timedelta(hours=1)
 
 
 class UnsafeDestinationURL(ValueError):
+    pass
+
+
+class DeliveryTimeout(Exception):
     pass
 
 
@@ -110,6 +119,28 @@ def _post(url: str, ip: str, body: bytes, headers: dict) -> tuple[int, bool]:
             extensions={"sni_hostname": parts.hostname},
         ) as resp:
             return resp.status_code, resp.is_success
+
+
+def _post_with_deadline(url: str, ip: str, body: bytes, headers: dict) -> tuple[int, bool]:
+    """Run _post in its own thread and stop waiting for it after _DELIVERY_DEADLINE_SECONDS (raising
+    DeliveryTimeout). A request still blocked then is abandoned: it finishes, or fails at its socket
+    timeout, on its own, and as a daemon thread it never holds up process exit."""
+    outcome: dict = {}
+
+    def run() -> None:
+        try:
+            outcome["result"] = _post(url, ip, body, headers)
+        except BaseException as exc:  # re-raised in the caller's thread below
+            outcome["error"] = exc
+
+    worker = threading.Thread(target=run, name="clevis-webhook-send", daemon=True)
+    worker.start()
+    worker.join(_DELIVERY_DEADLINE_SECONDS)
+    if worker.is_alive():
+        raise DeliveryTimeout
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome["result"]
 
 
 def build_payload(kind: str, event: str, text: str, data: dict) -> dict:
@@ -225,9 +256,11 @@ def send(
             timestamp = str(int(time.time()))
             headers["X-Clevis-Timestamp"] = timestamp
             headers["X-Clevis-Signature"] = sign(decrypt_job_token(dest.encrypted_secret, key), body, timestamp)
-        status_code, success = _post(url, ip, body, headers)
+        status_code, success = _post_with_deadline(url, ip, body, headers)
     except UnsafeDestinationURL as exc:
         return False, str(exc)
+    except DeliveryTimeout:
+        return False, "timed out"
     except httpx.HTTPError:
         return False, "request failed"
     except Exception:  # decrypt failures etc.: don't let one bad destination break the caller
