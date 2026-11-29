@@ -34,4 +34,10 @@ describe("toCsv", () => {
     const n = [{ header: "n", value: (r: { n: number }) => r.n }];
     expect(toCsv([{ n: -5 }], n)).toBe("n\r\n-5");
   });
+
+  it("quotes a field containing ';' so a ';'-separated spreadsheet can't split a formula out of it (#1690)", () => {
+    const c = [{ header: "title", value: (r: { t: string }) => r.t }];
+    expect(toCsv([{ t: 'fix;=HYPERLINK("http://x","y")' }], c)).toBe('title\r\n"fix;=HYPERLINK(""http://x"",""y"")"');
+    expect(toCsv([{ t: "plain" }], c)).toBe("title\r\nplain");
+  });
 });

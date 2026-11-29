@@ -15,6 +15,13 @@ describe("safeNextPath", () => {
       expect(safeNextPath(bad)).toBe("/");
     }
   });
+
+  it("rejects paths whose dot segments normalise to a protocol-relative URL (#1690)", () => {
+    for (const bad of ["/..//evil.com", "/./..//evil.com", "/a/../..//evil.com", "/%2e%2e//evil.com"]) {
+      expect(safeNextPath(bad)).toBe("/");
+    }
+    expect(safeNextPath("/repos/../settings")).toBe("/repos/../settings");
+  });
 });
 
 describe("withNext", () => {
