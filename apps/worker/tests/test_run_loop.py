@@ -229,7 +229,7 @@ def test_a_job_in_flight_finishes_and_then_the_loop_exits_without_sleeping(worke
     monkeypatch.setattr(worker, "_wait", wait)
     monkeypatch.setattr(worker, "_read_poll_seconds", lambda: 5)
 
-    def finish_then_signal(c, jid, *args):
+    def finish_then_signal(c, jid, *args, **_kwargs):
         worker._mark_done(c, jid, {"ok": True}, args[-1] if args else 0)
         worker._request_shutdown(15, None)  # SIGTERM arrives while the job is running
 
