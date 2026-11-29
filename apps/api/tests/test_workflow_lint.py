@@ -156,6 +156,58 @@ def test_does_not_auto_fix_when_the_workflow_declares_write_permissions():
     assert result.findings and not result.fixable
 
 
+
+def _alias_bomb(levels=9, width=9):
+    """YAML anchors where each level lists the previous one `width` times: a few hundred bytes that
+    stand for width**levels elements once something expands them (str() of the parsed value does)."""
+    lines = ["x:", "  - &a0 [" + ", ".join(["lol"] * width) + "]"]
+    for i in range(1, levels):
+        lines.append(f"  - &a{i} [" + ", ".join([f"*a{i - 1}"] * width) + "]")
+    return "\n".join(lines) + "\n", f"*a{levels - 1}"
+
+
+def test_alias_bomb_in_run_uses_and_ref_is_not_expanded():
+    anchors, bomb = _alias_bomb()
+    text = (
+        anchors
+        + "on: pull_request_target\njobs:\n  a:\n    steps:\n"
+        + f"      - run: {bomb}\n"
+        + f"      - uses: {bomb}\n"
+        + f"      - uses: actions/checkout@v4\n        with:\n          ref: {bomb}\n"
+    )
+    assert lint(WorkflowFile("w.yml", text, "sha1")).findings == []
+
+
+def test_with_as_a_list_and_steps_as_a_scalar_are_skipped_not_errors():
+    text = """
+on: pull_request_target
+jobs:
+  a:
+    steps:
+      - uses: actions/checkout@v4
+        with: [ref]
+  b:
+    steps: 5
+"""
+    assert lint(WorkflowFile("w.yml", text, "sha1")).findings == []
+
+
+def test_an_oversized_workflow_file_is_reported_and_not_parsed():
+    text = _BAD_PRT + "#" * (256 * 1024)
+    with patch("src.services.workflow_lint.yaml.safe_load") as safe_load:
+        result = lint(WorkflowFile("w.yml", text, "sha1"))
+    safe_load.assert_not_called()
+    assert [f.rule for f in result.findings] == ["unparseable"]
+    assert "larger than 256 KiB" in result.findings[0].message
+    assert not result.fixable
+
+
+def test_a_workflow_just_under_the_size_limit_is_still_linted():
+    text = _BAD_PRT + "#" * (256 * 1024 - len(_BAD_PRT) - 1) + "\n"
+    assert len(text.encode()) == 256 * 1024
+    result = lint(WorkflowFile("w.yml", text, "sha1"))
+    assert [f.rule for f in result.findings] == ["pull_request_target_checks_out_pr_code"]
+
 def _make_user(db, email):
     user = User(email=email, name=None, password_hash=None, is_workspace_admin=False)
     db.add(user)
