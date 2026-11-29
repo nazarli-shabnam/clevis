@@ -11,7 +11,8 @@ import { isPublicRoute } from "@/lib/public-routes"
 import { currentLocationNext, expiredLoginUrl, withNext } from "@/lib/safe-next"
 
 export function AuthGuard({ children }: { children: React.ReactNode }) {
-  const { user, isLoading, logout, authUnconfirmed, pendingInvitations, dismissPendingInvitations } = useAuth()
+  const { user, isLoading, logout, authUnconfirmed, sessionCheckFailed, pendingInvitations, dismissPendingInvitations } =
+    useAuth()
   const router = useRouter()
   const pathname = usePathname()
 
@@ -28,7 +29,9 @@ export function AuthGuard({ children }: { children: React.ReactNode }) {
       return
     }
 
-    if (!user) {
+    // The server could not be asked whether a cookie session exists: wait for it instead of sending a
+    // possibly signed-in user to the login page.
+    if (!user && !sessionCheckFailed) {
       api.auth.setupRequired()
         .then(({ setup_required }) => {
           router.replace(setup_required ? "/setup" : withNext("/login", currentLocationNext()))
@@ -37,7 +40,7 @@ export function AuthGuard({ children }: { children: React.ReactNode }) {
           router.replace(withNext("/login", currentLocationNext()))
         })
     }
-  }, [isLoading, user, isPublic, router])
+  }, [isLoading, user, sessionCheckFailed, isPublic, router])
 
   // A ref tracks isPublic so the 401 listener reads it fresh without re-subscribing.
   const isPublicRef = useRef(isPublic)
@@ -68,6 +71,15 @@ export function AuthGuard({ children }: { children: React.ReactNode }) {
   }
 
   if (isPublic) return <>{children}</>
+
+  if (!user && sessionCheckFailed) return (
+    <div role="alert" className="min-h-screen bg-background flex flex-col items-center justify-center gap-3 text-sm">
+      <p className="text-muted-foreground">Couldn&rsquo;t reach the server to check your session.</p>
+      <button type="button" onClick={() => window.location.reload()} className="underline text-primary">
+        Retry
+      </button>
+    </div>
+  )
 
   if (!user) return (
     <div className="min-h-screen bg-background flex items-center justify-center">

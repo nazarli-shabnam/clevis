@@ -174,6 +174,31 @@ describe("ApiTokensCard", () => {
     expect(screen.queryByText("clv_secret_value")).not.toBeInTheDocument()
   })
 
+  it("defaults to a 90 day expiry and drops the secret from the mutation cache once saved (#1690)", async () => {
+    listMock.mockResolvedValue([])
+    createMock.mockResolvedValue({ ...token({ name: "deploy" }), token: "clv_secret_value" })
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ApiTokensCard orgLogin="acme" />
+      </QueryClientProvider>,
+    )
+    await screen.findByText(/No API tokens yet/)
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "deploy" } })
+    fireEvent.click(screen.getByRole("button", { name: "Create token" }))
+    expect(await screen.findByText("clv_secret_value")).toBeInTheDocument()
+    expect(createMock).toHaveBeenCalledWith("acme", "deploy", 90)
+
+    const holdsSecret = () =>
+      queryClient
+        .getMutationCache()
+        .getAll()
+        .some((m) => (m.state.data as { token?: string } | undefined)?.token === "clv_secret_value")
+    expect(holdsSecret()).toBe(true)
+    fireEvent.click(screen.getByRole("button", { name: "I've saved it" }))
+    await waitFor(() => expect(holdsSecret()).toBe(false))
+  })
+
   it("revokes only after confirming, and a failure is shown on that row alone", async () => {
     listMock.mockResolvedValue([token(), token({ id: 2, name: "other" })])
     revokeMock.mockRejectedValue(new Error("boom"))

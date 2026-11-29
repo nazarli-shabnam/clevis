@@ -1001,6 +1001,7 @@ export default function SettingsPage() {
       setLinkResult({ ok: true, text: "GitHub account linked." })
       // The profile and the org list both depend on the link.
       queryClient.invalidateQueries({ queryKey: ["me"] })
+      queryClient.invalidateQueries({ queryKey: ["my-orgs"] })
       router.replace("/settings")
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

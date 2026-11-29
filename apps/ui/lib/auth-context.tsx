@@ -26,6 +26,9 @@ interface AuthContextValue {
   /** True when the JWT-derived user couldn't be confirmed by the server after a retry;
    *  `user` may be stale until the next successful check. */
   authUnconfirmed: boolean
+  /** True when there was no stored token and /auth/me could not be reached after a retry: a cookie (GitHub OAuth)
+   *  session may still be valid, so the guard should not treat the visitor as signed out. */
+  sessionCheckFailed: boolean
   pendingInvitations: PendingInvitationSummary[]
   login(email: string, password: string): Promise<void>
   logout(): void
@@ -79,6 +82,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [isLoading, setIsLoading] = useState(true)
   const [logoutWarning, setLogoutWarning] = useState<string | null>(null)
   const [authUnconfirmed, setAuthUnconfirmed] = useState(false)
+  const [sessionCheckFailed, setSessionCheckFailed] = useState(false)
   const [pendingInvitations, setPendingInvitations] = useState<PendingInvitationSummary[]>([])
   const sessionEpochRef = useRef(0)
 
@@ -120,6 +124,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setToken(null)
     setUser(null)
     setAuthUnconfirmed(false)
+    setSessionCheckFailed(false)
     setPendingInvitations([])
   }, [bumpSessionEpoch])
 
@@ -167,6 +172,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           if (stored) setToken(stored)
           setUser(data)
           setAuthUnconfirmed(false)
+          setSessionCheckFailed(false)
         })
         .catch(() => {
           if (stale()) return
@@ -177,6 +183,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             return
           }
           if (stored) setAuthUnconfirmed(true)
+          // Without a stored token the session can only be the cookie, and it is unknown rather than absent.
+          else setSessionCheckFailed(true)
         })
         .finally(() => {
           clearTimeout(timer)
@@ -195,7 +203,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   // Re-check on reconnect; the mount effect has no periodic re-check of its own.
   useEffect(() => {
-    if (!authUnconfirmed) return
+    if (!authUnconfirmed && !sessionCheckFailed) return
     function handleOnline() {
       const epochAtStart = sessionEpochRef.current
       const stored = safeStorage.getItem(_TOKEN_KEY)
@@ -207,6 +215,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           if (sessionEpochRef.current !== epochAtStart) return
           if (res.status === 401) {
             if (stored) logout()
+            else setSessionCheckFailed(false)
             return
           }
           if (!res.ok) return
@@ -216,12 +225,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           if (stored) setToken(stored)
           setUser(data)
           setAuthUnconfirmed(false)
+          setSessionCheckFailed(false)
         })
         .catch(() => {})
     }
     window.addEventListener("online", handleOnline)
     return () => window.removeEventListener("online", handleOnline)
-  }, [authUnconfirmed, logout])
+  }, [authUnconfirmed, sessionCheckFailed, logout])
 
   // Another tab signing in, out or switching accounts rewrites the shared token. This tab's requests already
   // carry that token, so without this it would keep showing the old user's name, role gating and cached data
@@ -237,6 +247,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setToken(parsed ? next : null)
       setUser(parsed)
       setAuthUnconfirmed(false)
+      setSessionCheckFailed(false)
       setPendingInvitations([])
       setIsLoading(false)
     }
@@ -268,6 +279,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser(u)
     setPendingInvitations(pending_invitations ?? [])
     setAuthUnconfirmed(false)
+    setSessionCheckFailed(false)
     setIsLoading(false)
   }, [bumpSessionEpoch, clearLogoutWarning])
 
@@ -285,6 +297,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setUser(authUser)
       setPendingInvitations(invitations)
       setAuthUnconfirmed(false)
+      setSessionCheckFailed(false)
       setIsLoading(false)
     },
     [bumpSessionEpoch, clearLogoutWarning],
@@ -298,6 +311,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         isLoading,
         logoutWarning,
         authUnconfirmed,
+        sessionCheckFailed,
         pendingInvitations,
         login,
         logout,

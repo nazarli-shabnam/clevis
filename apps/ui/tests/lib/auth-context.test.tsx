@@ -1,4 +1,4 @@
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AuthProvider, useAuth, type AuthUser } from "@/lib/auth-context";
@@ -424,6 +424,9 @@ describe("AuthProvider authUnconfirmed", () => {
   });
 
   afterEach(() => {
+    // Unmount each test's provider: one left mounted with a failed check keeps its "online" listener, and the
+    // next test's online event would then also run that provider's /auth/me re-check.
+    cleanup();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
     vi.useRealTimers();
@@ -554,6 +557,8 @@ describe("AuthProvider authUnconfirmed", () => {
     await waitFor(() => expect(result.current.isLoading).toBe(false));
     expect(result.current.authUnconfirmed).toBe(false);
     expect(result.current.user).toBeNull();
+    // A cookie session may still exist: the check failed, it did not say "signed out" (#1690).
+    expect(result.current.sessionCheckFailed).toBe(true);
   });
 
   it("does not overwrite a concurrent login with a stale online-reconnect /auth/me response", async () => {

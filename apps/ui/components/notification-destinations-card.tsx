@@ -309,7 +309,12 @@ export function NotificationDestinationsCard({ orgLogin }: { orgLogin: string })
   const [offerAnnounce, setOfferAnnounce] = useState(false)
   const announce = useMutation({
     mutationFn: () => api.notificationDestinations.announceOpenAlerts(orgLogin),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["audit"] }),
+    // The announce run is written to both the workspace audit log and this org's activity log.
+    onSuccess: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["audit"] }),
+        queryClient.invalidateQueries({ queryKey: ["org-audit", orgLogin] }),
+      ]),
   })
 
   const create = useMutation({

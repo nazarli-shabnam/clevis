@@ -24,6 +24,8 @@ const EXPIRY_OPTIONS: { label: string; days: number | undefined }[] = [
   { label: "90 days", days: 90 },
   { label: "1 year", days: 365 },
 ]
+// A token that never expires is still offered, but has to be chosen on purpose.
+const DEFAULT_EXPIRY = EXPIRY_OPTIONS.findIndex((o) => o.days === 90)
 
 function statusOf(t: ApiToken): "revoked" | "expired" | "active" {
   if (t.revoked_at) return "revoked"
@@ -188,7 +190,7 @@ export function ApiTokensCard({ orgLogin }: { orgLogin: string }) {
   })
 
   const [name, setName] = useState("")
-  const [expiry, setExpiry] = useState(0)
+  const [expiry, setExpiry] = useState(DEFAULT_EXPIRY)
   const [expiryFilter, setExpiryFilter] = useState<ExpiryFilter>("any")
   const visibleTokens = (query.data ?? []).filter((t) => matchesExpiry(t.expires_at, expiryFilter))
   // Only an active token can be revoked, so only those are selectable.
@@ -212,7 +214,10 @@ export function ApiTokensCard({ orgLogin }: { orgLogin: string }) {
     if (linkedVisible) document.getElementById(`api-token-${linkedToken}`)?.scrollIntoView?.({ block: "center" })
   }, [linkedToken, linkedVisible])
 
+  // gcTime 0 plus reset() on "I've saved it" drops the one-time secret from the mutation cache as well, not only
+  // from `created`.
   const create = useMutation({
+    gcTime: 0,
     mutationFn: () => api.apiTokens.create(orgLogin, name.trim(), EXPIRY_OPTIONS[expiry].days),
     onSuccess: (data) => {
       setCreated(data)
@@ -221,6 +226,7 @@ export function ApiTokensCard({ orgLogin }: { orgLogin: string }) {
     },
   })
   const rotate = useMutation({
+    gcTime: 0,
     mutationFn: (old: ApiToken) => api.apiTokens.create(orgLogin, old.name, lifetimeDays(old)),
     onSuccess: (data, old) => {
       setCreated(data)
@@ -308,6 +314,8 @@ export function ApiTokensCard({ orgLogin }: { orgLogin: string }) {
               onClick={() => {
                 setCreated(null)
                 setRotatedFrom(null)
+                create.reset()
+                rotate.reset()
               }}
             >
               I&apos;ve saved it

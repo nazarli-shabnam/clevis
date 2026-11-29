@@ -3,11 +3,13 @@
 /**
  * Serialise one field. Formula-like values (leading =, +, -, @, tab, CR; plain numbers excepted)
  * get a leading single quote so an export can't smuggle a formula into a spreadsheet; then RFC-4180 quoting.
+ * A ";" is quoted too: spreadsheets in locales whose list separator is ";" (az, tr, de, ...) split an
+ * unquoted field there, and the part after it would start a new cell that is not checked for a formula.
  */
 function escapeField(value: unknown): string {
   let s = value === null || value === undefined ? "" : String(value)
   if (/^[=+\-@\t\r]/.test(s) && !/^-?\d+(\.\d+)?$/.test(s)) s = `'${s}`
-  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
+  return /[",;\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
 }
 
 export interface CsvColumn<T> {

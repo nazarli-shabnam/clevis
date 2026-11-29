@@ -129,6 +129,18 @@ describe("GithubAppSetupCard", () => {
     expect(submitted).toEqual({ action: manifest.post_url, manifest: JSON.stringify(manifest.manifest) })
   })
 
+  it("does not post the manifest to a URL that is not http(s) (#1690)", async () => {
+    statusMock.mockResolvedValue(status())
+    manifestMock.mockResolvedValue({ ...manifest, post_url: "javascript:alert(1)" })
+    renderCard()
+
+    await screen.findByText("No GitHub App is set up yet.")
+    fireEvent.click(screen.getByRole("button", { name: "Create GitHub App" }))
+
+    expect(await screen.findByText(/invalid GitHub address/)).toBeInTheDocument()
+    expect(submitted).toBeNull()
+  })
+
   it("offers a read-only choice", async () => {
     statusMock.mockResolvedValue(status())
     manifestMock.mockResolvedValue(manifest)
