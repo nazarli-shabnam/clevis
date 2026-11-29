@@ -268,6 +268,107 @@ describe("AuthGuard authUnconfirmed banner", () => {
   });
 });
 
+describe("AuthGuard cookie session check failure (#1690)", () => {
+  const originalLocation = window.location;
+
+  beforeEach(() => {
+    localStorage.clear();
+    replace.mockClear();
+    mockPathname = "/repos";
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    Object.defineProperty(window, "location", { configurable: true, writable: true, value: originalLocation });
+  });
+
+  function renderGuard() {
+    render(
+      <AuthProvider>
+        <AuthGuard>
+          <div>protected content</div>
+        </AuthGuard>
+      </AuthProvider>,
+    );
+  }
+
+  it("does not send a cookie user to the login page when /auth/me is temporarily unreachable", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let meStatus: number | "down" = "down";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/auth/me")) {
+          if (meStatus === "down") return Promise.reject(new Error("network down"));
+          return Promise.resolve(jsonResponse({ id: 7, email: "gh@example.com", name: null, is_workspace_admin: false }));
+        }
+        if (url.endsWith("/auth/setup-required")) return Promise.resolve(jsonResponse({ setup_required: false }));
+        return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+      }),
+    );
+
+    renderGuard();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+
+    expect(await screen.findByText(/couldn.t reach the server to check your session/i)).toBeInTheDocument();
+    expect(replace).not.toHaveBeenCalled();
+
+    const reload = vi.fn();
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      writable: true,
+      value: { ...originalLocation, pathname: "/repos", search: "", reload },
+    });
+    act(() => {
+      screen.getByRole("button", { name: "Retry" }).click();
+    });
+    expect(reload).toHaveBeenCalled();
+
+    // Connectivity returns: the cookie session is picked up without a trip through /login.
+    meStatus = 200;
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+    });
+    expect(await screen.findByText("protected content")).toBeInTheDocument();
+    expect(replace).not.toHaveBeenCalled();
+  });
+
+  it("goes to the login page once the server answers that there is no session", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let meStatus: number | "down" = "down";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/auth/me")) {
+          if (meStatus === "down") return Promise.reject(new Error("network down"));
+          return Promise.resolve(new Response(null, { status: 401 }));
+        }
+        if (url.endsWith("/auth/setup-required")) return Promise.resolve(jsonResponse({ setup_required: false }));
+        return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+      }),
+    );
+
+    renderGuard();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(await screen.findByText(/couldn.t reach the server to check your session/i)).toBeInTheDocument();
+
+    meStatus = 401;
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+    });
+    await waitFor(() => expect(replace).toHaveBeenCalledWith(expect.stringMatching(/^\/login/)));
+  });
+});
+
 function SetSessionWithInvite() {
   const { setSession } = useAuth();
   return (

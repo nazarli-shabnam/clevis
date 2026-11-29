@@ -554,6 +554,8 @@ describe("AuthProvider authUnconfirmed", () => {
     await waitFor(() => expect(result.current.isLoading).toBe(false));
     expect(result.current.authUnconfirmed).toBe(false);
     expect(result.current.user).toBeNull();
+    // A cookie session may still exist: the check failed, it did not say "signed out" (#1690).
+    expect(result.current.sessionCheckFailed).toBe(true);
   });
 
   it("does not overwrite a concurrent login with a stale online-reconnect /auth/me response", async () => {
