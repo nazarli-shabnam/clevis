@@ -41,6 +41,20 @@ def webhook_client(db, monkeypatch):
     return TestClient(app)
 
 
+@pytest.fixture(autouse=True)
+def _forget_applied_deliveries():
+    # Rename/move deliveries are remembered in Redis by body hash (replay protection); several tests here
+    # post identical bodies, so each test starts with none remembered.
+    def _clear():
+        client = get_redis_client()
+        for key in client.scan_iter(match="webhook:applied:*"):
+            client.delete(key)
+
+    _clear()
+    yield
+    _clear()
+
+
 @pytest.fixture()
 def redis_client():
     # FLUSHDB, not a per-test key prefix: the ingestion path's stream key is a fixed
@@ -854,3 +868,83 @@ def test_repository_event_that_does_not_change_the_name_or_owner_changes_nothing
     db.expire_all()
     db.execute(text(f"SET LOCAL app.tenant_id = {int(org.tenant_id)}"))
     assert sorted(waiver.repos) == ["API", "other"]
+
+
+def test_a_replayed_organization_renamed_delivery_does_not_rename_the_org_back(db, webhook_client):
+    org = org_repo.get_or_create(db, github_login="first", github_org_id=321)
+    to_second = {"action": "renamed", "organization": {"id": 321, "login": "second"}, "changes": {"login": {"from": "first"}}}
+    to_third = {"action": "renamed", "organization": {"id": 321, "login": "third"}, "changes": {"login": {"from": "second"}}}
+    _post(webhook_client, "organization", to_second, headers_extra={"X-GitHub-Delivery": "d-1"})
+    _post(webhook_client, "organization", to_third, headers_extra={"X-GitHub-Delivery": "d-2"})
+
+    # The same signed body again, under a fresh delivery id (the header is not signed).
+    resp = _post(webhook_client, "organization", to_second, headers_extra={"X-GitHub-Delivery": "d-replay"})
+
+    assert resp.status_code == 200
+    db.refresh(org)
+    assert org.github_login == "third"
+
+
+def test_a_replayed_repository_renamed_delivery_is_applied_once(db, webhook_client):
+    from src.core.db import AutomationRepoSetting
+
+    _tenant_with_repo_rows(db)
+    to_service = _repo_event("renamed", name="service", old_name="api")
+    to_api = _repo_event("renamed", name="api", old_name="service")
+    _post(webhook_client, "repository", to_service)
+    _post(webhook_client, "repository", to_api)
+    _post(webhook_client, "repository", to_service)
+
+    assert [r.repo for r in db.query(AutomationRepoSetting)] == ["acme/api"]
+
+
+def test_rename_handler_still_runs_when_redis_is_unreachable(db, webhook_client, monkeypatch):
+    class _BrokenClient:
+        def set(self, *a, **k):
+            raise ConnectionError("redis unreachable")
+
+        def xadd(self, *a, **k):
+            raise ConnectionError("redis unreachable")
+
+    monkeypatch.setattr(webhooks_module, "get_redis_client", lambda: _BrokenClient())
+    org = org_repo.get_or_create(db, github_login="old-name", github_org_id=321)
+
+    resp = _post(
+        webhook_client,
+        "organization",
+        {"action": "renamed", "organization": {"id": 321, "login": "new-name"}, "changes": {"login": {"from": "old-name"}}},
+    )
+
+    assert resp.status_code == 200
+    db.refresh(org)
+    assert org.github_login == "new-name"
+
+
+def test_a_failed_rename_is_not_remembered_so_a_retry_applies_it(db, webhook_client, monkeypatch):
+    org = org_repo.get_or_create(db, github_login="old-name", github_org_id=321)
+    body = {"action": "renamed", "organization": {"id": 321, "login": "new-name"}, "changes": {"login": {"from": "old-name"}}}
+    real = webhooks_module._handle_organization_renamed
+    monkeypatch.setattr(webhooks_module, "_handle_organization_renamed", lambda *a: (_ for _ in ()).throw(RuntimeError("db down")))
+    with pytest.raises(RuntimeError):
+        _post(webhook_client, "organization", body)
+
+    monkeypatch.setattr(webhooks_module, "_handle_organization_renamed", real)
+    resp = _post(webhook_client, "organization", body)
+
+    assert resp.status_code == 200
+    db.refresh(org)
+    assert org.github_login == "new-name"
+
+
+def test_a_failed_rename_still_raises_when_the_replay_mark_cannot_be_cleared(db, webhook_client, monkeypatch):
+    class _NoDeleteClient:
+        def set(self, *a, **k):
+            return True
+
+        def delete(self, *a, **k):
+            raise ConnectionError("redis gone")
+
+    monkeypatch.setattr(webhooks_module, "get_redis_client", lambda: _NoDeleteClient())
+    monkeypatch.setattr(webhooks_module, "_handle_repository_moved", lambda *a: (_ for _ in ()).throw(RuntimeError("db down")))
+    with pytest.raises(RuntimeError):
+        _post(webhook_client, "repository", _repo_event("renamed", name="service", old_name="api"))

@@ -246,22 +246,32 @@ def test_a_scan_older_than_the_reuse_window_is_rerun(db, acme):
 
 def test_concurrent_scans_for_one_org_run_once(db, acme):
     import asyncio
+    import threading
     import time
+
+    import anyio
 
     from src.routers import api_tokens
 
     token = _new_token(db, acme)
     resolved = api_token_repo.resolve(db, token)
     overview = {"owner": "acme", "score": 70, "total_checks": 2, "failed_checks": 1, "repo_count": 3, "checks": CHECKS}
+    scanning = threading.Event()
 
     def slow_overview(*_args, **_kwargs):
+        scanning.set()
         time.sleep(0.2)  # long enough that the second caller arrives while the first is scanning
         return overview
 
+    async def second_once_the_first_is_scanning():
+        # Both calls share this test's one Session, which two threads must not use at once (run_scan's DB steps
+        # run in worker threads). Production requests each have their own; here the second call starts only once
+        # the first holds no connection, during its GitHub scan, and then has to queue behind it.
+        await anyio.to_thread.run_sync(lambda: scanning.wait(10))
+        return await api_tokens.run_scan("acme", resolved, db)
+
     async def both():
-        return await asyncio.gather(
-            api_tokens.run_scan("acme", resolved, db), api_tokens.run_scan("acme", resolved, db)
-        )
+        return await asyncio.gather(api_tokens.run_scan("acme", resolved, db), second_once_the_first_is_scanning())
 
     api_tokens._scan_locks.clear()
     with (

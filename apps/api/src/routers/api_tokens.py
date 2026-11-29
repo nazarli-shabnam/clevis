@@ -224,11 +224,16 @@ async def run_scan(org_login: str, token: ResolvedToken = Depends(require_scope(
     _own_org(org_login, token)
     # Auth left a transaction open on this connection. Hand it back before queueing, so callers waiting
     # on the lock hold no pooled connection; each step below reconnects with the tenant context set.
-    release_connection(db)
+    # Both are database round trips, so they run off the event loop like every other DB step here.
+    await anyio.to_thread.run_sync(release_connection, db)
     # Callers queue behind an in-flight scan, then find its result as the "recent" one and return it.
     async with _scan_locks.setdefault(token.org_login.lower(), asyncio.Lock()):
-        set_session_tenant(db, token.tenant_id)
-        recent = await anyio.to_thread.run_sync(lambda: _recent_scan(db, token))
+
+        def _recent() -> dict | None:
+            set_session_tenant(db, token.tenant_id)
+            return _recent_scan(db, token)
+
+        recent = await anyio.to_thread.run_sync(_recent)
         if recent is not None:
             return _score_out(token.org_login, recent)
         return await _scan_and_record(token, db)
@@ -247,9 +252,8 @@ async def _scan_and_record(token: ResolvedToken, db: Session) -> ScoreOut:
     stored_identity = await anyio.to_thread.run_sync(lambda: load_stored_identity(db, token.tenant_id))
     score_hygiene = org_scores_hygiene(org)
     # No DB connection is held across the GitHub calls (hundreds of them); see release_connection.
-    release_connection(db)
+    await anyio.to_thread.run_sync(release_connection, db)
     result = await _run_overview(token.org_login, github_token, score_hygiene=score_hygiene, stored_identity=stored_identity)
-    set_session_tenant(db, token.tenant_id)
 
     # Attributes the scan, and any alert it triggers, to this token rather than to "system".
     actor = f"api_token:{token.token_id}"
@@ -257,6 +261,7 @@ async def _scan_and_record(token: ResolvedToken, db: Session) -> ScoreOut:
     # One thread for the whole DB sequence: a Session is not safe to share between threads at once,
     # and these steps depend on each other anyway.
     def _record_and_notify() -> dict:
+        set_session_tenant(db, token.tenant_id)
         previous = persist_scan_and_alert(
             db, org_repo.get_by_id(db, token.org_id), result, token.tenant_id, actor=actor
         )

@@ -166,11 +166,45 @@ def _dispatch_event(db: Session, event: str, delivery_id: str, raw_body: bytes, 
     # installation_repositories has nothing to sync yet -- github_installations tracks
     # the installation itself, not per-repo access. Accepted (200) so GitHub doesn't retry.
     elif event == "repository" and payload.get("action") in {"renamed", "transferred"}:
-        _handle_repository_moved(db, payload)
+        _apply_once(raw_body, lambda: _handle_repository_moved(db, payload))
     elif event in _INGESTED_EVENT_TYPES:
         if event == "organization" and payload.get("action") == "renamed":
-            _handle_organization_renamed(db, payload)
+            _apply_once(raw_body, lambda: _handle_organization_renamed(db, payload))
         _handle_ingested_event(db, event, delivery_id, raw_body, payload)
+
+
+# How long an applied rename/move delivery is remembered. GitHub's own redeliveries come within days; the
+# window bounds the Redis keys (renames are rare) and when an identical later rename would be applied again.
+_APPLIED_DELIVERY_TTL_SECONDS = 30 * 24 * 3600
+
+
+def _apply_once(raw_body: bytes, apply) -> None:
+    """Run a rename/move handler unless this exact signed body was already applied.
+
+    Keyed by a hash of the verified body, not X-GitHub-Delivery: that header is not covered by the
+    signature, so a replayed old delivery could carry any id. Without this, replaying an old
+    ``organization.renamed`` would rename the org back. If Redis can't be reached the handler still runs
+    (the behaviour before this check); if the handler fails the mark is dropped so GitHub's retry applies it.
+    """
+    key = "webhook:applied:" + hashlib.sha256(raw_body).hexdigest()
+    try:
+        client = get_redis_client()
+        first = client.set(key, "1", nx=True, ex=_APPLIED_DELIVERY_TTL_SECONDS)
+    except Exception:
+        logger.warning("Could not check webhook replay state in Redis; applying the delivery", exc_info=True)
+        client, first = None, True
+    if not first:
+        logger.info("Ignoring an already-applied rename/move webhook delivery")
+        return
+    try:
+        apply()
+    except Exception:
+        if client is not None:
+            try:
+                client.delete(key)
+            except Exception:
+                logger.warning("Could not clear the webhook replay mark", exc_info=True)
+        raise
 
 
 def _resolve_event_installation_id(payload: dict) -> int | None:

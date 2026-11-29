@@ -170,6 +170,7 @@ def lookup_installation(
     installation_id: RowId,
     request: Request,
     user: UserOut = Depends(require_auth),
+    db: Session = Depends(get_db),
 ):
     # Any id is forwarded to GitHub with the App's own credentials, so cap how fast one user (or one
     # address, across accounts) can walk ids. Keys deliberately omit the id: the path-keyed
@@ -177,12 +178,34 @@ def lookup_installation(
     check_account_rate_limit(f"installation-lookup:user:{user.id}", max_requests=_LOOKUP_LIMIT_PER_MINUTE)
     ip = request.client.host if request.client else "unknown"
     check_account_rate_limit(f"installation-lookup:ip:{ip}", max_requests=_LOOKUP_LIMIT_PER_MINUTE)
+    db_user = db.query(User).filter(User.id == user.id).first()
+    if not db_user or not db_user.github_login:
+        # Both sync endpoints need a linked GitHub account, so there is nothing to look up without one.
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Connecting an installation needs a GitHub account linked to yours. Link one in Settings > Profile.",
+        )
     installation = _fetch_installation(installation_id)
     account = installation.get("account") or {}
+    if not _caller_can_see_installation(db_user, installation_id, account):
+        # The same answer as an id GitHub doesn't know, so the endpoint can't be used to learn which
+        # account an arbitrary installation id belongs to.
+        raise HTTPException(status_code=422, detail=f"installation_id {installation_id} does not exist")
     return {
         "account_login": account.get("login", ""),
         "account_type": account.get("type", ""),
     }
+
+
+def _caller_can_see_installation(db_user: User, installation_id: int, account: dict) -> bool:
+    """Whether the installation is on the caller's own GitHub account, or on an org the caller is a
+    member of per GitHub (asked with the installation's own token, as sync's admin check is)."""
+    if account.get("type") == "User":
+        return db_user.github_user_id is not None and account.get("id") == db_user.github_user_id
+    login = account.get("login")
+    if account.get("type") != "Organization" or not isinstance(login, str) or not login:
+        return False
+    return _live_org_role(login, installation_id, db_user) is not None
 
 
 @router.post(

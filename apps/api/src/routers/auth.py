@@ -7,6 +7,7 @@ since their email is already trusted.
 
 from datetime import datetime, timedelta, timezone
 import logging
+from typing import Annotated
 import secrets
 
 import bcrypt
@@ -105,17 +106,22 @@ def _verify_password(password: str, password_hash: str | None) -> bool:
 # and proxy header limits.
 _MAX_NAME_LEN = 100
 
+# Request-size bound on password fields, well above the 72-byte bcrypt limit the handlers enforce, so an
+# oversized body is refused at parsing instead of being carried into the handler.
+_PASSWORD_FIELD_MAX_LEN = 1024
+_Password = Annotated[str, Field(max_length=_PASSWORD_FIELD_MAX_LEN)]
+
 
 class SetupRequest(BaseModel):
     email: EmailStr
     name: str | None = Field(default=None, max_length=_MAX_NAME_LEN)
-    password: str
+    password: _Password
 
 
 class RegisterRequest(BaseModel):
     email: EmailStr
     name: str | None = Field(default=None, max_length=_MAX_NAME_LEN)
-    password: str
+    password: _Password
     # The token of a pending invitation addressed to `email`: lets that person sign up while self-registration
     # is off. Anything else is ignored when registration is open.
     invite_token: str | None = Field(default=None, max_length=200)
@@ -127,17 +133,17 @@ class ForgotPasswordRequest(BaseModel):
 
 class ResetPasswordRequest(BaseModel):
     token: str = Field(max_length=2000)
-    password: str
+    password: _Password
 
 
 class ChangePasswordRequest(BaseModel):
-    current_password: str
-    new_password: str
+    current_password: _Password
+    new_password: _Password
 
 
 class ChangeEmailRequest(BaseModel):
     new_email: EmailStr
-    password: str
+    password: _Password
 
 
 class ConfirmEmailChangeRequest(BaseModel):
@@ -147,13 +153,13 @@ class ConfirmEmailChangeRequest(BaseModel):
 class DeleteAccountRequest(BaseModel):
     # Typing the account's own address guards against a mis-click or a copied request; the password (when the
     # account has one) proves it is really the owner.
-    confirm_email: str
-    password: str | None = None
+    confirm_email: str = Field(max_length=320)
+    password: _Password | None = None
 
 
 class LoginRequest(BaseModel):
     email: EmailStr
-    password: str
+    password: _Password
 
 
 class PendingInvitationSummary(BaseModel):
@@ -203,7 +209,7 @@ class SetupRequiredResponse(BaseModel):
 
 
 class VerifyEmailRequest(BaseModel):
-    token: str
+    token: str = Field(max_length=2000)
 
 
 class VerifyEmailResponse(BaseModel):
