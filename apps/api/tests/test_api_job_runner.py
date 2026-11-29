@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from sqlalchemy import text
 from fastapi.testclient import TestClient
 
@@ -19,7 +19,7 @@ from src.core.auth import UserOut, require_auth
 from src.core.db import Job, User, get_db
 from src.repositories import org_membership_repo, org_repo
 from src.routers import analytics, jobs, remediation_bulk
-from src.services import api_job_runner
+from src.services import api_job_runner, scan_limiter
 
 CHECK = "repository_secret_scanning_enabled"
 
@@ -27,6 +27,21 @@ CHECK = "repository_secret_scanning_enabled"
 class _Inline:
     def submit(self, fn, *args):
         fn(*args)
+
+
+class _Held:
+    """An executor whose jobs wait until the test runs them, like a pool with every thread busy."""
+
+    def __init__(self):
+        self.calls = []
+
+    def submit(self, fn, *args):
+        self.calls.append((fn, args))
+
+    def run_all(self):
+        calls, self.calls = self.calls, []
+        for fn, args in calls:
+            fn(*args)
 
 
 @pytest.fixture()
@@ -42,7 +57,8 @@ def inline_jobs(db, monkeypatch):
             if v:
                 db.execute(text(f"SET {k} = {int(v)}"))
 
-    monkeypatch.setattr(api_job_runner, "_executor", _Inline())
+    monkeypatch.setattr(api_job_runner._scan_pool, "executor", _Inline())
+    monkeypatch.setattr(api_job_runner._bulk_pool, "executor", _Inline())
     monkeypatch.setattr(api_job_runner, "_open_session", shared_session)
 
 
@@ -189,3 +205,123 @@ def test_reap_orphans_fails_only_old_running_api_jobs(db):
     assert db.get(Job, old).status == "failed"
     assert db.get(Job, fresh).status == "running"
     assert db.get(Job, foreign).status == "running"
+
+
+EMPTY_OVERVIEW = {"owner": "acme", "score": 100, "total_checks": 0, "failed_checks": 0, "repo_count": 0, "checks": []}
+
+
+@pytest.fixture()
+def held_jobs(inline_jobs, monkeypatch):
+    pools = {"scan": _Held(), "bulk": _Held()}
+    monkeypatch.setattr(api_job_runner._scan_pool, "executor", pools["scan"])
+    monkeypatch.setattr(api_job_runner._bulk_pool, "executor", pools["bulk"])
+    return pools
+
+
+def _submit(db, job_type=api_job_runner.JOB_TYPE_REMEDIATE, *, tenant_id=None, user_id=1, on_finish=None):
+    return api_job_runner.submit(
+        db, job_type, tenant_id=tenant_id, user_id=user_id, actor="a@e.com", work=lambda s: {}, on_finish=on_finish
+    )
+
+
+def _api_jobs(db):
+    return db.query(Job).filter(Job.job_type.in_(api_job_runner.API_JOB_TYPES)).count()
+
+
+def test_one_tenant_cannot_queue_more_than_its_share_and_gets_429_without_a_job_row(db, acme, held_jobs, monkeypatch):
+    """#1681: one caller looping on ?async=1 used to fill the shared pool's queue for everyone."""
+    monkeypatch.setattr(api_job_runner, "MAX_PENDING_PER_KEY", 2)
+    tenant = acme["org"].tenant_id
+    _submit(db, tenant_id=tenant)
+    _submit(db, tenant_id=tenant)
+    before = _api_jobs(db)
+    released = []
+
+    with pytest.raises(HTTPException) as exc:
+        _submit(db, tenant_id=tenant, on_finish=lambda: released.append(1))
+
+    assert exc.value.status_code == 429
+    assert _api_jobs(db) == before
+    assert released == [1]  # a refused job still frees the caller's scan slot
+    _submit(db, tenant_id=None, user_id=acme["admin"].id)  # another account is unaffected
+
+    held_jobs["bulk"].run_all()
+    _submit(db, tenant_id=tenant)  # finished jobs free the share
+
+
+def test_a_full_pool_answers_429_for_everyone(db, acme, held_jobs, monkeypatch):
+    monkeypatch.setattr(api_job_runner, "MAX_PENDING_PER_POOL", 2)
+    _submit(db, user_id=1)
+    _submit(db, user_id=2)
+
+    with pytest.raises(HTTPException) as exc:
+        _submit(db, user_id=3)
+
+    assert exc.value.status_code == 429
+
+
+def test_scans_and_bulk_jobs_do_not_share_a_pool(db, acme, held_jobs, monkeypatch):
+    monkeypatch.setattr(api_job_runner, "MAX_PENDING_PER_POOL", 1)
+    _submit(db, api_job_runner.JOB_TYPE_REMEDIATE)
+    with pytest.raises(HTTPException):
+        _submit(db, api_job_runner.JOB_TYPE_BRANCH_PROTECTION, user_id=2)
+
+    _submit(db, api_job_runner.JOB_TYPE_ANALYTICS)  # a full bulk pool does not block scans
+
+    assert len(held_jobs["bulk"].calls) == 1 and len(held_jobs["scan"].calls) == 1
+
+
+def test_a_job_that_cannot_be_recorded_gives_its_reservation_back(db, acme, held_jobs, monkeypatch):
+    monkeypatch.setattr(api_job_runner, "MAX_PENDING_PER_KEY", 1)
+    released = []
+
+    with patch.object(api_job_runner.job_repo, "enqueue", side_effect=RuntimeError("db down")):
+        with pytest.raises(RuntimeError):
+            _submit(db, on_finish=lambda: released.append(1))
+
+    assert released == [1]
+    _submit(db)  # the share was not leaked
+
+
+def test_async_scan_takes_its_slot_at_submit_and_frees_it_when_the_job_ends(db, acme, held_jobs):
+    client = _client(db, acme["admin"])
+    key = f"org:{acme['org'].tenant_id}"
+    with patch("src.routers.analytics.get_overview", return_value=EMPTY_OVERVIEW), patch(
+        "src.routers.analytics.resolve_org_token", return_value="tok"
+    ):
+        resp = client.post("/orgs/acme/analytics/overview?async=1", json={"owner": "acme"})
+        assert resp.status_code == 202
+        assert scan_limiter._active[key] == 1  # held while the job waits for a thread
+
+        held_jobs["scan"].run_all()
+
+    assert key not in scan_limiter._active
+
+
+def test_async_scan_at_the_slot_cap_gets_429_immediately_without_a_job(db, acme, held_jobs):
+    """#1681: the slot used to be checked only when the job started, after the 202."""
+    client = _client(db, acme["admin"])
+    before = _api_jobs(db)
+    with patch.object(scan_limiter, "MAX_CONCURRENT_PER_KEY", 0), patch(
+        "src.routers.analytics.get_overview"
+    ) as overview, patch("src.routers.analytics.resolve_org_token", return_value="tok"):
+        resp = client.post("/orgs/acme/analytics/overview?async=1", json={"owner": "acme"})
+
+    assert resp.status_code == 429
+    assert _api_jobs(db) == before
+    overview.assert_not_called()
+
+
+def test_async_personal_scan_takes_its_slot_at_submit(db, acme, held_jobs):
+    client = _client(db, acme["other"])
+    key = f"user:{acme['other'].id}"
+    with patch("src.routers.analytics.resolve_owner_token", return_value="tok"), patch(
+        "src.routers.analytics.get_account_type", return_value="Organization"
+    ), patch.object(scan_limiter, "MAX_CONCURRENT_PER_KEY", 1):
+        assert client.post("/me/analytics/overview?async=1", json={"owner": "someorg"}).status_code == 202
+        assert scan_limiter._active[key] == 1
+        assert client.post("/me/analytics/overview?async=1", json={"owner": "someorg"}).status_code == 429
+        with patch("src.routers.analytics.get_overview", return_value={**EMPTY_OVERVIEW, "owner": "someorg"}):
+            held_jobs["scan"].run_all()
+
+    assert key not in scan_limiter._active
