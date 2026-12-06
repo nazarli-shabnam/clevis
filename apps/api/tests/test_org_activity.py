@@ -85,7 +85,7 @@ def test_a_member_and_another_orgs_admin_are_forbidden(db, world):
     assert _client(db, world["users"]["acme_member"]).get("/orgs/acme/audit").status_code == 403
     assert _client(db, world["users"]["globex_admin"]).get("/orgs/acme/audit").status_code == 404
     assert _client(db, world["users"]["acme_member"]).get("/orgs/acme/jobs").status_code == 403
-    assert _client(db, world["users"]["globex_admin"]).get("/orgs/acme/jobs").status_code == 403
+    assert _client(db, world["users"]["globex_admin"]).get("/orgs/acme/jobs").status_code == 404
 
 
 def test_unknown_org_is_404(db, world):
