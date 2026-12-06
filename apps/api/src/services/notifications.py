@@ -15,12 +15,12 @@ import json
 import logging
 import re
 import socket
-import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote, urlsplit, urlunsplit
 
+import anyio
 import httpx
 from sqlalchemy import text as sql_text
 from sqlalchemy.orm import Session
@@ -51,9 +51,10 @@ EVENTS = (
     EVENT_SLA_BREACH,
 )
 _TIMEOUT_SECONDS = 5
-# httpx's timeout bounds each socket operation, not the whole request: an endpoint that drips its
-# response headers a byte every few seconds never trips it. This caps one delivery end to end, so such
-# an endpoint can't hold up the sweep (and every other tenant's alerts) waiting on it.
+# httpx's timeout bounds each socket operation, not the whole request: an endpoint that drips its response
+# headers a byte every few seconds never trips it. This caps one delivery end to end, and _post cancels the
+# request at that point, so such an endpoint can't hold up the sweep (and every other tenant's alerts)
+# nor leave a request running behind a "timed out" answer.
 _DELIVERY_DEADLINE_SECONDS = 15
 # Destinations are messaged in parallel so one slow endpoint can't stall a scan request for
 # (destinations x timeout).
@@ -101,7 +102,7 @@ def validate_destination_url(url: str) -> None:
     _resolve_public_ip(url)
 
 
-def _post(url: str, ip: str, body: bytes, headers: dict) -> tuple[int, bool]:
+async def _post_async(url: str, ip: str, body: bytes, headers: dict) -> tuple[int, bool]:
     """POST to the validated `ip` instead of re-resolving the hostname, closing the DNS-rebinding
     window between validation and connect. TLS still verifies the certificate against the hostname
     (SNI), and the Host header carries it. Returns (status code, is_success)."""
@@ -110,8 +111,8 @@ def _post(url: str, ip: str, body: bytes, headers: dict) -> tuple[int, bool]:
     netloc = f"{host}:{parts.port}" if parts.port else host
     pinned = urlunsplit(("https", netloc, parts.path, parts.query, ""))
     # stream(): only the status is needed, so a hostile endpoint can't make us buffer a huge body.
-    with httpx.Client(timeout=_TIMEOUT_SECONDS, follow_redirects=False) as client:
-        with client.stream(
+    async with httpx.AsyncClient(timeout=_TIMEOUT_SECONDS, follow_redirects=False) as client:
+        async with client.stream(
             "POST",
             pinned,
             content=body,
@@ -121,26 +122,22 @@ def _post(url: str, ip: str, body: bytes, headers: dict) -> tuple[int, bool]:
             return resp.status_code, resp.is_success
 
 
-def _post_with_deadline(url: str, ip: str, body: bytes, headers: dict) -> tuple[int, bool]:
-    """Run _post in its own thread and stop waiting for it after _DELIVERY_DEADLINE_SECONDS (raising
-    DeliveryTimeout). A request still blocked then is abandoned: it finishes, or fails at its socket
-    timeout, on its own, and as a daemon thread it never holds up process exit."""
-    outcome: dict = {}
+def _post(url: str, ip: str, body: bytes, headers: dict) -> tuple[int, bool]:
+    """Deliver one POST within _DELIVERY_DEADLINE_SECONDS in total, raising DeliveryTimeout past it.
 
-    def run() -> None:
-        try:
-            outcome["result"] = _post(url, ip, body, headers)
-        except BaseException as exc:  # re-raised in the caller's thread below
-            outcome["error"] = exc
+    httpx's timeout bounds each socket operation, so an endpoint dripping its response a byte at a time never
+    trips it. The request therefore runs as a cancellable task under a hard deadline: on expiry the task is
+    cancelled, which closes its connection and client, so nothing is left running behind a "timed out" answer.
+    Callers are plain threads (the sweeps, the notify_* thread pools, a sync route), never an event loop."""
 
-    worker = threading.Thread(target=run, name="clevis-webhook-send", daemon=True)
-    worker.start()
-    worker.join(_DELIVERY_DEADLINE_SECONDS)
-    if worker.is_alive():
-        raise DeliveryTimeout
-    if "error" in outcome:
-        raise outcome["error"]
-    return outcome["result"]
+    async def run() -> tuple[int, bool]:
+        with anyio.fail_after(_DELIVERY_DEADLINE_SECONDS):
+            return await _post_async(url, ip, body, headers)
+
+    try:
+        return anyio.run(run)
+    except TimeoutError:
+        raise DeliveryTimeout from None
 
 
 def build_payload(kind: str, event: str, text: str, data: dict) -> dict:
@@ -256,7 +253,7 @@ def send(
             timestamp = str(int(time.time()))
             headers["X-Clevis-Timestamp"] = timestamp
             headers["X-Clevis-Signature"] = sign(decrypt_job_token(dest.encrypted_secret, key), body, timestamp)
-        status_code, success = _post_with_deadline(url, ip, body, headers)
+        status_code, success = _post(url, ip, body, headers)
     except UnsafeDestinationURL as exc:
         return False, str(exc)
     except DeliveryTimeout:
