@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import Link from "next/link"
 import { useSearchParams } from "next/navigation"
 import { useMutation } from "@tanstack/react-query"
@@ -76,10 +76,17 @@ export default function VerifyEmailPage() {
   const [password, setPassword] = useState("")
   const [confirm, setConfirm] = useState("")
   const [error, setError] = useState("")
+  const auth = useOptionalAuth()
   const verify = useMutation({
     mutationFn: () => api.auth.verifyEmail(token ?? "", password),
     onError: (e) => setError(e instanceof Error ? e.message : "Verification failed"),
   })
+  // Verifying revokes every session of the account server-side. A browser that was signed in still holds the
+  // revoked identity, and "Sign in" would bounce it away from /login: drop it locally (no logout round trip).
+  const clearLocalSession = auth?.clearLocalSession
+  useEffect(() => {
+    if (verify.isSuccess) clearLocalSession?.()
+  }, [verify.isSuccess, clearLocalSession])
 
   function submit(e: React.FormEvent) {
     e.preventDefault()

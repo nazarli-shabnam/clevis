@@ -76,6 +76,12 @@ def _resolve_public_ip(url: str) -> str:
     if parts.username or parts.password:
         raise UnsafeDestinationURL("destination URL must not contain credentials")
     try:
+        # What _post sends in the Host header and SNI: a host that cannot be IDNA-encoded (a label over 63
+        # characters, an empty label) is refused here, with a reason, instead of failing every delivery later.
+        parts.hostname.encode("idna")
+    except UnicodeError as exc:
+        raise UnsafeDestinationURL("destination host name is not valid") from exc
+    try:
         infos = socket.getaddrinfo(parts.hostname, port, proto=socket.IPPROTO_TCP)
     except (socket.gaierror, UnicodeError) as exc:
         raise UnsafeDestinationURL("destination host could not be resolved") from exc

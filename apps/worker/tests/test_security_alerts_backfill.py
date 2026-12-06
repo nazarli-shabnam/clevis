@@ -191,7 +191,7 @@ def test_an_alert_created_within_the_last_hour_is_left_for_the_alert_sweep_to_an
     assert announced[2] is not None  # long-standing: not "new"
 
 
-def test_backfill_stamps_sla_notified_only_for_dependabot_alerts_already_past_their_window(pg_conn, tenant_id):
+def test_backfill_stamps_sla_notified_for_alerts_of_either_kind_already_past_their_window(pg_conn, tenant_id):
     from datetime import datetime, timedelta, timezone
 
     inside = (datetime.now(timezone.utc) - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")  # critical window is 7d
@@ -206,7 +206,15 @@ def test_backfill_stamps_sla_notified_only_for_dependabot_alerts_already_past_th
     assert stamped[("dependabot", 1)] is True  # old critical: already breached
     assert stamped[("dependabot", 2)] is False  # 2 days old: still inside the 7-day window, breaches later
     assert stamped[("dependabot", 3)] is False  # low severity has no SLA window
-    assert stamped[("code_scanning", 7)] is False
+    # A long-standing code-scanning alert is as past its (own) window as a Dependabot one: without the stamp the
+    # SLA sweep would announce the whole backlog at once (#1273).
+    assert stamped[("code_scanning", 7)] is True
+
+
+def test_the_sla_windows_are_read_per_alert_kind_from_their_own_config_keys():
+    config = {"dependabot_sla_critical_days": "3", "code_scanning_sla_critical_days": "10", "code_scanning_sla_high_days": "oops"}
+    windows = sab.sla_windows(lambda key, default: config.get(key, default))
+    assert windows == {"dependabot": {"critical": 3, "high": 30}, "code_scanning": {"critical": 10, "high": 30}}
 
 
 def _insert_open_alert(conn, tenant_id, number, ingested_offset_sql, updated_offset_sql="now() - interval '1 minute'"):

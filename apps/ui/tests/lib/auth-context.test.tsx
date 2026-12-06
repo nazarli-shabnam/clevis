@@ -712,6 +712,34 @@ describe("AuthProvider pendingInvitations", () => {
     expect(result.current.pendingInvitations).toEqual([invite]);
   });
 
+  it("keeps the pending-invite banner when a password change hands the same user a new token with no invitations", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/auth/me")) return Promise.resolve(new Response(null, { status: 401 }));
+        return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+      }),
+    );
+    const wrapper = ({ children }: { children: React.ReactNode }) => <AuthProvider>{children}</AuthProvider>;
+    const { result } = renderHook(() => useAuth(), { wrapper });
+    act(() => {
+      result.current.setSession(makeJwt(1, "member@e.com"), passwordUser, [invite]);
+    });
+
+    // POST /auth/me/password answers with pending_invitations: [] for the same user.
+    act(() => {
+      result.current.setSession(makeJwt(1, "member@e.com"), passwordUser, []);
+    });
+    expect(result.current.pendingInvitations).toEqual([invite]);
+
+    // A different user signing in through setSession does not inherit it.
+    act(() => {
+      result.current.setSession(makeJwt(9, "new@e.com"), { ...passwordUser, id: 9, email: "new@e.com" }, []);
+    });
+    expect(result.current.pendingInvitations).toEqual([]);
+  });
+
   it("clears pendingInvitations via dismissPendingInvitations", async () => {
     vi.stubGlobal(
       "fetch",
@@ -838,6 +866,56 @@ describe("AuthProvider per-user browser state", () => {
     expect(localStorage.getItem("active_scope")).not.toBeNull();
     expect(localStorage.getItem("activity_last_seen_at")).not.toBeNull();
     expect(localStorage.getItem("clevis:first-run-checklist-dismissed")).not.toBeNull();
+  });
+
+  it("clears the scope and activity markers when another tab has since stored a different user's token", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/auth/me")) return Promise.resolve(new Response(null, { status: 401 }));
+        return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+      }),
+    );
+    const { result } = renderHook(() => useAuth(), { wrapper });
+    act(() => {
+      result.current.setSession(makeJwt(2, "password@example.com"), passwordUser, []);
+    });
+    seedPerUserState();
+    // Another tab signed in as user 5 and stored that token (this tab has not rendered the change yet).
+    localStorage.setItem(TOKEN_KEY, makeJwt(5, "other@example.com"));
+
+    // This tab's password-change response (same user 2) arrives first: it must not inherit user 5's markers.
+    act(() => {
+      result.current.setSession(makeJwt(2, "password@example.com"), passwordUser, []);
+    });
+
+    expectPerUserStateCleared();
+  });
+
+  it("clearLocalSession forgets the identity and the per-user markers without calling the server", async () => {
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/auth/me")) return Promise.resolve(new Response(null, { status: 401 }));
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const { result } = renderHook(() => useAuth(), { wrapper });
+    act(() => {
+      result.current.setSession(makeJwt(2, "password@example.com"), passwordUser, []);
+    });
+    seedPerUserState();
+    fetchMock.mockClear();
+
+    act(() => {
+      result.current.clearLocalSession();
+    });
+
+    expect(result.current.user).toBeNull();
+    expect(result.current.token).toBeNull();
+    expectPerUserStateCleared();
+    expect(fetchMock.mock.calls.some(([u]) => String(u).endsWith("/auth/logout"))).toBe(false);
+    expect(result.current.logoutWarning).toBeNull();
   });
 
   it("clears the previous user's scope and activity marker on login", async () => {

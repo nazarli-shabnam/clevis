@@ -134,7 +134,11 @@ def test_only_new_open_critical_dependabot_and_code_scanning_alerts_count(db, wo
     ]
     # The seeded rows carry only a Dependabot advisory, so the code-scanning item has no rule description.
     assert sorted(i["detail"] for i in items) == ["", "RCE in lib"]
-    assert {i["href"] for i in items} == {"/security/burndown?repo=acme%2Fapi"}
+    # The code-scanning item opens the code-scanning burn-down: the page defaults to Dependabot without `kind`.
+    assert {i["title"]: i["href"] for i in items} == {
+        "New critical Code scanning alert in acme/api": "/security/burndown?repo=acme%2Fapi&kind=code_scanning",
+        "New critical Dependabot alert in acme/api": "/security/burndown?repo=acme%2Fapi",
+    }
 
 
 def test_score_changes_that_are_not_real_drops_are_ignored(db, world):

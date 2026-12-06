@@ -32,6 +32,19 @@ export function WaiverRequestsCard({ orgLogin }: { orgLogin: string }) {
   })
 
   const pending = query.data ?? []
+  // A failed first load is not an empty queue: an admin would see nothing and assume nobody is waiting.
+  if (query.isError && !query.data) {
+    return (
+      <div className="card mb-4" role="alert">
+        <div className="px-4 py-3 flex items-center justify-between gap-3 text-xs">
+          <span className="text-destructive">Couldn&apos;t load the waiver requests: {query.error.message}</span>
+          <Button size="sm" variant="outline" onClick={() => query.refetch()} disabled={query.isFetching}>
+            Retry
+          </Button>
+        </div>
+      </div>
+    )
+  }
   if (pending.length === 0) return null
 
   return (

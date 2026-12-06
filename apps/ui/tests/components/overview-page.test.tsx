@@ -13,6 +13,7 @@ const installationsListMock = vi.fn();
 const activitySummaryMock = vi.fn();
 const latestScanMock = vi.fn();
 const changesMock = vi.fn();
+const targetScoreMock = vi.fn();
 
 let authUser: { id: number } | null = { id: 1 };
 vi.mock("@/lib/auth-context", () => ({
@@ -34,6 +35,7 @@ vi.mock("@/lib/api/client", () => ({
     },
     orgs: {
       mine: (...args: unknown[]) => orgsMineMock(...args),
+      targetScore: (...args: unknown[]) => targetScoreMock(...args),
     },
     installations: {
       list: (...args: unknown[]) => installationsListMock(...args),
@@ -96,6 +98,8 @@ describe("OverviewPage cockpit", () => {
     latestScanMock.mockReset();
     latestScanMock.mockRejectedValue(new Error("none"));
     changesMock.mockReset();
+    targetScoreMock.mockReset();
+    targetScoreMock.mockResolvedValue({ target: null });
     changesMock.mockRejectedValue(new Error("none"));
     myViewMock.mockReset();
     actionsUsageMock.mockReset();
@@ -269,6 +273,30 @@ describe("OverviewPage cockpit", () => {
 
     expect(await screen.findByText(/Security score from a scan 3 hours ago\./)).toBeInTheDocument();
     expect(screen.getByText(/Numbers refreshed just now\./)).toBeInTheDocument();
+  });
+
+  it("tells an org member the score is below the org's target, and says nothing once it is reached (#1278)", async () => {
+    localStorage.setItem("default_org", "acme");
+    orgsMineMock.mockResolvedValue([{ org_login: "acme", role: "member" }]);
+    cockpitMock.mockResolvedValue({ ...EMPTY_COCKPIT, latest_score: 70 });
+    targetScoreMock.mockResolvedValue({ target: 85 });
+
+    renderPage();
+
+    expect(await screen.findByText(/Score 70 is 15 points below the organization.s target of 85/)).toBeInTheDocument();
+    expect(targetScoreMock).toHaveBeenCalledWith("acme");
+  });
+
+  it("shows no target banner when the score has reached the target (#1278)", async () => {
+    localStorage.setItem("default_org", "acme");
+    orgsMineMock.mockResolvedValue([{ org_login: "acme", role: "member" }]);
+    cockpitMock.mockResolvedValue({ ...EMPTY_COCKPIT, latest_score: 90 });
+    targetScoreMock.mockResolvedValue({ target: 85 });
+
+    renderPage();
+
+    await waitFor(() => expect(targetScoreMock).toHaveBeenCalled());
+    expect(screen.queryByText(/below the organization/)).not.toBeInTheDocument();
   });
 
   it("still says when the numbers were refreshed when the org has no scan yet (#1094)", async () => {

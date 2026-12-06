@@ -7,6 +7,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { PageHeader } from "@/components/page-header"
 import { SinceLastVisitCard } from "@/components/since-last-visit-card"
 import { StatCard } from "@/components/stat-card"
+import { TargetScoreBanner } from "@/components/target-score-banner"
 import { EventActivityList } from "@/components/event-activity-list"
 import { ActivityByRepoCard } from "@/components/activity-by-repo-card"
 import { AreaTimeChart } from "@/components/charts/area-time-chart"
@@ -134,6 +135,15 @@ export default function OverviewPage() {
     enabled: scope?.kind === "org" && org.trim().length > 0,
     retry: false,
   })
+  // The org's target score, for the banner and the trend line (the same key and fetch as the Security page). Only
+  // members of the org can read it, so for any other scope it is simply absent.
+  const targetQuery = useQuery({
+    queryKey: ["target-score", org],
+    queryFn: () => api.orgs.targetScore(org),
+    enabled: scope?.kind === "org" && org.trim().length > 0 && memberships.some((m) => m.org_login.toLowerCase() === org.toLowerCase()),
+    retry: false,
+  })
+  const target = targetQuery.data?.target ?? undefined
   // "Configure →" means there is no data source. The cockpit loading or having loaded proves there is one
   // (App installation or saved PAT); only a failed (or never-started) cockpit leaves the cards unconfigured.
   // Keyed on the data, not isSuccess: a failed background refetch keeps the previous data but flips the status
@@ -296,6 +306,8 @@ export default function OverviewPage() {
         />
       </div>
 
+      <TargetScoreBanner score={cockpit?.latest_score ?? null} target={target} />
+
       {org && (scannedAt || cockpitQuery.dataUpdatedAt > 0) && (
         <p className="-mt-4 mb-6 text-xs text-muted-foreground">
           {scannedAt ? `Security score from a scan ${relativeTime(scannedAt)}. ` : ""}
@@ -411,7 +423,7 @@ export default function OverviewPage() {
           </div>
           <div className="p-4">
             {scoreTrendData.length > 1 ? (
-              <AreaTimeChart data={scoreTrendData} label="Score" color={CHART_COLORS.series[1]} height={200} />
+              <AreaTimeChart data={scoreTrendData} label="Score" color={CHART_COLORS.series[1]} height={200} target={target} />
             ) : (
               <p className="text-sm text-muted-foreground">Run more scans to see a trend</p>
             )}

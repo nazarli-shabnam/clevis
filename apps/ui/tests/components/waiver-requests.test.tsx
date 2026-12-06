@@ -66,6 +66,18 @@ describe("WaiverRequestsCard", () => {
     expect(container).toBeEmptyDOMElement()
   })
 
+  it("says so, with a retry, when the list cannot be loaded instead of looking like an empty queue", async () => {
+    listMock.mockRejectedValueOnce(new Error("Server unavailable"))
+    wrap(<WaiverRequestsCard orgLogin="acme" />)
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/couldn.t load the waiver requests: server unavailable/i)
+
+    listMock.mockResolvedValue([request()])
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+    expect(await screen.findByText(/asked to waive/i)).toBeInTheDocument()
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+  })
+
   it("lists pending requests and approves one", async () => {
     listMock.mockResolvedValue([request()])
     approveMock.mockResolvedValue(request({ status: "approved" }))

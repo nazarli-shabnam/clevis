@@ -233,6 +233,28 @@ def test_a_dropped_delivery_is_acked_without_writing_an_event(pg_conn, tenant_id
         assert cur.fetchone()[0] == "dropped"
 
 
+def test_a_redelivery_of_a_processed_entry_after_an_uninstall_purge_does_not_put_the_rows_back(pg_conn, tenant_id):
+    """The XACK after the commit can fail, so an entry may come back after the API purged the tenant's rows."""
+    conn, state = pg_conn
+    payload = {"repository": {"full_name": "acme/widgets"}, "sender": {"login": "octocat", "avatar_url": ""}, "ref_type": "tag", "ref": "v1"}
+    row_id = _make_delivery(conn, state, tenant_id=tenant_id, delivery_id="d-redelivered-1", event_type="create", payload=payload)
+    redis_client = _FakeRedis()
+    event_consumer._process_entry(conn, redis_client, "1-0", _entry_fields(row_id, "create", tenant_id))
+    with conn.cursor() as cur:
+        cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
+        cur.execute("SELECT status FROM webhook_deliveries WHERE id = %s", (row_id,))
+        assert cur.fetchone()[0] == "processed"
+        cur.execute("DELETE FROM repo_events WHERE delivery_id = 'd-redelivered-1'")  # what the purge does
+    conn.commit()
+
+    event_consumer._process_entry(conn, redis_client, "1-0", _entry_fields(row_id, "create", tenant_id))
+
+    with conn.cursor() as cur:
+        cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
+        cur.execute("SELECT count(*) FROM repo_events WHERE delivery_id = 'd-redelivered-1'")
+        assert cur.fetchone()[0] == 0
+
+
 @pytest.mark.parametrize(
     "event_type,payload,table",
     [

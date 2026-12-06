@@ -115,7 +115,9 @@ def _critical_alert_items(
             "at": r.ingested_at,
             "title": f"New critical {dependabot_burndown.KIND_LABELS[r.kind]} alert in {r.repo}",
             "detail": _alert_detail(r),
-            "href": f"/security/burndown?repo={quote(r.repo, safe='')}",
+            # The burn-down page shows Dependabot unless told otherwise, so a code-scanning alert must say so.
+            "href": f"/security/burndown?repo={quote(r.repo, safe='')}"
+            + ("&kind=code_scanning" if r.kind == "code_scanning" else ""),
         }
         for r in rows
     ]

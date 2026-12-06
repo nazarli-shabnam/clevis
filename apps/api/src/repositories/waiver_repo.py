@@ -79,20 +79,21 @@ def delete(db: Session, waiver: CheckWaiver) -> None:
     db.flush()
 
 
-def rename_repo(db: Session, tenant_id: int, old_name: str, new_name: str) -> int:
-    """Rewrite a renamed repository inside the tenant's repo-scoped waivers (names match case-insensitively).
-    Returns the number of waivers changed. Does not commit."""
-    result = db.execute(
-        text(
-            """
-            UPDATE check_waivers
-            SET repos = ARRAY(
-                SELECT DISTINCT CASE WHEN lower(r) = :old THEN :new ELSE r END FROM unnest(repos) AS r
-            )
-            WHERE tenant_id = :tenant_id AND repos IS NOT NULL
-              AND :old = ANY (SELECT lower(x) FROM unnest(repos) AS x)
-            """
-        ),
-        {"tenant_id": tenant_id, "old": old_name.lower(), "new": new_name},
+_RENAME_SQL = """
+    UPDATE {table}
+    SET repos = ARRAY(
+        SELECT DISTINCT CASE WHEN lower(r) = :old THEN :new ELSE r END FROM unnest(repos) AS r
     )
-    return result.rowcount
+    WHERE tenant_id = :tenant_id AND repos IS NOT NULL {extra}
+      AND :old = ANY (SELECT lower(x) FROM unnest(repos) AS x)
+"""
+
+
+def rename_repo(db: Session, tenant_id: int, old_name: str, new_name: str) -> int:
+    """Rewrite a renamed repository inside the tenant's repo-scoped waivers *and pending waiver requests* (names
+    match case-insensitively). A request still waiting for approval carries the same repo scope: left on the old
+    name, approving it after the rename would create a waiver for a name that no longer exists (and that another
+    repository could take over). Returns the number of waivers changed. Does not commit."""
+    params = {"tenant_id": tenant_id, "old": old_name.lower(), "new": new_name}
+    db.execute(text(_RENAME_SQL.format(table="waiver_requests", extra="AND status = 'pending'")), params)
+    return db.execute(text(_RENAME_SQL.format(table="check_waivers", extra="")), params).rowcount

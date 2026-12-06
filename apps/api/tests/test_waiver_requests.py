@@ -203,3 +203,28 @@ def test_a_very_long_requester_email_still_approves_with_a_trimmed_owner(db, wor
 
     assert resp.status_code == 200, resp.text
     assert len(db.query(CheckWaiver).one().owner) == 100
+
+
+def test_a_repo_rename_follows_pending_requests_only(db, world):
+    """A request still waiting for approval would otherwise create a waiver for a repo name that no longer exists
+    (and that another repository could take over); decided requests are history and stay as they were."""
+    from src.repositories import waiver_repo
+
+    tenant_id = world["org"].tenant_id
+    db.execute(text(f"SET app.tenant_id = {int(tenant_id)}"))
+    base = dict(
+        tenant_id=tenant_id, check_id=BP, reason="r", requested_by="member@wr.com", requested_expires_at=NOW + timedelta(days=5)
+    )
+    pending = WaiverRequest(repos=["Legacy", "other"], status="pending", **base)
+    approved = WaiverRequest(repos=["legacy"], status="approved", **base)
+    org_wide = WaiverRequest(repos=None, status="pending", **base)
+    db.add_all([pending, approved, org_wide])
+    db.commit()
+
+    waiver_repo.rename_repo(db, tenant_id, "legacy", "modern")
+    db.commit()
+    db.expire_all()
+
+    assert sorted(pending.repos) == ["modern", "other"]
+    assert approved.repos == ["legacy"]
+    assert org_wide.repos is None

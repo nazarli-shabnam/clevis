@@ -10,6 +10,7 @@ vi.mock("next/navigation", () => ({
 
 const verifyEmailMock = vi.fn();
 const resendMock = vi.fn();
+const clearLocalSessionMock = vi.fn();
 let signedIn = false;
 let authLoading = false;
 
@@ -22,7 +23,10 @@ vi.mock("@/lib/api/client", () => ({
   },
 }));
 vi.mock("@/lib/auth-context", () => ({
-  useOptionalAuth: () => (signedIn ? { user: { id: 1, email: "a@b.c" }, isLoading: authLoading } : null),
+  useOptionalAuth: () =>
+    signedIn
+      ? { user: { id: 1, email: "a@b.c" }, isLoading: authLoading, clearLocalSession: clearLocalSessionMock }
+      : null,
 }));
 
 // What the API client throws for a rejected request: an Error that carries the HTTP status.
@@ -49,6 +53,7 @@ describe("VerifyEmailPage", () => {
   beforeEach(() => {
     verifyEmailMock.mockReset();
     resendMock.mockReset();
+    clearLocalSessionMock.mockReset();
     signedIn = false;
     authLoading = false;
     mockSearchParams = new URLSearchParams({ token: "good-token" });
@@ -75,6 +80,20 @@ describe("VerifyEmailPage", () => {
     await screen.findByText(/your email is verified/i);
     expect(verifyEmailMock).toHaveBeenCalledWith("good-token", "a-long-enough-password");
     expect(screen.getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/login");
+  });
+
+  it("drops a signed-in browser's revoked identity once verification succeeds, and only then", async () => {
+    signedIn = true;
+    verifyEmailMock.mockRejectedValueOnce(rejected("Network down", 0));
+    renderPage();
+    fill("a-long-enough-password");
+    await screen.findByText(/network down/i);
+    expect(clearLocalSessionMock).not.toHaveBeenCalled();
+
+    verifyEmailMock.mockResolvedValue({ ok: true });
+    fill("a-long-enough-password");
+    await screen.findByText(/your email is verified/i);
+    expect(clearLocalSessionMock).toHaveBeenCalledTimes(1);
   });
 
   it("shows Verifying… and disables the button while the request is in flight", async () => {

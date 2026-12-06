@@ -36,6 +36,6 @@ export const KIND_HINT: Record<NotificationKind, string> = {
   waiver_expiring: "Check waivers in their last week (admins)",
   waiver_request: "Members asking for a check waiver (admins)",
   below_target: "The latest score is under the org's target score",
-  sla_breach: "Dependabot alerts past their remediation SLA",
+  sla_breach: "Dependabot and code-scanning alerts past their remediation SLA",
   api_token_expiring: "API tokens close to expiring (admins)",
 }

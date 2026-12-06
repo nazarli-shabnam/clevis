@@ -624,3 +624,10 @@ def test_editing_the_target_or_re_enabling_clears_the_failure_status(db, acme, p
     db.refresh(dest)
     state = (dest.last_status, dest.last_error, dest.consecutive_failures)
     assert state == ((None, None, 0) if resets else ("failed", "HTTP 404", 3))
+
+
+def test_a_host_that_cannot_be_idna_encoded_is_refused_when_the_destination_is_saved_not_at_every_delivery():
+    """#1323: the Host header and SNI are sent in punycode; a label over 63 characters cannot be encoded, and would
+    otherwise be accepted now and fail every delivery with an "internal error"."""
+    with pytest.raises(notifications.UnsafeDestinationURL, match="not valid"):
+        notifications.validate_destination_url("https://" + "a" * 64 + ".example.com/hook")
