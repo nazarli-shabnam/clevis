@@ -12,6 +12,7 @@ from sqlalchemy import text
 from src.core.auth import UserOut, require_auth
 from src.core.db import User, get_db
 from src.repositories import installation_repo, org_membership_repo, org_repo
+from src.routers import collab as collab_module
 from src.routers.collab import router as collab_router
 
 _ADMIN = UserOut(id=1, email="admin@example.com", name=None, is_workspace_admin=False)
@@ -185,6 +186,38 @@ def test_permission_audit_skips_collaborator_entries_missing_login(admin_client)
     collaborators = resp.json()["repos"][0]["collaborators"]
     assert len(collaborators) == 1
     assert collaborators[0]["login"] == "alice"
+
+
+def test_permission_audit_caps_the_repo_listing_and_flags_the_total(admin_client):
+    def _paginated_side_effect(path, params=None, **kwargs):
+        if path == "/orgs/acme/members":
+            return [{"login": "alice"}]
+        if path == "/orgs/acme/outside_collaborators":
+            return []
+        if path == "/orgs/acme/repos":
+            assert kwargs["max_items"] == collab_module._MAX_REPOS_LISTED
+            return [{"name": f"repo-{i}"} for i in range(collab_module._MAX_REPOS_LISTED)]
+        return []
+
+    with patch("src.routers.collab.GitHubClient") as mock_client:
+        mock_client.return_value.request_paginated.side_effect = _paginated_side_effect
+        body = admin_client.get("/github/orgs/acme/permission-audit", headers={"X-GitHub-Token": "ghp_test"}).json()
+
+    assert body["repos_total"] == collab_module._MAX_REPOS_LISTED and body["repos_total_capped"] is True
+    assert body["repos_scanned"] == 20
+
+
+def test_permission_audit_refuses_an_org_whose_member_list_would_have_to_be_truncated(admin_client):
+    def _paginated_side_effect(path, params=None, **kwargs):
+        if path == "/orgs/acme/members":
+            return [{"login": f"u{i}"} for i in range(collab_module._MAX_PEOPLE_LISTED + 1)]
+        return []
+
+    with patch("src.routers.collab.GitHubClient") as mock_client:
+        mock_client.return_value.request_paginated.side_effect = _paginated_side_effect
+        resp = admin_client.get("/github/orgs/acme/permission-audit", headers={"X-GitHub-Token": "ghp_test"})
+
+    assert resp.status_code == 413
 
 
 def test_permission_audit_outsider_forbidden(db):

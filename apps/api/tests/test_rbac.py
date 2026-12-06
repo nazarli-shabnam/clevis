@@ -7,8 +7,16 @@ from sqlalchemy import text
 
 from src.core.auth import UserOut, require_auth
 from src.core.db import User, get_db
-from src.core.rbac import OrgContext, assert_owner_matches_org, require_org_role, require_personal_tenant
-from src.repositories import org_membership_repo, org_repo
+from src.core import rbac
+from src.core.rbac import (
+    OrgContext,
+    assert_owner_matches_org,
+    audit_tenant,
+    audit_write_tenant,
+    require_org_role,
+    require_personal_tenant,
+)
+from src.repositories import org_membership_repo, org_repo, tenant_repo
 
 _OUTSIDER = UserOut(id=99999, email="outsider@e.com", name=None, is_workspace_admin=False)
 
@@ -170,3 +178,40 @@ def test_require_personal_tenant_is_idempotent(db):
     second = require_personal_tenant(db=db, user=user)
 
     assert second.tenant.id == first.tenant.id
+
+
+def test_a_members_write_audits_under_the_orgs_tenant(db):
+    org = org_repo.get_or_create(db, github_login="widgets")
+    user = _make_user(db, "member@example.com")
+    org_membership_repo.get_or_create(db, org_id=org.id, user_id=user.id, role="member")
+
+    assert audit_write_tenant(db, user.id, "widgets") == org.tenant_id
+    assert _current_setting(db, "app.tenant_id") == str(org.tenant_id)
+
+
+def test_an_outsiders_write_is_audited_in_the_orgs_tenant_without_giving_the_session_that_tenant(db):
+    org = org_repo.get_or_create(db, github_login="widgets")
+    user = _make_user(db, "outsider@example.com")
+    personal = tenant_repo.ensure_personal_tenant(db, user.id).id
+
+    assert audit_write_tenant(db, user.id, "widgets") == org.tenant_id
+    # Reads in the rest of the request stay scoped to the caller's own tenant, never the org's.
+    assert _current_setting(db, "app.tenant_id") == str(personal)
+    # The read helper is unchanged: an outsider never gets the org's tenant to read with.
+    assert audit_tenant(db, user.id, "widgets") == personal
+
+
+def test_an_unconnected_owner_audits_under_the_personal_tenant(db):
+    user = _make_user(db, "solo@example.com")
+    assert audit_write_tenant(db, user.id, "not-a-clevis-org") == tenant_repo.ensure_personal_tenant(db, user.id).id
+
+
+def test_an_outsider_cannot_flood_an_orgs_audit_log(db, monkeypatch):
+    org_repo.get_or_create(db, github_login="widgets")
+    user = _make_user(db, "spammer@example.com")
+    monkeypatch.setattr(rbac, "_OUTSIDER_WRITES_PER_MINUTE", 2)
+    audit_write_tenant(db, user.id, "widgets")
+    audit_write_tenant(db, user.id, "widgets")
+    with pytest.raises(HTTPException) as exc:
+        audit_write_tenant(db, user.id, "widgets")
+    assert exc.value.status_code == 429

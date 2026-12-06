@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 from src.core.path_params import Owner, Repo
 from src.core.auth import UserOut, require_auth
 from src.core.db import get_db
-from src.core.rbac import audit_tenant
+from src.core.rbac import audit_write_tenant
 from src.schemas.cache import CacheClearInput, CacheClearResponse, CacheListInput, CacheListResponse
 from src.services.cache_service import clear
 from src.services.github_client import GitHubClient
@@ -79,4 +79,4 @@ def personal_clear_caches(
             raise HTTPException(status_code=403, detail=str(exc))
         except NoGitHubTokenAvailable as exc:
             raise HTTPException(status_code=400, detail=str(exc))
-    return clear(db, owner, repo, payload, actor=user.email, token=token, tenant_id=audit_tenant(db, user.id, owner))
+    return clear(db, owner, repo, payload, actor=user.email, token=token, tenant_id=audit_write_tenant(db, user.id, owner))

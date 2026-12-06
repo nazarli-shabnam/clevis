@@ -31,6 +31,8 @@ class OutsideCollaboratorsResponse(BaseModel):
     collaborators: list[OutsideCollaborator]
     repos_scanned: int
     repos_total: int
+    # True when the org has more repos than the listing reads (`repos_total` is then "at least").
+    repos_total_capped: bool = False
 
 
 class OrgInvitation(BaseModel):
@@ -74,6 +76,7 @@ class PermissionAuditResponse(BaseModel):
     generated_at: datetime
     repos_scanned: int
     repos_total: int
+    repos_total_capped: bool = False
     repos: list[RepoPermissions]
     # Repos whose collaborator fetch failed (403, rate limit, network): their access is unknown, so they
     # are not in `repos` and the risk_summary counts do not include them.

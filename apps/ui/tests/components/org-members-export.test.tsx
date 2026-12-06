@@ -111,6 +111,20 @@ describe("OrgMembersPage CSV export", () => {
     expect(lines[1]).toBe("dana,api; web,2");
     expect(lines[2]).not.toMatch(/^=/); // formula-looking login is neutralised
   });
+
+  it("marks the repo total as a minimum when the API stopped listing repos at its cap", async () => {
+    outsideMock.mockResolvedValue({
+      org: "acme",
+      repos_scanned: 50,
+      repos_total: 5000,
+      repos_total_capped: true,
+      collaborators: [{ login: "dana", avatar_url: "", repos: ["api"] }],
+    });
+    mockRoster = "outside";
+    renderPage();
+    expect(await screen.findByText("dana")).toBeInTheDocument();
+    expect(screen.getByText("Scanned 50 of 5000+ repos")).toBeInTheDocument();
+  });
 });
 
 describe("OrgMembersPage roster paging", () => {

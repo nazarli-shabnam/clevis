@@ -12,6 +12,7 @@ from sqlalchemy import text
 from src.core.auth import UserOut, require_auth
 from src.core.db import User, get_db
 from src.repositories import installation_repo, org_membership_repo, org_repo
+from src.routers import collab
 from src.routers.collab import router as collab_router
 
 _ADMIN = UserOut(id=1, email="admin@example.com", name=None, is_workspace_admin=False)
@@ -447,6 +448,54 @@ def test_outside_collaborators_caps_repo_scan_and_reports_totals(admin_collab_cl
     body = resp.json()
     assert body["repos_scanned"] == 50
     assert body["repos_total"] == 60
+
+
+def test_outside_collaborators_stops_listing_repos_at_the_cap_and_says_the_total_is_a_minimum(admin_collab_client):
+    seen = {}
+
+    def fake_request_paginated(path, params=None, **kwargs):
+        seen[path] = kwargs.get("max_items")
+        if path == "/orgs/acme/outside_collaborators":
+            return [_CAROL]
+        if path == "/orgs/acme/repos":
+            return [{"name": f"repo-{i}"} for i in range(collab._MAX_REPOS_LISTED)]
+        return []
+
+    with patch("src.routers.collab.resolve_org_token", return_value="ghp_test"), patch(
+        "src.routers.collab.GitHubClient"
+    ) as mock_client:
+        mock_client.return_value.request_paginated.side_effect = fake_request_paginated
+        resp = admin_collab_client.get("/github/orgs/acme/outside_collaborators")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert seen["/orgs/acme/repos"] == collab._MAX_REPOS_LISTED
+    assert body["repos_total"] == collab._MAX_REPOS_LISTED and body["repos_total_capped"] is True
+    assert body["repos_scanned"] == 50
+
+
+def test_outside_collaborators_total_is_exact_below_the_cap(admin_collab_client):
+    with patch("src.routers.collab.resolve_org_token", return_value="ghp_test"), patch(
+        "src.routers.collab.GitHubClient"
+    ) as mock_client:
+        mock_client.return_value.request_paginated.side_effect = lambda path, params=None, **_k: (
+            [_CAROL] if path.endswith("outside_collaborators") else [{"name": "api"}] if path.endswith("/repos") else []
+        )
+        body = admin_collab_client.get("/github/orgs/acme/outside_collaborators").json()
+    assert body["repos_total"] == 1 and body["repos_total_capped"] is False
+
+
+def test_outside_collaborators_refuses_an_org_too_large_to_classify_instead_of_truncating(admin_collab_client):
+    def fake_request_paginated(path, params=None, **kwargs):
+        # The cap is passed as one more than the limit, so an org past it is detected, not silently cut.
+        assert kwargs["max_items"] == collab._MAX_PEOPLE_LISTED + 1
+        return [{"login": f"u{i}"} for i in range(collab._MAX_PEOPLE_LISTED + 1)]
+
+    with patch("src.routers.collab.resolve_org_token", return_value="ghp_test"), patch(
+        "src.routers.collab.GitHubClient"
+    ) as mock_client:
+        mock_client.return_value.request_paginated.side_effect = fake_request_paginated
+        resp = admin_collab_client.get("/github/orgs/acme/outside_collaborators")
+    assert resp.status_code == 413
 
 
 def test_outside_collaborators_maps_github_error(admin_collab_client):

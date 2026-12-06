@@ -50,6 +50,23 @@ _MAX_REPOS_SCANNED = 50
 # commits call per (member, sampled repo) pair -- tighter caps to stay rate-limit-aware.
 _MAX_REPOS_FOR_PERMISSION_AUDIT = 20
 _MAX_REPOS_SAMPLED_FOR_ACTIVITY = 3
+# Only the repo total is read past the first _MAX_REPOS_SCANNED / _MAX_REPOS_FOR_PERMISSION_AUDIT, so the repo
+# listing stops here (50 pages) and the response says the total is "at least" this.
+_MAX_REPOS_LISTED = 5000
+# The permission audit decides outside-or-direct by membership in these lists, so a truncated list would
+# misclassify people instead of just under-counting. Past this many, it refuses rather than guess.
+_MAX_PEOPLE_LISTED = 20000
+
+
+def _list_people(client: GitHubClient, path: str) -> list[dict]:
+    """Every member / outside collaborator of the org, or 413 when there are more than _MAX_PEOPLE_LISTED."""
+    people = client.request_paginated(path, max_items=_MAX_PEOPLE_LISTED + 1)
+    if len(people) > _MAX_PEOPLE_LISTED:
+        raise HTTPException(
+            status_code=413,
+            detail=f"This organization has more than {_MAX_PEOPLE_LISTED} people; the live audit cannot classify them reliably.",
+        )
+    return people
 # The live fallback costs up to _MAX_REPOS_SAMPLED_FOR_ACTIVITY GitHub calls per member inside one
 # request, so cap the roster it checks (the ingested path has no such cost and is uncapped).
 _MAX_MEMBERS_FOR_LIVE_ACTIVITY = 100
@@ -184,10 +201,12 @@ def list_outside_collaborators(
     token = _resolve_token(db, ctx, org_login, x_github_token)
     client = GitHubClient(token)
     try:
-        outside_raw = client.request_paginated(f"/orgs/{org_login}/outside_collaborators")
-        # Fetches the full repo list (not just the first _MAX_REPOS_SCANNED) so
-        # repos_total is exact -- the UI's "scanned X of Y" note depends on it.
-        repos_raw = client.request_paginated(f"/orgs/{org_login}/repos", params={"type": "all", "sort": "pushed"})
+        outside_raw = _list_people(client, f"/orgs/{org_login}/outside_collaborators")
+        # Lists past the first _MAX_REPOS_SCANNED so repos_total is right for the UI's "scanned X of Y" note,
+        # up to _MAX_REPOS_LISTED (then it is "at least", see repos_total_capped).
+        repos_raw = client.request_paginated(
+            f"/orgs/{org_login}/repos", params={"type": "all", "sort": "pushed"}, max_items=_MAX_REPOS_LISTED
+        )
     except (httpx.HTTPStatusError, httpx.RequestError) as exc:
         raise _github_error(exc) from exc
 
@@ -223,7 +242,11 @@ def list_outside_collaborators(
     ]
 
     return OutsideCollaboratorsResponse(
-        org=org_login, collaborators=collaborators, repos_scanned=repos_scanned, repos_total=repos_total
+        org=org_login,
+        collaborators=collaborators,
+        repos_scanned=repos_scanned,
+        repos_total=repos_total,
+        repos_total_capped=repos_total >= _MAX_REPOS_LISTED,
     )
 
 
@@ -364,11 +387,13 @@ def permission_audit(
     token = _resolve_token(db, ctx, org_login, x_github_token)
     client = GitHubClient(token)
     try:
-        member_logins = {m["login"] for m in client.request_paginated(f"/orgs/{org_login}/members") if "login" in m}
+        member_logins = {m["login"] for m in _list_people(client, f"/orgs/{org_login}/members") if "login" in m}
         outside_logins = {
-            c["login"] for c in client.request_paginated(f"/orgs/{org_login}/outside_collaborators") if "login" in c
+            c["login"] for c in _list_people(client, f"/orgs/{org_login}/outside_collaborators") if "login" in c
         }
-        repos_raw = client.request_paginated(f"/orgs/{org_login}/repos", params={"type": "all", "sort": "pushed"})
+        repos_raw = client.request_paginated(
+            f"/orgs/{org_login}/repos", params={"type": "all", "sort": "pushed"}, max_items=_MAX_REPOS_LISTED
+        )
     except (httpx.HTTPStatusError, httpx.RequestError) as exc:
         raise _github_error(exc) from exc
 
@@ -429,6 +454,7 @@ def permission_audit(
         generated_at=datetime.now(timezone.utc),
         repos_scanned=len(scanned_repos),
         repos_total=repos_total,
+        repos_total_capped=repos_total >= _MAX_REPOS_LISTED,
         repos=repos,
         repos_failed=repos_failed,
         risk_summary=PermissionRiskSummary(

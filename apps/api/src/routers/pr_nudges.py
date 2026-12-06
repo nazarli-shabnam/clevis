@@ -17,7 +17,7 @@ from src.core.db import get_db
 from src.core.rbac import (
     OrgContext,
     assert_owner_matches_org,
-    audit_tenant,
+    audit_write_tenant,
     require_org_role,
 )
 from src.repositories import audit_repo
@@ -144,7 +144,7 @@ def nudge_stale_prs(
     except NoGitHubTokenAvailable as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    return _run_audited(db, user, GitHubClient(token), owner, repo, audit_tenant(db, user.id, owner), body.dry_run, body.only_prs)
+    return _run_audited(db, user, GitHubClient(token), owner, repo, audit_write_tenant(db, user.id, owner), body.dry_run, body.only_prs)
 
 
 @router.post(

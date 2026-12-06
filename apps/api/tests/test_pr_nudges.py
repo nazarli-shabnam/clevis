@@ -250,10 +250,9 @@ def test_unconnected_owner_audits_under_the_callers_personal_tenant(client, db, 
     assert row.tenant_id == tenant_repo.ensure_personal_tenant(db, user.id).id
 
 
-def test_org_without_membership_audits_under_the_personal_tenant(client, db, user):
-    from src.repositories import tenant_repo
-
-    org_repo.get_or_create(db, github_login="acme")
+def test_org_without_membership_audits_under_the_orgs_tenant(client, db, user):
+    """A write by someone outside the connected org lands in that org's audit log (#1686)."""
+    org = org_repo.get_or_create(db, github_login="acme")
     db.commit()
     set_config("pr_nudge_mode", "comment")
     with patch("src.routers.pr_nudges.GitHubClient") as mock:
@@ -261,7 +260,7 @@ def test_org_without_membership_audits_under_the_personal_tenant(client, db, use
         resp = client.post("/me/repos/acme/api/pr-nudges", json={"token": "ghp_byo"})
     assert resp.status_code == 200
     row = db.query(AuditLog).filter(AuditLog.action == "pr_nudge.sweep").one()
-    assert row.tenant_id == tenant_repo.ensure_personal_tenant(db, user.id).id
+    assert row.tenant_id == org.tenant_id
 
 
 # --- org-scoped route ----------------------------------------------------
