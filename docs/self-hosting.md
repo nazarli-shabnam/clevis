@@ -302,6 +302,28 @@ To restore onto a fresh volume: set the same `.env` (the same `DB_*`, `API_DB_PA
 - The API has request-ID-tagged logs and a health endpoint at `/healthz`.
 - The worker logs each job's outcome (done/failed) as it processes the queue.
 
+## Optional: hardened containers and an isolated backend network
+
+`docker-compose.hardened.yml` is an opt-in override for the production stack (the default `docker-compose.yml` is unchanged):
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.hardened.yml up -d
+```
+
+It needs Docker Compose v2.24 or newer and does three things:
+
+- **An internal backend network.** `db` and `redis` live only on `backend`, a network with no route to or from the outside, so the internet-facing `ui` container cannot reach them. `api` and `worker` join it as well as the normal `clevis` network (GitHub, and the reverse proxy for the api).
+- **Read-only root filesystems** for every service, with tmpfs only where one writes at run time (`/tmp`, which holds the worker's heartbeat file, and Next.js's cache). The named volumes stay writable.
+- **A minimal capability set** for `db` and `redis`: only what their official images need to prepare the data directory and then drop to an unprivileged user.
+
+What to check before using it: anything you attached to the `clevis` network yourself to reach `db` or `redis` (a backup job, an admin shell) can no longer do so; attach it to `backend` instead (`docker network connect <project>_backend <container>`). Coolify adds its own network to services it deploys, so try this on a staging copy first. Each setting was checked against the images the stack uses (the databases start, the api and worker run, the UI serves its pages), but your own additions are not covered.
+
+The API role (`clevis_api`) also holds write grants on a few tables only the worker writes (`repo_events` and the other event tables): they exist because the worker's tests run as that role in CI, and the API itself deletes from `repo_events` and updates `security_alerts` in its retention and alert sweeps. They are left in place because revoking a privilege the API needs would fail at run time, not at deploy time.
+
+### Dependency hash pinning
+
+`apps/api/requirements.lock` and `apps/worker/requirements.lock` pin every dependency, direct and transitive, to an exact version and its release-file hashes; the Dockerfiles install them with `pip install --require-hashes`, so a tampered or substituted package fails the image build. `requirements.txt` stays the list of direct pins (what Dependabot bumps). After changing it, run `sh scripts/compile-requirements.sh` (it resolves inside the same Python image the Dockerfiles use) and commit the `.lock` files; `apps/api/tests/test_requirements_lock.py` fails if they disagree.
+
 ## Stopping and redeploying the worker
 
 On `docker stop` or a redeploy the worker stops claiming jobs, lets the job it is running finish, and then exits. The compose file gives it `stop_grace_period: 120s` for that; if you run jobs that can take longer (a large backfill), raise it. A job still running when the grace period ends is killed and is recovered by the reclaim sweep after 30 minutes, which uses up one of its retries.
