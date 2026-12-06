@@ -421,3 +421,20 @@ def test_async_personal_scan_takes_its_slot_at_submit(db, acme, held_jobs):
             held_jobs["scan"].run_all()
 
     assert key not in scan_limiter._active
+
+
+def test_a_job_that_raises_an_http_error_fails_with_its_redacted_detail_and_still_releases_its_slot(db, inline_jobs):
+    from fastapi import HTTPException
+
+    job_id = _running_job(db)
+    released = []
+
+    def work(session):
+        raise HTTPException(status_code=403, detail="not allowed; token ghp_abcdefghijklmnopqrstuvwxyz0123456789")
+
+    api_job_runner._run(job_id, None, 1, work, lambda: released.append(1))
+
+    db.expire_all()
+    job = db.get(Job, job_id)
+    assert job.status == "failed" and "not allowed" in job.result and "ghp_abcdef" not in job.result
+    assert released == [1]

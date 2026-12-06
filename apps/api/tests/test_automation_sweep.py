@@ -397,3 +397,25 @@ def test_a_running_scheduled_run_records_a_heartbeat_from_its_own_session(db, or
     assert count >= 1 and all(w == ("_Session", f"{auto.name}.scheduled_running") for w in written)
     heartbeat._stop.wait(0.1)
     assert len(written) == count  # it stopped with the run
+
+
+def test_a_failed_heartbeat_write_is_logged_and_does_not_stop_the_run(org, monkeypatch, caplog):
+    import logging
+    import threading
+
+    auto = automation_sweep.AUTOMATIONS[0]
+    attempted = threading.Event()
+    monkeypatch.setattr(automation_sweep, "RUN_HEARTBEAT_INTERVAL", automation_sweep.timedelta(milliseconds=20))
+
+    def broken_session():
+        attempted.set()
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(automation_sweep, "SessionLocal", broken_session)
+    heartbeat = automation_sweep._RunHeartbeat(auto, org.tenant_id, "acme")
+    with caplog.at_level(logging.WARNING, logger=automation_sweep.logger.name):
+        with heartbeat:
+            assert attempted.wait(5)
+            assert heartbeat._thread.is_alive()  # one failed beat does not end the loop
+        heartbeat._thread.join(5)
+    assert "could not record the run heartbeat" in caplog.text

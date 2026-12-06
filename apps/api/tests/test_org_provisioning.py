@@ -411,3 +411,24 @@ def test_an_org_with_no_recorded_id_accepts_the_role_it_cannot_compare(db):
     org_membership_repo.get_or_create(db, org_id=org.id, user_id=user.id, role="admin", source="pat")
     _sign_in(db, user, [], gh_role="admin", org_id=99)
     assert org_membership_repo.get(db, org_id=org.id, user_id=user.id).role == "admin"
+
+
+def test_a_pat_admin_who_is_now_a_plain_member_is_not_demoted_while_they_are_the_last_admin(db):
+    from src.core.db import AuditLog
+    from sqlalchemy import text
+
+    org, user = _pat_admin(db)
+    _sign_in(db, user, [], gh_role="member", org_id=1)
+    assert org_membership_repo.get(db, org_id=org.id, user_id=user.id).role == "admin"
+    db.execute(text(f"SET app.tenant_id = {int(org.tenant_id)}"))
+    assert db.query(AuditLog).filter(AuditLog.action == "membership.github_demote_refused").count() == 1
+
+
+def test_the_saved_token_helper_is_the_workspace_admin_only_lookup(db):
+    from src.services import token_resolution
+
+    user = _make_user(db, "nobody@example.com")
+    from src.core.db import set_session_user
+
+    set_session_user(db, user.id)
+    assert token_resolution.saved_token(db, "acme") is None
