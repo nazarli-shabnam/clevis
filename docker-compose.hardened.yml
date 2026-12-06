@@ -47,6 +47,11 @@ services:
       - CHOWN
       - SETGID
       - SETUID
+      # The compose `command` is a `sh -c` wrapper (it refuses an empty password), so the image's entrypoint
+      # never switches to the redis user: redis runs as root. With no DAC_OVERRIDE/FOWNER root could not write
+      # a data directory owned by the redis user (a fresh volume) or one left root-owned by the default stack.
+      - DAC_OVERRIDE
+      - FOWNER
 
   api:
     networks: !override
