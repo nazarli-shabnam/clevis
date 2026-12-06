@@ -238,6 +238,16 @@ def test_safe_next_path_rejects_unsafe_values():
     assert github_oauth.safe_next_path("/x\x00y") is None
 
 
+def test_safe_next_path_rejects_dot_segments_that_resolve_to_a_protocol_relative_path():
+    for unsafe in ("/..//evil.com", "/.//evil.com", "/%2e%2e//evil.com", "/a/../..//evil.com", "/.%2e//evil.com"):
+        assert github_oauth.safe_next_path(unsafe) is None, unsafe
+
+
+def test_safe_next_path_keeps_ordinary_paths_with_dots_and_double_slashes_after_the_start():
+    for ok in ("/invite/a.b", "/a/../b", "/a//b", "/x?next=//y", "/.well-known/x", "/a/./b#//z"):
+        assert github_oauth.safe_next_path(ok) == ok, ok
+
+
 def test_sign_state_embeds_valid_next():
     state, nonce = github_oauth.sign_state(next="/invite/abc123")
     assert github_oauth.verify_state(state, cookie_nonce=nonce) is True
