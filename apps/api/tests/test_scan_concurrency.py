@@ -59,6 +59,13 @@ def test_scan_slot_caps_concurrent_holders_and_frees_on_exit():
     assert "k" not in scan_limiter._active
 
 
+def test_acquire_release_is_idempotent():
+    release = scan_limiter.acquire("once")
+    release()
+    release()
+    assert "once" not in scan_limiter._active
+
+
 def test_scan_slot_is_freed_when_the_scan_raises():
     with pytest.raises(RuntimeError):
         with scan_limiter.scan_slot("boom"):
