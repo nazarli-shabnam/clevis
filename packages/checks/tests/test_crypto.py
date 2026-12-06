@@ -80,3 +80,11 @@ def test_a_key_that_is_neither_current_nor_retired_still_fails(monkeypatch):
     monkeypatch.setenv("JOB_SECRET_KEY_PREVIOUS", "old-key,")
     with pytest.raises(InvalidToken):
         decrypt_job_token(encrypt_job_token("ghp_x", "unrelated-key"), "new-key")
+
+
+def test_a_retired_key_that_equals_the_current_one_is_not_tried_again(monkeypatch):
+    """Listing the current key in JOB_SECRET_KEY_PREVIOUS (easy to do mid-rotation) must still fail cleanly."""
+    monkeypatch.setenv("JOB_SECRET_KEY_PREVIOUS", "new-key, new-key")
+    with pytest.raises(InvalidToken):
+        decrypt_job_token(encrypt_job_token("ghp_x", "unrelated-key"), "new-key")
+    assert decrypt_job_token(encrypt_job_token("ghp_y", "new-key"), "new-key") == "ghp_y"

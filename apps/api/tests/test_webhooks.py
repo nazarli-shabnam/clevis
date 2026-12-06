@@ -1020,7 +1020,9 @@ def test_the_applied_mark_is_written_only_after_the_rename_is_committed(db, webh
     org_repo.get_or_create(db, github_login="old-name", github_org_id=321)
     _post(webhook_client, "organization", _RENAME)
 
-    assert events.index("applying") < events.index("commit") < events.index("applied")
+    # Only what happens after the attempt starts matters (setup and the request itself commit too).
+    after_start = events[events.index("applying"):]
+    assert after_start.index("commit") < after_start.index("applied")
 
 
 def test_a_redis_failure_after_the_rename_does_not_fail_the_delivery(db, webhook_client, monkeypatch):
