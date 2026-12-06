@@ -813,12 +813,23 @@ def _reclaim_stale_jobs(conn: psycopg.Connection) -> None:
         log.warning("reclaimed stale job %d -> %s", job_id, status)
 
 
+# The heartbeat runs on its own connection, so the job connection's timeouts do not reach it. Without limits a row
+# lock held by another transaction would park the heartbeat thread in the UPDATE, and the same thread also runs
+# the deadline watchdog (cancel, then the exit): it must never wait on the database.
+_HEARTBEAT_DB_TIMEOUT_MS = 5000
+
+
 def _touch_job_heartbeat(job_id: int) -> bool:
     """Runs on its own connection; psycopg connections aren't thread-safe. Returns whether the
-    jobs.heartbeat_at write succeeded."""
+    jobs.heartbeat_at write succeeded. Bounded: connecting, and the UPDATE (statement and lock wait), give up
+    after _HEARTBEAT_DB_TIMEOUT_MS so a stuck database cannot stall the deadline watchdog."""
     ok = True
     try:
-        with psycopg.connect(_DB_URL) as hb_conn:
+        with psycopg.connect(
+            _DB_URL,
+            connect_timeout=max(1, _HEARTBEAT_DB_TIMEOUT_MS // 1000),
+            options=f"-c statement_timeout={_HEARTBEAT_DB_TIMEOUT_MS} -c lock_timeout={_HEARTBEAT_DB_TIMEOUT_MS}",
+        ) as hb_conn:
             with hb_conn.cursor() as cur:
                 cur.execute(
                     "UPDATE jobs SET heartbeat_at = NOW() WHERE id = %s AND status = 'processing'",

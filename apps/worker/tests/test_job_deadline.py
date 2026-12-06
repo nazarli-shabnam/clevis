@@ -162,3 +162,19 @@ def test_a_job_still_running_long_after_its_deadline_exits_the_worker(monkeypatc
         hb._tick()  # past deadline + grace
 
     assert exits == [1]
+
+
+def test_a_row_lock_held_by_another_transaction_cannot_park_the_heartbeat(worker_db, monkeypatch):
+    """The heartbeat thread also runs the deadline watchdog, so its UPDATE must give up instead of waiting."""
+    conn, created_ids = worker_db
+    job_id = _insert_processing_job(conn, created_ids)
+    monkeypatch.setattr(worker, "_HEARTBEAT_DB_TIMEOUT_MS", 300)
+    with psycopg.connect(_DB_URL) as holder:
+        with holder.cursor() as cur:
+            cur.execute("SELECT id FROM jobs WHERE id = %s FOR UPDATE", (job_id,))
+        started = time.monotonic()
+        assert worker._touch_job_heartbeat(job_id) is False
+        elapsed = time.monotonic() - started
+        holder.rollback()
+    assert elapsed < 5  # the lock was never released: it returned because of lock_timeout
+    assert worker._touch_job_heartbeat(job_id) is True  # and it works again once the lock is gone
