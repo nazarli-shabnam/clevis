@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import httpx
 import pytest
+from sqlalchemy import text
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -262,9 +263,16 @@ def test_org_without_membership_audits_under_the_personal_tenant_and_is_mirrored
         _wire(mock, prs=[_pr(1, 10)])
         resp = client.post("/me/repos/acme/api/pr-nudges", json={"token": "ghp_byo"})
     assert resp.status_code == 200
-    rows = db.query(AuditLog).filter(AuditLog.action == "pr_nudge.sweep").order_by(AuditLog.id).all()
-    assert [r.tenant_id for r in rows] == [tenant_repo.ensure_personal_tenant(db, user.id).id, org.tenant_id]
-    assert '"outsider": true' in rows[1].payload and "outsider" not in rows[0].payload
+    personal = tenant_repo.ensure_personal_tenant(db, user.id).id
+
+    def rows_of(tenant_id):
+        # audit_logs is row-level secured by tenant: read each tenant's rows under its own context.
+        db.execute(text(f"SET app.tenant_id = {int(tenant_id)}"))
+        return db.query(AuditLog).filter(AuditLog.action == "pr_nudge.sweep", AuditLog.tenant_id == tenant_id).all()
+
+    own, theirs = rows_of(personal), rows_of(org.tenant_id)
+    assert len(own) == 1 and "outsider" not in own[0].payload
+    assert len(theirs) == 1 and '"outsider": true' in theirs[0].payload
 
 
 # --- org-scoped route ----------------------------------------------------
