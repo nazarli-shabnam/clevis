@@ -6,7 +6,9 @@ WORKDIR /app
 COPY apps/worker/requirements.lock .
 RUN pip install --no-cache-dir --require-hashes -r requirements.lock
 COPY packages/checks /app/packages/checks
-RUN pip install --no-cache-dir /app/packages/checks
+# The local package is built with the hash-checked tools below instead of letting pip fetch an unchecked build
+# backend into an isolated environment; its own dependencies are already in the lock above.
+RUN pip install --no-cache-dir --require-hashes -r /app/packages/checks/build-requirements.lock     && pip install --no-cache-dir --no-build-isolation --no-deps /app/packages/checks
 COPY apps/worker/src ./src
 COPY apps/worker/entrypoint.sh .
 ENV PYTHONPATH=/app/src

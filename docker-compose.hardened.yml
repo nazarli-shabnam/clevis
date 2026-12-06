@@ -3,7 +3,7 @@
 #
 #   docker compose -f docker-compose.yml -f docker-compose.hardened.yml up -d
 #
-# Needs Docker Compose v2.24 or newer (the `!override` tag below). It changes how containers are wired, so try it
+# Needs Docker Compose v2.24.4 or newer (the `!override` tag below is not understood before that). It changes how containers are wired, so try it
 # on a staging copy first: the base docker-compose.yml is unchanged and stays the default.
 #
 # What it does
@@ -12,8 +12,10 @@
 #   GitHub and, behind Traefik/Coolify, the proxy).
 # - read_only root filesystems, with tmpfs where a service writes at run time (its temp files, the worker's
 #   heartbeat file, Next.js's cache). Named volumes (pgdata, redisdata, job-secret, auth-secret) stay writable.
-# - db and redis keep only the capabilities their official images use to prepare their data directory and then
-#   drop to an unprivileged user.
+# - db and redis keep only the capabilities they need. Note that redis runs as root here: the compose command
+#   wraps it in `sh -c` (to refuse an empty password), so the image's entrypoint never switches to the redis user;
+#   the capabilities (CHOWN, SETUID, SETGID, DAC_OVERRIDE, FOWNER) are what that needs. db's own entrypoint does
+#   drop to the postgres user.
 #
 # Not included, on purpose: a container you attached to `clevis` yourself to reach db or redis (a backup job, an
 # admin shell) can no longer do so; attach it to `backend` instead (`docker network connect <project>_backend ...`).

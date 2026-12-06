@@ -18,7 +18,9 @@ Data risk: none for the values (integer to bigint is lossless). ``ALTER COLUMN .
 each table and its indexes under an ACCESS EXCLUSIVE lock. ``users`` and ``github_installations`` are small;
 ``webhook_deliveries`` holds up to ``retention_webhook_deliveries_days`` (default 30) of deliveries, so on a
 busy instance expect a pause of webhook ingestion while the migration runs, before the API starts serving.
-GitHub redelivers on failure and nothing is lost.
+A delivery GitHub could not hand over during that pause is NOT retried by GitHub, and the requeue sweep only
+recovers deliveries Clevis had already stored: afterwards, open the GitHub App's Advanced tab (Recent deliveries)
+and redeliver the failed ones; GitHub keeps them for three days.
 
 Downgrade narrows the columns back to integer and restores the integer function. It fails if a stored id no
 longer fits in integer, which is the case this migration exists for.

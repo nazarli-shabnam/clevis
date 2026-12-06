@@ -310,11 +310,11 @@ To restore onto a fresh volume: set the same `.env` (the same `DB_*`, `API_DB_PA
 docker compose -f docker-compose.yml -f docker-compose.hardened.yml up -d
 ```
 
-It needs Docker Compose v2.24 or newer and does three things:
+It needs Docker Compose v2.24.4 or newer and does three things:
 
 - **An internal backend network.** `db` and `redis` live only on `backend`, a network with no route to or from the outside, so the internet-facing `ui` container cannot reach them. `api` and `worker` join it as well as the normal `clevis` network (GitHub, and the reverse proxy for the api).
 - **Read-only root filesystems** for every service, with tmpfs only where one writes at run time (`/tmp`, which holds the worker's heartbeat file, and Next.js's cache). The named volumes stay writable.
-- **A minimal capability set** for `db` and `redis`: only what their official images need to prepare the data directory and then drop to an unprivileged user.
+- **A minimal capability set** for `db` and `redis`. `db` still drops to the postgres user. `redis` does **not**: its Compose command is wrapped in `sh -c` so it can refuse an empty password, which skips the image's switch to the redis user, so Redis runs as root with exactly the capabilities that needs (`CHOWN`, `SETUID`, `SETGID`, `DAC_OVERRIDE`, `FOWNER`) and nothing else.
 
 What to check before using it: anything you attached to the `clevis` network yourself to reach `db` or `redis` (a backup job, an admin shell) can no longer do so; attach it to `backend` instead (`docker network connect <project>_backend <container>`). Coolify adds its own network to services it deploys, so try this on a staging copy first. Each setting was checked against the images the stack uses (the databases start, the api and worker run, the UI serves its pages), but your own additions are not covered.
 
@@ -322,7 +322,7 @@ The API role (`clevis_api`) also holds write grants on a few tables only the wor
 
 ### Dependency hash pinning
 
-`apps/api/requirements.lock` and `apps/worker/requirements.lock` pin every dependency, direct and transitive, to an exact version and its release-file hashes; the Dockerfiles install them with `pip install --require-hashes`, so a tampered or substituted package fails the image build. `requirements.txt` stays the list of direct pins (what Dependabot bumps). After changing it, run `sh scripts/compile-requirements.sh` (it resolves inside the same Python image the Dockerfiles use) and commit the `.lock` files; `apps/api/tests/test_requirements_lock.py` fails if they disagree.
+`apps/api/requirements.lock` and `apps/worker/requirements.lock` pin every dependency, direct and transitive, to an exact version and its release-file hashes; the Dockerfiles install them with `pip install --require-hashes`, so a tampered or substituted package fails the image build. The local `clevis-checks` package is built with hash-checked build tools too (`packages/checks/build-requirements.lock`, built without isolation), so no unchecked package is fetched during the build. `requirements.txt` stays the list of direct pins (what Dependabot bumps). After changing it, run `sh scripts/compile-requirements.sh` (it resolves inside the same Python image the Dockerfiles use) and commit the `.lock` files; `apps/api/tests/test_requirements_lock.py` fails if they disagree.
 
 ## Stopping and redeploying the worker
 

@@ -10,7 +10,9 @@ COPY apps/api/alembic ./alembic
 COPY apps/api/alembic.ini .
 COPY apps/api/entrypoint.sh .
 COPY packages/checks /app/packages/checks
-RUN pip install --no-cache-dir /app/packages/checks
+# The local package is built with the hash-checked tools below instead of letting pip fetch an unchecked build
+# backend into an isolated environment; its own dependencies are already in the lock above.
+RUN pip install --no-cache-dir --require-hashes -r /app/packages/checks/build-requirements.lock     && pip install --no-cache-dir --no-build-isolation --no-deps /app/packages/checks
 # a+rX: COPY keeps the checkout's file modes, so a strict umask (0600/0700) must not make the
 # source unreadable to the unprivileged user below.
 RUN chmod +x entrypoint.sh && chmod -R a+rX /app

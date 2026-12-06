@@ -29,3 +29,19 @@ def test_the_lock_matches_the_direct_pins_and_every_entry_has_hashes(app):
     # Every locked package carries at least one hash (pip --require-hashes refuses the file otherwise).
     for block in re.split(r"\n(?=[A-Za-z0-9_.\-]+==)", lock_text)[1:]:
         assert "--hash=sha256:" in block, block.splitlines()[0]
+
+
+def test_the_local_packages_build_tools_are_locked_with_hashes():
+    lock = (_ROOT / "packages" / "checks" / "build-requirements.lock").read_text(encoding="utf-8")
+    assert _pins(_ROOT / "packages" / "checks" / "build-requirements.txt").items() <= _pins(
+        _ROOT / "packages" / "checks" / "build-requirements.lock"
+    ).items(), "build-requirements.lock is out of date: run sh scripts/compile-requirements.sh"
+    assert lock.count("--hash=sha256:") >= 2
+
+
+def test_both_images_install_only_hash_checked_packages():
+    for app in ("api", "worker"):
+        dockerfile = (_ROOT / "apps" / app / "Dockerfile").read_text(encoding="utf-8")
+        assert "--require-hashes -r requirements.lock" in dockerfile
+        assert "--require-hashes -r /app/packages/checks/build-requirements.lock" in dockerfile
+        assert "--no-build-isolation --no-deps /app/packages/checks" in dockerfile
