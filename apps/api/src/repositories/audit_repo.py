@@ -7,17 +7,40 @@ from sqlalchemy.orm import Session
 from src.core.db import AuditLog
 
 
+# Set in Session.info by rbac.audit_write_tenant for a caller acting on a connected org they do not belong to:
+# (the caller's personal tenant, the org's tenant). Only audit rows read it; nothing else (jobs, notifications,
+# reads) ever sees the org's tenant, so the outsider gains no access to it.
+OUTSIDER_MIRROR_KEY = "audit_outsider_mirror"
+
+
 def write(
     db: Session, actor: str, action: str, target: str, payload: dict, tenant_id: int | None = None,
     *, commit: bool = True,
 ) -> None:
     """commit=False flushes into the caller's transaction, so a mutation and its audit row
-    commit (or roll back) together."""
+    commit (or roll back) together.
+
+    A row written under the caller's personal tenant while OUTSIDER_MIRROR_KEY is set (an outsider's write
+    against a connected org's repository) is also written under the org's tenant, marked ``outsider``, so the
+    org's own audit log shows it."""
     # audit_logs RLS is strict equality on app.tenant_id, and many callers never set it. SET LOCAL
     # to exactly the value being written is safe (not caller-controlled) and scoped to this transaction.
     if tenant_id is not None:
         db.execute(text(f"SET LOCAL app.tenant_id = {int(tenant_id)}"))
     db.add(AuditLog(actor=actor, action=action, target=target, payload=json.dumps(payload), tenant_id=tenant_id))
+    mirror = db.info.get(OUTSIDER_MIRROR_KEY)
+    if mirror is not None and tenant_id is not None and tenant_id == mirror[0]:
+        db.flush()
+        db.execute(text(f"SET LOCAL app.tenant_id = {int(mirror[1])}"))
+        db.add(
+            AuditLog(
+                actor=actor, action=action, target=target, tenant_id=mirror[1],
+                payload=json.dumps({**payload, "outsider": True}),
+            )
+        )
+        db.flush()
+        # Back to the caller's own tenant for whatever the transaction does next.
+        db.execute(text(f"SET LOCAL app.tenant_id = {int(tenant_id)}"))
     if commit:
         db.commit()
     else:

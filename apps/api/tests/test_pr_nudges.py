@@ -250,8 +250,11 @@ def test_unconnected_owner_audits_under_the_callers_personal_tenant(client, db, 
     assert row.tenant_id == tenant_repo.ensure_personal_tenant(db, user.id).id
 
 
-def test_org_without_membership_audits_under_the_orgs_tenant(client, db, user):
-    """A write by someone outside the connected org lands in that org's audit log (#1686)."""
+def test_org_without_membership_audits_under_the_personal_tenant_and_is_mirrored_to_the_orgs_log(client, db, user):
+    """#1686: an outsider's write stays attributed to their own tenant (so it never reaches the org's jobs or
+    alert channels) and is also recorded, flagged, in the org's own audit log."""
+    from src.repositories import tenant_repo
+
     org = org_repo.get_or_create(db, github_login="acme")
     db.commit()
     set_config("pr_nudge_mode", "comment")
@@ -259,8 +262,9 @@ def test_org_without_membership_audits_under_the_orgs_tenant(client, db, user):
         _wire(mock, prs=[_pr(1, 10)])
         resp = client.post("/me/repos/acme/api/pr-nudges", json={"token": "ghp_byo"})
     assert resp.status_code == 200
-    row = db.query(AuditLog).filter(AuditLog.action == "pr_nudge.sweep").one()
-    assert row.tenant_id == org.tenant_id
+    rows = db.query(AuditLog).filter(AuditLog.action == "pr_nudge.sweep").order_by(AuditLog.id).all()
+    assert [r.tenant_id for r in rows] == [tenant_repo.ensure_personal_tenant(db, user.id).id, org.tenant_id]
+    assert '"outsider": true' in rows[1].payload and "outsider" not in rows[0].payload
 
 
 # --- org-scoped route ----------------------------------------------------

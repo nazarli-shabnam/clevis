@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from src.core.auth import UserOut, require_auth
 from src.core.db import Membership, Org, Tenant, get_db, set_session_tenant
 from src.core.rate_limit import check_account_rate_limit
-from src.repositories import installation_repo, org_repo, tenant_repo
+from src.repositories import audit_repo, installation_repo, org_repo, tenant_repo
 
 _ROLE_RANK = {"member": 0, "admin": 1}
 
@@ -60,26 +60,20 @@ _OUTSIDER_WRITES_PER_MINUTE = 30
 
 
 def audit_write_tenant(db: Session, user_id: int, owner: str) -> int:
-    """Like audit_tenant, for the audit row of a *write* made through ``/me/repos/{owner}/...``.
+    """Like audit_tenant, for a *write* made through ``/me/repos/{owner}/...``. Returns the same tenant id.
 
-    The difference is a caller who does not belong to the connected org that owns the repo (they act with
-    their own token): the row goes to the org's tenant, so the org's audit log shows that an outsider changed
-    its repository, instead of it being visible only in the actor's personal tenant. The session's RLS context
-    stays on the caller's personal tenant, so nothing else in the request can read the org's rows; the audit
-    write sets the org tenant for its own transaction only. Only for writers: never use the returned id to
-    read (that would show an outsider the org's data)."""
+    The addition: when the caller does not belong to the connected org that owns the repo (they act with their
+    own token), the session is marked so that audit_repo.write also records each audit row in the org's own
+    log (flagged ``outsider``). That is all it does: the returned id, and so every job, notification and read
+    that uses it, stays the caller's personal tenant, and the session's RLS context is never the org's.
+    Bounded per account and org so it cannot be used to fill an org's log."""
+    tenant_id = audit_tenant(db, user_id, owner)
     org = org_repo.get_by_login_ci(db, owner)
     if org is not None:
         org = org_repo.ensure_tenant_linked(db, org)
-        if tenant_repo.get_membership(db, org.tenant_id, user_id) is not None:
-            set_tenant_session_context(db, org.tenant_id, user_id)
-            return org.tenant_id
-        check_account_rate_limit(f"outsider-write:{user_id}:{org.id}", max_requests=_OUTSIDER_WRITES_PER_MINUTE)
-        personal_id = tenant_repo.ensure_personal_tenant(db, user_id).id
-        set_tenant_session_context(db, personal_id, user_id)
-        return org.tenant_id
-    tenant_id = tenant_repo.ensure_personal_tenant(db, user_id).id
-    set_tenant_session_context(db, tenant_id, user_id)
+        if org.tenant_id != tenant_id:  # audit_tenant fell back to the personal tenant: an outsider
+            check_account_rate_limit(f"outsider-write:{user_id}:{org.id}", max_requests=_OUTSIDER_WRITES_PER_MINUTE)
+            db.info[audit_repo.OUTSIDER_MIRROR_KEY] = (tenant_id, org.tenant_id)
     return tenant_id
 
 
