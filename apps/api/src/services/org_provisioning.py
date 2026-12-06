@@ -142,7 +142,8 @@ def _reverify_pat_membership(db: Session, user: User, org: Org, membership, user
     token = saved_token(db, org.github_login)
     gh_role: str | None = None
     verified = False
-    if token and user.github_login:
+    why = "no_saved_pat" if not token else "no_linked_github_login" if not user.github_login else ""
+    if not why:
         try:
             lookup = github_app.lookup_org_membership(
                 token, org.github_login, user.github_login, absent_needs_scope_proof=True
@@ -151,16 +152,25 @@ def _reverify_pat_membership(db: Session, user: User, org: Org, membership, user
             logger.warning(
                 "Could not re-verify the PAT-linked membership of user %s in %s", user.id, org.github_login, exc_info=True
             )
+            why = "github_lookup_failed"
         else:
             verified = lookup.state != "unknown"
+            why = "" if verified else "membership_not_visible_to_the_saved_pat"
             if lookup.state == "active":
-                # The login may now belong to a different GitHub org than the one this Clevis org was
-                # connected as: a role in that other org is no grant for this one.
-                same_org = lookup.org_id is None or org.github_org_id is None or lookup.org_id == org.github_org_id
+                # The login may now belong to a different GitHub org than the one this Clevis org was connected as:
+                # a role in that other org is no grant for this one. When our org's id is known the lookup must
+                # report the same id (a response without one proves nothing); an org with no recorded id (older
+                # rows) cannot be compared, so its role is accepted.
+                same_org = org.github_org_id is None or lookup.org_id == org.github_org_id
                 gh_role = lookup.role if same_org else None
     if not verified:
         if user_token_role != "member":
-            return  # nothing shows the grant is gone (a 404 to a token that could not see it proves nothing)
+            # Nothing shows the grant is gone (a 404 to a token that could not see it proves nothing), so the row
+            # stays. It must not do so silently: a fine-grained PAT can never prove absence, and an admin who left
+            # the org would keep this role. Leave a trace org admins can see, and say how to fix it in the docs.
+            set_session_tenant(db, org.tenant_id)
+            _audit(db, user, "membership.pat_unverified", org, {"reason": why or "unknown", "role": membership.role})
+            return
         gh_role = "member"
     set_session_tenant(db, org.tenant_id)
     if gh_role is None:

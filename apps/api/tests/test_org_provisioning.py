@@ -278,7 +278,7 @@ def test_a_pat_connection_creates_a_pat_sourced_admin_membership(db):
     assert membership.role == "admin" and membership.source == "pat"
 
 
-def _sign_in(db, user, orgs, *, saved="ghp_saved", gh_role="admin", gh_error=None, state=None, org_id=None):
+def _sign_in(db, user, orgs, *, saved="ghp_saved", gh_role="admin", gh_error=None, state=None, org_id=1):
     """Sign in with `orgs` from the user token; the saved PAT's membership lookup answers `gh_role` (None = GitHub
     says not a member), or `state` ("unknown" = a 404 that proves nothing), or raises `gh_error`."""
     from src.services.github_app import OrgMembershipLookup
@@ -374,4 +374,40 @@ def test_a_role_in_a_different_org_that_now_holds_the_login_is_not_a_grant_for_t
 def test_a_matching_org_id_keeps_the_admin_role(db):
     org, user = _pat_admin(db)
     _sign_in(db, user, [], gh_role="admin", org_id=1)
+    assert org_membership_repo.get(db, org_id=org.id, user_id=user.id).role == "admin"
+
+
+def test_a_membership_that_cannot_be_verified_is_kept_but_leaves_an_audit_trace(db):
+    from src.core.db import AuditLog
+    from sqlalchemy import text
+
+    org, user = _pat_admin(db)
+    _add_other_admin(db, org.id, "co-admin8@example.com")
+    _sign_in(db, user, [], state="unknown")  # a PAT that cannot see memberships (404 with no org-read scope)
+    _sign_in(db, user, [], saved=None)       # and no saved PAT at all
+
+    assert org_membership_repo.get(db, org_id=org.id, user_id=user.id).role == "admin"
+    db.execute(text(f"SET app.tenant_id = {int(org.tenant_id)}"))
+    reasons = sorted(
+        __import__("json").loads(r.payload)["reason"]
+        for r in db.query(AuditLog).filter(AuditLog.action == "membership.pat_unverified", AuditLog.tenant_id == org.tenant_id)
+    )
+    assert reasons == ["membership_not_visible_to_the_saved_pat", "no_saved_pat"]
+
+
+def test_an_org_with_a_known_id_does_not_accept_a_lookup_that_reports_no_id(db):
+    """Fail closed: when we know which GitHub org this is, a role in an org GitHub did not identify is no grant."""
+    org, user = _pat_admin(db)  # connected as GitHub org 1
+    _add_other_admin(db, org.id, "co-admin9@example.com")
+    _sign_in(db, user, [], gh_role="admin", org_id=None)
+    assert org_membership_repo.get(db, org_id=org.id, user_id=user.id) is None
+
+
+def test_an_org_with_no_recorded_id_accepts_the_role_it_cannot_compare(db):
+    org = org_repo.get_or_create(db, github_login="legacy-co")  # an older row: no github_org_id
+    user = _make_user(db, "legacy@example.com")
+    user.github_login = "legacy-user"
+    db.commit()
+    org_membership_repo.get_or_create(db, org_id=org.id, user_id=user.id, role="admin", source="pat")
+    _sign_in(db, user, [], gh_role="admin", org_id=99)
     assert org_membership_repo.get(db, org_id=org.id, user_id=user.id).role == "admin"
