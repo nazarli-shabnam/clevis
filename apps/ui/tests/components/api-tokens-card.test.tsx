@@ -174,7 +174,7 @@ describe("ApiTokensCard", () => {
     expect(screen.queryByText("clv_secret_value")).not.toBeInTheDocument()
   })
 
-  it("defaults to a 90 day expiry and drops the secret from the mutation cache once saved (#1690)", async () => {
+  it("defaults to a 90 day expiry and never lets the secret reach the mutation cache (#1690)", async () => {
     listMock.mockResolvedValue([])
     createMock.mockResolvedValue({ ...token({ name: "deploy" }), token: "clv_secret_value" })
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
@@ -190,13 +190,12 @@ describe("ApiTokensCard", () => {
     expect(createMock).toHaveBeenCalledWith("acme", "deploy", 90)
 
     const holdsSecret = () =>
-      queryClient
-        .getMutationCache()
-        .getAll()
-        .some((m) => (m.state.data as { token?: string } | undefined)?.token === "clv_secret_value")
-    expect(holdsSecret()).toBe(true)
+      JSON.stringify(queryClient.getMutationCache().getAll().map((m) => m.state.data ?? null)).includes("clv_secret_value")
+    // Not while it is on screen, and not after it is dismissed (even if the dismissal came during the refetch).
+    expect(holdsSecret()).toBe(false)
     fireEvent.click(screen.getByRole("button", { name: "I've saved it" }))
-    await waitFor(() => expect(holdsSecret()).toBe(false))
+    expect(holdsSecret()).toBe(false)
+    expect(screen.queryByText("clv_secret_value")).not.toBeInTheDocument()
   })
 
   it("revokes only after confirming, and a failure is shown on that row alone", async () => {

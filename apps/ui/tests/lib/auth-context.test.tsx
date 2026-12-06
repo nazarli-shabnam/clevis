@@ -561,6 +561,48 @@ describe("AuthProvider authUnconfirmed", () => {
     expect(result.current.sessionCheckFailed).toBe(true);
   });
 
+  it("signs a cookie user out when an overlapping reconnect check answers 401 after an earlier one answered 200", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const resolvers: Array<(r: Response) => void> = [];
+    let meCalls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (!url.endsWith("/auth/me")) return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+        meCalls += 1;
+        // The mount check and its retry cannot reach the server (no stored token => sessionCheckFailed); the
+        // reconnect checks that follow are answered by hand, in an order that makes them overlap.
+        if (meCalls <= 2) return Promise.reject(new Error("network down"));
+        return new Promise<Response>((resolve) => resolvers.push(resolve));
+      }),
+    );
+    const wrapper = ({ children }: { children: React.ReactNode }) => <AuthProvider>{children}</AuthProvider>;
+    const { result } = renderHook(() => useAuth(), { wrapper });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    await waitFor(() => expect(result.current.sessionCheckFailed).toBe(true));
+
+    // Two online events: two checks in flight, and neither bumps the session epoch.
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+      window.dispatchEvent(new Event("online"));
+    });
+    await waitFor(() => expect(resolvers).toHaveLength(2));
+
+    await act(async () => {
+      resolvers[0](jsonResponse(cookieUser)); // first check: signed in
+    });
+    await waitFor(() => expect(result.current.user).toEqual(cookieUser));
+    await act(async () => {
+      resolvers[1](new Response(null, { status: 401 })); // the later one: the session is gone
+    });
+
+    expect(result.current.user).toBeNull();
+    expect(result.current.sessionCheckFailed).toBe(false);
+  });
+
   it("does not overwrite a concurrent login with a stale online-reconnect /auth/me response", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     localStorage.setItem(TOKEN_KEY, makeJwtForUser(cookieUser));

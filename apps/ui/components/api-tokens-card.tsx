@@ -214,25 +214,27 @@ export function ApiTokensCard({ orgLogin }: { orgLogin: string }) {
     if (linkedVisible) document.getElementById(`api-token-${linkedToken}`)?.scrollIntoView?.({ block: "center" })
   }, [linkedToken, linkedVisible])
 
-  // gcTime 0 plus reset() on "I've saved it" drops the one-time secret from the mutation cache as well, not only
-  // from `created`.
+  // The one-time secret goes straight from the response to component state inside mutationFn, and the mutation
+  // itself resolves with a copy that has no secret: it never reaches the mutation cache, so there is nothing to
+  // clean up when "I've saved it" is clicked, even while the list refetch is still running.
+  const withoutSecret = ({ token: _secret, ...rest }: ApiTokenCreated): Omit<ApiTokenCreated, "token"> => rest
   const create = useMutation({
-    gcTime: 0,
-    mutationFn: () => api.apiTokens.create(orgLogin, name.trim(), EXPIRY_OPTIONS[expiry].days),
-    onSuccess: (data) => {
+    mutationFn: async () => {
+      const data = await api.apiTokens.create(orgLogin, name.trim(), EXPIRY_OPTIONS[expiry].days)
       setCreated(data)
       setName("")
-      return queryClient.invalidateQueries({ queryKey })
+      return withoutSecret(data)
     },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey }),
   })
   const rotate = useMutation({
-    gcTime: 0,
-    mutationFn: (old: ApiToken) => api.apiTokens.create(orgLogin, old.name, lifetimeDays(old)),
-    onSuccess: (data, old) => {
+    mutationFn: async (old: ApiToken) => {
+      const data = await api.apiTokens.create(orgLogin, old.name, lifetimeDays(old))
       setCreated(data)
       setRotatedFrom(old)
-      return queryClient.invalidateQueries({ queryKey })
+      return withoutSecret(data)
     },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey }),
   })
   const revokeOld = useMutation({
     mutationFn: (old: ApiToken) => api.apiTokens.revoke(orgLogin, old.id),
@@ -314,8 +316,6 @@ export function ApiTokensCard({ orgLogin }: { orgLogin: string }) {
               onClick={() => {
                 setCreated(null)
                 setRotatedFrom(null)
-                create.reset()
-                rotate.reset()
               }}
             >
               I&apos;ve saved it

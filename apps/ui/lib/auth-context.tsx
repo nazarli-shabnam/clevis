@@ -215,7 +215,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           if (sessionEpochRef.current !== epochAtStart) return
           if (res.status === 401) {
             if (stored) logout()
-            else setSessionCheckFailed(false)
+            else {
+              // The server says there is no session. An earlier overlapping check may already have set `user`
+              // from a 200, so a 401 that arrives later clears it too, or a signed-out cookie user would stay in.
+              setUser(null)
+              setSessionCheckFailed(false)
+            }
             return
           }
           if (!res.ok) return
