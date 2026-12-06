@@ -54,6 +54,10 @@ _MAX_QUOTA_WAIT_SECONDS = 3600
 # no GitHub App key) cannot mint another. When the payload carries ``token_expires_at``, process_job refuses to
 # start an attempt within this many seconds of it. Keep the message's prefix in step with api/services/sweep_lock.py.
 _TOKEN_EXPIRY_SKEW_SECONDS = 60
+QUOTA_AFTER_TOKEN_EXPIRY_MESSAGE = (
+    "GitHub's rate limit stays spent until after this job's installation token expires, so it cannot finish; "
+    "run it again once the limit has reset."
+)
 TOKEN_EXPIRED_MESSAGE = (
     "installation token expired before the job could run (it waited or was retried for too long); start it again"
 )
@@ -253,14 +257,21 @@ def _requeue_for_retry(
     )
 
 
-def _token_expired(payload_raw: str) -> bool:
-    """Whether the payload's installation token has expired (or is about to). A payload without a usable
-    ``token_expires_at`` (a PAT, an older job, malformed JSON) is never refused here; the handler validates it."""
+def _token_expiry(payload_raw: str) -> float | None:
+    """When the payload's installation token expires (epoch seconds), or None for a payload without a usable
+    ``token_expires_at`` (a PAT, an older job, malformed JSON)."""
     try:
         expires_at = json.loads(payload_raw).get("token_expires_at")
     except (ValueError, AttributeError):
-        return False
-    return isinstance(expires_at, (int, float)) and time.time() >= expires_at - _TOKEN_EXPIRY_SKEW_SECONDS
+        return None
+    return expires_at if isinstance(expires_at, (int, float)) and not isinstance(expires_at, bool) else None
+
+
+def _token_expired(payload_raw: str) -> bool:
+    """Whether the payload's installation token has expired (or is about to). A payload without a usable
+    ``token_expires_at`` is never refused here; the handler validates it."""
+    expires_at = _token_expiry(payload_raw)
+    return expires_at is not None and time.time() >= expires_at - _TOKEN_EXPIRY_SKEW_SECONDS
 
 
 def _payload_tenant_mismatch(payload_raw: str, job_tenant_id: int | None) -> bool:
@@ -274,6 +285,39 @@ def _payload_tenant_mismatch(payload_raw: str, job_tenant_id: int | None) -> boo
     except (ValueError, AttributeError):
         return False
     return isinstance(payload_tenant, int) and not isinstance(payload_tenant, bool) and payload_tenant != job_tenant_id
+
+
+def _payload_login(payload_raw: str) -> str | None:
+    try:
+        payload = json.loads(payload_raw)
+    except ValueError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    login = payload.get("account_login") or payload.get("org_login")
+    return login if isinstance(login, str) and login else None
+
+
+def _payload_login_mismatch(conn: psycopg.Connection, payload_raw: str, job_tenant_id: int | None) -> bool:
+    """Whether the payload's account login is not the login of the org that owns the job's tenant. The login names
+    the account the job's token acts on and the handlers write under the job's tenant, so they must agree (an
+    org's login is compared case-insensitively, as GitHub does). Not judged, and so never a failure, when: the
+    job or payload names no login or tenant, the tenant is not an org's (a personal tenant has no orgs row), or
+    the orgs row cannot be read (a worker started before the grant of migration 0095, or an unexpected error:
+    the check is an extra safeguard, not a reason to stop running jobs)."""
+    login = _payload_login(payload_raw)
+    if job_tenant_id is None or login is None:
+        return False
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT github_login FROM orgs WHERE tenant_id = %s", (job_tenant_id,))
+            row = cur.fetchone()
+        conn.rollback()  # a read: end the transaction so the handler starts clean
+    except psycopg.Error as error:
+        conn.rollback()
+        log.warning("could not verify the account login of a job against its tenant: %s", error)
+        return False
+    return row is not None and row[0].lower() != login.lower()
 
 
 def process_job(
@@ -292,6 +336,10 @@ def process_job(
     if _payload_tenant_mismatch(payload_raw, job_tenant_id):
         log.error("job %d: its payload names a different tenant than the job row (%d)", job_id, job_tenant_id)
         _mark_failed(conn, job_id, "the job payload's tenant_id does not match the job's tenant", retry_count)
+        return
+    if _payload_login_mismatch(conn, payload_raw, job_tenant_id):
+        log.error("job %d: its payload names an account that is not the org of the job's tenant", job_id)
+        _mark_failed(conn, job_id, "the job payload's account does not match the job's tenant", retry_count)
         return
     # With a refresh configured, an expired payload token is replaced per attempt (see _job_token, which still
     # fails the job if the refresh does not deliver); without one nothing can mint another, so refuse up front.
@@ -329,14 +377,28 @@ def _is_transient_github_error(resp: httpx.Response) -> bool:
     return resp.status_code >= 500 or resp.status_code == 429 or membership_reconcile._is_secondary_rate_limit(resp)
 
 
-def _github_response_is_error(conn: psycopg.Connection, job_id: int, retry_count: int, resp: httpx.Response) -> bool:
+def _github_response_is_error(
+    conn: psycopg.Connection, job_id: int, retry_count: int, resp: httpx.Response, payload_raw: str | None = None
+) -> bool:
     """Apply the transient/permanent split to one GitHub response.
+
+    ``payload_raw`` lets a spent quota be checked against the payload token's expiry (see below).
 
     Returns True (after requeueing or failing the job) on an error, False otherwise."""
     if _is_transient_github_error(resp):
         # 5xx, 429, and secondary-rate-limit 403 are transient: back off and retry.
         wait = primary_limit_wait_seconds(resp)
         log.warning("job %d got a %d from GitHub (attempt %d)", job_id, resp.status_code, retry_count + 1)
+        if wait is not None and payload_raw is not None and not _refresh_configured():
+            # Nothing can mint another token, and the quota resets only after this one has expired: waiting would
+            # end in the same failure an hour later, so say so now (a run after the reset gets a fresh token).
+            expires_at = _token_expiry(payload_raw)
+            if expires_at is not None and time.time() + min(wait + _QUOTA_RESET_SLACK_SECONDS, _MAX_QUOTA_WAIT_SECONDS) >= (
+                expires_at - _TOKEN_EXPIRY_SKEW_SECONDS
+            ):
+                log.error("job %d: GitHub quota resets after the job's token expires; failing it now", job_id)
+                _mark_failed(conn, job_id, QUOTA_AFTER_TOKEN_EXPIRY_MESSAGE, retry_count)
+                return True
         if wait is not None:
             # The hourly quota is spent: retrying on the usual 60/120/240 s backoff would burn every attempt
             # before it resets, so hold the job until then (one retry used, not five).
@@ -389,7 +451,7 @@ def _handle_clear_actions_cache(conn: psycopg.Connection, job_id: int, payload_r
                 # Targeted clear: GitHub's DELETE-by-key does the work in one call.
                 params = {k: v for k, v in (("key", payload.key), ("ref", payload.ref)) if v}
                 resp = client.delete(repo_path, headers=headers, params=params)
-                if _github_response_is_error(conn, job_id, retry_count, resp):
+                if _github_response_is_error(conn, job_id, retry_count, resp, payload_raw):
                     return
                 if _mark_done(conn, job_id, {"ok": True, "status": resp.status_code}, retry_count):
                     log.info("job %d done", job_id)
@@ -403,7 +465,7 @@ def _handle_clear_actions_cache(conn: psycopg.Connection, job_id: int, payload_r
             list_params = {"per_page": 100, **({"ref": payload.ref} if payload.ref else {})}
             while True:
                 resp = client.get(repo_path, headers=headers, params={**list_params, "page": page})
-                if _github_response_is_error(conn, job_id, retry_count, resp):
+                if _github_response_is_error(conn, job_id, retry_count, resp, payload_raw):
                     return
                 batch = (resp.json() or {}).get("actions_caches", [])
                 cache_ids.extend(entry["id"] for entry in batch if entry.get("id") is not None)
@@ -417,7 +479,7 @@ def _handle_clear_actions_cache(conn: psycopg.Connection, job_id: int, payload_r
                 if resp.status_code == 404:
                     # Already gone (retry after partial success, or a concurrent clear).
                     continue
-                if _github_response_is_error(conn, job_id, retry_count, resp):
+                if _github_response_is_error(conn, job_id, retry_count, resp, payload_raw):
                     return
                 deleted += 1
     except httpx.RequestError as error:
@@ -463,7 +525,7 @@ def _handle_backfill_repo_events(conn: psycopg.Connection, job_id: int, payload_
     except httpx.HTTPStatusError as error:
         # Still failing after fetch_events' own retries: a 5xx or a rate limit is requeued with the job
         # backoff, a genuine 4xx fails the job.
-        _github_response_is_error(conn, job_id, retry_count, error.response)
+        _github_response_is_error(conn, job_id, retry_count, error.response, payload_raw)
         return
     except httpx.RequestError as error:
         log.warning("job %d hit a network error (attempt %d): %s", job_id, retry_count + 1, error)
@@ -585,7 +647,7 @@ def _handle_backfill_security_alerts(conn: psycopg.Connection, job_id: int, payl
                     except security_alerts_backfill.IncompleteListing as error:
                         log.warning("job %d: %s; not recording it as complete", job_id, error)
     except httpx.HTTPStatusError as error:
-        _github_response_is_error(conn, job_id, retry_count, error.response)
+        _github_response_is_error(conn, job_id, retry_count, error.response, payload_raw)
         return
     except httpx.RequestError as error:
         log.warning("job %d hit a network error (attempt %d): %s", job_id, retry_count + 1, error)
@@ -682,7 +744,7 @@ def _handle_reconcile_org_membership(conn: psycopg.Connection, job_id: int, payl
         except httpx.HTTPStatusError as error:
             # A rate limit still in effect after _get_with_retry's backoff is requeued for a later
             # attempt rather than failing like a genuine 4xx.
-            _github_response_is_error(conn, job_id, retry_count, error.response)
+            _github_response_is_error(conn, job_id, retry_count, error.response, payload_raw)
             return
         except httpx.RequestError as error:
             log.warning("job %d hit a network error (attempt %d): %s", job_id, retry_count + 1, error)
