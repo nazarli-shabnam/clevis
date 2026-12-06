@@ -112,7 +112,9 @@ def _spent_quota_response(resets_in):
 def test_a_quota_that_resets_after_the_token_expires_fails_the_job_now_when_nothing_can_refresh_it():
     conn = MagicMock()
     payload = json.dumps({"token_expires_at": time.time() + 600})
-    with patch("worker._mark_failed") as failed, patch("worker._requeue_for_retry") as requeue:
+    with patch("worker._mark_failed") as failed, patch("worker._requeue_for_retry") as requeue, patch(
+        "worker._refresh_configured", return_value=False
+    ):
         assert worker._github_response_is_error(conn, 9, 0, _spent_quota_response(1800), payload) is True
     requeue.assert_not_called()
     assert failed.call_args.args[2] == worker.QUOTA_AFTER_TOKEN_EXPIRY_MESSAGE
