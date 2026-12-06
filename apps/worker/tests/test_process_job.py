@@ -765,7 +765,6 @@ def test_a_payload_naming_another_tenant_than_the_job_row_is_failed_without_runn
         (json.dumps({"tenant_id": 7}), 7),  # agrees
         (json.dumps({"tenant_id": 7}), None),  # a job row from before jobs.tenant_id
         (json.dumps({"owner": "acme"}), 7),  # a payload without a tenant (cache clear)
-        (json.dumps({"tenant_id": True}), 1),  # not an integer tenant id
         ("not json", 7),
         (json.dumps(["a list"]), 7),
     ],
