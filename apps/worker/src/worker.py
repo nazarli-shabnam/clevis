@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 import signal
 import threading
 import time
@@ -67,6 +68,13 @@ _JOB_HEARTBEAT_INTERVAL_SECONDS = 10
 # requeued) instead of looking alive forever. An hour is the lifetime of the installation token a job runs with,
 # so no attempt can still be doing useful GitHub work past it.
 _JOB_DEADLINE_SECONDS = 3600
+# Cancelling the statement only helps a handler stuck in the database. One stuck somewhere else (a hung call,
+# a deadlock in our own code) is still running this long after the deadline, so the process exits: Docker restarts
+# the container, the job's connection (and its advisory lock) goes with it, and _reclaim_stale_jobs requeues it,
+# using one retry. Without this the job would hold its lock, and this replica's job loop, forever.
+_JOB_KILL_GRACE_SECONDS = 300
+# Indirection so tests can observe the exit instead of dying.
+_hard_exit = os._exit
 # Session limits on the job connection. Without them a handler waiting on a lock (the tenant membership lock, a
 # FOR UPDATE row) or a runaway statement blocks forever while the heartbeat thread keeps the job looking alive.
 # Generous on purpose: they bound a hang, not normal work. lock_timeout also bounds pg_advisory_lock waits.
@@ -857,8 +865,19 @@ class _JobHeartbeat:
         except Exception as exc:
             log.warning("could not cancel the statement of job %d: %s", self._job_id, exc)
 
+    def _abort(self) -> None:
+        log.critical(
+            "job %d is still running %ds past its deadline and could not be cancelled; exiting so the worker "
+            "restarts and the job is requeued",
+            self._job_id,
+            _JOB_KILL_GRACE_SECONDS,
+        )
+        _hard_exit(1)
+
     def _tick(self) -> None:
         if self._expired:
+            if time.monotonic() - self._started > _JOB_DEADLINE_SECONDS + _JOB_KILL_GRACE_SECONDS:
+                self._abort()
             return
         if time.monotonic() - self._started > _JOB_DEADLINE_SECONDS:
             self._expire()

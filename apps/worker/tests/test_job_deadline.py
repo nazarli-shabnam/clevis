@@ -141,3 +141,24 @@ def test_a_database_timeout_is_retried_not_failed(error, monkeypatch):
 
     conn.rollback.assert_called_once()
     assert requeue.call_args.args[:3] == (conn, 5, 2)
+
+
+def test_a_job_still_running_long_after_its_deadline_exits_the_worker(monkeypatch, caplog):
+    exits = []
+    monkeypatch.setattr(worker, "_hard_exit", exits.append)
+    monkeypatch.setattr(worker, "_JOB_DEADLINE_SECONDS", 10)
+    monkeypatch.setattr(worker, "_JOB_KILL_GRACE_SECONDS", 5)
+    monkeypatch.setattr(worker, "_touch_job_heartbeat", lambda job_id: True)
+    hb = _JobHeartbeat(3)
+
+    hb._started -= 11
+    hb._tick()  # past the deadline: expired, not yet killed
+    assert exits == []
+    hb._started -= 2
+    hb._tick()  # inside the grace period
+    assert exits == []
+    hb._started -= 4
+    with caplog.at_level(logging.CRITICAL, logger="worker"):
+        hb._tick()  # past deadline + grace
+
+    assert exits == [1]
