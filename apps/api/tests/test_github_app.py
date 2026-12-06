@@ -457,3 +457,57 @@ def test_job_ttl_replaces_a_cached_token_that_is_about_to_expire(app_configured)
         assert github_app.get_installation_token(5, github_app.JOB_TOKEN_MIN_TTL_SECONDS) == "ghs_long"
 
     assert mock_client.post.call_count == 2
+
+
+def _mock_mint(tokens):
+    """httpx.Client stand-in whose POSTs answer `tokens` in turn (each a (token, status) pair)."""
+    future = (datetime.now(timezone.utc) + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    client = MagicMock()
+    client.__enter__ = MagicMock(return_value=client)
+    client.__exit__ = MagicMock(return_value=False)
+    responses = []
+    for token, status in tokens:
+        resp = MagicMock(status_code=status, json=MagicMock(return_value={"token": token, "expires_at": future}))
+        if status >= 400:
+            resp.raise_for_status = MagicMock(
+                side_effect=httpx.HTTPStatusError("nope", request=MagicMock(), response=MagicMock(status_code=status))
+            )
+        responses.append(resp)
+    client.post = MagicMock(side_effect=responses)
+    return client
+
+
+def test_read_only_permissions_lowers_every_level_and_leaves_unknown_alone():
+    assert github_app.read_only_permissions({"contents": "write", "metadata": "read", "actions": "write"}) == {
+        "contents": "read", "metadata": "read", "actions": "read",
+    }
+    assert github_app.read_only_permissions(None) is None
+    assert github_app.read_only_permissions({}) is None
+
+
+def test_a_read_only_token_is_requested_with_the_narrowed_permissions_and_cached_apart_from_the_full_one(app_configured):
+    client = _mock_mint([("ghs_ro", 201), ("ghs_full", 201)])
+    narrowed = {"contents": "read", "actions": "read"}
+    with patch("src.services.github_app.httpx.Client", return_value=client):
+        ro = github_app.get_installation_token(11, read_only_permissions=narrowed)
+        assert github_app.get_installation_token(11, read_only_permissions=narrowed) == ro  # cached
+        full = github_app.get_installation_token(11)
+
+    assert (ro, full) == ("ghs_ro", "ghs_full")
+    assert client.post.call_args_list[0].kwargs["json"] == {"permissions": narrowed}
+    assert client.post.call_args_list[1].kwargs["json"] is None  # the full token asks for no narrowing
+    assert github_app.token_expires_at("ghs_ro") is not None  # a job payload can still learn its expiry
+
+
+def test_a_refused_narrowing_falls_back_to_the_full_token(app_configured):
+    client = _mock_mint([("unused", 422), ("ghs_full", 201)])
+    with patch("src.services.github_app.httpx.Client", return_value=client):
+        token = github_app.get_installation_token(12, read_only_permissions={"contents": "read"})
+    assert token == "ghs_full"
+
+
+def test_other_mint_failures_are_not_swallowed_by_the_fallback(app_configured):
+    client = _mock_mint([("unused", 500)])
+    with patch("src.services.github_app.httpx.Client", return_value=client):
+        with pytest.raises(httpx.HTTPStatusError):
+            github_app.get_installation_token(13, read_only_permissions={"contents": "read"})

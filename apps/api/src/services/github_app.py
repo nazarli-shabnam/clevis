@@ -53,11 +53,13 @@ class _CachedToken:
 
 
 _cache: dict[int, _CachedToken] = {}
+# Tokens minted with every granted permission lowered to read (see read_only_permissions), for work that only reads.
+_cache_read_only: dict[int, _CachedToken] = {}
 _lock = threading.Lock()
 # One mint lock per installation_id, so a stampede for the same uncached
 # installation collapses into a single GitHub call without serialising mints for
 # *other* installations (which holding _lock across the HTTP POST used to do).
-_mint_locks: dict[int, threading.Lock] = {}
+_mint_locks: dict[object, threading.Lock] = {}
 
 
 def _require_config() -> tuple[str, str]:
@@ -102,7 +104,15 @@ def generate_app_jwt(*, now: int | None = None) -> str:
     return jwt.encode(payload, private_key, algorithm="RS256")
 
 
-def _request_installation_token(installation_id: int) -> _CachedToken:
+def read_only_permissions(granted: dict | None) -> dict | None:
+    """`granted` (an installation's permissions as last observed) with every level lowered to ``read``: what a
+    token for work that only reads needs. None when nothing is known, which means "do not narrow"."""
+    if not granted:
+        return None
+    return {name: "read" for name in granted}
+
+
+def _request_installation_token(installation_id: int, permissions: dict | None = None) -> _CachedToken:
     app_jwt = generate_app_jwt()
     url = f"{settings.github_api_base}/app/installations/{installation_id}/access_tokens"
     headers = {
@@ -111,7 +121,7 @@ def _request_installation_token(installation_id: int) -> _CachedToken:
         "X-GitHub-Api-Version": "2022-11-28",
     }
     with httpx.Client(timeout=20) as client:
-        resp = client.post(url, headers=headers)
+        resp = client.post(url, headers=headers, json={"permissions": permissions} if permissions else None)
     resp.raise_for_status()
     data = resp.json()
     # GitHub returns ISO-8601 with a trailing "Z"; normalise for fromisoformat.
@@ -171,19 +181,31 @@ def delete_installation(installation_id: int) -> None:
     resp.raise_for_status()
 
 
-def _cached_token(installation_id: int, min_ttl_seconds: int = _TOKEN_EXPIRY_MARGIN_SECONDS) -> str | None:
+def _cached_token(
+    installation_id: int, min_ttl_seconds: int = _TOKEN_EXPIRY_MARGIN_SECONDS, cache: dict[int, _CachedToken] | None = None
+) -> str | None:
     with _lock:
-        cached = _cache.get(installation_id)
+        cached = (_cache if cache is None else cache).get(installation_id)
     if cached and cached.expires_at - min_ttl_seconds > time.time():
         return cached.token
     return None
 
 
-def get_installation_token(installation_id: int, min_ttl_seconds: int = _TOKEN_EXPIRY_MARGIN_SECONDS) -> str:
+def get_installation_token(
+    installation_id: int,
+    min_ttl_seconds: int = _TOKEN_EXPIRY_MARGIN_SECONDS,
+    *,
+    read_only_permissions: dict | None = None,
+) -> str:
     """Return a valid installation access token, minting and caching it as needed.
 
     A cached token with less than ``min_ttl_seconds`` left is replaced by a fresh mint (pass
     ``JOB_TOKEN_MIN_TTL_SECONDS`` when the token is stored in a job payload).
+
+    ``read_only_permissions`` (from read_only_permissions()) asks GitHub for a token limited to those
+    permissions, for work that only reads (scans, backfills), so a leaked or over-reaching token can't write.
+    If GitHub refuses the narrowed request (a permission no longer granted, 403/422) the full token is used
+    instead, so narrowing can only reduce access, never break a request that worked.
 
     The blocking mint (`_request_installation_token` -- an httpx POST to GitHub,
     up to a 20s timeout) is done *outside* `_lock`. Holding the shared cache lock
@@ -191,21 +213,41 @@ def get_installation_token(installation_id: int, min_ttl_seconds: int = _TOKEN_E
     single slow GitHub response. A per-installation `_mint_locks` entry still
     collapses a concurrent stampede for the same uncached installation into one
     mint, and the cache is re-checked after acquiring it."""
-    hit = _cached_token(installation_id, min_ttl_seconds)
+    if read_only_permissions:
+        try:
+            return _get_token(installation_id, min_ttl_seconds, _cache_read_only, read_only_permissions)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code not in (403, 422):
+                raise
+            logger.warning("Could not mint a read-only token for installation %s; using the full one", installation_id)
+    return _get_token(installation_id, min_ttl_seconds, _cache, None)
+
+
+def _get_token(
+    installation_id: int, min_ttl_seconds: int, cache: dict[int, _CachedToken], permissions: dict | None
+) -> str:
+    # The default cache keeps the original two-argument call (tests and callers patch _cached_token).
+    lookup = (installation_id, min_ttl_seconds) if cache is _cache else (installation_id, min_ttl_seconds, cache)
+    hit = _cached_token(*lookup)
     if hit is not None:
         return hit
 
+    lock_key: object = installation_id if permissions is None else (installation_id, "read-only")
     with _lock:
-        mint_lock = _mint_locks.setdefault(installation_id, threading.Lock())
+        mint_lock = _mint_locks.setdefault(lock_key, threading.Lock())
 
     with mint_lock:
         # Another thread may have minted while we waited for mint_lock.
-        hit = _cached_token(installation_id, min_ttl_seconds)
+        hit = _cached_token(*lookup)
         if hit is not None:
             return hit
-        fresh = _request_installation_token(installation_id)
+        fresh = (
+            _request_installation_token(installation_id)
+            if permissions is None
+            else _request_installation_token(installation_id, permissions)
+        )
         with _lock:
-            _cache[installation_id] = fresh
+            cache[installation_id] = fresh
         return fresh.token
 
 
@@ -215,7 +257,7 @@ def token_expires_at(token: str) -> float | None:
     Lets a job payload carry the real expiry of the installation token it embeds, so the worker can refuse to
     run (or retry) a job whose token has lapsed instead of failing with an opaque 401."""
     with _lock:
-        return next((c.expires_at for c in _cache.values() if c.token == token), None)
+        return next((c.expires_at for c in (*_cache.values(), *_cache_read_only.values()) if c.token == token), None)
 
 
 def get_user_login_by_id(installation_token: str, github_user_id: int) -> str | None:
@@ -321,5 +363,6 @@ def clear_cache() -> None:
     global _slug_cache
     with _lock:
         _cache.clear()
+        _cache_read_only.clear()
         _mint_locks.clear()
         _slug_cache = None

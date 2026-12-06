@@ -9,7 +9,9 @@ It follows scheduled_scan_sweep.py and keeps its safety rails, because it writes
   MAX_ORGS_PER_TICK orgs per automation per tick, longest-waiting first;
 - a per-tenant advisory lock plus a re-check of "is it still due" after taking it, so two API replicas don't
   both run the same org;
-- a ``<name>.scheduled_started`` marker is committed before the GitHub work, a failure is recorded as
+- a ``<name>.scheduled_started`` marker is committed before the GitHub work and refreshed as
+  ``<name>.scheduled_running`` every RUN_HEARTBEAT_INTERVAL while it goes (so a run longer than IN_PROGRESS_WINDOW is
+  not started a second time by another replica), a failure is recorded as
   ``<name>.scheduled_failed`` and retried only after FAILURE_RETRY, and success as ``<name>.scheduled``;
 - every write to a PR is audited under the system actor, exactly like the manual run;
 - a run in which any repository or PR errored is recorded as failed (retried after FAILURE_RETRY), not as a
@@ -24,6 +26,7 @@ nothing and records nothing, so the first run after it is turned on is not held 
 """
 
 import logging
+import threading
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
@@ -33,7 +36,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from src.core.app_config import get_config
-from src.core.db import set_session_tenant
+from src.core.db import SessionLocal, set_session_tenant
 from src.repositories import audit_repo, automation_settings_repo
 from src.services import dependabot_triage, notifications, pr_nudge, stale_cache_clear
 from src.services.github_client import GitHubClient
@@ -48,6 +51,9 @@ MAX_REPOS_PER_RUN = 20
 _GRACE = timedelta(hours=1)
 FAILURE_RETRY = timedelta(hours=6)
 IN_PROGRESS_WINDOW = timedelta(hours=1)
+# A run that outlasts IN_PROGRESS_WINDOW would look dead to another replica and be started again, so a live run
+# records `<name>.scheduled_running` this often (well inside the window) from a thread with its own session.
+RUN_HEARTBEAT_INTERVAL = timedelta(minutes=20)
 # An org that opts in while the instance cadence is off runs weekly, the gentlest setting.
 _OPT_IN_DEFAULT = "weekly"
 
@@ -244,7 +250,16 @@ def _due_since(db: Session, auto: Automation, tenant_id: int, cadence: str, now:
     failed = _last_action_at(db, tenant_id, f"{auto.name}.scheduled_failed")
     if failed is not None and now - failed < FAILURE_RETRY:
         return None
-    started = _last_action_at(db, tenant_id, f"{auto.name}.scheduled_started")
+    started = max(
+        filter(
+            None,
+            (
+                _last_action_at(db, tenant_id, f"{auto.name}.scheduled_started"),
+                _last_action_at(db, tenant_id, f"{auto.name}.scheduled_running"),
+            ),
+        ),
+        default=None,
+    )
     if started is not None and now - started < IN_PROGRESS_WINDOW and (last_run is None or started > last_run):
         return None  # another replica (or an earlier tick) is running it right now
     return last_run or datetime.fromtimestamp(0, tz=timezone.utc)
@@ -280,6 +295,34 @@ def _record_failure(db: Session, auto: Automation, tenant_id: int, org_login: st
     return False
 
 
+class _RunHeartbeat:
+    """Context manager: while a scheduled run is going, records ``<name>.scheduled_running`` every
+    RUN_HEARTBEAT_INTERVAL so another replica's due check (see _due_since) keeps seeing it as in progress."""
+
+    def __init__(self, auto: "Automation", tenant_id: int, org_login: str):
+        self._auto, self._tenant_id, self._org_login = auto, tenant_id, org_login
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._loop, name=f"{auto.name}-run-heartbeat", daemon=True)
+
+    def _loop(self) -> None:
+        while not self._stop.wait(RUN_HEARTBEAT_INTERVAL.total_seconds()):
+            try:
+                with SessionLocal() as session:  # its own: a Session is not safe to share across threads
+                    audit_repo.write(
+                        session, actor=self._auto.actor, action=f"{self._auto.name}.scheduled_running",
+                        target=self._org_login, payload={}, tenant_id=self._tenant_id,
+                    )
+            except Exception:
+                logger.warning("scheduled %s: could not record the run heartbeat", self._auto.name, exc_info=True)
+
+    def __enter__(self) -> "_RunHeartbeat":
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self._stop.set()
+
+
 def _run_one(db: Session, auto: Automation, org_id: int, tenant_id: int, org_login: str, cadence: str, now: datetime) -> bool:
     set_session_tenant(db, tenant_id)
     if not try_acquire_sweep_slot(db, auto.name, tenant_id):
@@ -308,7 +351,8 @@ def _run_one(db: Session, auto: Automation, org_id: int, tenant_id: int, org_log
     # Commit the marker (releasing the transaction-scoped lock) before the long GitHub work.
     audit_repo.write(db, actor=auto.actor, action=f"{auto.name}.scheduled_started", target=org_login, payload={}, tenant_id=tenant_id)
     try:
-        summary = auto.run(db, GitHubClient(token), tenant_id, org_login, repos, auto.actor)
+        with _RunHeartbeat(auto, tenant_id, org_login):
+            summary = auto.run(db, GitHubClient(token), tenant_id, org_login, repos, auto.actor)
         audit_repo.write(
             db, actor=auto.actor, action=f"{auto.name}.scheduled", target=org_login,
             payload={"cadence": cadence, **summary}, tenant_id=tenant_id,

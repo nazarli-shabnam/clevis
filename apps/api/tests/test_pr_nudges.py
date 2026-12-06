@@ -66,7 +66,7 @@ def _wire(mock, *, prs, comments=None):
     list returned for every PR (default: none, i.e. not previously nudged)."""
     inst = mock.return_value
 
-    def paginated(path, params=None):
+    def paginated(path, params=None, **_):
         if path.endswith("/pulls"):
             return prs
         if path.endswith("/comments"):
@@ -396,7 +396,7 @@ def test_dry_run_reports_what_would_be_posted_without_writing_or_notifying(clien
 
     with patch("src.routers.pr_nudges.GitHubClient") as mock, patch("src.routers.pr_nudges.notifications") as notif:
         inst = _wire(mock, prs=prs)
-        inst.request_paginated.side_effect = lambda path, params=None: (
+        inst.request_paginated.side_effect = lambda path, params=None, **_: (
             prs if path.endswith("/pulls") else comments_for.get(int(path.split("/")[-2]), [])
         )
         resp = client.post("/me/repos/acme/api/pr-nudges", json={"token": "ghp_admin", "dry_run": True})
@@ -452,7 +452,7 @@ def test_dry_run_read_error_after_a_planned_action_is_raised_not_truncated():
     fake = _FakeClient(stale)
     real = fake.request_paginated
 
-    def paginated(path, params=None):
+    def paginated(path, params=None, **_):
         if "/issues/2/comments" in path:
             raise httpx.HTTPStatusError("500", request=httpx.Request("GET", "https://x"), response=httpx.Response(500))
         return real(path, params=params)
@@ -500,7 +500,48 @@ def test_label_mode_skips_already_labelled_prs_and_they_do_not_use_the_cap():
 )
 def test_only_a_marker_from_the_app_or_a_writer_counts_as_an_earlier_nudge(comment, nudged):
     class _Client:
-        def request_paginated(self, path, params=None):
+        def request_paginated(self, path, params=None, **_):
             return [comment, "not a comment object"]
 
     assert pr_nudge._already_nudged(_Client(), "o", "r", 1) is nudged
+
+
+def test_the_comment_walk_ends_at_the_page_that_holds_the_nudge_marker():
+    pages = iter(
+        [
+            [{"body": "chat", "user": {"type": "User"}, "author_association": "NONE"}] * 100,
+            [{"body": "x <!-- clevis:pr-nudge -->", "user": {"type": "Bot"}}],
+            [{"body": "never read"}],
+        ]
+    )
+    read = []
+
+    class _Resp:
+        status_code = 200
+
+        def __init__(self, body, has_next):
+            self._body, self.headers = body, {"Link": '<https://api.github.com/x?page=2>; rel="next"'} if has_next else {}
+
+        def json(self):
+            return self._body
+
+        def raise_for_status(self):
+            return None
+
+    class _HttpxClient:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def get(self, url, headers=None, params=None):
+            body = next(pages)
+            read.append(body)
+            return _Resp(body, has_next=True)
+
+    from src.services.github_client import GitHubClient
+
+    with patch("src.services.github_client.httpx.Client", return_value=_HttpxClient()):
+        assert pr_nudge._already_nudged(GitHubClient("t"), "o", "r", 1) is True
+    assert len(read) == 2  # the third page was never requested

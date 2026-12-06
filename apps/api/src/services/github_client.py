@@ -1,4 +1,5 @@
 import time
+from collections.abc import Callable
 import httpx
 from checks.github_checks import retry_delay
 from fastapi import HTTPException
@@ -69,13 +70,20 @@ class GitHubClient:
         raise RuntimeError("request loop exhausted without returning")
 
     def request_paginated(
-        self, path: str, params: dict | None = None, items_key: str | None = None, max_items: int | None = None
+        self,
+        path: str,
+        params: dict | None = None,
+        items_key: str | None = None,
+        max_items: int | None = None,
+        stop_when: Callable[[list], bool] | None = None,
     ) -> list:
         """GET every page of a list endpoint, following the `Link: rel="next"` header.
         `items_key` is for endpoints like /installation/repositories that nest the
         array under a field instead of returning it bare. `max_items` stops following
         pages once that many items are collected (the result is cut to it), so a caller
-        that caps its response doesn't fetch what it will discard."""
+        that caps its response doesn't fetch what it will discard. `stop_when(page_items)` is asked after each
+        page and, when true, ends the walk there (the result then holds the pages read so far), so a caller
+        looking for one item doesn't read pages past it."""
         results: list = []
         url: str | None = f"{self.base}{path}"
         next_params = dict(params or {})
@@ -98,9 +106,12 @@ class GitHubClient:
                     resp.raise_for_status()
                     break
                 body = resp.json()
-                results.extend(body[items_key] if items_key else body)
+                page_items = body[items_key] if items_key else body
+                results.extend(page_items)
                 if max_items is not None and len(results) >= max_items:
                     return results[:max_items]
+                if stop_when is not None and stop_when(page_items):
+                    return results
                 next_params = {}
                 url = None
                 for part in resp.headers.get("Link", "").split(","):

@@ -50,16 +50,27 @@ class InsufficientOrgRole(RuntimeError):
 
 
 def _from_installation(
-    installation: GitHubInstallation | None, for_job: bool = False, for_scan: bool = False
+    installation: GitHubInstallation | None, for_job: bool = False, for_scan: bool = False, read_only: bool = False
 ) -> str | None:
     if installation is None or installation.installation_id is None:
         return None
+    # A scan only reads, so its token never needs more than read access; a caller whose work only reads (a
+    # backfill job) asks for the same with read_only=True. Unknown granted permissions mean "do not narrow".
+    narrowed = (
+        github_app.read_only_permissions(installation.granted_permissions) if (read_only or for_scan) else None
+    )
+    # Passed only when there is something to narrow to, so every other mint is the call it always was.
+    extra = {"read_only_permissions": narrowed} if narrowed else {}
     try:
         if for_job:
-            return github_app.get_installation_token(installation.installation_id, github_app.JOB_TOKEN_MIN_TTL_SECONDS)
+            return github_app.get_installation_token(
+                installation.installation_id, github_app.JOB_TOKEN_MIN_TTL_SECONDS, **extra
+            )
         if for_scan:
-            return github_app.get_installation_token(installation.installation_id, github_app.SCAN_TOKEN_MIN_TTL_SECONDS)
-        return github_app.get_installation_token(installation.installation_id)
+            return github_app.get_installation_token(
+                installation.installation_id, github_app.SCAN_TOKEN_MIN_TTL_SECONDS, **extra
+            )
+        return github_app.get_installation_token(installation.installation_id, **extra)
     except github_app.GitHubAppNotConfigured:
         # Deployment-wide: the App isn't set up at all -- worth a log line since every
         # installation-backed request will hit this until an operator configures the App.
@@ -101,6 +112,11 @@ def _saved_token(db: Session, account_login: str) -> str | None:
         return None
 
 
+def saved_token(db: Session, account_login: str) -> str | None:
+    """Public form of _saved_token: the PAT saved for `account_login`, for a workspace-admin session user only."""
+    return _saved_token(db, account_login)
+
+
 def _github_app_configured() -> bool:
     return bool(github_app_credentials.app_id() and github_app_credentials.private_key())
 
@@ -131,8 +147,12 @@ def resolve_org_token(
     allow_client_token: bool = True,
     for_job: bool = False,
     for_scan: bool = False,
+    read_only: bool = False,
 ) -> str:
     """Installation token first; else the caller's own token.
+
+    `read_only=True` is for work that only reads from GitHub (a backfill job): the installation token is
+    limited to read access (see github_app.read_only_permissions). Scans get that automatically.
 
     `for_job=True` is for a token that will be stored in a background job payload: an installation
     token is then guaranteed enough remaining lifetime to outlast the worker's retries. `for_scan=True`
@@ -147,7 +167,7 @@ def resolve_org_token(
         if _github_app_configured()
         else None
     )
-    token = _from_installation(installation, for_job, for_scan)
+    token = _from_installation(installation, for_job, for_scan, read_only)
     if token:
         return token
     if client_token:
@@ -171,13 +191,14 @@ def resolve_personal_token(
     client_token: str | None,
     for_job: bool = False,
     for_scan: bool = False,
+    read_only: bool = False,
 ) -> str:
     installation = (
         installation_repo.get_for_user(db, owner_user_id=owner_user_id, account_login=account_login)
         if _github_app_configured()
         else None
     )
-    token = _from_installation(installation, for_job, for_scan)
+    token = _from_installation(installation, for_job, for_scan, read_only)
     if token:
         return token
     if client_token:

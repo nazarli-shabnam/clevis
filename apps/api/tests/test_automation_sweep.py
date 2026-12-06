@@ -344,3 +344,52 @@ def test_scheduled_triage_does_not_audit_every_pr_that_is_not_from_dependabot(db
     actions = [a for a, _ in _actions(db, org)]
     assert actions.count("dependabot_triage.skipped") == 1  # the draft Dependabot PR, not the two human PRs
     assert "dependabot_triage.approved" in actions
+
+
+def test_a_run_longer_than_the_in_progress_window_is_not_started_again_by_another_replica(db, org):
+    """#1687: the started marker alone expires after IN_PROGRESS_WINDOW; the running heartbeat keeps it alive."""
+    auto = automation_sweep.AUTOMATIONS[0]
+    now = automation_sweep.datetime.now(automation_sweep.timezone.utc)
+    window = automation_sweep.IN_PROGRESS_WINDOW
+    db.execute(text(f"SET app.tenant_id = {int(org.tenant_id)}"))
+    for action, age in ((f"{auto.name}.scheduled_started", window * 2), (f"{auto.name}.scheduled_running", window / 6)):
+        db.execute(
+            text("INSERT INTO audit_logs (actor, action, target, payload, tenant_id, created_at) "
+                 "VALUES (:a, :act, 'acme', '{}', :t, :c)"),
+            {"a": auto.actor, "act": action, "t": org.tenant_id, "c": now - age},
+        )
+    db.commit()
+    assert automation_sweep._due_since(db, auto, org.tenant_id, "daily", now) is None
+
+    # Without the heartbeat the same run looks dead and is picked up again.
+    db.execute(text("DELETE FROM audit_logs WHERE action = :a AND tenant_id = :t"), {"a": f"{auto.name}.scheduled_running", "t": org.tenant_id})
+    db.commit()
+    assert automation_sweep._due_since(db, auto, org.tenant_id, "daily", now) is not None
+
+
+def test_a_running_scheduled_run_records_a_heartbeat_from_its_own_session(db, org, monkeypatch):
+    auto = automation_sweep.AUTOMATIONS[0]
+    written = []
+    monkeypatch.setattr(automation_sweep, "RUN_HEARTBEAT_INTERVAL", automation_sweep.timedelta(milliseconds=20))
+
+    class _Session:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(automation_sweep, "SessionLocal", lambda: _Session())
+    monkeypatch.setattr(
+        automation_sweep.audit_repo, "write", lambda session, **kw: written.append((type(session).__name__, kw["action"]))
+    )
+    with automation_sweep._RunHeartbeat(auto, org.tenant_id, "acme"):
+        import time
+
+        time.sleep(0.3)
+    count = len(written)
+    assert count >= 1 and all(w == ("_Session", f"{auto.name}.scheduled_running") for w in written)
+    import time
+
+    time.sleep(0.1)
+    assert len(written) == count  # it stops with the run
