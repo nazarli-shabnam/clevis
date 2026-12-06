@@ -173,7 +173,7 @@ def test_scan_results_repo_list_recent_respects_limit(db):
 def test_org_history_outsider_forbidden(http, db):
     org_repo.get_or_create(db, github_login="acme")
     resp = http.get("/orgs/acme/analytics/history")
-    assert resp.status_code == 403
+    assert resp.status_code == 404
 
 
 def test_org_history_unknown_org_returns_404(http):

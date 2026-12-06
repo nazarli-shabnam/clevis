@@ -88,7 +88,7 @@ def test_list_org_installations_returns_rows(db, acme_org):
 
 def test_list_org_installations_outsider_forbidden(db, acme_org):
     resp = _client(db, _OUTSIDER).get("/orgs/acme/installations")
-    assert resp.status_code == 403
+    assert resp.status_code == 404
 
 
 def test_list_org_installations_requires_auth(db, acme_org):
@@ -814,7 +814,7 @@ def test_delete_org_installation_outsider_forbidden(db, acme_org):
         db, account_login="acme", account_type="Organization", auth_mode="app", installation_id=42, org_id=acme_org["org"].id
     )
     resp = _client(db, _OUTSIDER).delete("/orgs/acme/installations/42")
-    assert resp.status_code == 403
+    assert resp.status_code == 404
 
 
 def test_delete_org_installation_nonexistent_installation_id_404s(db, acme_org):

@@ -843,7 +843,7 @@ def test_non_member_forbidden(db):
     app.dependency_overrides[get_db] = lambda: db
     client = TestClient(app)
     resp = client.post("/orgs/acme/repos", json={})
-    assert resp.status_code == 403
+    assert resp.status_code == 404
 
 
 def test_list_pulls_rejects_an_unknown_state_with_422(repos_client):

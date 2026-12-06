@@ -125,7 +125,7 @@ def test_failed_runs_non_member_forbidden(db):
     app.dependency_overrides[require_auth] = lambda: UserOut(id=999, email="outsider@example.com", name=None, is_workspace_admin=False)
     app.dependency_overrides[get_db] = lambda: db
     resp = TestClient(app).post("/github/orgs/acme/failed-runs", json={})
-    assert resp.status_code == 403
+    assert resp.status_code == 404
 
 
 def test_release_timeline_filters_by_days_and_excludes_missing_published_at(client):

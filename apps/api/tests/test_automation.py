@@ -330,7 +330,7 @@ def test_org_list_workflows_outsider_forbidden(db, acme_org):
     resp = client.get(
         "/orgs/acme/repos/acme/demo/workflows", headers={"X-GitHub-Token": "ghp_testtoken123456789012345678901234"}
     )
-    assert resp.status_code == 403
+    assert resp.status_code == 404
 
 
 def test_org_dispatch_owner_mismatch_forbidden(db, acme_org):

@@ -194,7 +194,7 @@ def test_permission_audit_outsider_forbidden(db):
     app.dependency_overrides[require_auth] = lambda: UserOut(id=999, email="outsider@example.com", name=None, is_workspace_admin=False)
     app.dependency_overrides[get_db] = lambda: db
     resp = TestClient(app).get("/github/orgs/acme/permission-audit")
-    assert resp.status_code == 403
+    assert resp.status_code == 404
 
 
 def test_inactive_members_from_ingested_db_flags_member_with_no_push_events(db, acme_org_with_installation):

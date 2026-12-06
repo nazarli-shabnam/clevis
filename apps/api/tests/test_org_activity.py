@@ -83,7 +83,7 @@ def test_org_admin_sees_only_their_orgs_audit_rows(db, world):
 
 def test_a_member_and_another_orgs_admin_are_forbidden(db, world):
     assert _client(db, world["users"]["acme_member"]).get("/orgs/acme/audit").status_code == 403
-    assert _client(db, world["users"]["globex_admin"]).get("/orgs/acme/audit").status_code == 403
+    assert _client(db, world["users"]["globex_admin"]).get("/orgs/acme/audit").status_code == 404
     assert _client(db, world["users"]["acme_member"]).get("/orgs/acme/jobs").status_code == 403
     assert _client(db, world["users"]["globex_admin"]).get("/orgs/acme/jobs").status_code == 403
 
@@ -314,7 +314,7 @@ def test_export_is_itself_audited_after_the_read(db, world):
 def test_export_is_admin_only_tenant_scoped_validated_and_rate_limited(db, world):
     member = _client(db, world["users"]["acme_member"])
     assert member.get("/orgs/acme/audit/export").status_code == 403
-    assert _client(db, world["users"]["globex_admin"]).get("/orgs/acme/audit/export").status_code == 403
+    assert _client(db, world["users"]["globex_admin"]).get("/orgs/acme/audit/export").status_code == 404
     admin = _client(db, world["users"]["acme_admin"])
     inverted = admin.get("/orgs/acme/audit/export", params={"since": "2026-02-01T00:00:00Z", "until": "2026-01-01T00:00:00Z"})
     assert inverted.status_code == 422

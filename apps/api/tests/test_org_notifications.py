@@ -308,8 +308,8 @@ def test_preferences_are_per_org_and_reject_unknown_kinds_and_outsiders(db, worl
 
 
 def test_access_is_limited_to_org_members(db, world):
-    assert _client(db, world["users"]["other_admin"]).get("/orgs/acme/notifications").status_code == 403
-    assert _client(db, world["users"]["other_admin"]).post("/orgs/acme/notifications/read").status_code == 403
+    assert _client(db, world["users"]["other_admin"]).get("/orgs/acme/notifications").status_code == 404
+    assert _client(db, world["users"]["other_admin"]).post("/orgs/acme/notifications/read").status_code == 404
     assert _client(db, world["users"]["member"]).get("/orgs/nosuch/notifications").status_code == 404
 
 
