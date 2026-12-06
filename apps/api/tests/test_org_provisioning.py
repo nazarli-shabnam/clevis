@@ -278,16 +278,20 @@ def test_a_pat_connection_creates_a_pat_sourced_admin_membership(db):
     assert membership.role == "admin" and membership.source == "pat"
 
 
-def _sign_in(db, user, orgs, *, saved="ghp_saved", gh_role="admin", gh_error=None):
-    role = patch.object(
-        org_provisioning.github_app,
-        "get_org_membership_role",
-        side_effect=gh_error,
-        return_value=gh_role,
+def _sign_in(db, user, orgs, *, saved="ghp_saved", gh_role="admin", gh_error=None, state=None, org_id=None):
+    """Sign in with `orgs` from the user token; the saved PAT's membership lookup answers `gh_role` (None = GitHub
+    says not a member), or `state` ("unknown" = a 404 that proves nothing), or raises `gh_error`."""
+    from src.services.github_app import OrgMembershipLookup
+
+    if state is None:
+        state = "active" if gh_role else "absent"
+    answer = OrgMembershipLookup(state, gh_role if state == "active" else None, org_id)
+    lookup = patch.object(
+        org_provisioning.github_app, "lookup_org_membership", side_effect=gh_error, return_value=answer
     )
     with patch.object(github_oauth, "list_user_org_memberships", return_value=orgs), patch.object(
         org_provisioning, "saved_token", return_value=saved
-    ), role as asked:
+    ), lookup as asked:
         org_provisioning.sync_org_admin_memberships(db, user, "user-token")
     return asked
 
@@ -303,7 +307,7 @@ def test_a_pat_membership_whose_github_grant_is_gone_is_revoked(db):
     org, user = _pat_admin(db)
     _add_other_admin(db, org.id, "co-admin@example.com")
     asked = _sign_in(db, user, [], gh_role=None)
-    asked.assert_called_once_with("ghp_saved", "acme", "pat-user")
+    asked.assert_called_once_with("ghp_saved", "acme", "pat-user", absent_needs_scope_proof=True)
     assert org_membership_repo.get(db, org_id=org.id, user_id=user.id) is None
 
 
@@ -350,3 +354,24 @@ def test_when_the_pat_cannot_verify_an_org_the_user_token_lists_as_member_still_
     member = [github_oauth.GitHubOrgMembership(github_org_id=1, login="acme", role="member")]
     _sign_in(db, user, member, saved=None)  # no saved PAT to ask with
     assert org_membership_repo.get(db, org_id=org.id, user_id=user.id).role == "member"
+
+
+def test_a_404_that_proves_nothing_does_not_revoke_the_membership(db):
+    """A PAT without org-read scope gets 404 for a member too: that is "unknown", not "not a member"."""
+    org, user = _pat_admin(db)
+    _add_other_admin(db, org.id, "co-admin6@example.com")
+    _sign_in(db, user, [], state="unknown")
+    assert org_membership_repo.get(db, org_id=org.id, user_id=user.id).role == "admin"
+
+
+def test_a_role_in_a_different_org_that_now_holds_the_login_is_not_a_grant_for_this_one(db):
+    org, user = _pat_admin(db)  # connected as GitHub org 1
+    _add_other_admin(db, org.id, "co-admin7@example.com")
+    _sign_in(db, user, [], gh_role="admin", org_id=2)  # 'acme' now belongs to GitHub org 2
+    assert org_membership_repo.get(db, org_id=org.id, user_id=user.id) is None
+
+
+def test_a_matching_org_id_keeps_the_admin_role(db):
+    org, user = _pat_admin(db)
+    _sign_in(db, user, [], gh_role="admin", org_id=1)
+    assert org_membership_repo.get(db, org_id=org.id, user_id=user.id).role == "admin"

@@ -97,7 +97,9 @@ def _capture_permissions_best_effort(db: Session, installation_id: int | None, i
     if not isinstance(permissions, dict):
         return
     try:
-        installation_repo.update_permissions(db, installation_id=installation_id, permissions=permissions)
+        _, changed = installation_repo.update_permissions(db, installation_id=installation_id, permissions=permissions)
+        if changed:
+            github_app.forget_installation_tokens(installation_id)
     except Exception:
         db.rollback()
         logger.exception("failed to capture permissions for installation %s", installation_id)
@@ -162,7 +164,9 @@ def _refresh_permissions(db: Session, installation_id: int):
     permissions = _fetch_installation(installation_id).get("permissions")
     if not isinstance(permissions, dict):
         raise HTTPException(status_code=502, detail="GitHub did not return installation permissions")
-    installation_repo.update_permissions(db, installation_id=installation_id, permissions=permissions)
+    _, changed = installation_repo.update_permissions(db, installation_id=installation_id, permissions=permissions)
+    if changed:
+        github_app.forget_installation_tokens(installation_id)
 
 
 @router.get("/me/installations/lookup/{installation_id}", response_model=InstallationLookupOut)

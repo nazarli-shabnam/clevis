@@ -368,8 +368,11 @@ def test_a_run_longer_than_the_in_progress_window_is_not_started_again_by_anothe
 
 
 def test_a_running_scheduled_run_records_a_heartbeat_from_its_own_session(db, org, monkeypatch):
+    import threading
+
     auto = automation_sweep.AUTOMATIONS[0]
     written = []
+    first_write = threading.Event()
     monkeypatch.setattr(automation_sweep, "RUN_HEARTBEAT_INTERVAL", automation_sweep.timedelta(milliseconds=20))
 
     class _Session:
@@ -379,17 +382,18 @@ def test_a_running_scheduled_run_records_a_heartbeat_from_its_own_session(db, or
         def __exit__(self, *exc):
             return False
 
-    monkeypatch.setattr(automation_sweep, "SessionLocal", lambda: _Session())
-    monkeypatch.setattr(
-        automation_sweep.audit_repo, "write", lambda session, **kw: written.append((type(session).__name__, kw["action"]))
-    )
-    with automation_sweep._RunHeartbeat(auto, org.tenant_id, "acme"):
-        import time
+    def record(session, **kw):
+        written.append((type(session).__name__, kw["action"]))
+        first_write.set()
 
-        time.sleep(0.3)
+    monkeypatch.setattr(automation_sweep, "SessionLocal", lambda: _Session())
+    monkeypatch.setattr(automation_sweep.audit_repo, "write", record)
+    heartbeat = automation_sweep._RunHeartbeat(auto, org.tenant_id, "acme")
+    with heartbeat:
+        assert first_write.wait(5)  # a beat arrived while the run was going: no sleep to race against
+    heartbeat._thread.join(5)  # the loop has seen the stop and finished, so nothing can append after this
+    assert not heartbeat._thread.is_alive()
     count = len(written)
     assert count >= 1 and all(w == ("_Session", f"{auto.name}.scheduled_running") for w in written)
-    import time
-
-    time.sleep(0.1)
-    assert len(written) == count  # it stops with the run
+    heartbeat._stop.wait(0.1)
+    assert len(written) == count  # it stopped with the run

@@ -251,7 +251,7 @@ def test_a_job_reaped_while_it_waited_in_the_pool_never_runs(db, inline_jobs):
     db.commit()
     ran = []
 
-    api_job_runner._run(job_id, None, 1, lambda session: ran.append(1))
+    api_job_runner._run(job_id, None, 1, lambda session: ran.append(1), lambda: None)
 
     assert ran == []
     db.expire_all()
@@ -267,7 +267,7 @@ def test_a_job_reaped_mid_run_keeps_its_failed_status(db, inline_jobs):
         session.commit()
         return {"ok": True}
 
-    api_job_runner._run(job_id, None, 1, work)
+    api_job_runner._run(job_id, None, 1, work, lambda: None)
 
     db.expire_all()
     job = db.get(Job, job_id)

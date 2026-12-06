@@ -78,12 +78,13 @@ _DELETE_DELIVERIES = (
     "DELETE FROM webhook_deliveries WHERE id IN ("
     "SELECT id FROM webhook_deliveries WHERE status = ANY(:statuses) AND received_at < :cutoff LIMIT :limit)"
 )
-# The outer WHERE repeats the predicates: a row adopted (tenant bound) after the subquery picked it must
-# survive, and under READ COMMITTED only the outer conditions are re-checked against the updated row.
-_DELETE_ORPHAN_DELIVERIES = (
-    "DELETE FROM webhook_deliveries WHERE tenant_id IS NULL AND status = 'queued' AND id IN ("
-    "SELECT id FROM webhook_deliveries WHERE status = 'queued' AND tenant_id IS NULL "
-    "AND received_at < :cutoff LIMIT :limit)"
+# A 'queued' row past the retention window is dead whatever its tenant: the requeue sweep stops re-adding it after
+# a day, and a stream entry the consumer never settled is long gone, so what is left is a payload nobody will read.
+# (Rows with no tenant, which the requeue sweep never touches, are the common case.) The outer WHERE repeats the
+# predicate: under READ COMMITTED only the outer conditions are re-checked against a row updated meanwhile.
+_DELETE_STALE_QUEUED_DELIVERIES = (
+    "DELETE FROM webhook_deliveries WHERE status = 'queued' AND received_at < :cutoff AND id IN ("
+    "SELECT id FROM webhook_deliveries WHERE status = 'queued' AND received_at < :cutoff LIMIT :limit)"
 )
 _DELETE_JOBS = (
     "DELETE FROM jobs WHERE id IN ("
@@ -134,7 +135,7 @@ def _purge_deliveries(db: Session, cutoff: datetime) -> int:
     finished = _delete_in_batches(
         db, _DELETE_DELIVERIES, {"statuses": list(_TERMINAL_DELIVERY_STATUSES), "cutoff": cutoff}
     )
-    return finished + _delete_in_batches(db, _DELETE_ORPHAN_DELIVERIES, {"cutoff": cutoff})
+    return finished + _delete_in_batches(db, _DELETE_STALE_QUEUED_DELIVERIES, {"cutoff": cutoff})
 
 
 def _purge_jobs(db: Session, cutoff: datetime) -> int:

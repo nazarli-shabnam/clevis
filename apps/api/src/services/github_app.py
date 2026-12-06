@@ -25,6 +25,7 @@ from cryptography.hazmat.primitives.serialization import load_pem_private_key
 
 from src.core.config import settings
 from src.services import github_app_credentials
+from src.services.app_permissions import WRITE_ONLY_PERMISSIONS
 
 logger = logging.getLogger(__name__)
 
@@ -106,10 +107,19 @@ def generate_app_jwt(*, now: int | None = None) -> str:
 
 def read_only_permissions(granted: dict | None) -> dict | None:
     """`granted` (an installation's permissions as last observed) with every level lowered to ``read``: what a
-    token for work that only reads needs. None when nothing is known, which means "do not narrow"."""
-    if not granted:
-        return None
-    return {name: "read" for name in granted}
+    token for work that only reads needs. A permission GitHub only offers at ``write`` (``workflows``) is left
+    out: it has no ``read`` level, and asking for one would make every narrowed mint fail and fall back to the
+    full token. None when nothing is known, which means "do not narrow"."""
+    narrowed = {name: "read" for name in (granted or {}) if name not in WRITE_ONLY_PERMISSIONS}
+    return narrowed or None
+
+
+def forget_installation_tokens(installation_id: int) -> None:
+    """Drop this installation's cached tokens (full and read-only). Called when its permissions change, so a
+    token minted before a grant is not handed out for the rest of its lifetime without the new permission."""
+    with _lock:
+        _cache.pop(installation_id, None)
+        _cache_read_only.pop(installation_id, None)
 
 
 def _request_installation_token(installation_id: int, permissions: dict | None = None) -> _CachedToken:
@@ -279,27 +289,57 @@ def get_user_login_by_id(installation_token: str, github_user_id: int) -> str | 
     return login if isinstance(login, str) and login else None
 
 
-def get_org_membership_role(installation_token: str, org_login: str, username: str) -> str | None:
-    """Ask GitHub, authenticated as the App installation (not a user token), what role
-    `username` holds in `org_login` -- "admin" | "member" -- or None if they have no
-    active membership visible to the installation. Requires the App's "Members: read"
-    permission. Used to bootstrap a brand-new Org/OrgMembership at install-sync time
-    without needing the caller's OAuth user token."""
+@dataclass(frozen=True)
+class OrgMembershipLookup:
+    """What GitHub said about one user's membership of one org. ``state`` is ``active`` (role and the org's id
+    are set), ``absent`` (GitHub says they are not a member, or only invited) or ``unknown`` (GitHub answered
+    404 to a token that could not have seen the membership either way)."""
+
+    state: str
+    role: str | None = None
+    org_id: int | None = None
+
+
+_ORG_READ_SCOPES = frozenset({"read:org", "write:org", "admin:org"})
+
+
+def lookup_org_membership(
+    token: str, org_login: str, username: str, *, absent_needs_scope_proof: bool = False
+) -> OrgMembershipLookup:
+    """``GET /orgs/{org}/memberships/{user}`` with `token`.
+
+    GitHub answers 404 both for "not a member" and for "this token may not see memberships", so for a personal
+    access token (``absent_needs_scope_proof=True``) a 404 counts as ``absent`` only when the response shows the
+    token carries an org-read scope (``X-OAuth-Scopes``); a fine-grained token, which sends no scope header, gets
+    ``unknown``. An installation token needs no proof (the App's "Members: read" permission is what is checked)."""
     url = f"{settings.github_api_base}/orgs/{org_login}/memberships/{username}"
     headers = {
-        "Authorization": f"Bearer {installation_token}",
+        "Authorization": f"Bearer {token}",
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
     }
     with httpx.Client(timeout=20) as client:
         resp = client.get(url, headers=headers)
     if resp.status_code == 404:
-        return None
+        if not absent_needs_scope_proof:
+            return OrgMembershipLookup("absent")
+        scopes = {s.strip() for s in resp.headers.get("X-OAuth-Scopes", "").split(",")}
+        return OrgMembershipLookup("absent" if scopes & _ORG_READ_SCOPES else "unknown")
     resp.raise_for_status()
     data = resp.json()
     if data.get("state") != "active":
-        return None
-    return data.get("role")
+        return OrgMembershipLookup("absent")
+    org_id = (data.get("organization") or {}).get("id")
+    return OrgMembershipLookup("active", data.get("role"), org_id if isinstance(org_id, int) else None)
+
+
+def get_org_membership_role(installation_token: str, org_login: str, username: str) -> str | None:
+    """Ask GitHub, authenticated as the App installation (not a user token), what role
+    `username` holds in `org_login` -- "admin" | "member" -- or None if they have no
+    active membership visible to the installation. Requires the App's "Members: read"
+    permission. Used to bootstrap a brand-new Org/OrgMembership at install-sync time
+    without needing the caller's OAuth user token."""
+    return lookup_org_membership(installation_token, org_login, username).role
 
 
 def credentials_configured() -> bool:

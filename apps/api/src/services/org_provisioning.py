@@ -134,7 +134,8 @@ def _reverify_pat_membership(db: Session, user: User, org: Org, membership, user
     """Re-check a PAT-linked membership against GitHub, with the org's saved PAT (only a workspace admin may use
     it, and `user` is the session user here). A grant GitHub no longer shows is revoked and an admin that is now
     a plain member is demoted, as for a GitHub-sourced row, so the role cannot outlive its GitHub grant. When it
-    cannot be asked (no saved PAT, no linked GitHub login, GitHub unreachable), only what the user's own token
+    cannot be asked (no saved PAT, no linked GitHub login, GitHub unreachable, or a 404 to a token that could not
+    have seen the membership, see github_app.lookup_org_membership), only what the user's own token
     shows is used: an org it lists with a plain-member role demotes an admin (positive evidence), while an org
     it does not list proves nothing (it never could show a PAT-connected org), so the row is left as it is and
     the next sign-in asks again."""
@@ -143,15 +144,23 @@ def _reverify_pat_membership(db: Session, user: User, org: Org, membership, user
     verified = False
     if token and user.github_login:
         try:
-            gh_role = github_app.get_org_membership_role(token, org.github_login, user.github_login)
-            verified = True
+            lookup = github_app.lookup_org_membership(
+                token, org.github_login, user.github_login, absent_needs_scope_proof=True
+            )
         except Exception:  # noqa: BLE001 -- best-effort; must never block login
             logger.warning(
                 "Could not re-verify the PAT-linked membership of user %s in %s", user.id, org.github_login, exc_info=True
             )
+        else:
+            verified = lookup.state != "unknown"
+            if lookup.state == "active":
+                # The login may now belong to a different GitHub org than the one this Clevis org was
+                # connected as: a role in that other org is no grant for this one.
+                same_org = lookup.org_id is None or org.github_org_id is None or lookup.org_id == org.github_org_id
+                gh_role = lookup.role if same_org else None
     if not verified:
         if user_token_role != "member":
-            return  # nothing shows the grant is gone
+            return  # nothing shows the grant is gone (a 404 to a token that could not see it proves nothing)
         gh_role = "member"
     set_session_tenant(db, org.tenant_id)
     if gh_role is None:

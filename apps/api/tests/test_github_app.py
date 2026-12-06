@@ -511,3 +511,50 @@ def test_other_mint_failures_are_not_swallowed_by_the_fallback(app_configured):
     with patch("src.services.github_app.httpx.Client", return_value=client):
         with pytest.raises(httpx.HTTPStatusError):
             github_app.get_installation_token(13, read_only_permissions={"contents": "read"})
+
+
+def test_read_only_permissions_leave_out_a_permission_that_has_no_read_level():
+    granted = {"contents": "write", "workflows": "write", "metadata": "read"}
+    assert github_app.read_only_permissions(granted) == {"contents": "read", "metadata": "read"}
+    assert github_app.read_only_permissions({"workflows": "write"}) is None  # nothing left to narrow to
+
+
+def test_forgetting_an_installation_drops_both_of_its_cached_tokens_and_no_other(app_configured):
+    expires = datetime.now(timezone.utc).timestamp() + 3000
+    for cache in (github_app._cache, github_app._cache_read_only):
+        cache[5] = github_app._CachedToken(token="t5", expires_at=expires)
+        cache[6] = github_app._CachedToken(token="t6", expires_at=expires)
+    github_app.forget_installation_tokens(5)
+    assert 5 not in github_app._cache and 5 not in github_app._cache_read_only
+    assert github_app._cache[6].token == "t6" and github_app._cache_read_only[6].token == "t6"
+
+
+def _membership_resp(status, body=None, scopes=None):
+    resp = MagicMock(status_code=status, headers={"X-OAuth-Scopes": scopes} if scopes is not None else {})
+    resp.json = MagicMock(return_value=body or {})
+    return resp
+
+
+def _lookup(resp, **kw):
+    with patch("src.services.github_app.httpx.Client") as mock_cls:
+        mock_cls.return_value = _mock_get_client(resp)
+        return github_app.lookup_org_membership("tok", "acme", "someone", **kw)
+
+
+def test_an_active_membership_reports_its_role_and_the_orgs_id():
+    got = _lookup(_membership_resp(200, {"state": "active", "role": "admin", "organization": {"id": 77}}))
+    assert (got.state, got.role, got.org_id) == ("active", "admin", 77)
+
+
+def test_a_404_to_an_installation_token_means_not_a_member():
+    assert _lookup(_membership_resp(404)).state == "absent"
+
+
+@pytest.mark.parametrize("scopes, state", [("repo, read:org", "absent"), ("admin:org", "absent"), ("repo", "unknown"), ("", "unknown")])
+def test_a_404_to_a_pat_only_means_not_a_member_when_the_token_has_an_org_read_scope(scopes, state):
+    assert _lookup(_membership_resp(404, scopes=scopes), absent_needs_scope_proof=True).state == state
+
+
+def test_a_404_to_a_token_that_sends_no_scope_header_is_unknown_for_a_pat():
+    """A fine-grained token has no X-OAuth-Scopes header, so nothing proves it could have seen the membership."""
+    assert _lookup(_membership_resp(404), absent_needs_scope_proof=True).state == "unknown"

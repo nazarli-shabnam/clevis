@@ -27,7 +27,7 @@ from src.repositories import (
     repo_move_repo,
     waiver_repo,
 )
-from src.services import github_app_credentials
+from src.services import github_app, github_app_credentials
 
 logger = logging.getLogger(__name__)
 
@@ -242,6 +242,9 @@ def _handle_installation_permissions_accepted(db: Session, payload: dict) -> Non
         return
 
     updated, changed = installation_repo.update_permissions(db, installation_id=installation_id, permissions=permissions)
+    if changed:
+        # Tokens minted before the grant lack the new permission: stop handing them out (this installation only).
+        github_app.forget_installation_tokens(installation_id)
     # Only write an audit entry when permissions actually changed -- GitHub redelivers
     # webhooks on retry, and without this check a redelivery would write a duplicate audit
     # row for the same approval. permissions_synced_at is still bumped either way.
