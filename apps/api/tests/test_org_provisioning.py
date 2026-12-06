@@ -342,3 +342,11 @@ def test_a_github_sourced_membership_is_still_revoked_by_the_user_tokens_list_wi
     asked = _sign_in(db, user, [], gh_role="admin")
     asked.assert_not_called()
     assert org_membership_repo.get(db, org_id=org.id, user_id=user.id) is None
+
+
+def test_when_the_pat_cannot_verify_an_org_the_user_token_lists_as_member_still_demotes_an_admin(db):
+    org, user = _pat_admin(db)
+    _add_other_admin(db, org.id, "co-admin5@example.com")
+    member = [github_oauth.GitHubOrgMembership(github_org_id=1, login="acme", role="member")]
+    _sign_in(db, user, member, saved=None)  # no saved PAT to ask with
+    assert org_membership_repo.get(db, org_id=org.id, user_id=user.id).role == "member"
