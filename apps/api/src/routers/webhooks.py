@@ -173,9 +173,11 @@ def _dispatch_event(db: Session, event: str, delivery_id: str, raw_body: bytes, 
         _handle_ingested_event(db, event, delivery_id, raw_body, payload)
 
 
-# How long an applied rename/move delivery is remembered. GitHub's own redeliveries come within days; the
-# window bounds the Redis keys (renames are rare) and when an identical later rename would be applied again.
-_APPLIED_DELIVERY_TTL_SECONDS = 30 * 24 * 3600
+# How long an applied rename/move delivery is remembered. GitHub redelivers within days, so a week covers its
+# retries and keeps the Redis keys few (renames are rare). The cost: a rename whose signed body is byte-identical
+# to one applied within this window (an org renamed A->B, back to A, and to B again) is ignored the second time,
+# since GitHub's payload carries no timestamp to tell it from a replay, and the org keeps its previous login.
+_APPLIED_DELIVERY_TTL_SECONDS = 7 * 24 * 3600
 
 
 def _apply_once(raw_body: bytes, apply) -> None:

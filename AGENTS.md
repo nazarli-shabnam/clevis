@@ -50,7 +50,7 @@ Tables managed by Alembic — no runtime DDL. (Not an exhaustive list of every t
 Access is enforced with JWT session auth, not an `X-Role` header:
 
 - `require_auth` / `require_workspace_admin` — `apps/api/src/core/auth.py` (any signed-in user vs instance workspace admin).
-- `require_org_role("member"|"admin")` — `apps/api/src/core/rbac.py` (org-scoped membership lookup in the DB, against the tenant-scoped `memberships` table via `tenant_repo.get_membership`).
+- `require_org_role("member"|"admin")` — `apps/api/src/core/rbac.py` (org-scoped membership lookup in the DB, against the tenant-scoped `memberships` table via `tenant_repo.get_membership`). An org that is not connected and an org the caller does not belong to both answer the same 404 (so the route cannot be used to learn which orgs are connected); 403 is only for a member below the required role.
 
 The old `viewer` / `analyst` / `admin` header model was removed in Phase 5.
 
@@ -64,7 +64,7 @@ Two sign-in paths, both issuing the same JWT session: password (`/auth/setup` fo
 
 ### Token encryption / storage
 
-GitHub credentials may be stored as Fernet-encrypted rows in `saved_tokens` (legacy PAT path). Separately, when a job is enqueued the API Fernet-encrypts the token for the worker payload (key derived from `JOB_SECRET_KEY` with PBKDF2-HMAC-SHA256, 480k iterations, ciphertext prefixed `v2:`; tokens without that prefix are decrypted via the legacy plain-SHA-256 key derivation, kept only so older queued jobs still decrypt); the worker decrypts at processing time. Prefer a connected GitHub App installation so the API can mint short-lived installation tokens via `token_resolution` instead of a browser-pasted PAT. Shared crypto lives in `packages/checks` (`checks.crypto`); thin wrappers remain in api/worker `_crypto.py`.
+GitHub credentials may be stored as Fernet-encrypted rows in `saved_tokens` (legacy PAT path). Separately, when a job is enqueued the API Fernet-encrypts the token for the worker payload (key derived from `JOB_SECRET_KEY` with PBKDF2-HMAC-SHA256, 480k iterations, ciphertext prefixed `v2:`; tokens without that prefix are decrypted via the legacy plain-SHA-256 key derivation, kept only so older queued jobs still decrypt); the worker decrypts at processing time. Prefer a connected GitHub App installation so the API can mint short-lived installation tokens via `token_resolution` instead of a browser-pasted PAT. Shared crypto lives in `packages/checks` (`checks.crypto`); thin wrappers remain in api/worker `_crypto.py`. `JOB_SECRET_KEY_PREVIOUS` (optional, comma-separated retired keys, passed to the worker by `docker-compose.yml`) is used to decrypt only, so a rotation does not strand stored values; `python -m src.cli.rotate_secret_key [--apply]` re-encrypts saved tokens, notification destinations and the stored GitHub App credentials with the current key. A `JOB_SECRET_KEY` under 32 characters is logged as a warning at API startup (`core/key_posture.py`), never refused.
 
 ### Database URL dialect
 

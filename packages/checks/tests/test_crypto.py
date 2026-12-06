@@ -58,3 +58,25 @@ def test_the_v2_key_is_derived_once_per_key_not_on_every_call(monkeypatch):
     with pytest.raises(InvalidToken):
         decrypt_job_token(encrypt_job_token("ghp_x", _KEY), "another-key")
     assert len(calls) == 2
+
+
+def test_a_value_written_with_a_retired_key_still_decrypts_while_it_is_listed(monkeypatch):
+    old = encrypt_job_token("ghp_before_rotation", "old-key")
+    with pytest.raises(InvalidToken):
+        decrypt_job_token(old, "new-key")
+    monkeypatch.setenv("JOB_SECRET_KEY_PREVIOUS", "older-key, old-key")
+    assert decrypt_job_token(old, "new-key") == "ghp_before_rotation"
+    assert decrypt_job_token(_legacy_encrypt("ghp_legacy", "old-key"), "new-key") == "ghp_legacy"
+
+
+def test_new_values_are_always_encrypted_with_the_current_key(monkeypatch):
+    monkeypatch.setenv("JOB_SECRET_KEY_PREVIOUS", "old-key")
+    fresh = encrypt_job_token("ghp_new", "new-key")
+    monkeypatch.delenv("JOB_SECRET_KEY_PREVIOUS")
+    assert decrypt_job_token(fresh, "new-key") == "ghp_new"
+
+
+def test_a_key_that_is_neither_current_nor_retired_still_fails(monkeypatch):
+    monkeypatch.setenv("JOB_SECRET_KEY_PREVIOUS", "old-key,")
+    with pytest.raises(InvalidToken):
+        decrypt_job_token(encrypt_job_token("ghp_x", "unrelated-key"), "new-key")

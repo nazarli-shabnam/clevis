@@ -291,3 +291,15 @@ def test_not_configured_raises(monkeypatch):
     monkeypatch.setattr(settings, "github_app_client_secret", None)
     with pytest.raises(github_oauth.GitHubOAuthNotConfigured):
         github_oauth.build_authorize_url(state="s", redirect_uri=_REDIRECT)
+
+
+@pytest.mark.parametrize("status_code", [403, 404])
+def test_fetch_identity_names_the_missing_email_permission_when_github_refuses_user_emails(status_code):
+    client = _identity_client({"id": 1, "login": "octocat", "email": "o@example.com"}, [])
+    client.get.side_effect = [
+        MagicMock(json=MagicMock(return_value={"id": 1, "login": "octocat", "email": "o@example.com"})),
+        MagicMock(status_code=status_code),
+    ]
+    with patch("src.services.github_oauth.httpx.Client", return_value=client):
+        with pytest.raises(github_oauth.GitHubOAuthError, match="Email addresses: read"):
+            github_oauth.fetch_identity("gho_x")

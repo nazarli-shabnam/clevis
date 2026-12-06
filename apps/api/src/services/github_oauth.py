@@ -229,6 +229,14 @@ def fetch_identity(user_token: str) -> GitHubIdentity:
             # Always read /user/emails: the profile's public email carries no verified flag, and the address
             # is what links the GitHub sign-in to an existing Clevis account.
             e = client.get(f"{api}/user/emails", headers=headers)
+            if e.status_code in (403, 404):
+                # The App was registered without the "Email addresses: read" account permission. The server log
+                # carries the cause (the UI only shows a generic sign-in failure).
+                raise GitHubOAuthError(
+                    f"GitHub refused GET /user/emails (HTTP {e.status_code}): grant the GitHub App the "
+                    "'Email addresses: read' account permission (GitHub App settings > Permissions & events > "
+                    "Account permissions), then sign in again"
+                )
             e.raise_for_status()
             emails = e.json()
             email = _primary_verified_email(emails, preferred=user.get("email")) if isinstance(emails, list) else None
