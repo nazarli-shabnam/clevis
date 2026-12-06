@@ -18,6 +18,19 @@ from checks.identity_checks import identity_checks
 logger = logging.getLogger(__name__)
 
 
+def _owned_by(repos: list, owner: str) -> list:
+    """The repos of an installation token that belong to `owner`. A token for another account's installation (a
+    client-supplied `ghs_` token) would otherwise get its own repos scanned and reported under `owner`. A repo
+    with no owner information is kept (nothing says it is foreign)."""
+    wanted = owner.lower()
+    kept = []
+    for repo in repos:
+        login = (repo.get("owner") or {}).get("login") if isinstance(repo, dict) else None
+        if not isinstance(login, str) or login.lower() == wanted:
+            kept.append(repo)
+    return kept
+
+
 def _fetch_repos(base_url: str, owner: str, token: str, account_type: str) -> list:
     """Repo list for either a GitHub org or a personal (User-type) account.
 
@@ -30,7 +43,8 @@ def _fetch_repos(base_url: str, owner: str, token: str, account_type: str) -> li
     /installation/repositories first and fall back to /user/repos on 401/403."""
     if account_type != "User":
         if token.startswith("ghs_"):
-            return _get_all_pages(base_url, "/installation/repositories", token, items_key="repositories")
+            repos = _get_all_pages(base_url, "/installation/repositories", token, items_key="repositories")
+            return _owned_by(repos, owner)
         return _get_all_pages(base_url, f"/orgs/{owner}/repos", token)
     try:
         return _get_all_pages(base_url, "/installation/repositories", token, items_key="repositories")

@@ -30,13 +30,16 @@ def org_tenant():
         if tenant_id is None:
             cur.execute("INSERT INTO tenants (kind, org_id) VALUES ('org', %s) RETURNING id", (org_id,))
             tenant_id = cur.fetchone()[0]
+            cur.execute(f"SET app.tenant_id = {int(tenant_id)}")  # orgs is row-level secured: RLS needs the tenant
             cur.execute("UPDATE orgs SET tenant_id = %s WHERE id = %s", (tenant_id, org_id))
+        cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
     conn.commit()
     try:
         yield conn, tenant_id, login
     finally:
         conn.rollback()
         with conn.cursor() as cur:
+            cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
             cur.execute("UPDATE orgs SET tenant_id = NULL WHERE id = %s", (org_id,))
             cur.execute("DELETE FROM tenants WHERE id = %s", (tenant_id,))
             cur.execute("DELETE FROM orgs WHERE id = %s", (org_id,))
@@ -130,3 +133,41 @@ def test_a_pat_job_has_no_expiry_so_the_quota_wait_is_unchanged():
         worker._github_response_is_error(conn, 9, 0, _spent_quota_response(1800), json.dumps({}))
     failed.assert_not_called()
     requeue.assert_called_once()
+
+
+@pytest.mark.parametrize("bad_tenant", ["8", 8.0, True, None, [8]])
+def test_a_tenant_id_that_is_present_but_not_a_plain_integer_is_refused(bad_tenant):
+    """The handlers' lenient validation would turn "8" or 8.0 into 8 and write under a tenant nobody compared."""
+    handler = MagicMock()
+    failed = MagicMock()
+    with patch.dict("worker.JOB_HANDLERS", {"github.backfill_repo_events": handler}), patch("worker._mark_failed", failed):
+        process_job(MagicMock(), 1, "github.backfill_repo_events", json.dumps({"tenant_id": bad_tenant}), 0, job_tenant_id=7)
+    handler.assert_not_called()
+    assert "tenant_id does not match" in failed.call_args.args[2]
+
+
+def test_a_payload_with_conflicting_login_fields_is_refused_whichever_one_matches(org_tenant):
+    conn, tenant_id, login = org_tenant
+    for payload in (
+        {"tenant_id": tenant_id, "org_login": login, "account_login": "another-org"},
+        {"tenant_id": tenant_id, "org_login": "another-org", "account_login": login},
+    ):
+        handler, failed = _run(conn, payload, tenant_id, "github.reconcile_org_membership")
+        handler.assert_not_called()
+        failed.assert_called_once()
+
+
+def test_each_job_type_is_checked_on_the_login_its_handler_uses(org_tenant):
+    conn, tenant_id, login = org_tenant
+    # reconcile acts on org_login: a wrong org_login is refused even though no account_login is present...
+    handler, failed = _run(conn, {"tenant_id": tenant_id, "org_login": "someone-else"}, tenant_id, "github.reconcile_org_membership")
+    handler.assert_not_called()
+    # ...and the matching one runs.
+    handler, failed = _run(conn, {"tenant_id": tenant_id, "org_login": login}, tenant_id, "github.reconcile_org_membership")
+    handler.assert_called_once()
+
+
+def test_the_quota_failure_message_is_one_the_sweeps_do_not_treat_as_a_blocking_failure():
+    """api/services/sweep_lock.py's has_blocking_job ignores a failure whose result starts with this prefix."""
+    assert worker.QUOTA_AFTER_TOKEN_EXPIRY_MESSAGE.startswith("installation token expired")
+    assert worker.TOKEN_EXPIRED_MESSAGE.startswith("installation token expired")

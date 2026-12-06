@@ -54,9 +54,12 @@ _MAX_QUOTA_WAIT_SECONDS = 3600
 # no GitHub App key) cannot mint another. When the payload carries ``token_expires_at``, process_job refuses to
 # start an attempt within this many seconds of it. Keep the message's prefix in step with api/services/sweep_lock.py.
 _TOKEN_EXPIRY_SKEW_SECONDS = 60
+# Starts with the same words as TOKEN_EXPIRED_MESSAGE on purpose: the sweeps' has_blocking_job (api sweep_lock.py)
+# ignores a failure whose result begins "installation token expired", so a replacement job is enqueued instead of
+# the org being held back for the whole failure window.
 QUOTA_AFTER_TOKEN_EXPIRY_MESSAGE = (
-    "GitHub's rate limit stays spent until after this job's installation token expires, so it cannot finish; "
-    "run it again once the limit has reset."
+    "installation token expired before GitHub's rate limit resets, so the job cannot finish; "
+    "start it again once the limit has reset"
 )
 TOKEN_EXPIRED_MESSAGE = (
     "installation token expired before the job could run (it waited or was retried for too long); start it again"
@@ -276,36 +279,57 @@ def _token_expired(payload_raw: str) -> bool:
 
 def _payload_tenant_mismatch(payload_raw: str, job_tenant_id: int | None) -> bool:
     """Whether the payload names a different tenant than the job row it came with. The handlers write under the
-    payload's tenant_id (SET app.tenant_id), so a payload that disagrees with jobs.tenant_id must not run. A job row
-    without a tenant (one that predates the column) or a payload without an integer tenant_id is not judged here."""
+    payload's tenant_id (SET app.tenant_id), so a payload that disagrees with jobs.tenant_id, or whose tenant_id is
+    not an integer, must not run. A job row without a tenant (one that predates the column) or a payload without a
+    tenant_id (a cache clear) is not judged here."""
     if job_tenant_id is None:
         return False
     try:
-        payload_tenant = json.loads(payload_raw).get("tenant_id")
-    except (ValueError, AttributeError):
+        payload = json.loads(payload_raw)
+    except ValueError:
         return False
-    return isinstance(payload_tenant, int) and not isinstance(payload_tenant, bool) and payload_tenant != job_tenant_id
+    if not isinstance(payload, dict) or "tenant_id" not in payload:
+        return False
+    payload_tenant = payload["tenant_id"]
+    # A tenant_id that is present but not a plain integer ("8", 8.0, true) must not pass: the handlers validate the
+    # payload leniently ("8" and 8.0 become 8), so it would be written under a tenant this check never compared.
+    if not isinstance(payload_tenant, int) or isinstance(payload_tenant, bool):
+        return True
+    return payload_tenant != job_tenant_id
 
 
-def _payload_login(payload_raw: str) -> str | None:
+_LOGIN_FIELD = {"github.reconcile_org_membership": "org_login"}
+
+
+def _payload_login(payload_raw: str, job_type: str) -> tuple[str | None, bool]:
+    """(the login the job's handler acts on, whether the payload is self-contradictory). Each handler reads one
+    field (`org_login` for the membership reconcile, `account_login` for the rest); a payload carrying both with
+    different values is refused outright, since the handler would ignore the one a check looked at."""
     try:
         payload = json.loads(payload_raw)
     except ValueError:
-        return None
+        return None, False
     if not isinstance(payload, dict):
-        return None
-    login = payload.get("account_login") or payload.get("org_login")
-    return login if isinstance(login, str) and login else None
+        return None, False
+    field = _LOGIN_FIELD.get(job_type, "account_login")
+    login = payload.get(field)
+    other = payload.get("account_login" if field == "org_login" else "org_login")
+    conflict = isinstance(login, str) and isinstance(other, str) and bool(other) and login.lower() != other.lower()
+    return (login if isinstance(login, str) and login else None), conflict
 
 
-def _payload_login_mismatch(conn: psycopg.Connection, payload_raw: str, job_tenant_id: int | None) -> bool:
+def _payload_login_mismatch(
+    conn: psycopg.Connection, payload_raw: str, job_tenant_id: int | None, job_type: str = ""
+) -> bool:
     """Whether the payload's account login is not the login of the org that owns the job's tenant. The login names
     the account the job's token acts on and the handlers write under the job's tenant, so they must agree (an
     org's login is compared case-insensitively, as GitHub does). Not judged, and so never a failure, when: the
     job or payload names no login or tenant, the tenant is not an org's (a personal tenant has no orgs row), or
     the orgs row cannot be read (a worker started before the grant of migration 0095, or an unexpected error:
     the check is an extra safeguard, not a reason to stop running jobs)."""
-    login = _payload_login(payload_raw)
+    login, conflict = _payload_login(payload_raw, job_type)
+    if conflict:
+        return True
     if job_tenant_id is None or login is None:
         return False
     try:
@@ -337,7 +361,7 @@ def process_job(
         log.error("job %d: its payload names a different tenant than the job row (%d)", job_id, job_tenant_id)
         _mark_failed(conn, job_id, "the job payload's tenant_id does not match the job's tenant", retry_count)
         return
-    if _payload_login_mismatch(conn, payload_raw, job_tenant_id):
+    if _payload_login_mismatch(conn, payload_raw, job_tenant_id, job_type):
         log.error("job %d: its payload names an account that is not the org of the job's tenant", job_id)
         _mark_failed(conn, job_id, "the job payload's account does not match the job's tenant", retry_count)
         return
