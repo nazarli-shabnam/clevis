@@ -352,20 +352,21 @@ async def org_analytics_overview(
         org_id, tenant_id, owner = ctx.org.id, ctx.org.tenant_id, payload.owner
 
         def work(session: Session) -> dict:
-            with scan_limiter.scan_slot(f"org:{tenant_id}"):
-                result = _overview_blocking(owner, token, score_hygiene=score_hygiene, stored_identity=stored_identity)
+            result = _overview_blocking(owner, token, score_hygiene=score_hygiene, stored_identity=stored_identity)
             org = org_repo.get_by_id(session, org_id)
             scan_service.persist_scan_and_alert(session, org, result, tenant_id)
             return result
 
-        return api_job_runner.accepted(
-            await anyio.to_thread.run_sync(
-                lambda: api_job_runner.submit(
-                    db, api_job_runner.JOB_TYPE_ANALYTICS, tenant_id=tenant_id,
-                    user_id=ctx.membership.user_id, actor=user.email, work=work,
-                )
+        def start() -> int:
+            # The slot is taken now, not when a pool thread picks the job up, so a caller already at the cap
+            # gets 429 here; the job releases it when it ends.
+            release_slot = scan_limiter.acquire(f"org:{tenant_id}")
+            return api_job_runner.submit(
+                db, api_job_runner.JOB_TYPE_ANALYTICS, tenant_id=tenant_id,
+                user_id=ctx.membership.user_id, actor=user.email, work=work, on_finish=release_slot,
             )
-        )
+
+        return api_job_runner.accepted(await anyio.to_thread.run_sync(start))
     # The scan holds no DB connection: read what the persist step needs, release the connection, scan, then
     # reconnect with the same RLS context. (`ctx.org` is expired by the release and reloads on first use.)
     tenant_id, user_id = ctx.org.tenant_id, ctx.membership.user_id
@@ -413,22 +414,22 @@ async def personal_analytics_overview(
         owner = payload.owner
 
         def work(session: Session) -> dict:
-            with scan_limiter.scan_slot(slot_key):
-                result = _overview_blocking(
-                    owner, token, account_type=account_type, score_hygiene=score_hygiene, stored_identity=stored_identity
-                )
+            result = _overview_blocking(
+                owner, token, account_type=account_type, score_hygiene=score_hygiene, stored_identity=stored_identity
+            )
             _persist_personal_scan(session, user, result)
             return result
 
-        # Tenant context is set per-statement by the persist path (it resolves the org or personal tenant).
-        return api_job_runner.accepted(
-            await anyio.to_thread.run_sync(
-                lambda: api_job_runner.submit(
-                    db, api_job_runner.JOB_TYPE_ANALYTICS, tenant_id=None, user_id=user.id,
-                    actor=user.email, work=work,
-                )
+        def start() -> int:
+            # As for the org route: take the slot at submit so a caller at the cap gets 429 immediately.
+            release_slot = scan_limiter.acquire(slot_key)
+            # Tenant context is set per-statement by the persist path (it resolves the org or personal tenant).
+            return api_job_runner.submit(
+                db, api_job_runner.JOB_TYPE_ANALYTICS, tenant_id=None, user_id=user.id,
+                actor=user.email, work=work, on_finish=release_slot,
             )
-        )
+
+        return api_job_runner.accepted(await anyio.to_thread.run_sync(start))
     with scan_limiter.scan_slot(slot_key):
         result = await _run_overview(
             payload.owner, token, account_type=account_type, score_hygiene=score_hygiene, stored_identity=stored_identity
