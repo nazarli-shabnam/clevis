@@ -59,15 +59,25 @@ def main(argv: list[str]) -> int:
                 setattr(row, column, encrypt_job_token(plain, key))
             counts["re-encrypted"] += 1
 
+    # Each row is read with FOR UPDATE and rewritten in the same transaction, so an API request that saves a
+    # new value in between waits for the commit instead of being overwritten by the older ciphertext. Tenant-owned
+    # rows are processed under their tenant's context (the RLS WITH CHECK of the runtime role needs it for the
+    # update, and a read-only report would otherwise succeed where --apply fails).
     with SessionLocal() as db:
-        for saved in db.query(SavedToken).all():
+        tenant_ids = [t.id for t in db.query(Tenant.id).order_by(Tenant.id)]
+        # Saved tokens with no tenant first, before any tenant context is set on the session.
+        for saved in db.query(SavedToken).filter(SavedToken.tenant_id.is_(None)).with_for_update():
             rewrite(saved, ("encrypted_token",), f"saved_tokens[{saved.id}]")
-        for creds in db.query(GitHubAppCredentials).all():
+        db.commit()
+        for creds in db.query(GitHubAppCredentials).with_for_update():
             rewrite(creds, ("private_key_enc", "client_secret_enc", "webhook_secret_enc"), "github_app_credentials")
         db.commit()
-        for tenant_id in [t.id for t in db.query(Tenant.id).all()]:
+        for tenant_id in tenant_ids:
             set_session_tenant(db, tenant_id)
-            for dest in db.query(NotificationDestination).filter(NotificationDestination.tenant_id == tenant_id):
+            for saved in db.query(SavedToken).filter(SavedToken.tenant_id == tenant_id).with_for_update():
+                rewrite(saved, ("encrypted_token",), f"saved_tokens[{saved.id}]")
+            destinations = db.query(NotificationDestination).filter(NotificationDestination.tenant_id == tenant_id)
+            for dest in destinations.with_for_update():
                 rewrite(dest, ("encrypted_url", "encrypted_secret"), f"notification_destinations[{dest.id}]")
             db.commit()
 

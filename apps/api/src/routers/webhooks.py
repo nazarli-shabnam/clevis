@@ -166,47 +166,59 @@ def _dispatch_event(db: Session, event: str, delivery_id: str, raw_body: bytes, 
     # installation_repositories has nothing to sync yet -- github_installations tracks
     # the installation itself, not per-repo access. Accepted (200) so GitHub doesn't retry.
     elif event == "repository" and payload.get("action") in {"renamed", "transferred"}:
-        _apply_once(raw_body, lambda: _handle_repository_moved(db, payload))
+        _apply_once(db, raw_body, lambda: _handle_repository_moved(db, payload))
     elif event in _INGESTED_EVENT_TYPES:
         if event == "organization" and payload.get("action") == "renamed":
-            _apply_once(raw_body, lambda: _handle_organization_renamed(db, payload))
+            _apply_once(db, raw_body, lambda: _handle_organization_renamed(db, payload))
         _handle_ingested_event(db, event, delivery_id, raw_body, payload)
 
 
-# How long an applied rename/move delivery is remembered. GitHub redelivers within days, so a week covers its
+# How long a *completed* rename/move delivery is remembered. GitHub redelivers within days, so a week covers its
 # retries and keeps the Redis keys few (renames are rare). The cost: a rename whose signed body is byte-identical
 # to one applied within this window (an org renamed A->B, back to A, and to B again) is ignored the second time,
 # since GitHub's payload carries no timestamp to tell it from a replay, and the org keeps its previous login.
 _APPLIED_DELIVERY_TTL_SECONDS = 7 * 24 * 3600
+# An attempt that is still running holds a short "applying" mark. It only keeps a duplicate delivery from racing
+# the first, and it expires by itself, so an attempt that died (process killed, Redis delete failed) is retryable
+# on the next delivery instead of looking applied for a week.
+_APPLYING_TTL_SECONDS = 300
 
 
-def _apply_once(raw_body: bytes, apply) -> None:
+def _apply_once(db: Session, raw_body: bytes, apply) -> None:
     """Run a rename/move handler unless this exact signed body was already applied.
 
     Keyed by a hash of the verified body, not X-GitHub-Delivery: that header is not covered by the
     signature, so a replayed old delivery could carry any id. Without this, replaying an old
-    ``organization.renamed`` would rename the org back. If Redis can't be reached the handler still runs
-    (the behaviour before this check); if the handler fails the mark is dropped so GitHub's retry applies it.
+    ``organization.renamed`` would rename the org back. The long-lived "applied" mark is written only after
+    the handler's changes are committed; while it runs a short "applying" mark stops a concurrent duplicate. If
+    Redis can't be reached the handler still runs (the behaviour before this check).
     """
-    key = "webhook:applied:" + hashlib.sha256(raw_body).hexdigest()
+    digest = hashlib.sha256(raw_body).hexdigest()
+    applied_key, applying_key = f"webhook:applied:{digest}", f"webhook:applying:{digest}"
     try:
         client = get_redis_client()
-        first = client.set(key, "1", nx=True, ex=_APPLIED_DELIVERY_TTL_SECONDS)
+        if client.exists(applied_key):
+            logger.info("Ignoring an already-applied rename/move webhook delivery")
+            return
+        if not client.set(applying_key, "1", nx=True, ex=_APPLYING_TTL_SECONDS):
+            logger.info("Ignoring a rename/move webhook delivery that is already being applied")
+            return
     except Exception:
         logger.warning("Could not check webhook replay state in Redis; applying the delivery", exc_info=True)
-        client, first = None, True
-    if not first:
-        logger.info("Ignoring an already-applied rename/move webhook delivery")
+        apply()
         return
     try:
         apply()
-    except Exception:
-        if client is not None:
-            try:
-                client.delete(key)
-            except Exception:
-                logger.warning("Could not clear the webhook replay mark", exc_info=True)
-        raise
+        db.commit()  # the rename is durable before it is recorded as applied
+        try:
+            client.set(applied_key, "1", ex=_APPLIED_DELIVERY_TTL_SECONDS)
+        except Exception:
+            logger.warning("Could not record the applied webhook delivery in Redis", exc_info=True)
+    finally:
+        try:
+            client.delete(applying_key)
+        except Exception:
+            logger.warning("Could not clear the webhook applying mark; it expires on its own", exc_info=True)
 
 
 def _resolve_event_installation_id(payload: dict) -> int | None:
