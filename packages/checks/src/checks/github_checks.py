@@ -409,14 +409,13 @@ class DependabotAlertsCheck(Check):
                     base_url, f"/repos/{_repo_api_path(owner, repo)}/dependabot/alerts?state=open", token
                 )
             except httpx.HTTPStatusError as exc:
-                # 404 = alerts disabled (a real "no alerts"). 403 = missing scope, so the
-                # count is unknown, not zero.
-                if exc.response.status_code == 404:
-                    continue
+                # GitHub answers a repo with Dependabot alerts turned off with a 403 saying so
+                # (_feature_disabled). A 404 means the repo itself can't be seen with this token, so,
+                # like a missing-scope 403, the count is unknown, not zero.
                 if _feature_disabled(exc):
                     disabled += 1
                     continue
-                # 403 and any other status (451, 429/5xx after retries): unknown, not zero, and
+                # 403, 404 and any other status (451, 429/5xx after retries): unknown, not zero, and
                 # one odd repo must not hide every other repo's findings.
                 forbidden += 1
                 continue
@@ -476,11 +475,11 @@ class CodeScanningCheck(Check):
                     base_url, f"/repos/{_repo_api_path(owner, repo)}/code-scanning/alerts?state=open", token
                 )
             except httpx.HTTPStatusError as exc:
-                # 404 = code scanning not enabled (a real "no alerts"). 403 = no access,
-                # so the count is unknown, not zero.
-                if exc.response.status_code == 404:
-                    continue
-                if _feature_disabled(exc):
+                # 404 = no code scanning analysis has ever run on the repo. That is code scanning
+                # not set up, not "no alerts": count it as disabled, so an org where nothing is
+                # scanned is not_applicable instead of a pass. 403 = no access, so the count is
+                # unknown, not zero.
+                if exc.response.status_code == 404 or _feature_disabled(exc):
                     disabled += 1
                     continue
                 # 403 and any other status (451, 429/5xx after retries): unknown, not zero, and
