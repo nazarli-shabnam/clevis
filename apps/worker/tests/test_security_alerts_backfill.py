@@ -195,7 +195,11 @@ def test_backfill_stamps_sla_notified_for_alerts_of_either_kind_already_past_the
     from datetime import datetime, timedelta, timezone
 
     inside = (datetime.now(timezone.utc) - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")  # critical window is 7d
-    routes = _routes(**{"acme/api/dependabot/alerts": _Resp([_alert(1), _alert(2, created_at=inside), _alert(3, "low")])})
+    critical_rule = {"rule": {"security_severity_level": "critical", "severity": "error"}}
+    routes = _routes(**{
+        "acme/api/dependabot/alerts": _Resp([_alert(1), _alert(2, created_at=inside), _alert(3, "low")]),
+        "acme/locked/code-scanning/alerts": _Resp([_alert(7, "error"), _alert(8, **critical_rule), _alert(9, created_at=inside, **critical_rule)]),
+    })
 
     _run(pg_conn, _Client(routes), tenant_id)
 
@@ -208,7 +212,9 @@ def test_backfill_stamps_sla_notified_for_alerts_of_either_kind_already_past_the
     assert stamped[("dependabot", 3)] is False  # low severity has no SLA window
     # A long-standing code-scanning alert is as past its (own) window as a Dependabot one: without the stamp the
     # SLA sweep would announce the whole backlog at once (#1273).
-    assert stamped[("code_scanning", 7)] is True
+    assert stamped[("code_scanning", 8)] is True  # old critical code-scanning alert: past its own 7-day window
+    assert stamped[("code_scanning", 9)] is False  # still inside it
+    assert stamped[("code_scanning", 7)] is False  # no security severity tier, so no window
 
 
 def test_the_sla_windows_are_read_per_alert_kind_from_their_own_config_keys():
