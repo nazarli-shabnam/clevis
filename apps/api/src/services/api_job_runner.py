@@ -9,11 +9,17 @@ API-run jobs are inserted as ``running``, never ``queued``: the worker claims ev
 fail one with no handler. A running job touches ``heartbeat_at`` every HEARTBEAT_INTERVAL; if the API
 restarts mid-job the row stays ``running`` with a stale heartbeat, and `reap_orphans` (retention sweep) marks
 it failed. A reaped job never runs or records an outcome afterwards, so "run it again" can't apply it twice.
+
+Admission is checked in `submit()`, before the job row is written: scans and the bulk automations run on
+separate pools, and each pool caps both its total backlog and how much of it one tenant (or one user, for
+personal jobs) may hold, answering 429 straight away instead of queueing without limit. Like the other
+in-memory limiters this is per process.
 """
 
 import json
 import logging
 import threading
+from collections import defaultdict
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -45,8 +51,51 @@ ORPHAN_AFTER = timedelta(hours=2)
 # How often a running job records that it is alive; far below ORPHAN_AFTER.
 HEARTBEAT_INTERVAL = timedelta(seconds=60)
 
-# Bounds how many long GitHub loops run at once; excess jobs wait in the pool's queue, still `running`.
-_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="api-job")
+# Scans and the bulk GitHub automations run on separate pools, so a burst of one kind cannot hold every
+# thread (and the DB connection each running job uses) while the other kind waits behind it.
+_SCAN_WORKERS = 4
+_BULK_WORKERS = 2
+# Running plus waiting jobs one pool accepts, and how many of those one tenant/user may hold. Past either
+# cap submit() answers 429 instead of leaving the job `running` in an unbounded queue until reap_orphans
+# fails it.
+MAX_PENDING_PER_POOL = 32
+MAX_PENDING_PER_KEY = 3
+
+
+class _Pool:
+    def __init__(self, name: str, workers: int):
+        self.executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix=f"api-job-{name}")
+        self._lock = threading.Lock()
+        self._total = 0
+        self._per_key: defaultdict[str, int] = defaultdict(int)
+
+    def reserve(self, key: str) -> None:
+        with self._lock:
+            if self._total >= MAX_PENDING_PER_POOL:
+                raise HTTPException(status_code=429, detail="The server is busy with other jobs. Try again shortly.")
+            if self._per_key[key] >= MAX_PENDING_PER_KEY:
+                raise HTTPException(
+                    status_code=429,
+                    detail="Too many jobs of this kind are already running for this account. "
+                    "Wait for one to finish and try again.",
+                )
+            self._total += 1
+            self._per_key[key] += 1
+
+    def release(self, key: str) -> None:
+        with self._lock:
+            self._total -= 1
+            self._per_key[key] -= 1
+            if self._per_key[key] <= 0:
+                del self._per_key[key]
+
+
+_scan_pool = _Pool("scan", _SCAN_WORKERS)
+_bulk_pool = _Pool("bulk", _BULK_WORKERS)
+
+
+def _pool_for(job_type: str) -> _Pool:
+    return _scan_pool if job_type == JOB_TYPE_ANALYTICS else _bulk_pool
 
 
 @contextmanager
@@ -67,14 +116,37 @@ def submit(
     user_id: int,
     actor: str,
     work: Callable[[Session], Any],
+    on_finish: Callable[[], None] | None = None,
 ) -> int:
     """Record the job (committing the caller's pending audit rows with it) and start `work(session)`.
 
     `work` gets a fresh session with the tenant/user context set; its return value (a pydantic model or
-    JSON-able object) becomes the job result. Raising HTTPException fails the job with its detail."""
-    # The payload keeps only the actor: GET /jobs/{id} scopes a non-admin read to it, and no token.
-    job_id = job_repo.enqueue(db, job_type, {"actor": actor}, tenant_id, status="running")
-    _executor.submit(_run, job_id, tenant_id, user_id, work)
+    JSON-able object) becomes the job result. Raising HTTPException fails the job with its detail.
+
+    Raises 429 without writing anything when the job's pool, or the tenant's (user's) share of it, is
+    full. `on_finish` (e.g. a scan slot's release) runs exactly once: when the job ends, or right away if
+    it is never started."""
+    pool = _pool_for(job_type)
+    key = f"tenant:{tenant_id}" if tenant_id is not None else f"user:{user_id}"
+    try:
+        pool.reserve(key)
+    except BaseException:
+        if on_finish is not None:
+            on_finish()
+        raise
+
+    def finish() -> None:
+        pool.release(key)
+        if on_finish is not None:
+            on_finish()
+
+    try:
+        # The payload keeps only the actor: GET /jobs/{id} scopes a non-admin read to it, and no token.
+        job_id = job_repo.enqueue(db, job_type, {"actor": actor}, tenant_id, status="running")
+        pool.executor.submit(_run, job_id, tenant_id, user_id, work, finish)
+    except BaseException:
+        finish()
+        raise
     return job_id
 
 
@@ -108,7 +180,9 @@ def _heartbeat_loop(job_id: int, stop: threading.Event) -> None:
             log.warning("api job %s heartbeat failed", job_id, exc_info=True)
 
 
-def _run(job_id: int, tenant_id: int | None, user_id: int, work: Callable[[Session], Any]) -> None:
+def _run(
+    job_id: int, tenant_id: int | None, user_id: int, work: Callable[[Session], Any], finish: Callable[[], None]
+) -> None:
     stop = threading.Event()
     try:
         with _open_session() as db:
@@ -140,6 +214,8 @@ def _run(job_id: int, tenant_id: int | None, user_id: int, work: Callable[[Sessi
                 db.commit()
     except Exception:
         log.exception("api job %s could not record its outcome", job_id)
+    finally:
+        finish()
 
 
 def reap_orphans(db: Session) -> int:

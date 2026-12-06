@@ -20,6 +20,9 @@ from src.services.github_client import GitHubClient
 from src.services.github_paths import quote_branch, quote_path
 
 _FIX_BRANCH = "clevis/workflow-lint-fix"
+# Real workflow files are a few KiB. Anything far larger is not linted, so parsing a hostile file
+# committed by anyone with write access can't tie up the API process.
+_MAX_WORKFLOW_BYTES = 256 * 1024
 
 
 @dataclass
@@ -117,14 +120,23 @@ def _declares_write_permissions(doc: dict) -> bool:
     return False
 
 
+def _steps(job: dict) -> list:
+    steps = job.get("steps")
+    return [step for step in steps if isinstance(step, dict)] if isinstance(steps, list) else []
+
+
 def _checks_out_pr_head(job: dict) -> bool:
-    for step in job.get("steps", []) or []:
-        if not isinstance(step, dict):
+    # Only string values are inspected, never str() of a list or mapping: yaml.safe_load keeps YAML
+    # aliases as shared references, and stringifying a nested alias structure expands it in full (a
+    # few hundred bytes of anchors can stand for billions of elements).
+    for step in _steps(job):
+        uses = step.get("uses")
+        if not isinstance(uses, str) or not uses.startswith("actions/checkout"):
             continue
-        uses = str(step.get("uses", ""))
-        if not uses.startswith("actions/checkout"):
+        with_ = step.get("with")
+        ref = with_.get("ref") if isinstance(with_, dict) else None
+        if not isinstance(ref, str):
             continue
-        ref = str((step.get("with") or {}).get("ref", ""))
         if any(
             token in ref
             for token in (
@@ -139,6 +151,16 @@ def _checks_out_pr_head(job: dict) -> bool:
 
 def lint(wf: WorkflowFile) -> LintResult:
     result = LintResult()
+    if len(wf.text.encode("utf-8")) > _MAX_WORKFLOW_BYTES:
+        result.findings.append(
+            Finding(
+                wf.path,
+                "unparseable",
+                "warning",
+                f"Workflow file is larger than {_MAX_WORKFLOW_BYTES // 1024} KiB and was not linted",
+            )
+        )
+        return result
     try:
         doc = yaml.safe_load(wf.text)
     except yaml.YAMLError as exc:
@@ -208,10 +230,10 @@ def lint(wf: WorkflowFile) -> LintResult:
     for job_name, job in jobs.items():
         if not isinstance(job, dict):
             continue
-        for step in job.get("steps", []) or []:
-            if not isinstance(step, dict):
-                continue
-            run = str(step.get("run", ""))
+        for step in _steps(job):
+            run = step.get("run")
+            if not isinstance(run, str):
+                continue  # a non-string `run:` is not a script GitHub would execute
             if any(
                 expr in run
                 for expr in (
