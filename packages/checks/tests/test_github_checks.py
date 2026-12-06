@@ -455,17 +455,18 @@ def test_code_scanning_counts_alerts_past_the_first_page():
     assert result["value"] == {"open": 102, "repos_with_alerts": 1, "total_repos": 1, "repos": ["api"]}
 
 
-def test_alert_checks_treat_a_first_page_404_from_the_real_pager_as_no_alerts():
-    # 404 = the feature is off for the repo, a real "no alerts"; it must behave the same through
-    # the paginating helper as it did with the single-page one.
+def test_alert_checks_classify_a_first_page_404_from_the_real_pager():
+    # A 404 must reach the checks through the paginating helper the same way it did with the
+    # single-page one: Dependabot treats it as an unreadable repo (unknown), code scanning as
+    # never set up (not applicable). Neither is a pass.
     def fake_get(url, headers):
         return httpx.Response(404, json={"message": "Not Found"}, request=httpx.Request("GET", url))
 
     with patch("httpx.Client.get", side_effect=fake_get):
         dependabot = DependabotAlertsCheck().run(owner="acme", token="tok", repos=[{"name": "api"}])
         code_scanning = CodeScanningCheck().run(owner="acme", token="tok", repos=[{"name": "api"}])
-    assert dependabot["status"] == "pass"
-    assert code_scanning["status"] == "pass"
+    assert dependabot["status"] == "error"
+    assert code_scanning["status"] == "not_applicable"
 
 
 def test_dependabot_empty_org_is_not_applicable():
@@ -509,19 +510,53 @@ def test_dependabot_passes_when_no_critical_or_high():
     assert result["status"] == "pass"
 
 
-def test_dependabot_disabled_repo_404_counts_as_zero_alerts():
-    check = DependabotAlertsCheck()
-    repos = [{"name": "api"}]
+def _status_error(url, status, message=None):
+    response = httpx.Response(
+        status, request=httpx.Request("GET", url), json={"message": message} if message else None
+    )
+    return httpx.HTTPStatusError("error", request=response.request, response=response)
 
+
+def test_dependabot_404_repo_is_unknown_not_zero_alerts():
+    # A 404 means the repo can't be seen with this token (alerts turned off is a 403), so a clean
+    # result is not a pass.
     def fake_get(url, token):
-        response = httpx.Response(404, request=httpx.Request("GET", url))
-        raise httpx.HTTPStatusError("not found", request=response.request, response=response)
+        raise _status_error(url, 404)
 
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr("checks.github_checks._get_all_pages", _paged(fake_get))
-        result = check.run(owner="acme", token="tok", repos=repos)
-    assert result["status"] == "pass"
+        result = DependabotAlertsCheck().run(owner="acme", token="tok", repos=[{"name": "api"}])
+    assert result["status"] == "error"
     assert result["value"] == {"critical": 0, "high": 0, "medium": 0, "low": 0}
+
+
+def test_dependabot_404_beside_a_clean_repo_is_error_and_beside_an_alert_still_fails():
+    def clean_or_404(url, token):
+        if "/hidden/" in url:
+            raise _status_error(url, 404)
+        return []
+
+    def alert_or_404(url, token):
+        if "/hidden/" in url:
+            raise _status_error(url, 404)
+        return [{"security_advisory": {"severity": "critical"}}]
+
+    repos = [{"name": "hidden"}, {"name": "visible"}]
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("checks.github_checks._get_all_pages", _paged(clean_or_404))
+        assert DependabotAlertsCheck().run(owner="acme", token="tok", repos=repos)["status"] == "error"
+        mp.setattr("checks.github_checks._get_all_pages", _paged(alert_or_404))
+        assert DependabotAlertsCheck().run(owner="acme", token="tok", repos=repos)["status"] == "fail"
+
+
+def test_dependabot_alerts_turned_off_everywhere_is_not_applicable():
+    def fake_get(url, token):
+        raise _status_error(url, 403, "Dependabot alerts are disabled for this repository.")
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("checks.github_checks._get_all_pages", _paged(fake_get))
+        result = DependabotAlertsCheck().run(owner="acme", token="tok", repos=[{"name": "api"}, {"name": "ui"}])
+    assert result["status"] == "not_applicable"
 
 
 def test_dependabot_all_repos_forbidden_returns_error_not_false_pass():
@@ -628,19 +663,52 @@ def test_code_scanning_counts_open_alerts_and_affected_repos():
     assert result["value"] == {"open": 2, "repos_with_alerts": 1, "total_repos": 2, "repos": ["api"]}
 
 
-def test_code_scanning_disabled_repo_404_counts_as_zero_alerts():
-    check = CodeScanningCheck()
-    repos = [{"name": "api"}]
-
+def test_code_scanning_404_on_every_repo_is_not_applicable_not_a_pass():
+    # GitHub answers 404 ("no analysis found") when code scanning never ran: nothing is scanned,
+    # so "no open alerts" must not count as a pass.
     def fake_get(url, token):
-        response = httpx.Response(404, request=httpx.Request("GET", url))
-        raise httpx.HTTPStatusError("not found", request=response.request, response=response)
+        raise _status_error(url, 404, "no analysis found")
 
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr("checks.github_checks._get_all_pages", _paged(fake_get))
-        result = check.run(owner="acme", token="tok", repos=repos)
-    assert result["status"] == "pass"
-    assert result["value"] == {"open": 0, "repos_with_alerts": 0, "total_repos": 1}
+        result = CodeScanningCheck().run(owner="acme", token="tok", repos=[{"name": "api"}, {"name": "ui"}])
+    assert result["status"] == "not_applicable"
+    assert result["value"] == {"open": 0, "repos_with_alerts": 0, "total_repos": 2}
+
+
+def test_code_scanning_404_and_ghas_403_together_are_not_applicable():
+    # The public repo without an analysis (404) and the private repo without GHAS (403) are both
+    # "not set up", so they now agree instead of one passing and the other being skipped.
+    def fake_get(url, token):
+        if "/public/" in url:
+            raise _status_error(url, 404, "no analysis found")
+        raise _status_error(url, 403, "Advanced Security must be enabled for this repository to use code scanning.")
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("checks.github_checks._get_all_pages", _paged(fake_get))
+        result = CodeScanningCheck().run(owner="acme", token="tok", repos=[{"name": "public"}, {"name": "private"}])
+    assert result["status"] == "not_applicable"
+
+
+def test_code_scanning_404_repos_are_left_out_of_the_verdict_of_scanned_ones():
+    def clean_or_404(url, token):
+        if "/unscanned/" in url:
+            raise _status_error(url, 404, "no analysis found")
+        return []
+
+    def alert_or_404(url, token):
+        if "/unscanned/" in url:
+            raise _status_error(url, 404, "no analysis found")
+        return [{"number": 1}]
+
+    repos = [{"name": "unscanned"}, {"name": "scanned"}]
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("checks.github_checks._get_all_pages", _paged(clean_or_404))
+        assert CodeScanningCheck().run(owner="acme", token="tok", repos=repos)["status"] == "pass"
+        mp.setattr("checks.github_checks._get_all_pages", _paged(alert_or_404))
+        result = CodeScanningCheck().run(owner="acme", token="tok", repos=repos)
+    assert result["status"] == "fail"
+    assert result["value"]["repos"] == ["scanned"]
 
 
 def test_code_scanning_all_repos_forbidden_returns_error_not_false_pass():
