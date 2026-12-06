@@ -829,6 +829,14 @@ def _touch_job_heartbeat(job_id: int) -> bool:
             _DB_URL,
             connect_timeout=max(1, _HEARTBEAT_DB_TIMEOUT_MS // 1000),
             options=f"-c statement_timeout={_HEARTBEAT_DB_TIMEOUT_MS} -c lock_timeout={_HEARTBEAT_DB_TIMEOUT_MS}",
+            # statement_timeout is enforced by the server: if the database accepts the connection and then stops
+            # answering, only the client can give up. libpq drops a connection whose sent data goes unacknowledged
+            # this long (and probes an idle one), so the call below cannot wait forever on a dead network path.
+            tcp_user_timeout=_HEARTBEAT_DB_TIMEOUT_MS * 2,
+            keepalives=1,
+            keepalives_idle=5,
+            keepalives_interval=3,
+            keepalives_count=3,
         ) as hb_conn:
             with hb_conn.cursor() as cur:
                 cur.execute(
@@ -869,12 +877,7 @@ class _JobHeartbeat:
             self._job_id,
             _JOB_DEADLINE_SECONDS,
         )
-        if self._conn is None:
-            return
-        try:
-            self._conn.cancel_safe(timeout=_JOB_HEARTBEAT_INTERVAL_SECONDS)
-        except Exception as exc:
-            log.warning("could not cancel the statement of job %d: %s", self._job_id, exc)
+        self._cancel_current_statement()
 
     def _abort(self) -> None:
         log.critical(
@@ -885,15 +888,39 @@ class _JobHeartbeat:
         )
         _hard_exit(1)
 
+    def _cancel_current_statement(self) -> None:
+        if self._conn is None:
+            return
+        try:
+            self._conn.cancel_safe(timeout=_JOB_HEARTBEAT_INTERVAL_SECONDS)
+        except Exception as exc:
+            log.warning("could not cancel the statement of job %d: %s", self._job_id, exc)
+
+    def _touch(self) -> bool:
+        """_touch_job_heartbeat on a helper thread, abandoned after a bounded wait. The database side is bounded
+        by statement_timeout/lock_timeout and the client side by tcp_user_timeout, but a call that still hangs
+        (an unresponsive network path) must not stop this thread, which also runs the deadline watchdog."""
+        outcome: list[bool] = []
+        helper = threading.Thread(target=lambda: outcome.append(_touch_job_heartbeat(self._job_id)), daemon=True)
+        helper.start()
+        helper.join(_HEARTBEAT_DB_TIMEOUT_MS / 1000 * 4)
+        if helper.is_alive():
+            log.warning("heartbeat write for job %d did not finish in time; will retry next interval", self._job_id)
+            return False
+        return bool(outcome and outcome[0])
+
     def _tick(self) -> None:
         if self._expired:
+            # A cancel only reaches a statement that is running at that instant (PostgreSQL discards it
+            # otherwise), so it is repeated every tick until the job ends or the grace period runs out.
+            self._cancel_current_statement()
             if time.monotonic() - self._started > _JOB_DEADLINE_SECONDS + _JOB_KILL_GRACE_SECONDS:
                 self._abort()
             return
         if time.monotonic() - self._started > _JOB_DEADLINE_SECONDS:
             self._expire()
             return
-        if _touch_job_heartbeat(self._job_id):
+        if self._touch():
             self._consecutive_failures = 0
             return
         self._consecutive_failures += 1

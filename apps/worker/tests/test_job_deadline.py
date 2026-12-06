@@ -2,6 +2,7 @@
 _JobHeartbeat stops reporting a job alive (and cancels its statement) past _JOB_DEADLINE_SECONDS."""
 
 import logging
+import threading
 import time
 from unittest.mock import MagicMock
 
@@ -178,3 +179,49 @@ def test_a_row_lock_held_by_another_transaction_cannot_park_the_heartbeat(worker
         holder.rollback()
     assert elapsed < 5  # the lock was never released: it returned because of lock_timeout
     assert worker._touch_job_heartbeat(job_id) is True  # and it works again once the lock is gone
+
+
+def test_the_cancel_is_repeated_every_tick_after_the_deadline_so_one_that_lands_between_statements_is_not_lost(monkeypatch):
+    conn = MagicMock()
+    monkeypatch.setattr(worker, "_JOB_DEADLINE_SECONDS", 10)
+    monkeypatch.setattr(worker, "_JOB_KILL_GRACE_SECONDS", 1000)
+    monkeypatch.setattr(worker, "_touch_job_heartbeat", lambda job_id: True)
+    hb = _JobHeartbeat(4, conn)
+    hb._started -= 11
+
+    hb._tick()  # the deadline passes: first cancel
+    hb._tick()  # the statement had not started yet, so it is cancelled again
+    hb._tick()
+
+    assert conn.cancel_safe.call_count == 3
+
+
+def test_a_heartbeat_write_that_never_returns_cannot_stall_the_watchdog(monkeypatch, caplog):
+    release = threading.Event()
+    monkeypatch.setattr(worker, "_HEARTBEAT_DB_TIMEOUT_MS", 50)  # the helper is abandoned after 4 x this
+    monkeypatch.setattr(worker, "_touch_job_heartbeat", lambda job_id: release.wait(10) or True)
+    hb = _JobHeartbeat(5)
+    try:
+        started = time.monotonic()
+        with caplog.at_level(logging.WARNING, logger="worker"):
+            hb._tick()  # a connection that accepts and then never answers
+        assert time.monotonic() - started < 3
+        assert hb._consecutive_failures == 1
+        assert "did not finish in time" in caplog.text
+    finally:
+        release.set()
+
+
+def test_the_heartbeat_connection_sets_client_side_limits_too(monkeypatch):
+    seen = {}
+
+    class _Conn:
+        def __enter__(self):
+            raise psycopg.OperationalError("stop here")
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(worker.psycopg, "connect", lambda url, **kw: seen.update(kw) or _Conn())
+    assert worker._touch_job_heartbeat(1) is False
+    assert seen["tcp_user_timeout"] > 0 and seen["keepalives"] == 1 and seen["connect_timeout"] >= 1
