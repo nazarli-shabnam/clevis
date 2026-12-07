@@ -164,7 +164,7 @@ describe("SettingsPage", () => {
     expect(screen.getAllByRole("button", { name: "Retry" }).length).toBeGreaterThanOrEqual(1);
 
     await waitFor(() => {
-      expect(screen.getByText("Instance configuration")).toBeInTheDocument();
+      expect(screen.getByText("Instance configuration", { selector: "span.section-label" })).toBeInTheDocument();
     });
     expect(screen.getByRole("button", { name: "Save Worker Poll Interval" })).toBeInTheDocument();
   });
@@ -211,6 +211,7 @@ describe("SettingsPage", () => {
     expect(screen.queryByText("Workspace admin access required")).not.toBeInTheDocument();
     expect(tokensListMock).not.toHaveBeenCalled();
     expect(screen.queryByText("Instance configuration")).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Instance configuration" })).not.toBeInTheDocument();
   });
 
   it("shows the password and email forms to an account with a password, and a note instead to a GitHub-only one (#1163)", async () => {
@@ -315,7 +316,7 @@ describe("SettingsPage", () => {
     renderPage();
 
     await waitFor(() => {
-      expect(screen.getByText("Instance configuration")).toBeInTheDocument();
+      expect(screen.getByText("Instance configuration", { selector: "span.section-label" })).toBeInTheDocument();
     });
 
     fireEvent.change(await screen.findByLabelText("Worker Poll Interval"), { target: { value: "7" } });
@@ -359,7 +360,229 @@ describe("SettingsPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save Worker Poll Interval" }));
     const alert = await screen.findByText("Must be between 1 and 30");
     expect(alert).toHaveAttribute("role", "alert");
-    expect(input).toHaveAttribute("aria-describedby", alert.id);
+    expect(input.getAttribute("aria-describedby")!.split(" ")).toContain(alert.id);
+  });
+
+  describe("instance configuration form (#1282)", () => {
+    function arrange(config: Record<string, string> = { worker_poll_seconds: "5", registration_enabled: "true" }) {
+      orgsMineMock.mockResolvedValue([]);
+      installationsListMock.mockResolvedValue([]);
+      tokensListMock.mockResolvedValue([]);
+      configGetAllMock.mockResolvedValue(config);
+      renderPage();
+    }
+
+    it("groups the fields under headings", async () => {
+      arrange();
+
+      await screen.findByLabelText("Worker Poll Interval");
+      const headings = screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
+      expect(headings).toEqual(["Access and scoring", "Alert SLAs", "Schedules", "Automation", "Background sync", "Retention"]);
+      const retention = screen.getByRole("region", { name: "Retention" });
+      expect(within(retention).getByLabelText("Keep Finished Jobs (days)")).toBeInTheDocument();
+      expect(within(retention).queryByLabelText("Worker Poll Interval")).not.toBeInTheDocument();
+    });
+
+    it("marks an edited field as an unsaved change until it is saved or put back", async () => {
+      arrange();
+      const input = await screen.findByLabelText("Worker Poll Interval");
+      expect(screen.queryByText("Unsaved change")).not.toBeInTheDocument();
+
+      fireEvent.change(input, { target: { value: "9" } });
+      expect(screen.getByText("Unsaved change")).toBeInTheDocument();
+
+      fireEvent.change(input, { target: { value: "5" } });
+      expect(screen.queryByText("Unsaved change")).not.toBeInTheDocument();
+    });
+
+    it("keeps a Saved note on each row that was saved, not just the last one", async () => {
+      arrange({ worker_poll_seconds: "5", registration_enabled: "true", pr_nudge_stale_days: "3" });
+      configUpdateMock
+        .mockResolvedValueOnce({ worker_poll_seconds: "9", registration_enabled: "true", pr_nudge_stale_days: "3" })
+        .mockResolvedValueOnce({ worker_poll_seconds: "9", registration_enabled: "true", pr_nudge_stale_days: "7" });
+
+      fireEvent.change(await screen.findByLabelText("Worker Poll Interval"), { target: { value: "9" } });
+      fireEvent.click(screen.getByRole("button", { name: "Save Worker Poll Interval" }));
+      await waitFor(() => expect(screen.getAllByText("Saved")).toHaveLength(1));
+      fireEvent.change(screen.getByLabelText("Stale-PR Threshold"), { target: { value: "7" } });
+      fireEvent.click(screen.getByRole("button", { name: "Save Stale-PR Threshold" }));
+
+      await waitFor(() => expect(screen.getAllByText("Saved")).toHaveLength(2));
+    });
+
+    it.each([
+      ["retention_jobs_days", "Keep Finished Jobs (days)", "7", /0 \(keep forever\) or 8 to 3650/],
+      ["retention_webhook_deliveries_days", "Keep Webhook Deliveries (days)", "29", /0 \(keep forever\) or 30 to 3650/],
+      ["retention_repo_events_days", "Keep Activity Events (days)", "99", /0 \(keep forever\) or 100 to 3650/],
+      ["worker_poll_seconds", "Worker Poll Interval", "31", /Use 1 to 30/],
+      ["gap_heal_poll_seconds", "Activity Gap-Heal Interval", "59", /Use 60 to 3600/],
+      ["automation_poll_seconds", "Scheduled Automation Check Interval", "299", /Use 300 to 86400/],
+      ["pr_nudge_stale_days", "Stale-PR Threshold", "400", /Use 1 to 365/],
+    ])("refuses a %s value the server would silently change", async (_key, label, value, message) => {
+      arrange({ worker_poll_seconds: "5", registration_enabled: "true" });
+      const input = await screen.findByLabelText(label);
+
+      fireEvent.change(input, { target: { value } });
+
+      expect(screen.getByText(message, { selector: "p.text-destructive" })).toBeInTheDocument();
+      expect(input).toHaveAttribute("aria-invalid", "true");
+      expect(screen.getByRole("button", { name: `Save ${label}` })).toBeDisabled();
+      expect(configUpdateMock).not.toHaveBeenCalled();
+    });
+
+    it("accepts 0 (keep forever) and the minimum for a retention window, and shows the allowed range", async () => {
+      arrange();
+      configUpdateMock.mockResolvedValue({ retention_jobs_days: "0" });
+      const input = await screen.findByLabelText("Keep Finished Jobs (days)");
+      expect(screen.getByText(/Allowed: 0 \(keep forever\) or 8 to 3650\./)).toBeInTheDocument();
+
+      fireEvent.change(input, { target: { value: "8" } });
+      expect(screen.getByRole("button", { name: "Save Keep Finished Jobs (days)" })).toBeEnabled();
+      fireEvent.change(input, { target: { value: "0" } });
+      expect(screen.getByRole("button", { name: "Save Keep Finished Jobs (days)" })).toBeEnabled();
+      fireEvent.click(screen.getByRole("button", { name: "Save Keep Finished Jobs (days)" }));
+
+      await waitFor(() => expect(configUpdateMock).toHaveBeenCalledWith("retention_jobs_days", "0"));
+    });
+
+    it("asks for a whole number when the field is empty or not an integer", async () => {
+      arrange();
+      const input = await screen.findByLabelText("Worker Poll Interval");
+
+      fireEvent.change(input, { target: { value: "" } });
+      expect(screen.getByText("Enter a whole number.")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Save Worker Poll Interval" })).toBeDisabled();
+    });
+
+    it("ties the field's description, with its allowed range, to the input for screen readers", async () => {
+      arrange();
+      const input = await screen.findByLabelText("Keep Finished Jobs (days)");
+
+      const descId = input.getAttribute("aria-describedby")!.split(" ").pop()!;
+      expect(document.getElementById(descId)).toHaveTextContent(/Allowed: 0 \(keep forever\) or 8 to 3650/);
+    });
+
+    it("does not complain about a number field nobody has touched that the server has never stored", async () => {
+      arrange(); // gap_heal_poll_seconds is not in the stored config, so it shows empty
+      const input = await screen.findByLabelText("Activity Gap-Heal Interval");
+
+      expect(input).toHaveValue(null);
+      expect(input).not.toHaveAttribute("aria-invalid");
+      expect(screen.queryByText("Enter a whole number.")).not.toBeInTheDocument();
+      expect(screen.queryByText("Unsaved change")).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Save Activity Gap-Heal Interval" })).toBeDisabled();
+    });
+  });
+
+  describe("section navigation (#1283)", () => {
+    function arrange(admin: boolean) {
+      orgsMineMock.mockResolvedValue([]);
+      installationsListMock.mockResolvedValue([]);
+      configGetAllMock.mockResolvedValue({ worker_poll_seconds: "5", registration_enabled: "true" });
+      tokensListMock.mockResolvedValue([]);
+      if (!admin) {
+        const payload = b64url({ sub: "2", email: "member@example.com", name: "Member", is_workspace_admin: false, exp: Math.floor(Date.now() / 1000) + 3600 });
+        localStorage.setItem(TOKEN_KEY, `${b64url({ alg: "none", typ: "JWT" })}.${payload}.`);
+        fetchMock.mockResolvedValue(
+          new Response(JSON.stringify({ id: 2, email: "member@example.com", name: "Member", is_workspace_admin: false }), { status: 200 }),
+        );
+      }
+      renderPage();
+    }
+
+    const navLinks = () => within(screen.getByRole("navigation", { name: "Settings sections" })).getAllByRole("link").map((a) => [a.textContent, a.getAttribute("href")]);
+
+    it("links to every section of an admin's page, each anchor present", async () => {
+      arrange(true);
+
+      await screen.findByLabelText("Worker Poll Interval");
+      expect(navLinks()).toEqual([
+        ["Profile", "#profile"],
+        ["Password and email", "#password-email"],
+        ["Sessions", "#sessions"],
+        ["Appearance", "#appearance"],
+        ["Organizations", "#organizations"],
+        ["GitHub App", "#github-app"],
+        ["Connected accounts", "#connected"],
+        ["Saved tokens", "#tokens"],
+        ["Instance configuration", "#instance"],
+        ["Delete account", "#delete-account"],
+      ]);
+      for (const [, href] of navLinks()) expect(document.getElementById(String(href).slice(1))).not.toBeNull();
+      expect(document.getElementById("instance")).toContainElement(screen.getByLabelText("Worker Poll Interval"));
+    });
+
+    it("leaves out the admin-only sections, links and anchors for anyone else", async () => {
+      arrange(false);
+
+      await screen.findByRole("button", { name: "Save profile" });
+      const names = navLinks().map(([name]) => name);
+      expect(names).toEqual(["Profile", "Password and email", "Sessions", "Appearance", "Organizations", "Connected accounts", "Delete account"]);
+      for (const id of ["github-app", "tokens", "instance"]) expect(document.getElementById(id)).toBeNull();
+    });
+
+    describe("deep links", () => {
+      const originalScroll = Element.prototype.scrollIntoView
+      let scrollIntoView: ReturnType<typeof vi.fn>
+      beforeEach(() => {
+        scrollIntoView = vi.fn()
+        Element.prototype.scrollIntoView = scrollIntoView as unknown as typeof Element.prototype.scrollIntoView
+      })
+      afterEach(() => {
+        Element.prototype.scrollIntoView = originalScroll
+        window.location.hash = ""
+      })
+
+      it("scrolls to the section named in the address once the page is up", async () => {
+        window.location.hash = "#sessions"
+        arrange(true)
+
+        await screen.findByRole("button", { name: "Save profile" })
+        expect(scrollIntoView).toHaveBeenCalled()
+        expect(scrollIntoView.mock.contexts[0]).toBe(document.getElementById("sessions"))
+      })
+
+      it("ignores a malformed or unknown fragment instead of crashing", async () => {
+        for (const hash of ["#%E0%A4%A", "#%", "#nope"]) {
+          window.location.hash = hash
+          arrange(true)
+          await screen.findByRole("button", { name: "Save profile" })
+          cleanup()
+        }
+        expect(scrollIntoView).not.toHaveBeenCalled()
+      })
+
+      it("keeps the section in view while the page grows, until the person scrolls", async () => {
+        let resize: () => void = () => {}
+        const observed: unknown[] = []
+        vi.stubGlobal(
+          "ResizeObserver",
+          class {
+            constructor(cb: () => void) {
+              resize = cb
+            }
+            observe(el: unknown) {
+              observed.push(el)
+            }
+            disconnect() {}
+          },
+        )
+        window.location.hash = "#sessions"
+        arrange(true)
+        await screen.findByRole("button", { name: "Save profile" })
+        expect(observed.length).toBeGreaterThan(0)
+        expect(observed.every((el) => el === document.body)).toBe(true)
+
+        const before = scrollIntoView.mock.calls.length
+        resize() // a card above finished loading and grew
+        expect(scrollIntoView.mock.calls.length).toBe(before + 1)
+
+        fireEvent.wheel(window) // the person takes over: stop following
+        resize()
+        expect(scrollIntoView.mock.calls.length).toBe(before + 1)
+        vi.unstubAllGlobals()
+      })
+    })
   });
 
   it("saves a chosen leadership-digest cadence", async () => {
@@ -375,7 +598,7 @@ describe("SettingsPage", () => {
 
     renderPage();
 
-    const cadence = (await screen.findAllByDisplayValue("Off"))[0]; // Leadership Digest is listed before Scheduled Scans
+    const cadence = await screen.findByLabelText("Leadership Digest");
     fireEvent.change(cadence, { target: { value: "weekly" } });
 
     const row = cadence.closest("div")!.parentElement!;
@@ -394,7 +617,7 @@ describe("SettingsPage", () => {
 
     renderPage();
 
-    const cadence = (await screen.findAllByDisplayValue("Off"))[0] as HTMLSelectElement;
+    const cadence = (await screen.findByLabelText("Leadership Digest")) as HTMLSelectElement;
     fireEvent.change(cadence, { target: { value: "weekly" } });
     const row = cadence.closest("div")!.parentElement!;
     fireEvent.click(within(row).getByRole("button", { name: /^Save / }));
@@ -415,7 +638,7 @@ describe("SettingsPage", () => {
 
     renderPage();
 
-    const cadence = (await screen.findAllByDisplayValue("Off"))[0]; // Leadership Digest is listed before Scheduled Scans
+    const cadence = await screen.findByLabelText("Leadership Digest");
     const row = cadence.closest("div")!.parentElement!;
     fireEvent.click(within(row).getByRole("button", { name: /^Save / }));
 

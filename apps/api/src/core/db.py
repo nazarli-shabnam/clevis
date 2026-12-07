@@ -60,12 +60,14 @@ class GitHubInstallation(Base):
         # Webhooks and the permission/uninstall paths look a row up by GitHub's installation id alone.
         # Not unique: existing data may hold duplicates, and a failed unique build would block startup.
         Index("ix_github_installations_installation_id", "installation_id"),
+        # Tenant-scoped reads and the RLS policy filter on tenant_id (migration 0095).
+        Index("ix_github_installations_tenant_id", "tenant_id"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     account_login: Mapped[str] = mapped_column(String, nullable=False)
     account_type: Mapped[str] = mapped_column(String, nullable=False)
-    installation_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    installation_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     auth_mode: Mapped[str] = mapped_column(String, nullable=False)
     token_ref: Mapped[str] = mapped_column(String, nullable=False)
     # Exactly one of org_id / owner_user_id is set: org-connected installs vs. personal installs.
@@ -144,7 +146,7 @@ class WebhookDelivery(Base):
     # X-GitHub-Delivery. Not unique: GitHub redelivers the same id on retry; the event consumer dedupes.
     delivery_id: Mapped[str] = mapped_column(String, nullable=False)
     event_type: Mapped[str] = mapped_column(String, nullable=False)  # X-GitHub-Event
-    installation_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    installation_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     # Exact verified raw bytes, so what HMAC was checked against is preserved for re-verification.
     payload: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     # queued | queue_failed (XADD failed, retried by webhook_requeue_sweep) | queue_abandoned
@@ -383,7 +385,7 @@ class User(Base):
     # Bumped by POST /auth/me/revoke-sessions to invalidate all previously issued JWTs.
     token_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
     # GitHub identity (set when the user links / signs in via GitHub OAuth).
-    github_user_id: Mapped[int | None] = mapped_column(Integer, nullable=True, unique=True)
+    github_user_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True, unique=True)
     github_login: Mapped[str | None] = mapped_column(Text, nullable=True)
     avatar_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -423,6 +425,12 @@ class Org(Base):
     revoke_tokens_on_creator_leave: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
     # Per-org override of the instance-wide `score_hygiene_checks` setting; NULL = follow the instance.
     score_hygiene_checks: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    # Migration 0096: repository names or `*`/`?` globs left out of this org's scans, so they affect neither the
+    # checks nor the score. NULL = none.
+    scoring_excluded_repos: Mapped[list[str] | None] = mapped_column(ARRAY(Text), nullable=True)
+    # Migration 0097: the score this org wants to stay at or above (1-100); NULL = no target. Drives the banner,
+    # the chart line and the standing `below_target` notification while the latest score is under it.
+    target_score: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # Per-org override of the instance-wide `scheduled_scan_cadence`: True = scan on a schedule, False = never,
     # NULL = follow the instance setting.
     scheduled_scans: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
@@ -513,7 +521,11 @@ class NotificationPreference(Base):
 
 class Membership(Base):
     __tablename__ = "memberships"
-    __table_args__ = (UniqueConstraint("tenant_id", "user_id", name="uq_memberships_tenant_user"),)
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "user_id", name="uq_memberships_tenant_user"),
+        # The unique constraint leads with tenant_id, so "which tenants is this user in" needs its own index (0095).
+        Index("ix_memberships_user_id", "user_id"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), nullable=False)
@@ -537,6 +549,7 @@ class Invitation(Base):
             unique=True,
             postgresql_where="status = 'pending'",
         ),
+        Index("ix_invitations_tenant_id", "tenant_id"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -561,6 +574,8 @@ class ScanResult(Base):
         Index("ix_scan_results_tenant_id_created_at", "tenant_id", text("created_at DESC")),
         # Owner reads compare lower(owner) (a caller can type any casing), which the plain owner index can't serve.
         Index("ix_scan_results_lower_owner_created_at", text("lower(owner)"), text("created_at DESC")),
+        # Foreign key to users: deleting a user checks this column (0095).
+        Index("ix_scan_results_scanned_by_user_id", "scanned_by_user_id"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -658,6 +673,32 @@ class CheckWaiver(Base):
     expiry_warning_stage: Mapped[int] = mapped_column(SmallInteger, nullable=False, server_default="0")
 
 
+class WaiverRequest(Base):
+    """A member's request for a check waiver (#1274). Pending until an org admin approves it (which creates the
+    ``check_waivers`` row it points at) or denies it; the decision is kept for the record."""
+
+    __tablename__ = "waiver_requests"
+    __table_args__ = (Index("ix_waiver_requests_tenant_id_status", "tenant_id", "status"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
+    check_id: Mapped[str] = mapped_column(Text, nullable=False)
+    # NULL = the whole org; otherwise only these repositories (same meaning as CheckWaiver.repos).
+    repos: Mapped[list[str] | None] = mapped_column(ARRAY(Text), nullable=True)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    requested_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    requested_by: Mapped[str] = mapped_column(Text, nullable=False)
+    requested_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    # pending | approved | denied
+    status: Mapped[str] = mapped_column(Text, nullable=False, server_default="pending")
+    decided_by: Mapped[str | None] = mapped_column(Text, nullable=True)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    decision_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # The waiver an approval created; cleared if that waiver is later revoked.
+    waiver_id: Mapped[int | None] = mapped_column(ForeignKey("check_waivers.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
 class PendingInstallation(Base):
     """A GitHub App installation Clevis heard about (``installation.created``) that nobody has connected yet.
     A notice board only: it grants nothing and creates no org. Not tenant data (none exists until the org is
@@ -705,7 +746,11 @@ class ApiToken(Base):
     """Scoped, revocable machine token. Only a SHA-256 hash is stored; the plaintext is shown once."""
 
     __tablename__ = "api_tokens"
-    __table_args__ = (Index("ix_api_tokens_tenant_id", "tenant_id"),)
+    __table_args__ = (
+        Index("ix_api_tokens_tenant_id", "tenant_id"),
+        # ON DELETE SET NULL from users: without it every user delete scans api_tokens (0095).
+        Index("ix_api_tokens_created_by_user_id", "created_by_user_id"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), nullable=False)
@@ -731,7 +776,11 @@ class RevokedToken(Base):
     """
 
     __tablename__ = "revoked_tokens"
-    __table_args__ = (Index("ix_revoked_tokens_expires_at", "expires_at"),)
+    __table_args__ = (
+        Index("ix_revoked_tokens_expires_at", "expires_at"),
+        # ON DELETE CASCADE from users (0095).
+        Index("ix_revoked_tokens_user_id", "user_id"),
+    )
 
     jti: Mapped[str] = mapped_column(String, primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)

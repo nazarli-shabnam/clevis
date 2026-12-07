@@ -11,6 +11,8 @@ const analyticsExportMock = vi.fn();
 const analyticsChangesMock = vi.fn();
 const analyticsLatestScanMock = vi.fn();
 const downloadTextFileMock = vi.fn();
+const complianceControlsMock = vi.fn();
+const targetScoreMock = vi.fn();
 
 vi.mock("@/lib/download", () => ({
   downloadTextFile: (...args: unknown[]) => downloadTextFileMock(...args),
@@ -50,7 +52,6 @@ vi.mock("@/lib/auth-context", () => ({
 
 vi.mock("@/lib/api/client", () => ({
   api: {
-    orgs: { mine: (...args: unknown[]) => orgsMineMock(...args) },
     tokens: {
       resolve: (...args: unknown[]) => tokensResolveMock(...args),
       upsert: (...args: unknown[]) => tokensUpsertMock(...args),
@@ -62,6 +63,8 @@ vi.mock("@/lib/api/client", () => ({
       changes: (...args: unknown[]) => analyticsChangesMock(...args),
       latestScan: (...args: unknown[]) => analyticsLatestScanMock(...args),
     },
+    orgs: { mine: (...args: unknown[]) => orgsMineMock(...args), targetScore: (...args: unknown[]) => targetScoreMock(...args) },
+    compliance: { controls: (...args: unknown[]) => complianceControlsMock(...args) },
     security: {
       matrix: (...args: unknown[]) => securityMatrixMock(...args),
       secretScanning: (...args: unknown[]) => secretScanningMock(...args),
@@ -82,6 +85,13 @@ vi.mock("@/components/charts/area-time-chart", () => ({
         trend-point
       </button>
     ) : null,
+}));
+
+// The note has its own tests; here only whether the page mounts it, and with what the scan skipped, matters.
+vi.mock("@/components/scoring-exclusions-note", () => ({
+  ScoringExclusionsNote: ({ orgLogin, matched }: { orgLogin: string; matched?: string[] }) => (
+    <p>{`exclusions-note ${orgLogin} ${(matched ?? []).join(",")}`}</p>
+  ),
 }));
 
 // Keeps the real panel and adds a button that fires its onApplied hook, so the page's reaction to a
@@ -119,6 +129,8 @@ describe("SecurityPage", () => {
     tokensResolveMock.mockReset();
     tokensUpsertMock.mockReset();
     analyticsOverviewMock.mockReset();
+    complianceControlsMock.mockReset();
+    targetScoreMock.mockReset();
     analyticsHistoryMock.mockReset();
     securityMatrixMock.mockReset();
     secretScanningMock.mockReset();
@@ -169,6 +181,37 @@ describe("SecurityPage", () => {
     renderPage();
     await waitFor(() => expect(screen.getByText("Changed since the last scan")).toBeInTheDocument());
     expect(analyticsChangesMock).toHaveBeenCalledWith("acme");
+  });
+
+  it("shows the score's change since the previous scan under the gauge (#1285)", async () => {
+    localStorage.setItem("active_scope", JSON.stringify({ kind: "org", login: "acme" }));
+    analyticsOverviewMock.mockResolvedValue({ owner: "acme", score: 85, total_checks: 0, failed_checks: 0, repo_count: 0, checks: [] });
+    analyticsChangesMock.mockResolvedValue({
+      org: "acme", has_previous: true, previous_scanned_at: "2026-11-26T00:00:00Z", scanned_at: "2026-11-27T00:00:00Z",
+      previous_score: 90, score: 85, comparable: true, changes: [],
+    });
+    renderPage();
+    const scanButton = screen.getByRole("button", { name: /run scan/i });
+    await waitFor(() => expect(scanButton).not.toBeDisabled());
+    fireEvent.click(scanButton);
+
+    expect(await screen.findByText("-5 vs last scan")).toBeInTheDocument();
+  });
+
+  it("leaves the change out when the gauge shows a different scan than the comparison ends at", async () => {
+    localStorage.setItem("active_scope", JSON.stringify({ kind: "org", login: "acme" }));
+    analyticsOverviewMock.mockResolvedValue({ owner: "acme", score: 60, total_checks: 0, failed_checks: 0, repo_count: 0, checks: [] });
+    analyticsChangesMock.mockResolvedValue({
+      org: "acme", has_previous: true, previous_scanned_at: "2026-11-26T00:00:00Z", scanned_at: "2026-11-27T00:00:00Z",
+      previous_score: 90, score: 85, comparable: true, changes: [],
+    });
+    renderPage();
+    const scanButton = screen.getByRole("button", { name: /run scan/i });
+    await waitFor(() => expect(scanButton).not.toBeDisabled());
+    fireEvent.click(scanButton);
+
+    await screen.findByText(/Results — acme/);
+    expect(screen.queryByText(/vs last scan/)).not.toBeInTheDocument();
   });
 
   it("does not show the changed-since-last-scan panel without an org scope", async () => {
@@ -258,6 +301,62 @@ describe("SecurityPage", () => {
     expect(await screen.findByLabelText("Security score: not available")).toBeInTheDocument();
     expect(screen.getByText("n/a")).toBeInTheDocument();
     expect(screen.getByText("No checks were scored")).toBeInTheDocument();
+  });
+
+  it("tells a member of the org which repositories the scan left out of scoring (#1276)", async () => {
+    orgsMineMock.mockResolvedValue([{ org_login: "acme", role: "member" }]);
+    analyticsOverviewMock.mockResolvedValue({
+      owner: "acme", score: 100, total_checks: 0, failed_checks: 0, repo_count: 0, excluded_repos: ["sandbox-1"],
+      checks: [],
+    });
+    renderPage();
+    fireEvent.change(screen.getByPlaceholderText("e.g. octocat"), { target: { value: "acme" } });
+    const scanButton = screen.getByRole("button", { name: /run scan/i });
+    await waitFor(() => expect(scanButton).not.toBeDisabled());
+    fireEvent.click(scanButton);
+
+    expect(await screen.findByText("exclusions-note acme sandbox-1")).toBeInTheDocument();
+  });
+
+  it("does not show the exclusions note for a login the caller is not a member of", async () => {
+    orgsMineMock.mockResolvedValue([]);
+    analyticsOverviewMock.mockResolvedValue({ owner: "acme", score: 100, total_checks: 0, failed_checks: 0, repo_count: 0, checks: [] });
+    renderPage();
+    fireEvent.change(screen.getByPlaceholderText("e.g. octocat"), { target: { value: "acme" } });
+    const scanButton = screen.getByRole("button", { name: /run scan/i });
+    await waitFor(() => expect(scanButton).not.toBeDisabled());
+    fireEvent.click(scanButton);
+
+    await screen.findByText(/Results — acme/);
+    expect(screen.queryByText(/exclusions-note/)).not.toBeInTheDocument();
+  });
+
+  it("shows a banner when a member's org score is under its target (#1278)", async () => {
+    orgsMineMock.mockResolvedValue([{ org_login: "acme", role: "member" }]);
+    targetScoreMock.mockResolvedValue({ target: 85 });
+    analyticsOverviewMock.mockResolvedValue({ owner: "acme", score: 72, total_checks: 0, failed_checks: 0, repo_count: 0, checks: [] });
+    renderPage();
+    fireEvent.change(screen.getByPlaceholderText("e.g. octocat"), { target: { value: "acme" } });
+    const scanButton = screen.getByRole("button", { name: /run scan/i });
+    await waitFor(() => expect(scanButton).not.toBeDisabled());
+    fireEvent.click(scanButton);
+
+    expect(await screen.findByText(/Score 72 is 13 points below the organization/)).toBeInTheDocument();
+    expect(targetScoreMock).toHaveBeenCalledWith("acme");
+  });
+
+  it("does not read the target for an org the caller is not in", async () => {
+    orgsMineMock.mockResolvedValue([]);
+    analyticsOverviewMock.mockResolvedValue({ owner: "acme", score: 72, total_checks: 0, failed_checks: 0, repo_count: 0, checks: [] });
+    renderPage();
+    fireEvent.change(screen.getByPlaceholderText("e.g. octocat"), { target: { value: "acme" } });
+    const scanButton = screen.getByRole("button", { name: /run scan/i });
+    await waitFor(() => expect(scanButton).not.toBeDisabled());
+    fireEvent.click(scanButton);
+
+    await screen.findByText(/Results — acme/);
+    expect(targetScoreMock).not.toHaveBeenCalled();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
 
   it("allows running a scan with no token entered (GitHub App fallback)", async () => {
@@ -439,6 +538,32 @@ describe("SecurityPage", () => {
 
     await waitFor(() => expect(securityMatrixMock).toHaveBeenCalledTimes(2));
     expect(screen.getByText("Fix many repos at once")).toBeInTheDocument();
+  });
+
+  it("adds a controls-at-risk column to the matrix from the control mapping (#1277)", async () => {
+    complianceControlsMock.mockResolvedValue({
+      frameworks: [{ id: "soc2", name: "SOC 2", version: "2017" }],
+      checks: { repository_default_branch_protection_enabled: [{ framework: "soc2", id: "CC8.1", name: "Change management" }] },
+    });
+    analyticsOverviewMock.mockResolvedValue({ owner: "acme", score: 100, total_checks: 0, failed_checks: 0, repo_count: 1, checks: [] });
+    securityMatrixMock.mockResolvedValue({
+      owner: "acme",
+      repos: [{
+        repo: "acme-repo", branch_protection: false, secret_scanning: true, dependabot_enabled: true,
+        dependabot_critical_count: 0, dependabot_high_count: 0, code_scanning: true, force_push_allowed: false,
+        score: 80, unknown_dimensions: [], alerts_source: "github",
+      }],
+      summary: { fully_compliant_count: 0, critical_risk_count: 0, secret_hits_count: 0, vuln_by_severity: { critical: 0, high: 0, medium: 0, low: 0 } },
+    });
+
+    renderPage();
+    fireEvent.change(screen.getByPlaceholderText("e.g. octocat"), { target: { value: "acme" } });
+    const scanButton = screen.getByRole("button", { name: /run scan/i });
+    await waitFor(() => expect(scanButton).not.toBeDisabled());
+    fireEvent.click(scanButton);
+
+    expect(await screen.findByText("Controls at risk")).toBeInTheDocument();
+    expect(screen.getByText("CC8.1")).toBeInTheDocument();
   });
 
   it("refreshes the cockpit (Overview score, sidebar dot) when a scan finishes", async () => {
