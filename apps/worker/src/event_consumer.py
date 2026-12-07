@@ -83,6 +83,19 @@ def _touch_heartbeat() -> None:
         log.warning("could not write event consumer heartbeat file %s: %s", _HEARTBEAT_FILE, exc)
 
 
+# Mirrors the file heartbeat into Redis so the API's /internal/metrics can report its age (the file lives in this
+# container). The TTL outlives a few cycles, so an expired key means the consumer stopped completing them.
+_HEARTBEAT_REDIS_KEY = "worker:event_consumer:heartbeat"
+_HEARTBEAT_REDIS_TTL_SECONDS = 120
+
+
+def _publish_heartbeat(client: redis.Redis) -> None:
+    try:
+        client.set(_HEARTBEAT_REDIS_KEY, str(time.time()), ex=_HEARTBEAT_REDIS_TTL_SECONDS)
+    except redis.RedisError as exc:
+        log.warning("could not publish event consumer heartbeat to redis: %s", exc)
+
+
 def _ensure_group(client: redis.Redis) -> None:
     try:
         client.xgroup_create(_STREAM_KEY, _GROUP_NAME, id="0", mkstream=True)
@@ -667,6 +680,7 @@ def run() -> None:
             time.sleep(5)
     log.info("event consumer started, group=%s consumer=%s", _GROUP_NAME, _CONSUMER_NAME)
     _touch_heartbeat()  # initialised and connected: healthy until the first cycle completes
+    _publish_heartbeat(redis_client)
 
     group_was_missing = False  # the previous cycle also found the group gone
     while True:
@@ -713,6 +727,7 @@ def run() -> None:
             # Only a cycle that reached Redis and Postgres counts as alive, so the container healthcheck
             # goes unhealthy when the consumer is stuck in an error loop instead of being refreshed by it.
             _touch_heartbeat()
+            _publish_heartbeat(redis_client)
 
 
 def start_background_thread() -> threading.Thread:

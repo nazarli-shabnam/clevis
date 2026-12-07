@@ -1,0 +1,139 @@
+"""Machine-readable operator health: the numbers that silently stall (#1740).
+
+GET /internal/metrics answers Prometheus text exposition format. It is for the operator running the stack, so it is
+instance-wide (not per tenant) and gated by either ``WORKER_API_TOKEN`` (a scraper's bearer token) or a workspace
+admin's session. Everything is read live and nothing is stored. A section whose source is down (Redis) is left out
+and ``clevis_redis_up`` says why, so one dead dependency never hides the others.
+
+The event consumer's heartbeat is a file inside the worker container (its healthcheck reads it), which the API
+cannot see, so the consumer also publishes it to a Redis key with a short TTL (``HEARTBEAT_KEY``). A missing key
+therefore means "stale or consumer down"; alert on its absence."""
+
+import logging
+import time
+
+import redis
+from fastapi import APIRouter, Depends, Header, HTTPException, Response
+from fastapi.security import HTTPAuthorizationCredentials
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from src.core.auth import require_auth, require_workspace_admin
+from src.core.db import get_db
+from src.core.redis_client import get_redis_client
+from src.routers.internal_jobs import worker_token_ok
+
+logger = logging.getLogger(__name__)
+router = APIRouter(prefix="/internal", tags=["internal"])
+
+# Shared with apps/worker/src/event_consumer.py (the API and worker do not import each other).
+STREAM_KEY = "webhook_events"
+GROUP_NAME = "event_processors"
+HEARTBEAT_KEY = "worker:event_consumer:heartbeat"
+
+_JOB_STATUSES = ("queued", "processing", "failed", "done")
+_DELIVERY_STATUSES = ("queued", "queue_failed", "queue_abandoned", "processed", "dropped")
+
+
+def _authorize(authorization: str | None, db: Session) -> None:
+    """The worker/scraper token, else a workspace admin's bearer session. Never the cookie: a scraper sends a header."""
+    if worker_token_ok(authorization):
+        return
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials=authorization[7:])
+    require_workspace_admin(require_auth(credentials=credentials, session=None, db=db))
+
+
+def _db_lines(db: Session) -> list[str]:
+    now = time.time()
+    lines = ["# HELP clevis_jobs Jobs by status.", "# TYPE clevis_jobs gauge"]
+    by_status = dict(db.execute(text("SELECT status, count(*) FROM jobs GROUP BY status")).all())
+    lines += [f'clevis_jobs{{status="{s}"}} {by_status.get(s, 0)}' for s in _JOB_STATUSES]
+
+    oldest_queued = db.execute(text("SELECT extract(epoch FROM min(created_at)) FROM jobs WHERE status = 'queued'")).scalar()
+    # A processing job's heartbeat is touched every ~10 s; a stale one means a crashed or wedged worker.
+    stalest = db.execute(
+        text("SELECT extract(epoch FROM min(coalesce(heartbeat_at, updated_at))) FROM jobs WHERE status = 'processing'")
+    ).scalar()
+    lines += [
+        "# HELP clevis_jobs_oldest_queued_age_seconds Age of the oldest queued job (0 when none).",
+        "# TYPE clevis_jobs_oldest_queued_age_seconds gauge",
+        f"clevis_jobs_oldest_queued_age_seconds {max(0.0, now - float(oldest_queued)) if oldest_queued else 0}",
+        "# HELP clevis_jobs_processing_stalest_heartbeat_age_seconds Longest time since a processing job last proved it was alive (0 when none).",
+        "# TYPE clevis_jobs_processing_stalest_heartbeat_age_seconds gauge",
+        f"clevis_jobs_processing_stalest_heartbeat_age_seconds {max(0.0, now - float(stalest)) if stalest else 0}",
+    ]
+
+    deliveries = dict(db.execute(text("SELECT status, count(*) FROM webhook_deliveries GROUP BY status")).all())
+    oldest_backlog = db.execute(
+        text(
+            "SELECT extract(epoch FROM min(received_at)) FROM webhook_deliveries "
+            "WHERE status IN ('queued', 'queue_failed')"
+        )
+    ).scalar()
+    lines += ["# HELP clevis_webhook_deliveries Stored webhook deliveries by status.", "# TYPE clevis_webhook_deliveries gauge"]
+    lines += [f'clevis_webhook_deliveries{{status="{s}"}} {deliveries.get(s, 0)}' for s in _DELIVERY_STATUSES]
+    lines += [
+        "# HELP clevis_webhook_deliveries_oldest_backlog_age_seconds Age of the oldest delivery still waiting to be processed (0 when none).",
+        "# TYPE clevis_webhook_deliveries_oldest_backlog_age_seconds gauge",
+        f"clevis_webhook_deliveries_oldest_backlog_age_seconds {max(0.0, now - float(oldest_backlog)) if oldest_backlog else 0}",
+    ]
+    return lines
+
+
+def _redis_lines() -> list[str]:
+    try:
+        client = get_redis_client()
+        length = client.xlen(STREAM_KEY)
+        try:
+            groups = client.xinfo_groups(STREAM_KEY)
+        except redis.ResponseError:  # the stream (and so its group) does not exist yet
+            groups = []
+        heartbeat = client.get(HEARTBEAT_KEY)
+    except (redis.RedisError, OSError):
+        logger.warning("operator metrics: redis unreachable", exc_info=True)
+        return ["# HELP clevis_redis_up Whether the API could read Redis.", "# TYPE clevis_redis_up gauge", "clevis_redis_up 0"]
+    group = next((g for g in groups if g.get("name") == GROUP_NAME), None)
+    lines = [
+        "# HELP clevis_redis_up Whether the API could read Redis.",
+        "# TYPE clevis_redis_up gauge",
+        "clevis_redis_up 1",
+        "# HELP clevis_event_stream_length Entries retained on the webhook event stream.",
+        "# TYPE clevis_event_stream_length gauge",
+        f"clevis_event_stream_length {length}",
+        "# HELP clevis_event_stream_group_present Whether the consumer group exists.",
+        "# TYPE clevis_event_stream_group_present gauge",
+        f"clevis_event_stream_group_present {1 if group else 0}",
+    ]
+    if group:
+        lines += [
+            "# HELP clevis_event_stream_pending Entries delivered to a consumer and not yet acknowledged.",
+            "# TYPE clevis_event_stream_pending gauge",
+            f"clevis_event_stream_pending {int(group.get('pending') or 0)}",
+        ]
+        if group.get("lag") is not None:  # Redis >= 7 only
+            lines += [
+                "# HELP clevis_event_stream_lag Entries not yet delivered to the group.",
+                "# TYPE clevis_event_stream_lag gauge",
+                f"clevis_event_stream_lag {int(group['lag'])}",
+            ]
+    if heartbeat is not None:
+        try:
+            age = max(0.0, time.time() - float(heartbeat))
+        except ValueError:
+            age = None
+        if age is not None:
+            lines += [
+                "# HELP clevis_event_consumer_heartbeat_age_seconds Seconds since the event consumer last completed a cycle. Absent when the heartbeat has expired.",
+                "# TYPE clevis_event_consumer_heartbeat_age_seconds gauge",
+                f"clevis_event_consumer_heartbeat_age_seconds {age:.1f}",
+            ]
+    return lines
+
+
+@router.get("/metrics", response_class=Response)
+def metrics(authorization: str | None = Header(default=None), db: Session = Depends(get_db)) -> Response:
+    _authorize(authorization, db)
+    body = "\n".join(_db_lines(db) + _redis_lines()) + "\n"
+    return Response(content=body, media_type="text/plain; version=0.0.4; charset=utf-8")

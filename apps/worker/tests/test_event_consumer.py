@@ -1881,3 +1881,18 @@ def test_the_sweep_refreshes_deferred_entries_between_claimed_entries(pg_conn, t
     event_consumer._sweep_pending(conn, redis_client)
 
     assert refreshes == [redis_client]
+
+
+def test_publish_heartbeat_sets_an_expiring_key_the_api_can_read():
+    client = MagicMock()
+    event_consumer._publish_heartbeat(client)
+    key, value = client.set.call_args.args
+    assert key == "worker:event_consumer:heartbeat" == event_consumer._HEARTBEAT_REDIS_KEY
+    assert abs(float(value) - time.time()) < 5
+    assert client.set.call_args.kwargs == {"ex": event_consumer._HEARTBEAT_REDIS_TTL_SECONDS}
+
+
+def test_publish_heartbeat_swallows_redis_errors():
+    client = MagicMock()
+    client.set.side_effect = redis.ConnectionError("down")
+    event_consumer._publish_heartbeat(client)  # must not raise: a missing heartbeat is the signal

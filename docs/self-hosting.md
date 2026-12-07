@@ -319,6 +319,52 @@ To restore onto a fresh volume: set the same `.env` (the same `DB_*`, `API_DB_PA
 - The API has request-ID-tagged logs and a health endpoint at `/healthz`.
 - The worker logs each job's outcome (done/failed) as it processes the queue.
 
+### Operator metrics (`/internal/metrics`)
+
+The API serves Prometheus text at `GET /internal/metrics` for the things that stall without an error: the job queue, the webhook backlog and the event consumer. It is instance-wide and read live. Authenticate with `Authorization: Bearer <WORKER_API_TOKEN>` (set `WORKER_API_TOKEN` in `.env` to a long random value; the same variable also enables the worker's token refresh) or with a workspace admin's session token. Anyone else gets 401/403.
+
+| Metric | Meaning |
+| --- | --- |
+| `clevis_jobs{status}` | Jobs by status (`queued`, `processing`, `failed`, `done`). |
+| `clevis_jobs_oldest_queued_age_seconds` | Age of the oldest queued job; 0 when none. Grows when no worker is claiming. |
+| `clevis_jobs_processing_stalest_heartbeat_age_seconds` | Longest time since a processing job last touched its heartbeat (normally under ~10 s). |
+| `clevis_webhook_deliveries{status}` | Stored deliveries by status (`queued`, `queue_failed`, `queue_abandoned`, `processed`, `dropped`). |
+| `clevis_webhook_deliveries_oldest_backlog_age_seconds` | Age of the oldest `queued` / `queue_failed` delivery. |
+| `clevis_redis_up` | 1 when the API could read Redis. When 0 the stream metrics below are left out; the database ones are still served. |
+| `clevis_event_stream_length`, `clevis_event_stream_pending`, `clevis_event_stream_lag` | Retained entries, delivered-but-unacknowledged entries and (Redis 7+) not-yet-delivered entries of the webhook stream's consumer group. |
+| `clevis_event_stream_group_present` | 0 when the consumer group does not exist. |
+| `clevis_event_consumer_heartbeat_age_seconds` | Seconds since the worker's event consumer finished a cycle. The worker publishes it to Redis with a 120 s TTL, so the series **disappears** when the consumer is down: alert on `absent(...)`. |
+
+Example Prometheus scrape and alerts:
+
+```yaml
+scrape_configs:
+  - job_name: clevis
+    metrics_path: /internal/metrics
+    authorization: { type: Bearer, credentials_file: /etc/prometheus/clevis_token }
+    static_configs: [{ targets: ["clevis-api.internal:8080"] }]
+
+groups:
+  - name: clevis
+    rules:
+      - alert: ClevisJobsNotBeingClaimed
+        expr: clevis_jobs_oldest_queued_age_seconds > 900
+        for: 5m
+      - alert: ClevisJobStalled
+        expr: clevis_jobs_processing_stalest_heartbeat_age_seconds > 300
+        for: 5m
+      - alert: ClevisWebhookBacklog
+        expr: clevis_webhook_deliveries_oldest_backlog_age_seconds > 1800
+        for: 10m
+      - alert: ClevisEventConsumerDown
+        expr: absent(clevis_event_consumer_heartbeat_age_seconds) or clevis_event_consumer_heartbeat_age_seconds > 120
+        for: 5m
+      - alert: ClevisEventStreamBacklog
+        expr: clevis_event_stream_pending > 100 or clevis_event_stream_lag > 1000
+        for: 10m
+```
+
+
 ## Optional: hardened containers and an isolated backend network
 
 `docker-compose.hardened.yml` is an opt-in override for the production stack (the default `docker-compose.yml` is unchanged):
