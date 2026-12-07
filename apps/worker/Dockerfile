@@ -1,9 +1,14 @@
-FROM python:3.12-slim
+# Pinned by digest (the tag stays for readability); Dependabot's docker ecosystem bumps both.
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 WORKDIR /app
-COPY apps/worker/requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+# Every dependency, exact version and release-file hash (scripts/compile-requirements.sh): a tampered or
+# substituted package fails the build instead of shipping.
+COPY apps/worker/requirements.lock .
+RUN pip install --no-cache-dir --require-hashes -r requirements.lock
 COPY packages/checks /app/packages/checks
-RUN pip install --no-cache-dir /app/packages/checks
+# The local package is built with the hash-checked tools below instead of letting pip fetch an unchecked build
+# backend into an isolated environment; its own dependencies are already in the lock above.
+RUN pip install --no-cache-dir --require-hashes -r /app/packages/checks/build-requirements.lock     && pip install --no-cache-dir --no-build-isolation --no-deps /app/packages/checks
 COPY apps/worker/src ./src
 COPY apps/worker/entrypoint.sh .
 ENV PYTHONPATH=/app/src
