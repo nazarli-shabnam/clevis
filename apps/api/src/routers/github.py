@@ -257,9 +257,9 @@ def _activity_summary_snapshot(db: Session, org_login: str, ctx: OrgContext, day
 
 
 def _teardown_stream_session(db: Session) -> None:
-    # app.tenant_id/app.user_id are set with plain SET (not SET LOCAL), so they persist on
-    # the pooled connection unless RESET before checkin; on failure, invalidate() rather
-    # than risk handing a still-tenant-scoped connection to an unrelated request.
+    # app.tenant_id/app.user_id are SET LOCAL, so nothing should outlive the rollback; the RESETs are
+    # belt and braces, and on failure invalidate() rather than risk handing a still-tenant-scoped
+    # connection to an unrelated request.
     try:
         db.rollback()
         db.execute(text("RESET app.tenant_id"))
