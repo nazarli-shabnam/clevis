@@ -68,4 +68,34 @@ describe("ScoringPreviewCard", () => {
     fireEvent.click(screen.getByRole("button", { name: "Preview" }))
     expect(await screen.findByRole("alert")).toHaveTextContent("No scan yet")
   })
+
+  const result = {
+    scanned_at: "2026-12-01T00:00:00Z",
+    before: { score: 50, scored_checks: 2, failed_checks: 1 },
+    after: { score: 100, scored_checks: 1, failed_checks: 0 },
+    exact: true,
+    reasons: [],
+  }
+
+  it("sends an explicit empty list when the exclusions field is cleared, and omits it when untouched", async () => {
+    previewMock.mockResolvedValue(result)
+    renderCard()
+    const field = screen.getByLabelText(/Excluded repositories/)
+    fireEvent.change(field, { target: { value: "legacy-*" } })
+    fireEvent.change(field, { target: { value: "" } })
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }))
+    await waitFor(() => expect(previewMock).toHaveBeenCalledWith("acme", { exclusions: { patterns: [] } }))
+  })
+
+  it("hides a result once the selection no longer matches the policy it was computed for", async () => {
+    previewMock.mockResolvedValue(result)
+    renderCard()
+    fireEvent.change(screen.getByLabelText("Repo hygiene checks"), { target: { value: "on" } })
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }))
+    expect(await screen.findByRole("status")).toHaveTextContent("Score 50 → 100")
+    fireEvent.change(screen.getByLabelText("Repo hygiene checks"), { target: { value: "off" } })
+    expect(screen.queryByRole("status")).toBeNull()
+    fireEvent.change(screen.getByLabelText("Repo hygiene checks"), { target: { value: "on" } })
+    expect(screen.getByRole("status")).toBeInTheDocument()
+  })
 })

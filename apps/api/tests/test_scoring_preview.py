@@ -129,3 +129,17 @@ def test_previewing_changes_nothing(db, world):
     db.refresh(world["org"])
     assert db.query(ScanResult).count() == before
     assert world["org"].score_hygiene_checks is None and not world["org"].scoring_excluded_repos
+
+
+def test_an_exclusion_list_changed_after_the_scan_blocks_an_exact_preview(db, world):
+    from src.core.db import AuditLog
+    _scan(db, world["org"], [_chk(BP, "fail", repos=["x"])], score=0, scored=1, failed=1)
+    audit = AuditLog(actor="a", action="scoring_exclusions.updated", target="acme-sp", tenant_id=world["org"].tenant_id, payload="{}")
+    db.add(audit)
+    db.commit()
+    audit.created_at = datetime.now(timezone.utc) + timedelta(minutes=1)  # the test transaction's now() is frozen at its start
+    db.commit()
+    for body in ({}, {"exclusions": {"patterns": ["legacy-*"]}}):
+        out = _preview(db, world, body).json()
+        assert out["exact"] is False and out["after"] is None
+        assert any("changed after the latest scan" in r for r in out["reasons"])

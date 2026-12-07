@@ -371,6 +371,16 @@ def preview_scoring(
         reasons.append(
             "A different exclusion list changes which repositories the checks inspect, so it needs a rescan to score."
         )
+    # The scan-time exclusion list is not stored, but every change to it is audited: one made after the scan means
+    # the stored checks were gathered under a different list than the one in force now (or proposed as "the same").
+    scanned_at = datetime.fromisoformat(scan["scanned_at"])
+    if scanned_at.tzinfo is None:
+        scanned_at = scanned_at.replace(tzinfo=timezone.utc)
+    if db.execute(
+        text("SELECT 1 FROM audit_logs WHERE tenant_id = :t AND action = 'scoring_exclusions.updated' AND created_at > :s LIMIT 1"),
+        {"t": ctx.org.tenant_id, "s": scanned_at},
+    ).first():
+        reasons.append("The exclusion list was changed after the latest scan, so its checks were gathered under a different list; rescan first.")
     if hygiene and not any(c.get("id") in HYGIENE_CHECK_IDS for c in checks):
         reasons.append("The latest scan did not run the hygiene checks, so they cannot be scored without a rescan.")
     if reasons:

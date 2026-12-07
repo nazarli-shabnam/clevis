@@ -14,16 +14,19 @@ const show = (s: ScoreSummary) => (s.score === null ? "no score" : `${s.score}`)
 export function ScoringPreviewCard({ orgLogin }: { orgLogin: string }) {
   const [hygiene, setHygiene] = useState<Hygiene>("current")
   const [exclusions, setExclusions] = useState("")
-  const preview = useMutation({
-    mutationFn: () => {
-      const body: ScoringPreviewRequest = {}
-      if (hygiene !== "current") body.hygiene = hygiene
-      const patterns = exclusions.split(/[\s,]+/).filter(Boolean)
-      if (patterns.length > 0) body.exclusions = { patterns }
-      return api.orgs.scoringPreview(orgLogin, body)
-    },
-  })
-  const data = preview.data
+  // Omitted = "keep the current exclusions"; once the field is touched its content (even empty = "exclude
+  // nothing") is the proposal.
+  const [exclusionsTouched, setExclusionsTouched] = useState(false)
+  const proposal = (): ScoringPreviewRequest => {
+    const body: ScoringPreviewRequest = {}
+    if (hygiene !== "current") body.hygiene = hygiene
+    if (exclusionsTouched) body.exclusions = { patterns: exclusions.split(/[\s,]+/).filter(Boolean) }
+    return body
+  }
+  const preview = useMutation({ mutationFn: (body: ScoringPreviewRequest) => api.orgs.scoringPreview(orgLogin, body) })
+  // A result is shown only for the policy now on screen, so an edit (or a response still in flight for an older
+  // choice) never leaves a score next to a selection it was not computed for.
+  const data = JSON.stringify(preview.variables) === JSON.stringify(proposal()) ? preview.data : undefined
 
   return (
     <div className="card mb-4">
@@ -57,8 +60,11 @@ export function ScoringPreviewCard({ orgLogin }: { orgLogin: string }) {
           <input
             id="preview-exclusions"
             value={exclusions}
-            onChange={(e) => setExclusions(e.target.value)}
-            placeholder="legacy-*, sandbox"
+            onChange={(e) => {
+              setExclusions(e.target.value)
+              setExclusionsTouched(true)
+            }}
+            placeholder="Keep current (type a list, or clear it to exclude nothing)"
             className="text-xs card text-foreground px-2 py-1.5 max-w-72 focus:outline-none focus:ring-1 focus:ring-ring"
           />
         </div>
@@ -66,13 +72,13 @@ export function ScoringPreviewCard({ orgLogin }: { orgLogin: string }) {
           <button
             type="button"
             disabled={preview.isPending}
-            onClick={() => preview.mutate()}
+            onClick={() => preview.mutate(proposal())}
             className="text-xs card px-3 py-1.5 text-foreground hover:bg-accent disabled:opacity-50"
           >
             {preview.isPending ? <CircleNotch className="size-3.5 animate-spin" /> : "Preview"}
           </button>
         </div>
-        {preview.isError && (
+        {preview.isError && JSON.stringify(preview.variables) === JSON.stringify(proposal()) && (
           <p role="alert" className="text-xs text-destructive">
             {preview.error instanceof Error ? preview.error.message : "Couldn't preview the change."}
           </p>
