@@ -324,21 +324,24 @@ def _run_pages(check, repos, pages):
 def test_ruleset_check_passes_with_a_review_or_status_rule_and_fails_without():
     pages = _rules_get(
         {
-            "a": [{"type": "pull_request"}],
-            "b": [{"type": "required_status_checks"}],
+            "a": [{"type": "pull_request", "parameters": {"required_approving_review_count": 1}}],
+            "b": [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "ci"}]}}],
             "c": [{"type": "non_fast_forward"}, {"type": "deletion"}],
             "d": [],
+            "e": [{"type": "pull_request", "parameters": {"required_approving_review_count": 0}}],
+            "f": [{"type": "required_status_checks", "parameters": {"required_status_checks": []}}],
         }
     )
-    res = _run_pages(h.DefaultBranchRulesetRequired(), [_repo(n) for n in "abcd"], pages)
+    res = _run_pages(h.DefaultBranchRulesetRequired(), [_repo(n) for n in "abcdef"], pages)
     assert res["status"] == "fail"
-    assert res["value"]["checked"] == 4 and res["value"]["missing"] == 2
+    # c has no review/CI rule, d no rules, e a PR rule with zero approvals, f a status rule naming no check
+    assert res["value"]["checked"] == 6 and res["value"]["missing"] == 4
     ok = _run_pages(h.DefaultBranchRulesetRequired(), [_repo("a"), _repo("b")], pages)
     assert ok["status"] == "pass"
 
 
 def test_ruleset_check_skips_empty_repos_and_reports_unknown_for_api_errors():
-    pages = _rules_get({"a": [{"type": "pull_request"}], "gone": _status_error(404), "boom": _status_error(500)})
+    pages = _rules_get({"a": [{"type": "pull_request", "parameters": {"required_approving_review_count": 2}}], "gone": _status_error(404), "boom": _status_error(500)})
     res = _run_pages(h.DefaultBranchRulesetRequired(), [_repo("a"), _repo("gone"), _repo("empty", default_branch=None)], pages)
     assert res["status"] == "pass" and res["value"]["unknown"] == 0
     errored = _run_pages(h.DefaultBranchRulesetRequired(), [_repo("a"), _repo("boom")], pages)

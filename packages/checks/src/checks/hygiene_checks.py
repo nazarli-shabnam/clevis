@@ -259,8 +259,20 @@ class UnpinnedActions(_PerRepoCheck):
         return unpinned == 0, unpinned
 
 
-# Rule types in a ruleset that make a change go through review or CI before it lands on the branch.
-_REVIEW_RULE_TYPES = {"pull_request", "required_status_checks"}
+def _gates_changes(rule: object) -> bool:
+    """A ruleset rule that makes a change go through review or CI before it lands: a pull_request rule that needs at
+    least one approving review (a PR with zero required approvals reviews nothing), or a status-checks rule that
+    names at least one check."""
+    if not isinstance(rule, dict):
+        return False
+    params = rule.get("parameters") or {}
+    if rule.get("type") == "pull_request":
+        return int(params.get("required_approving_review_count") or 0) >= 1
+    if rule.get("type") == "required_status_checks":
+        return bool(params.get("required_status_checks"))
+    return False
+
+
 _PRODUCTION_ENVIRONMENTS = {"production", "prod"}
 
 
@@ -273,8 +285,8 @@ class DefaultBranchRulesetRequired(_PerRepoCheck):
         title="Default branch ruleset requires review or status checks",
         severity="medium",
         remediation=(
-            "Add an active repository or organization ruleset for the default branch that requires pull requests "
-            "or status checks."
+            "Add an active repository or organization ruleset for the default branch that requires at least one "
+            "approving review or named status checks."
         ),
         informational=True,
     )
@@ -289,7 +301,7 @@ class DefaultBranchRulesetRequired(_PerRepoCheck):
             if exc.response.status_code == 404:
                 return True, 0  # the branch does not exist yet (empty repository)
             raise
-        return any(isinstance(r, dict) and r.get("type") in _REVIEW_RULE_TYPES for r in rules), 0
+        return any(_gates_changes(r) for r in rules), 0
 
 
 class ProductionEnvironmentProtected(_PerRepoCheck):
