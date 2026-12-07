@@ -60,7 +60,7 @@ class GitHubInstallation(Base):
         # Webhooks and the permission/uninstall paths look a row up by GitHub's installation id alone.
         # Not unique: existing data may hold duplicates, and a failed unique build would block startup.
         Index("ix_github_installations_installation_id", "installation_id"),
-        # Tenant-scoped reads and the RLS policy filter on tenant_id (migration 0095).
+        # Tenant-scoped reads and the RLS policy filter on tenant_id (migration 0098).
         Index("ix_github_installations_tenant_id", "tenant_id"),
     )
 
@@ -523,7 +523,7 @@ class Membership(Base):
     __tablename__ = "memberships"
     __table_args__ = (
         UniqueConstraint("tenant_id", "user_id", name="uq_memberships_tenant_user"),
-        # The unique constraint leads with tenant_id, so "which tenants is this user in" needs its own index (0095).
+        # The unique constraint leads with tenant_id, so "which tenants is this user in" needs its own index (0098).
         Index("ix_memberships_user_id", "user_id"),
     )
 
@@ -574,7 +574,7 @@ class ScanResult(Base):
         Index("ix_scan_results_tenant_id_created_at", "tenant_id", text("created_at DESC")),
         # Owner reads compare lower(owner) (a caller can type any casing), which the plain owner index can't serve.
         Index("ix_scan_results_lower_owner_created_at", text("lower(owner)"), text("created_at DESC")),
-        # Foreign key to users: deleting a user checks this column (0095).
+        # Foreign key to users: deleting a user checks this column (0098).
         Index("ix_scan_results_scanned_by_user_id", "scanned_by_user_id"),
     )
 
@@ -748,7 +748,7 @@ class ApiToken(Base):
     __tablename__ = "api_tokens"
     __table_args__ = (
         Index("ix_api_tokens_tenant_id", "tenant_id"),
-        # ON DELETE SET NULL from users: without it every user delete scans api_tokens (0095).
+        # ON DELETE SET NULL from users: without it every user delete scans api_tokens (0098).
         Index("ix_api_tokens_created_by_user_id", "created_by_user_id"),
     )
 
@@ -778,7 +778,7 @@ class RevokedToken(Base):
     __tablename__ = "revoked_tokens"
     __table_args__ = (
         Index("ix_revoked_tokens_expires_at", "expires_at"),
-        # ON DELETE CASCADE from users (0095).
+        # ON DELETE CASCADE from users (0098).
         Index("ix_revoked_tokens_user_id", "user_id"),
     )
 
