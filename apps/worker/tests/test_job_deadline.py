@@ -192,7 +192,10 @@ def test_the_cancel_is_repeated_every_tick_after_the_deadline_so_one_that_lands_
     hb._tick()  # the deadline passes: first cancel
     hb._tick()  # the statement had not started yet, so it is cancelled again
     hb._tick()
+    assert conn.cancel_safe.call_count == 3
 
+    hb.handler_done()  # recovery (rollback, requeue) is running now: no further cancel may hit it
+    hb._tick()
     assert conn.cancel_safe.call_count == 3
 
 
@@ -225,3 +228,26 @@ def test_the_heartbeat_connection_sets_client_side_limits_too(monkeypatch):
     monkeypatch.setattr(worker.psycopg, "connect", lambda url, **kw: seen.update(kw) or _Conn())
     assert worker._touch_job_heartbeat(1) is False
     assert seen["tcp_user_timeout"] > 0 and seen["keepalives"] == 1 and seen["connect_timeout"] >= 1
+
+
+def test_only_one_heartbeat_helper_is_outstanding_and_it_cannot_refresh_the_container_file(monkeypatch, tmp_path):
+    release = threading.Event()
+    started = []
+    monkeypatch.setattr(worker, "HEARTBEAT_FILE", tmp_path / "hb")
+    monkeypatch.setattr(worker, "_HEARTBEAT_DB_TIMEOUT_MS", 50)
+
+    def stuck(job_id):
+        started.append(job_id)
+        release.wait(10)
+        return True
+
+    monkeypatch.setattr(worker, "_touch_job_heartbeat", stuck)
+    hb = _JobHeartbeat(6)
+    try:
+        hb._tick()
+        hb._tick()
+        hb._tick()
+        assert started == [6]  # not one helper per tick
+        assert not (tmp_path / "hb").exists()
+    finally:
+        release.set()

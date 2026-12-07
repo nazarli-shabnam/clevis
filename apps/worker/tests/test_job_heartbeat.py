@@ -53,7 +53,7 @@ def test_touch_job_heartbeat_is_a_noop_for_a_job_that_is_no_longer_processing(wo
 
 
 def test_touch_job_heartbeat_swallows_a_db_connection_failure(monkeypatch, tmp_path):
-    # A DB heartbeat failure is non-fatal, and the file heartbeat (outside the try) still gets touched.
+    # A DB heartbeat failure is non-fatal (the file heartbeat is the watchdog's, not this function's).
     def boom(*args, **kwargs):
         raise psycopg.OperationalError("connection refused")
 
@@ -61,19 +61,17 @@ def test_touch_job_heartbeat_swallows_a_db_connection_failure(monkeypatch, tmp_p
     heartbeat_file = tmp_path / "worker_heartbeat"
     monkeypatch.setattr(worker, "HEARTBEAT_FILE", heartbeat_file)
 
-    _touch_job_heartbeat(999)  # must not raise
-
-    assert heartbeat_file.exists()
+    assert _touch_job_heartbeat(999) is False  # must not raise
 
 
-def test_touch_job_heartbeat_also_refreshes_the_container_heartbeat_file(worker_db, tmp_path, monkeypatch):
-    # run() only touches HEARTBEAT_FILE once per iteration, so a long handler must refresh it.
+def test_a_heartbeat_tick_refreshes_the_container_heartbeat_file(worker_db, tmp_path, monkeypatch):
+    # run() only touches HEARTBEAT_FILE once per iteration, so a long handler must refresh it (via the watchdog).
     heartbeat_file = tmp_path / "worker_heartbeat"
     monkeypatch.setattr(worker, "HEARTBEAT_FILE", heartbeat_file)
     conn, created_ids = worker_db
     job_id = _insert_processing_job(conn, created_ids)
 
-    _touch_job_heartbeat(job_id)
+    _JobHeartbeat(job_id)._tick()
 
     assert heartbeat_file.exists()
 

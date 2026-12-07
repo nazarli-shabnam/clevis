@@ -3,6 +3,7 @@ import logging
 import os
 import signal
 import threading
+from collections.abc import Callable
 import time
 from pathlib import Path
 
@@ -290,7 +291,14 @@ def _set_job_session_timeouts(conn: psycopg.Connection) -> None:
     conn.commit()
 
 
-def process_job(conn: psycopg.Connection, job_id: int, job_type: str, payload_raw: str, retry_count: int = 0) -> None:
+def process_job(
+    conn: psycopg.Connection,
+    job_id: int,
+    job_type: str,
+    payload_raw: str,
+    retry_count: int = 0,
+    on_handler_done: Callable[[], None] | None = None,
+) -> None:
     handler = JOB_HANDLERS.get(job_type)
     if handler is None:
         log.error("job %d has no handler registered for job_type %r", job_id, job_type)
@@ -303,7 +311,11 @@ def process_job(conn: psycopg.Connection, job_id: int, job_type: str, payload_ra
         _mark_failed(conn, job_id, TOKEN_EXPIRED_MESSAGE, retry_count)
         return
     try:
-        handler(conn, job_id, payload_raw, retry_count)
+        try:
+            handler(conn, job_id, payload_raw, retry_count)
+        finally:
+            if on_handler_done is not None:
+                on_handler_done()  # the deadline's cancel must not hit the recovery statements below
     except (psycopg.errors.QueryCanceled, psycopg.errors.LockNotAvailable) as error:
         # statement_timeout, lock_timeout or the job deadline's cancel: likely a transient wait on another
         # session, so retry later (bounded by MAX_RETRIES). Roll back first: the transaction is aborted.
@@ -848,9 +860,6 @@ def _touch_job_heartbeat(job_id: int) -> bool:
         # Non-fatal: the per-job lock (not the heartbeat) is what keeps the reclaim sweep off a live job.
         ok = False
         log.warning("could not touch heartbeat for job %d: %s", job_id, exc)
-    # Also refresh the file heartbeat, or a handler running past 60s would mark the
-    # container unhealthy mid-job.
-    _touch_heartbeat()
     return ok
 
 
@@ -869,6 +878,13 @@ class _JobHeartbeat:
         self._consecutive_failures = 0
         self._started = time.monotonic()
         self._expired = False
+        self._handler_running = True
+        self._helper: threading.Thread | None = None
+
+    def handler_done(self) -> None:
+        """The job's handler returned or raised: what runs next (rollback, requeue, mark failed) is recovery on
+        the same connection, which a later cancel must not interrupt."""
+        self._handler_running = False
 
     def _expire(self) -> None:
         self._expired = True
@@ -889,7 +905,7 @@ class _JobHeartbeat:
         _hard_exit(1)
 
     def _cancel_current_statement(self) -> None:
-        if self._conn is None:
+        if self._conn is None or not self._handler_running:
             return
         try:
             self._conn.cancel_safe(timeout=_JOB_HEARTBEAT_INTERVAL_SECONDS)
@@ -900,8 +916,12 @@ class _JobHeartbeat:
         """_touch_job_heartbeat on a helper thread, abandoned after a bounded wait. The database side is bounded
         by statement_timeout/lock_timeout and the client side by tcp_user_timeout, but a call that still hangs
         (an unresponsive network path) must not stop this thread, which also runs the deadline watchdog."""
+        if self._helper is not None and self._helper.is_alive():
+            # The previous write is still stuck: one outstanding helper (and database connection) at a time.
+            return False
         outcome: list[bool] = []
         helper = threading.Thread(target=lambda: outcome.append(_touch_job_heartbeat(self._job_id)), daemon=True)
+        self._helper = helper
         helper.start()
         helper.join(_HEARTBEAT_DB_TIMEOUT_MS / 1000 * 4)
         if helper.is_alive():
@@ -922,6 +942,10 @@ class _JobHeartbeat:
             return
         if self._touch():
             self._consecutive_failures = 0
+            # The container's liveness file is refreshed here, on the watchdog thread and only while the job is
+            # inside its deadline, so a handler running past 60s does not mark the container unhealthy mid-job
+            # and an abandoned helper can never refresh it after the job stopped reporting alive.
+            _touch_heartbeat()
             return
         self._consecutive_failures += 1
         if self._consecutive_failures % _HEARTBEAT_FAILURES_BEFORE_ERROR == 0:
@@ -1043,8 +1067,8 @@ def run() -> None:
                         _requeue_for_retry(conn, job_id, row[3], "another live worker holds this job")
                     else:
                         try:
-                            with _JobHeartbeat(job_id, conn):
-                                process_job(conn, *row)
+                            with _JobHeartbeat(job_id, conn) as heartbeat:
+                                process_job(conn, *row, on_handler_done=heartbeat.handler_done)
                             processed_a_job = True
                         finally:
                             _release_job_lock(conn, job_id)
