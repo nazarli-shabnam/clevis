@@ -7,11 +7,10 @@ from dataclasses import dataclass
 from typing import Literal
 
 from fastapi import Depends, HTTPException, status
-from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from src.core.auth import UserOut, require_auth
-from src.core.db import Membership, Org, Tenant, get_db, set_session_tenant
+from src.core.db import Membership, Org, Tenant, get_db, set_session_tenant, set_session_user
 from src.core.rate_limit import check_account_rate_limit
 from src.repositories import audit_repo, installation_repo, org_repo, tenant_repo
 
@@ -32,9 +31,8 @@ class PersonalTenantContext:
 def set_tenant_session_context(db: Session, tenant_id: int, user_id: int) -> None:
     # Read by the RLS policies. The tenant goes through set_session_tenant so it follows the session across
     # commits (a request can commit more than once) and stays the single source of truth for app.tenant_id.
-    # SET can't take bind params; both values are int PKs, so formatting them in is safe.
     set_session_tenant(db, tenant_id)
-    db.execute(text(f"SET app.user_id = {int(user_id)}"))
+    set_session_user(db, user_id)
 
 
 def audit_tenant(db: Session, user_id: int, owner: str) -> int:
