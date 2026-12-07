@@ -295,6 +295,25 @@ _deferred_failures: dict[str, int] = {}
 # short outage and drop a member removal; with it the attempts span about as long as the pending sweep's.
 _DEFERRED_FAILURE_BACKOFF_S = _RECLAIM_IDLE_MS / 1000
 _deferred_retry_at: dict[str, float] = {}
+# Deferred entries stay in this consumer's pending list, where a peer's _sweep_pending would see them go idle
+# past _RECLAIM_IDLE_MS while they wait out a long reconcile, claim and process them, and leave this process
+# to run them a second time from _deferred, possibly after newer events (#1684). _refresh_deferred re-claims
+# them for this consumer at most this often, well inside _RECLAIM_IDLE_MS, which resets their idle time.
+_DEFERRED_REFRESH_S = 10.0
+_deferred_refreshed_at = 0.0
+# Atomic per entry: re-claim it (JUSTID: no delivery attempt is counted) only while it is still pending for
+# this consumer, so a refresh can never take back an entry a peer already claimed. Returns the ids kept.
+_REFRESH_OWNED_LUA = """
+local kept = {}
+for i = 3, #ARGV do
+  local p = redis.call('XPENDING', KEYS[1], ARGV[1], ARGV[i], ARGV[i], 1)
+  if p[1] and p[1][2] == ARGV[2] then
+    redis.call('XCLAIM', KEYS[1], ARGV[1], ARGV[2], 0, ARGV[i], 'JUSTID')
+    kept[#kept + 1] = ARGV[i]
+  end
+end
+return kept
+"""
 
 
 def _tenant_key(fields: dict) -> str:
@@ -315,6 +334,32 @@ def _dispatch(pg_conn: psycopg.Connection, redis_client: redis.Redis, entry_id: 
     except TenantLockBusy:
         log.info("stream entry %s deferred: membership lock for tenant %s is busy", entry_id, key)
         _deferred.setdefault(key, deque()).append((entry_id, fields))
+
+
+def _refresh_deferred(redis_client: redis.Redis, *, force: bool = False) -> None:
+    """Keep this consumer's deferred entries from looking idle to a peer (see _DEFERRED_REFRESH_S), and
+    forget any it no longer owns: a peer that claimed one anyway (this process stalled past
+    _RECLAIM_IDLE_MS) now processes it, so running it here as well would apply it twice and out of order."""
+    global _deferred_refreshed_at
+    if not _deferred:
+        return
+    now = time.monotonic()
+    if not force and now - _deferred_refreshed_at < _DEFERRED_REFRESH_S:
+        return
+    ids = [entry_id for queue in _deferred.values() for entry_id, _ in queue]
+    owned = set(redis_client.eval(_REFRESH_OWNED_LUA, 1, _STREAM_KEY, _GROUP_NAME, _CONSUMER_NAME, *ids))
+    _deferred_refreshed_at = now
+    for key in list(_deferred):
+        kept = deque(item for item in _deferred[key] if item[0] in owned)
+        for entry_id, _ in _deferred[key]:
+            if entry_id not in owned:
+                log.warning("deferred stream entry %s was claimed by another consumer; leaving it to that consumer", entry_id)
+                _deferred_failures.pop(entry_id, None)
+                _deferred_retry_at.pop(entry_id, None)
+        if kept:
+            _deferred[key] = kept
+        else:
+            _deferred.pop(key, None)
 
 
 def _retry_deferred(pg_conn: psycopg.Connection, redis_client: redis.Redis) -> None:
@@ -356,6 +401,29 @@ def _retry_deferred(pg_conn: psycopg.Connection, redis_client: redis.Redis) -> N
             break
 
 
+def _delivery_is_live(cur, delivery_row_id) -> bool:
+    """Lock the delivery row until the surrounding commit and report whether it is still to be processed.
+
+    Run inside the write transaction, right before the writes: the API drops a tenant's waiting deliveries when
+    its last installation is removed (#1324), and that UPDATE blocks on this lock, so a write already under way
+    commits before the purge deletes it, while one that starts later sees 'dropped'.
+
+    A 'processed' row is not live either: its writes were committed together with that status, so the entry is
+    only here again because the XACK after the commit failed. Running it again after an uninstall purge would put
+    back the rows the purge deleted (repo_events, the daily counts), so it is acknowledged without writing."""
+    cur.execute("SELECT status FROM webhook_deliveries WHERE id = %s FOR UPDATE", (delivery_row_id,))
+    row = cur.fetchone()
+    return row is not None and row[0] not in ("dropped", "processed")
+
+
+def _skip_dropped(pg_conn: psycopg.Connection, redis_client: redis.Redis, entry_id: str, delivery_row_id) -> None:
+    """Ack a delivery that is no longer to be processed: dropped after it was queued (the tenant uninstalled the
+    App) or already processed (a redelivery after a failed XACK); writes nothing."""
+    pg_conn.rollback()
+    log.info("webhook_deliveries row %s was dropped or already processed, skipping", delivery_row_id)
+    redis_client.xack(_STREAM_KEY, _GROUP_NAME, entry_id)
+
+
 def _process_entry(
     pg_conn: psycopg.Connection,
     redis_client: redis.Redis,
@@ -371,7 +439,7 @@ def _process_entry(
 
     with pg_conn.cursor() as cur:
         cur.execute(
-            "SELECT tenant_id, delivery_id, event_type, payload, received_at FROM webhook_deliveries WHERE id = %s",
+            "SELECT tenant_id, delivery_id, event_type, payload, received_at, status FROM webhook_deliveries WHERE id = %s",
             (delivery_row_id,),
         )
         row = cur.fetchone()
@@ -381,7 +449,9 @@ def _process_entry(
         redis_client.xack(_STREAM_KEY, _GROUP_NAME, entry_id)
         return
 
-    tenant_id, delivery_id, event_type, payload_bytes, received_at = row
+    tenant_id, delivery_id, event_type, payload_bytes, received_at, status = row
+    if status in ("dropped", "processed"):
+        return _skip_dropped(pg_conn, redis_client, entry_id, delivery_row_id)
     if tenant_id is None:
         # No tenant to scope a normalized row to. Ack so it doesn't sit pending forever;
         # the raw payload stays in webhook_deliveries.
@@ -417,6 +487,8 @@ def _process_entry(
         try:
             with pg_conn.cursor() as cur:
                 cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
+                if not _delivery_is_live(cur, delivery_row_id):
+                    return _skip_dropped(pg_conn, redis_client, entry_id, delivery_row_id)
                 if event_type == "member":
                     member_normalized = _normalize_member_event(payload)
                     action = payload.get("action")
@@ -491,7 +563,18 @@ def _process_entry(
         with pg_conn.cursor() as cur:
             # Session context for RLS; see the repo_events branch below.
             cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
+            if not _delivery_is_live(cur, delivery_row_id):
+                return _skip_dropped(pg_conn, redis_client, entry_id, delivery_row_id)
             security_alerts_store.upsert_security_alert(cur, tenant_id=tenant_id, **alert_normalized)
+            cur.execute("UPDATE webhook_deliveries SET status = 'processed' WHERE id = %s", (delivery_row_id,))
+        pg_conn.commit()
+        redis_client.xack(_STREAM_KEY, _GROUP_NAME, entry_id)
+        return
+
+    if event_type == "release" and payload.get("action") != "published":
+        # GitHub sends created/published/released/edited/deleted separately, so one publish arrives as
+        # several deliveries; only "published" is recorded so a release is counted once.
+        with pg_conn.cursor() as cur:
             cur.execute("UPDATE webhook_deliveries SET status = 'processed' WHERE id = %s", (delivery_row_id,))
         pg_conn.commit()
         redis_client.xack(_STREAM_KEY, _GROUP_NAME, entry_id)
@@ -508,6 +591,8 @@ def _process_entry(
         # Plain SET (not SET LOCAL) read by this table's RLS policy, scoped to this
         # connection -- narrower than granting clevis_worker BYPASSRLS.
         cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
+        if not _delivery_is_live(cur, delivery_row_id):
+            return _skip_dropped(pg_conn, redis_client, entry_id, delivery_row_id)
         repo_events_store.insert_event_and_upsert_daily_count(cur, tenant_id=tenant_id, delivery_id=delivery_id, **normalized)
         cur.execute("UPDATE webhook_deliveries SET status = 'processed' WHERE id = %s", (delivery_row_id,))
     pg_conn.commit()
@@ -559,6 +644,8 @@ def _sweep_pending(pg_conn: psycopg.Connection, redis_client: redis.Redis) -> No
         return
     claimed = redis_client.xclaim(_STREAM_KEY, _GROUP_NAME, _CONSUMER_NAME, min_idle_time=_RECLAIM_IDLE_MS, message_ids=to_claim)
     for entry_id, fields in claimed:
+        # Each entry can wait up to _TENANT_LOCK_WAIT_SECONDS, so a long batch must not let the deferred go idle.
+        _refresh_deferred(redis_client)
         try:
             _dispatch(pg_conn, redis_client, entry_id, fields)
         except Exception:
@@ -587,6 +674,7 @@ def run() -> None:
         group_missing = False
         try:
             with psycopg.connect(_DB_URL) as pg_conn:
+                _refresh_deferred(redis_client)
                 _retry_deferred(pg_conn, redis_client)
                 _sweep_pending(pg_conn, redis_client)
 
@@ -595,6 +683,7 @@ def run() -> None:
                 )
                 for _stream_key, entries in response or []:
                     for entry_id, fields in entries:
+                        _refresh_deferred(redis_client)
                         try:
                             _dispatch(pg_conn, redis_client, entry_id, fields)
                         except Exception:

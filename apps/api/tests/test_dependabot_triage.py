@@ -723,3 +723,33 @@ def test_run_403_on_one_repo_still_returns_other_repos(db, acme):
     assert resp.status_code == 200
     actions = {(d["repo"], d["action"]) for d in resp.json()["decisions"]}
     assert ("acme/api", "approved") in actions and ("acme/web", "error") in actions
+
+
+@pytest.mark.parametrize(
+    "repos",
+    [
+        ["other-org/api"],
+        ["acme/api", "evil/api"],
+    ],
+)
+def test_run_refuses_repos_outside_the_org(db, acme, repos):
+    client = _client(db, acme["admin"].id)
+    with patch("src.routers.dependabot_triage.GitHubClient") as mock:
+        resp = client.post("/orgs/acme/dependabot-triage", json={"token": "ghp_admin", "repos": repos})
+    assert resp.status_code == 422
+    mock.assert_not_called()
+    assert db.query(AuditLog).filter(AuditLog.action.like("dependabot_triage.%")).count() == 0
+
+
+@pytest.mark.parametrize("entry", ["acme/api?x=1", "../api", "acme/a/b", "", "acme/" + "a" * 101])
+def test_run_refuses_entries_that_are_not_repository_names(db, acme, entry):
+    client = _client(db, acme["admin"].id)
+    resp = client.post("/orgs/acme/dependabot-triage", json={"token": "ghp_admin", "repos": [entry]})
+    assert resp.status_code == 422
+
+
+def test_run_refuses_an_oversized_repos_list(db, acme):
+    client = _client(db, acme["admin"].id)
+    repos = [f"acme/r{i}" for i in range(201)]
+    resp = client.post("/orgs/acme/dependabot-triage", json={"token": "ghp_admin", "repos": repos})
+    assert resp.status_code == 422

@@ -508,3 +508,22 @@ def test_the_sweep_locks_the_waivers_it_is_about_to_stamp(db, world):
     from src.repositories import waiver_repo
 
     assert [w.check_id for w in waiver_repo.candidates_for_expiry_warning(db, world["org"].tenant_id, now, 7, lock=True)] == [BP]
+
+
+def test_expired_waivers_do_not_count_toward_the_cap(db, world):
+    org = world["org"]
+    for _ in range(waiver_service.MAX_WAIVERS_PER_TENANT):
+        _waiver(db, org, days=-1)
+    client = _client(db, world["users"]["admin"])
+
+    assert client.post("/orgs/acme-w/waivers", json=_body()).status_code == 201
+
+
+def test_the_cap_still_applies_to_unexpired_waivers(db, world):
+    org = world["org"]
+    for _ in range(waiver_service.MAX_WAIVERS_PER_TENANT):
+        _waiver(db, org)
+    _waiver(db, org, days=-1)
+    client = _client(db, world["users"]["admin"])
+
+    assert client.post("/orgs/acme-w/waivers", json=_body()).status_code == 409

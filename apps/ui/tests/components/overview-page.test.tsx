@@ -12,6 +12,8 @@ const installationsListForOrgMock = vi.fn();
 const installationsListMock = vi.fn();
 const activitySummaryMock = vi.fn();
 const latestScanMock = vi.fn();
+const changesMock = vi.fn();
+const targetScoreMock = vi.fn();
 
 let authUser: { id: number } | null = { id: 1 };
 vi.mock("@/lib/auth-context", () => ({
@@ -29,9 +31,11 @@ vi.mock("@/lib/api/client", () => ({
       actionsUsage: (...args: unknown[]) => actionsUsageMock(...args),
       cacheHistory: (...args: unknown[]) => cacheHistoryMock(...args),
       latestScan: (...args: unknown[]) => latestScanMock(...args),
+      changes: (...args: unknown[]) => changesMock(...args),
     },
     orgs: {
       mine: (...args: unknown[]) => orgsMineMock(...args),
+      targetScore: (...args: unknown[]) => targetScoreMock(...args),
     },
     installations: {
       list: (...args: unknown[]) => installationsListMock(...args),
@@ -93,6 +97,10 @@ describe("OverviewPage cockpit", () => {
     cockpitMock.mockReset();
     latestScanMock.mockReset();
     latestScanMock.mockRejectedValue(new Error("none"));
+    changesMock.mockReset();
+    targetScoreMock.mockReset();
+    targetScoreMock.mockResolvedValue({ target: null });
+    changesMock.mockRejectedValue(new Error("none"));
     myViewMock.mockReset();
     actionsUsageMock.mockReset();
     cacheHistoryMock.mockReset();
@@ -265,6 +273,30 @@ describe("OverviewPage cockpit", () => {
 
     expect(await screen.findByText(/Security score from a scan 3 hours ago\./)).toBeInTheDocument();
     expect(screen.getByText(/Numbers refreshed just now\./)).toBeInTheDocument();
+  });
+
+  it("tells an org member the score is below the org's target, and says nothing once it is reached (#1278)", async () => {
+    localStorage.setItem("default_org", "acme");
+    orgsMineMock.mockResolvedValue([{ org_login: "acme", role: "member" }]);
+    cockpitMock.mockResolvedValue({ ...EMPTY_COCKPIT, latest_score: 70 });
+    targetScoreMock.mockResolvedValue({ target: 85 });
+
+    renderPage();
+
+    expect(await screen.findByText(/Score 70 is 15 points below the organization.s target of 85/)).toBeInTheDocument();
+    expect(targetScoreMock).toHaveBeenCalledWith("acme");
+  });
+
+  it("shows no target banner when the score has reached the target (#1278)", async () => {
+    localStorage.setItem("default_org", "acme");
+    orgsMineMock.mockResolvedValue([{ org_login: "acme", role: "member" }]);
+    cockpitMock.mockResolvedValue({ ...EMPTY_COCKPIT, latest_score: 90 });
+    targetScoreMock.mockResolvedValue({ target: 85 });
+
+    renderPage();
+
+    await waitFor(() => expect(targetScoreMock).toHaveBeenCalled());
+    expect(screen.queryByText(/below the organization/)).not.toBeInTheDocument();
   });
 
   it("still says when the numbers were refreshed when the org has no scan yet (#1094)", async () => {
@@ -900,5 +932,32 @@ describe("OverviewPage cockpit", () => {
       await waitFor(() => expect(cockpitMock).toHaveBeenCalledTimes(3));
       expect(screen.queryByLabelText("Getting started")).toBeNull();
     });
+  });
+
+  it("shows the score's change since the previous scan on its card (#1285)", async () => {
+    localStorage.setItem("active_scope", JSON.stringify({ kind: "org", login: "acme" }));
+    tokensResolveMock.mockRejectedValue(new Error("No saved token for this org"));
+    cockpitMock.mockResolvedValue({ ...EMPTY_COCKPIT, latest_score: 85, score_trend: [70, 80, 85] });
+    changesMock.mockResolvedValue({
+      org: "acme", has_previous: true, previous_scanned_at: "2026-11-26T00:00:00Z", scanned_at: "2026-11-27T00:00:00Z",
+      previous_score: 80, score: 85, comparable: true, changes: [],
+    });
+
+    renderPage();
+
+    expect(await screen.findByText("+5 vs last scan")).toBeInTheDocument();
+    expect(changesMock).toHaveBeenCalledWith("acme");
+  });
+
+  it("does not guess a change when the scan comparison is not available, or for a personal scope", async () => {
+    localStorage.setItem("active_scope", JSON.stringify({ kind: "personal", login: "octocat" }));
+    tokensResolveMock.mockRejectedValue(new Error("No saved token for this org"));
+    cockpitMock.mockResolvedValue({ ...EMPTY_COCKPIT, latest_score: 85, score_trend: [70, 80, 85] });
+
+    renderPage();
+
+    await screen.findByText("85");
+    expect(screen.queryByText(/vs last scan/)).not.toBeInTheDocument();
+    expect(changesMock).not.toHaveBeenCalled();
   });
 });

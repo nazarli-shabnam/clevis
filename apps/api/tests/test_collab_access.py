@@ -12,6 +12,7 @@ from sqlalchemy import text
 from src.core.auth import UserOut, require_auth
 from src.core.db import User, get_db
 from src.repositories import installation_repo, org_membership_repo, org_repo
+from src.routers import collab as collab_module
 from src.routers.collab import router as collab_router
 
 _ADMIN = UserOut(id=1, email="admin@example.com", name=None, is_workspace_admin=False)
@@ -103,7 +104,7 @@ def test_permission_audit_no_token_returns_400(admin_client):
 
 
 def test_permission_audit_flags_outside_collaborator_with_write_access(admin_client):
-    def _paginated_side_effect(path, params=None):
+    def _paginated_side_effect(path, params=None, **_kwargs):
         if path == "/orgs/acme/members":
             return [{"login": "alice"}]
         if path == "/orgs/acme/outside_collaborators":
@@ -136,7 +137,7 @@ def test_permission_audit_flags_outside_collaborator_with_write_access(admin_cli
 
 
 def test_permission_audit_one_bad_repo_does_not_blank_others(admin_client):
-    def _paginated_side_effect(path, params=None):
+    def _paginated_side_effect(path, params=None, **_kwargs):
         if path == "/orgs/acme/members":
             return [{"login": "alice"}]
         if path == "/orgs/acme/outside_collaborators":
@@ -163,7 +164,7 @@ def test_permission_audit_one_bad_repo_does_not_blank_others(admin_client):
 
 
 def test_permission_audit_skips_collaborator_entries_missing_login(admin_client):
-    def _paginated_side_effect(path, params=None):
+    def _paginated_side_effect(path, params=None, **_kwargs):
         if path == "/orgs/acme/members":
             return [{"login": "alice"}]
         if path == "/orgs/acme/outside_collaborators":
@@ -185,6 +186,38 @@ def test_permission_audit_skips_collaborator_entries_missing_login(admin_client)
     collaborators = resp.json()["repos"][0]["collaborators"]
     assert len(collaborators) == 1
     assert collaborators[0]["login"] == "alice"
+
+
+def test_permission_audit_caps_the_repo_listing_and_flags_the_total(admin_client):
+    def _paginated_side_effect(path, params=None, **kwargs):
+        if path == "/orgs/acme/members":
+            return [{"login": "alice"}]
+        if path == "/orgs/acme/outside_collaborators":
+            return []
+        if path == "/orgs/acme/repos":
+            assert kwargs["max_items"] == collab_module._MAX_REPOS_LISTED
+            return [{"name": f"repo-{i}"} for i in range(collab_module._MAX_REPOS_LISTED)]
+        return []
+
+    with patch("src.routers.collab.GitHubClient") as mock_client:
+        mock_client.return_value.request_paginated.side_effect = _paginated_side_effect
+        body = admin_client.get("/github/orgs/acme/permission-audit", headers={"X-GitHub-Token": "ghp_test"}).json()
+
+    assert body["repos_total"] == collab_module._MAX_REPOS_LISTED and body["repos_total_capped"] is True
+    assert body["repos_scanned"] == 20
+
+
+def test_permission_audit_refuses_an_org_whose_member_list_would_have_to_be_truncated(admin_client):
+    def _paginated_side_effect(path, params=None, **kwargs):
+        if path == "/orgs/acme/members":
+            return [{"login": f"u{i}"} for i in range(collab_module._MAX_PEOPLE_LISTED + 1)]
+        return []
+
+    with patch("src.routers.collab.GitHubClient") as mock_client:
+        mock_client.return_value.request_paginated.side_effect = _paginated_side_effect
+        resp = admin_client.get("/github/orgs/acme/permission-audit", headers={"X-GitHub-Token": "ghp_test"})
+
+    assert resp.status_code == 413
 
 
 def test_permission_audit_outsider_forbidden(db):
@@ -227,6 +260,29 @@ def test_inactive_members_from_ingested_db_excludes_recently_active_member(db, a
         actor="alice",
         occurred_at=datetime.now(timezone.utc) - timedelta(days=1),
         delivery_id="d1",
+    )
+    app = FastAPI()
+    app.include_router(collab_router)
+    app.dependency_overrides[require_auth] = lambda: _ADMIN
+    app.dependency_overrides[get_db] = lambda: db
+
+    resp = TestClient(app).get("/github/orgs/acme/inactive-members?days=30")
+
+    assert resp.status_code == 200
+    assert resp.json()["members"] == []
+
+
+def test_inactive_members_from_ingested_db_matches_push_events_whatever_the_login_casing(db, acme_org_with_installation):
+    # The roster has GitHub's current casing; an older push event carries another casing of the same login.
+    _seed_both_cursors(db, acme_org_with_installation.tenant_id)
+    _insert_org_member(db, acme_org_with_installation.tenant_id, login="Alice", role="member")
+    _insert_push_event(
+        db,
+        acme_org_with_installation.tenant_id,
+        repo="acme/api",
+        actor="alice",
+        occurred_at=datetime.now(timezone.utc) - timedelta(days=1),
+        delivery_id="d-case",
     )
     app = FastAPI()
     app.include_router(collab_router)
@@ -296,7 +352,7 @@ def test_inactive_members_falls_back_to_live_when_only_one_cursor_has_synced(db,
     _seed_membership_cursor(db, acme_org_with_installation.tenant_id)
     _insert_org_member(db, acme_org_with_installation.tenant_id, login="alice", role="member")
 
-    def _paginated_side_effect(path, params=None):
+    def _paginated_side_effect(path, params=None, **_kwargs):
         if path == "/orgs/acme/members" and params == {"role": "admin"}:
             return []
         if path == "/orgs/acme/members":
@@ -327,7 +383,7 @@ def test_inactive_members_no_token_returns_400(client):
 
 
 def test_inactive_members_flags_member_with_no_recent_commits(client):
-    def _paginated_side_effect(path, params=None):
+    def _paginated_side_effect(path, params=None, **_kwargs):
         if path == "/orgs/acme/members" and params == {"role": "admin"}:
             return []
         if path == "/orgs/acme/members":
@@ -354,7 +410,7 @@ def test_inactive_members_excludes_recently_active_member(client):
 
     recent = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    def _paginated_side_effect(path, params=None):
+    def _paginated_side_effect(path, params=None, **_kwargs):
         if path == "/orgs/acme/members" and params == {"role": "admin"}:
             return []
         if path == "/orgs/acme/members":
@@ -376,7 +432,7 @@ def test_inactive_members_does_not_flag_a_member_whose_activity_could_not_be_ver
     """A transient API failure on every sampled repo must not be conflated with a
     genuine 'zero commits found' answer -- an unverifiable member is excluded
     entirely rather than wrongly flagged inactive (a false access-risk signal)."""
-    def _paginated_side_effect(path, params=None):
+    def _paginated_side_effect(path, params=None, **_kwargs):
         if path == "/orgs/acme/members" and params == {"role": "admin"}:
             return []
         if path == "/orgs/acme/members":
@@ -399,7 +455,7 @@ def test_inactive_members_live_path_caps_members_checked(client):
 
     total = _MAX_MEMBERS_FOR_LIVE_ACTIVITY + 50
 
-    def _paginated_side_effect(path, params=None):
+    def _paginated_side_effect(path, params=None, **_kwargs):
         if path == "/orgs/acme/members" and params == {"role": "admin"}:
             return []
         if path == "/orgs/acme/members":
@@ -423,7 +479,7 @@ def test_inactive_members_live_path_caps_members_checked(client):
 
 
 def test_inactive_members_live_path_counts_only_verified_members_as_checked(client):
-    def _paginated_side_effect(path, params=None):
+    def _paginated_side_effect(path, params=None, **_kwargs):
         if path == "/orgs/acme/members" and params == {"role": "admin"}:
             return []
         if path == "/orgs/acme/members":

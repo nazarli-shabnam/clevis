@@ -16,6 +16,7 @@ vi.mock("@/lib/download", () => ({
 
 const membersMock = vi.fn();
 const outsideMock = vi.fn();
+const auditMock = vi.fn();
 
 vi.mock("@/lib/api/client", () => ({
   api: {
@@ -24,8 +25,8 @@ vi.mock("@/lib/api/client", () => ({
       members: (...args: unknown[]) => membersMock(...args),
       outsideCollaborators: (...args: unknown[]) => outsideMock(...args),
       invitations: vi.fn().mockResolvedValue({ org: "acme", invitations: [] }),
-      permissionAudit: vi.fn(),
-      inactiveMembers: vi.fn(),
+      permissionAudit: (...args: unknown[]) => auditMock(...args),
+      inactiveMembers: vi.fn().mockResolvedValue({ org: "acme", days: 30, sampled_repos: [], inactive_members: [], members: [] }),
       membership: vi.fn(),
     },
     tokens: { resolve: vi.fn().mockRejectedValue(new Error("no saved token")) },
@@ -108,10 +109,52 @@ describe("OrgMembersPage CSV export", () => {
     expect(filename).toMatch(/^clevis-outside-collaborators-acme-\d{4}-\d{2}-\d{2}\.csv$/);
     const lines = csv.split(String.fromCharCode(13, 10));
     expect(lines[0]).toBe("Collaborator,Repos,Repo count");
-    expect(lines[1]).toBe("dana,api; web,2");
+    expect(lines[1]).toBe('dana,"api; web",2');
     expect(lines[2]).not.toMatch(/^=/); // formula-looking login is neutralised
   });
-});
+
+  it("marks the repo total as a minimum when the API stopped listing repos at its cap", async () => {
+    outsideMock.mockResolvedValue({
+      org: "acme",
+      repos_scanned: 50,
+      repos_total: 5000,
+      repos_total_capped: true,
+      collaborators: [{ login: "dana", avatar_url: "", repos: ["api"] }],
+    });
+    mockRoster = "outside";
+    renderPage();
+    expect(await screen.findByText("dana")).toBeInTheDocument();
+    expect(screen.getByText("Scanned 50 of 5000+ repos")).toBeInTheDocument();
+  });
+
+  it("marks the permission audit's repo total as a minimum when the listing was capped", async () => {
+    auditMock.mockResolvedValue({
+      org: "acme",
+      generated_at: "2026-01-01T00:00:00Z",
+      repos_scanned: 50,
+      repos_total: 5000,
+      repos_total_capped: true,
+      repos_failed: [],
+      repos: [],
+    });
+    mockRoster = "audit";
+    renderPage();
+    expect(await screen.findByText(/scanned 50 of 5000\+ repos/)).toBeInTheDocument();
+  });
+  it("states an exact repo total in the permission audit when the listing was not capped", async () => {
+    auditMock.mockResolvedValue({
+      org: "acme",
+      generated_at: "2026-01-01T00:00:00Z",
+      repos_scanned: 50,
+      repos_total: 80,
+      repos_total_capped: false,
+      repos_failed: [],
+      repos: [],
+    });
+    mockRoster = "audit";
+    renderPage();
+    expect(await screen.findByText(/scanned 50 of 80 repos/)).toBeInTheDocument();
+  });});
 
 describe("OrgMembersPage roster paging", () => {
   afterEach(() => {

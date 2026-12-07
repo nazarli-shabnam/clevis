@@ -15,15 +15,15 @@ their role is next changed through the PAT path.
 Downgrade: rows with source 'pat' are set back to 'github' (what they were before), then the old constraint is
 restored.
 
-Revision ID: 0095
-Revises: 0094
+Revision ID: 0100
+Revises: 0099
 Create Date: 2026-12-06
 """
 
 from alembic import op
 
-revision = "0095"
-down_revision = "0094"
+revision = "0100"
+down_revision = "0099"
 branch_labels = None
 depends_on = None
 

@@ -226,10 +226,16 @@ def _cached_stats(owner: str, repo: str, token: str, db: Session, tenant_id: int
     return stats
 
 
+# A repository's pull list (state=closed or all can run to tens of thousands) is read page by page; stop there.
+_MAX_PULLS_LISTED = 1000
+
+
 def _list_pulls(owner: str, repo: str, token: str, state: str) -> RepoPullsResponse:
     try:
         client = GitHubClient(token)
-        pulls = client.request_paginated(f"/repos/{owner}/{repo}/pulls", params={"state": state})
+        pulls = client.request_paginated(
+            f"/repos/{owner}/{repo}/pulls", params={"state": state}, max_items=_MAX_PULLS_LISTED
+        )
     except (httpx.HTTPStatusError, httpx.RequestError) as exc:
         raise _github_error(exc) from exc
     summaries = [
