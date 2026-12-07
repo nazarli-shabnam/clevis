@@ -1,6 +1,7 @@
 """Tests for the webhook_events Redis Streams consumer."""
 
 import json
+import time
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -1766,3 +1767,117 @@ def test_a_webhook_received_during_the_roster_fetch_is_stamped_after_the_snapsho
         job_conn.close()
 
     assert seen["received_at"] > seen["synced_at"]
+
+
+# --- deferred entries across replicas (#1684) ---------------------------------------------------
+
+
+def _read_as(redis_client, consumer, *field_sets):
+    event_consumer._ensure_group(redis_client)
+    for fields in field_sets:
+        redis_client.xadd(event_consumer._STREAM_KEY, fields)
+    resp = redis_client.xreadgroup(event_consumer._GROUP_NAME, consumer, {event_consumer._STREAM_KEY: ">"}, count=10)
+    return [(entry_id, fields) for _stream, entries in resp for entry_id, fields in entries]
+
+
+def _pending(redis_client):
+    rows = redis_client.xpending_range(event_consumer._STREAM_KEY, event_consumer._GROUP_NAME, min="-", max="+", count=10)
+    return {p["message_id"]: p for p in rows}
+
+
+@pytest.fixture()
+def clean_deferred():
+    event_consumer._deferred.clear()
+    event_consumer._deferred_failures.clear()
+    event_consumer._deferred_retry_at.clear()
+    yield
+    event_consumer._deferred.clear()
+    event_consumer._deferred_failures.clear()
+    event_consumer._deferred_retry_at.clear()
+
+
+def test_refreshing_deferred_entries_keeps_a_peers_sweep_from_claiming_them(redis_client, clean_deferred):
+    entries = _read_as(
+        redis_client, event_consumer._CONSUMER_NAME,
+        {"tenant_id": "7", "event_type": "organization"}, {"tenant_id": "7", "event_type": "organization"},
+    )
+    event_consumer._deferred["7"] = event_consumer.deque(entries)
+    time.sleep(0.3)  # the deferred entries go idle while they wait out a reconcile
+
+    event_consumer._refresh_deferred(redis_client, force=True)
+
+    ids = [entry_id for entry_id, _ in entries]
+    pending = _pending(redis_client)
+    assert all(pending[i]["consumer"] == event_consumer._CONSUMER_NAME for i in ids)
+    assert all(pending[i]["time_since_delivered"] < 200 for i in ids)  # idle time reset
+    assert all(pending[i]["times_delivered"] == 1 for i in ids)  # no delivery attempt spent
+    # A peer's sweep claims only entries idle past its min idle time: none now.
+    claimed = redis_client.xclaim(
+        event_consumer._STREAM_KEY, event_consumer._GROUP_NAME, "peer", min_idle_time=200, message_ids=ids
+    )
+    assert claimed == []
+    assert [e for e, _ in event_consumer._deferred["7"]] == ids
+
+
+def test_deferred_entries_a_peer_claimed_are_forgotten_not_run_twice(pg_conn, redis_client, clean_deferred, monkeypatch):
+    """#1684: a peer claimed and processed the entries; replaying them here could resurrect a removed row."""
+    conn, _ = pg_conn
+    entries = _read_as(
+        redis_client, event_consumer._CONSUMER_NAME,
+        {"tenant_id": "7", "event_type": "organization"}, {"tenant_id": "7", "event_type": "organization"},
+        {"tenant_id": "8", "event_type": "organization"},
+    )
+    (lost_id, _), (kept_id, _), (other_id, _) = entries
+    event_consumer._deferred["7"] = event_consumer.deque(entries[:2])
+    event_consumer._deferred["8"] = event_consumer.deque(entries[2:])
+    event_consumer._deferred_failures[lost_id] = 2
+    event_consumer._deferred_retry_at[lost_id] = 1.0
+    # This process stalled; a peer claimed one tenant-7 entry and the tenant-8 one, and acked the latter.
+    redis_client.xclaim(
+        event_consumer._STREAM_KEY, event_consumer._GROUP_NAME, "peer", min_idle_time=0, message_ids=[lost_id, other_id]
+    )
+    redis_client.xack(event_consumer._STREAM_KEY, event_consumer._GROUP_NAME, other_id)
+    processed = []
+    monkeypatch.setattr(
+        event_consumer, "_process_entry", lambda c, r, entry_id, f, lock_wait_s=None: processed.append(entry_id)
+    )
+
+    event_consumer._refresh_deferred(redis_client, force=True)
+    event_consumer._retry_deferred(conn, redis_client)
+
+    assert processed == [kept_id]
+    assert "8" not in event_consumer._deferred
+    assert lost_id not in event_consumer._deferred_failures and lost_id not in event_consumer._deferred_retry_at
+    assert _pending(redis_client)[lost_id]["consumer"] == "peer"  # never taken back from the peer
+
+
+def test_refresh_deferred_is_throttled_and_skips_redis_when_nothing_waits(clean_deferred, monkeypatch):
+    client = MagicMock()
+    client.eval.return_value = ["1-0"]
+    monkeypatch.setattr(event_consumer, "_deferred_refreshed_at", 0.0)
+    monkeypatch.setattr(event_consumer.time, "monotonic", lambda: 1000.0)
+
+    event_consumer._refresh_deferred(client)  # nothing deferred
+    client.eval.assert_not_called()
+
+    event_consumer._deferred["7"] = event_consumer.deque([("1-0", {"tenant_id": "7"})])
+    event_consumer._refresh_deferred(client)
+    event_consumer._refresh_deferred(client)  # within _DEFERRED_REFRESH_S
+    assert client.eval.call_count == 1
+    event_consumer._refresh_deferred(client, force=True)
+    assert client.eval.call_count == 2
+    assert [e for e, _ in event_consumer._deferred["7"]] == ["1-0"]
+
+
+def test_the_sweep_refreshes_deferred_entries_between_claimed_entries(pg_conn, tenant_id, redis_client, clean_deferred, monkeypatch):
+    conn, state = pg_conn
+    payload = {"repository": {"full_name": "acme/widgets"}, "sender": {"login": "octocat", "avatar_url": ""}, "ref_type": "tag", "ref": "v9"}
+    row_id = _make_delivery(conn, state, tenant_id=tenant_id, delivery_id="d-refresh-1", event_type="create", payload=payload)
+    _read_as(redis_client, "dead-consumer", _entry_fields(row_id, "create", tenant_id))
+    refreshes = []
+    monkeypatch.setattr(event_consumer, "_refresh_deferred", lambda client, force=False: refreshes.append(client))
+    monkeypatch.setattr(event_consumer, "_RECLAIM_IDLE_MS", 0)
+
+    event_consumer._sweep_pending(conn, redis_client)
+
+    assert refreshes == [redis_client]
