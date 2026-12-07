@@ -6,7 +6,8 @@ import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { PageHeader } from "@/components/page-header"
-import { ScanChangesCard } from "@/components/scan-changes-card"
+import { ScanChangesCard, scanChangesKey } from "@/components/scan-changes-card"
+import { scoreChangeFrom, scoreChangeText, type ScoreChange } from "@/lib/score-change"
 import { ScanExplorer } from "@/components/scan-explorer"
 import { EmptyStateNoAccount } from "@/components/empty-state"
 import { CheckCard } from "@/components/check-card"
@@ -16,6 +17,8 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
 import { SectionError } from "@/components/section-error"
+import { ScoringExclusionsNote } from "@/components/scoring-exclusions-note"
+import { TargetScoreBanner } from "@/components/target-score-banner"
 import { Warning, Key, ShieldWarning, DownloadSimple } from "@phosphor-icons/react"
 import { api } from "@/lib/api/client"
 import { toCsv } from "@/lib/csv"
@@ -40,7 +43,7 @@ const TABS = [
 
 type TabId = (typeof TABS)[number]["id"]
 
-function ScoreGauge({ score, failed, total }: { score: number | null; failed: number; total: number }) {
+function ScoreGauge({ score, failed, total, change }: { score: number | null; failed: number; total: number; change?: ScoreChange | null }) {
   const r = 38
   const circumference = 2 * Math.PI * r
   const progress = ((score ?? 0) / 100) * circumference
@@ -66,6 +69,11 @@ function ScoreGauge({ score, failed, total }: { score: number | null; failed: nu
       </div>
       <div>
         <p className="text-sm font-semibold text-foreground">Security Score</p>
+        {change && (
+          <p className={`text-xs mt-0.5 ${"points" in change && change.points > 0 ? "text-accent" : "points" in change && change.points < 0 ? "text-destructive" : "text-muted-foreground"}`}>
+            {"points" in change ? scoreChangeText(change) : change.note}
+          </p>
+        )}
         <div className="flex items-center gap-2 mt-2">
           {total === 0 && <span className="stat-chip">No checks were scored</span>}
           <span className="stat-chip">{total - failed} passed</span>
@@ -220,6 +228,33 @@ export default function SecurityPage() {
     },
   })
 
+  // Static table; a failed load just leaves the matrix without its controls column.
+  const controlsQuery = useQuery({
+    queryKey: ["compliance.controls"],
+    queryFn: () => api.compliance.controls(),
+    staleTime: Infinity,
+    retry: false,
+  })
+
+  // The org's target score, for the banner and the trend line. Only members of the org can read it, so a login
+  // the caller is not in (or a failed read) simply has none.
+  const targetQuery = useQuery({
+    queryKey: ["target-score", lookupOwner],
+    queryFn: () => api.orgs.targetScore(lookupOwner),
+    enabled: hasOrgLogin(lookupOwner) && memberships.some((m) => m.org_login.toLowerCase() === lookupOwner.toLowerCase()),
+    retry: false,
+  })
+  const target = targetQuery.data?.target ?? undefined
+
+  // The two latest scans compared, for "+3 vs last scan" under the score. Shared with the "changed since the last
+  // scan" card (same key), and only used while the gauge shows the scan the comparison ends at.
+  const changesQuery = useQuery({
+    queryKey: scanChangesKey(scopeOrgLogin),
+    queryFn: () => api.analytics.changes(scopeOrgLogin),
+    enabled: scopeOrgLogin !== "" && owner === scopeOrgLogin,
+    retry: false,
+  })
+
   const historyQuery = useQuery({
     queryKey: ["analytics.history", lookupOwner],
     queryFn: () => api.analytics.history(lookupOwner),
@@ -295,6 +330,7 @@ export default function SecurityPage() {
   const shown = scanIsForOwner && scan.data ? scan.data : storedScan
   const shownScannedAt = scanIsForOwner && scan.data ? null : (storedScan?.scanned_at ?? null)
   const shownOwner = shown?.owner ?? ""
+  const scoreChange = shown && shownOwner.toLowerCase() === scopeOrgLogin.toLowerCase() ? scoreChangeFrom(changesQuery.data, shown.score) : null
   const matrixIsForOwner = matrixMutation.variables === owner
 
   // Results belong to the owner they were scanned for: drop them (and the repo picked from them)
@@ -548,12 +584,22 @@ export default function SecurityPage() {
               </div>
             )}
 
+            {shown && memberships.some((m) => m.org_login.toLowerCase() === shown.owner.toLowerCase()) && (
+              <div className="px-4 pt-3">
+                {shown.owner.toLowerCase() === lookupOwner.toLowerCase() && (
+                  <TargetScoreBanner score={shown.score} target={target} />
+                )}
+                <ScoringExclusionsNote orgLogin={shown.owner} matched={"excluded_repos" in shown ? shown.excluded_repos : undefined} />
+              </div>
+            )}
+
             {shown && (
               <div className="grid sm:grid-cols-2 border-b border-border">
                 <ScoreGauge
                   score={shown.score}
                   failed={shown.failed_checks}
                   total={shown.total_checks}
+                  change={scoreChange}
                 />
                 {statusBreakdown.length > 0 && (
                   <div className="px-4 py-4 sm:border-l border-border">
@@ -573,6 +619,7 @@ export default function SecurityPage() {
                   label="score"
                   height={140}
                   onPointClick={(i) => selectScans(trendData[i].id, null)}
+                  target={target}
                 />
               </div>
             )}
@@ -647,6 +694,11 @@ export default function SecurityPage() {
                       memberships.find((m) => m.role === "admin" && m.org_login.toLowerCase() === shownOwner.toLowerCase())
                         ?.org_login
                     }
+                    // A member of a connected org who is not an admin can ask an admin for the waiver instead.
+                    requestWaiverOrg={
+                      memberships.find((m) => m.role !== "admin" && m.org_login.toLowerCase() === shownOwner.toLowerCase())
+                        ?.org_login
+                    }
                     token={token}
                     onRemediated={() => runScan()}
                   />
@@ -693,6 +745,7 @@ export default function SecurityPage() {
                 repos={matrixMutation.data?.repos ?? []}
                 selectedRepo={selectedRepo}
                 onSelectRepo={setSelectedRepo}
+                controls={controlsQuery.data}
                 onUseInBulkFix={
                   matrixMutation.data && !isOrgMemberOnly(memberships, matrixMutation.data.owner)
                     ? (names, viaKeyboard) => {

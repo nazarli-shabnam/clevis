@@ -41,6 +41,9 @@ from src.schemas.analytics import (
     CacheSizePointOut,
     HygieneScoringSettings,
     HygieneScoringUpdate,
+    ScoringExclusions,
+    TargetScore,
+    TargetScoreUpdate,
     AtRiskRepo,
     CockpitResponse,
     IssueSummary,
@@ -64,6 +67,7 @@ from src.services.analytics_service import (
     get_token_login,
     instance_scores_hygiene,
     org_scores_hygiene,
+    org_scoring_exclusions,
 )
 from src.services.github_client import GitHubClient, github_error as _github_error, list_owner_repos
 from src.services.token_resolution import (
@@ -99,13 +103,14 @@ def _overview_blocking(
     account_type: str = "Organization",
     score_hygiene: bool | None = None,
     stored_identity: dict | None = None,
+    exclude_repos: list[str] | None = None,
 ) -> AnalyticsResponse:
     """The scan itself (hundreds of GitHub calls), with GitHub failures mapped to HTTP errors. Blocking:
     callers run it on a worker thread, either the request's or an async job's."""
     try:
         return get_overview(
             owner=owner, token=token, account_type=account_type, score_hygiene=score_hygiene,
-            stored_identity=stored_identity,
+            stored_identity=stored_identity, exclude_repos=exclude_repos,
         )
     except httpx.HTTPStatusError as exc:
         raise HTTPException(status_code=400, detail=f"GitHub API error: {exc.response.status_code}")
@@ -122,9 +127,10 @@ async def _run_overview(
     account_type: str = "Organization",
     score_hygiene: bool | None = None,
     stored_identity: dict | None = None,
+    exclude_repos: list[str] | None = None,
 ) -> AnalyticsResponse:
     return await anyio.to_thread.run_sync(
-        lambda: _overview_blocking(owner, token, account_type, score_hygiene, stored_identity)
+        lambda: _overview_blocking(owner, token, account_type, score_hygiene, stored_identity, exclude_repos)
     )
 
 
@@ -270,6 +276,19 @@ def _hygiene_setting_for_member(db: Session, user: UserOut, owner: str) -> bool 
     return org_scores_hygiene(org)
 
 
+def _exclusions_for_member(db: Session, user: UserOut, owner: str) -> list[str]:
+    """The org's scoring exclusions when `owner` is a Clevis org the user belongs to (same condition as
+    _hygiene_setting_for_member: their scan is stored under the org, so it is scored the way the org's own scans
+    are); none for any other login."""
+    org = org_repo.get_by_login_ci(db, owner)
+    if org is None:
+        return []
+    org = org_repo.ensure_tenant_linked(db, org)
+    if tenant_repo.get_membership(db, org.tenant_id, user.id) is None:
+        return []
+    return org_scoring_exclusions(org)
+
+
 def _stored_identity_for_member(db: Session, user: UserOut, owner: str) -> dict | None:
     """The org's stored member/collaborator data when `owner` is a Clevis org the user belongs to (the same
     condition as _hygiene_setting_for_member: their scan is stored under the org); None for any other login,
@@ -317,6 +336,64 @@ def set_hygiene_scoring(
     )
 
 
+@router.get("/orgs/{org_login}/scoring-exclusions", response_model=ScoringExclusions)
+def get_scoring_exclusions(ctx: OrgContext = Depends(require_org_role(min_role="member"))):
+    # Readable by any member: the Security page says which repositories its score leaves out.
+    return ScoringExclusions(patterns=org_scoring_exclusions(ctx.org))
+
+
+@router.put("/orgs/{org_login}/scoring-exclusions", response_model=ScoringExclusions)
+def set_scoring_exclusions(
+    body: ScoringExclusions,
+    ctx: OrgContext = Depends(require_org_role(min_role="admin")),
+    user: UserOut = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
+    previous = org_scoring_exclusions(ctx.org)
+    if previous != body.patterns:
+        ctx.org.scoring_excluded_repos = body.patterns or None
+        audit_repo.write(
+            db,
+            actor=user.email,
+            action="scoring_exclusions.updated",
+            target=ctx.org.github_login,
+            payload={"patterns": body.patterns, "previous": previous},
+            tenant_id=ctx.org.tenant_id,
+            commit=False,
+        )
+        db.commit()
+    return ScoringExclusions(patterns=body.patterns)
+
+
+@router.get("/orgs/{org_login}/target-score", response_model=TargetScore)
+def get_target_score(ctx: OrgContext = Depends(require_org_role(min_role="member"))):
+    # Any member reads it: the Security page shows the banner and the chart line to everyone.
+    return TargetScore(target=ctx.org.target_score)
+
+
+@router.put("/orgs/{org_login}/target-score", response_model=TargetScore)
+def set_target_score(
+    body: TargetScoreUpdate,
+    ctx: OrgContext = Depends(require_org_role(min_role="admin")),
+    user: UserOut = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
+    previous = ctx.org.target_score
+    if previous != body.target:
+        ctx.org.target_score = body.target
+        audit_repo.write(
+            db,
+            actor=user.email,
+            action="target_score.updated",
+            target=ctx.org.github_login,
+            payload={"target": body.target, "previous": previous},
+            tenant_id=ctx.org.tenant_id,
+            commit=False,
+        )
+        db.commit()
+    return TargetScore(target=body.target)
+
+
 @router.post("/orgs/{org_login}/analytics/overview", response_model=AnalyticsResponse)
 async def org_analytics_overview(
     payload: AnalyticsInput,
@@ -345,6 +422,7 @@ async def org_analytics_overview(
     except NoGitHubTokenAvailable as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     score_hygiene = org_scores_hygiene(ctx.org)
+    exclude_repos = org_scoring_exclusions(ctx.org)
     # Read before the scan (and before the connection is released): the scan runs on other threads.
     stored_identity = await anyio.to_thread.run_sync(lambda: load_stored_identity(db, ctx.org.tenant_id))
     if run_async:
@@ -352,7 +430,9 @@ async def org_analytics_overview(
         org_id, tenant_id, owner = ctx.org.id, ctx.org.tenant_id, payload.owner
 
         def work(session: Session) -> dict:
-            result = _overview_blocking(owner, token, score_hygiene=score_hygiene, stored_identity=stored_identity)
+            result = _overview_blocking(
+                owner, token, score_hygiene=score_hygiene, stored_identity=stored_identity, exclude_repos=exclude_repos
+            )
             org = org_repo.get_by_id(session, org_id)
             scan_service.persist_scan_and_alert(session, org, result, tenant_id)
             return result
@@ -372,7 +452,9 @@ async def org_analytics_overview(
     tenant_id, user_id = ctx.org.tenant_id, ctx.membership.user_id
     release_connection(db)
     with scan_limiter.scan_slot(f"org:{tenant_id}"):
-        result = await _run_overview(payload.owner, token, score_hygiene=score_hygiene, stored_identity=stored_identity)
+        result = await _run_overview(
+            payload.owner, token, score_hygiene=score_hygiene, stored_identity=stored_identity, exclude_repos=exclude_repos
+        )
     set_tenant_session_context(db, tenant_id, user_id)
     await anyio.to_thread.run_sync(lambda: scan_service.persist_scan_and_alert(db, ctx.org, result, tenant_id))
     return result
@@ -403,6 +485,7 @@ async def personal_analytics_overview(
         raise HTTPException(status_code=400, detail=str(exc))
     score_hygiene = await anyio.to_thread.run_sync(lambda: _hygiene_setting_for_member(db, user, payload.owner))
     stored_identity = await anyio.to_thread.run_sync(lambda: _stored_identity_for_member(db, user, payload.owner))
+    exclude_repos = await anyio.to_thread.run_sync(lambda: _exclusions_for_member(db, user, payload.owner))
     member_tenant_id = await anyio.to_thread.run_sync(lambda: _member_org_tenant_id(db, user, payload.owner))
     slot_key = f"org:{member_tenant_id}" if member_tenant_id is not None else f"user:{user.id}"
     # No DB connection is held across the GitHub calls below (see release_connection).
@@ -415,7 +498,8 @@ async def personal_analytics_overview(
 
         def work(session: Session) -> dict:
             result = _overview_blocking(
-                owner, token, account_type=account_type, score_hygiene=score_hygiene, stored_identity=stored_identity
+                owner, token, account_type=account_type, score_hygiene=score_hygiene,
+                stored_identity=stored_identity, exclude_repos=exclude_repos,
             )
             _persist_personal_scan(session, user, result)
             return result
@@ -432,7 +516,8 @@ async def personal_analytics_overview(
         return api_job_runner.accepted(await anyio.to_thread.run_sync(start))
     with scan_limiter.scan_slot(slot_key):
         result = await _run_overview(
-            payload.owner, token, account_type=account_type, score_hygiene=score_hygiene, stored_identity=stored_identity
+            payload.owner, token, account_type=account_type, score_hygiene=score_hygiene,
+            stored_identity=stored_identity, exclude_repos=exclude_repos,
         )
     set_session_user(db, user.id)
     # owner can be any account the user has a token for (BYO-token); where the scan is stored depends
@@ -1139,7 +1224,11 @@ async def _build_cockpit(owner: str, user: UserOut, db: Session, token: str) -> 
 
     scans, cache_job_success_rate = await anyio.to_thread.run_sync(_scans_and_cache_job_rate)
     latest_score = scans[0]["score"] if scans else None
-    score_trend = [s["score"] for s in reversed(scans) if s["score"] is not None]
+    scored_scans = [s for s in reversed(scans) if s["score"] is not None]
+    score_trend = [s["score"] for s in scored_scans]
+    score_trend_dates = [datetime.fromisoformat(s["created_at"]) for s in scored_scans if s["created_at"]]
+    if len(score_trend_dates) != len(score_trend):  # a row without a timestamp: better no dates than misaligned ones
+        score_trend_dates = []
 
     account_type = await _get_account_type(owner, token)
     try:
@@ -1196,6 +1285,7 @@ async def _build_cockpit(owner: str, user: UserOut, db: Session, token: str) -> 
         member_count=member_count,
         latest_score=latest_score,
         score_trend=score_trend,
+        score_trend_dates=score_trend_dates,
         recent_events=recent_events,
         open_pr_count=open_pr_count,
         pr_merge_rate_4w=pr_merge_rate_4w,

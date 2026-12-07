@@ -42,6 +42,34 @@ export interface TextCheckValue {
 
 export type CheckValue = MFACheckValue | RatioCheckValue | SeverityCountsValue | TextCheckValue | null
 
+/** Repository names or `*`/`?` globs an org leaves out of scoring (GET/PUT /orgs/{org}/scoring-exclusions). */
+export interface ScoringExclusions {
+  patterns: string[]
+}
+
+export interface ComplianceFramework {
+  id: string
+  name: string
+  version: string
+}
+
+export interface ComplianceControl {
+  framework: string
+  id: string
+  name: string
+}
+
+/** GET /compliance/controls: which framework controls each check gives evidence for (empty = no clear counterpart). */
+export interface ControlMapping {
+  frameworks: ComplianceFramework[]
+  checks: Record<string, ComplianceControl[]>
+}
+
+/** The score an org wants to stay at or above (GET/PUT /orgs/{org}/target-score); null = no target. */
+export interface TargetScore {
+  target: number | null
+}
+
 export interface HygieneScoringSettings {
   /** The org's own setting; null = follows the instance-wide one. */
   enabled: boolean | null
@@ -72,6 +100,29 @@ export interface CheckWaiver {
   created_at: string
   /** false once expired: kept for the record and to renew, but no longer excludes its check. */
   active: boolean
+}
+
+export interface WaiverRequest {
+  id: number
+  check_id: string
+  /** null = the whole org. */
+  repos: string[] | null
+  reason: string
+  requested_expires_at: string
+  requested_by: string
+  status: "pending" | "approved" | "denied"
+  decided_by: string | null
+  decided_at: string | null
+  decision_note: string | null
+  waiver_id: number | null
+  created_at: string
+}
+
+export interface WaiverRequestInput {
+  check_id: string
+  repos: string[] | null
+  reason: string
+  expires_at: string
 }
 
 export type DestinationKind = "slack" | "teams" | "generic" | "email"
@@ -212,6 +263,8 @@ export interface AnalyticsOverviewResponse {
   total_checks: number
   failed_checks: number
   repo_count: number
+  /** Repositories the org leaves out of scoring that this scan found; not part of repo_count. */
+  excluded_repos?: string[]
   checks: CheckResult[]
 }
 
@@ -765,6 +818,8 @@ export interface CockpitResponse {
   member_count: number | null
   latest_score: number | null
   score_trend: number[]
+  /** When each score_trend point was scanned (same length, oldest first); absent from an older API. */
+  score_trend_dates?: string[]
   recent_events: OrgEvent[]
   open_pr_count: number
   pr_merge_rate_4w: PrWeekBucket[]
@@ -1069,6 +1124,8 @@ export type NotificationKind =
   | "permission_drift"
   | "waiver_expired"
   | "waiver_expiring"
+  | "waiver_request"
+  | "below_target"
   | "sla_breach"
   | "api_token_expiring"
 

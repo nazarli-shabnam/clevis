@@ -29,6 +29,9 @@ interface AuthContextValue {
   pendingInvitations: PendingInvitationSummary[]
   login(email: string, password: string): Promise<void>
   logout(): void
+  /** Forget this browser's identity without calling the server: for when the server has already ended the session
+   *  (verifying an email revokes every session), so a logout request would only come back 401 and warn. */
+  clearLocalSession(): void
   clearLogoutWarning(): void
   updateUser(u: Partial<AuthUser>): void
   setSession(jwtToken: string, authUser: AuthUser, pendingInvitations?: PendingInvitationSummary[]): void
@@ -45,7 +48,7 @@ const _LOGOUT_WARNING =
   "Logged out locally, but the server session may still be active. Avoid shared devices until you can retry."
 
 // Per-user browser state that must not survive an identity change on this tab. Cleared on
-// logout AND login/setSession, since /register calls setSession() without going through logout().
+// logout AND login/setSession (when the user id changes), since /register calls setSession() without going through logout().
 function clearPerUserBrowserState(): void {
   clearActiveScope()
   clearTrackedJobs()
@@ -116,6 +119,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       .catch(() => setLogoutWarning(_LOGOUT_WARNING))
     safeStorage.removeItem(_TOKEN_KEY)
     // The React Query cache is cleared separately by QueryAuthSync on the user-id change.
+    clearPerUserBrowserState()
+    setToken(null)
+    setUser(null)
+    setAuthUnconfirmed(false)
+    setPendingInvitations([])
+  }, [bumpSessionEpoch])
+
+  const clearLocalSession = useCallback(() => {
+    bumpSessionEpoch()
+    safeStorage.removeItem(_TOKEN_KEY)
     clearPerUserBrowserState()
     setToken(null)
     setUser(null)
@@ -275,15 +288,29 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser((prev) => (prev ? { ...prev, ...patch } : prev))
   }, [])
 
+  // Read inside setSession so it can tell a new identity from a fresh token for the same user.
+  const userIdRef = useRef<number | null>(null)
+  userIdRef.current = user?.id ?? null
+
   const setSession = useCallback(
     (jwtToken: string, authUser: AuthUser, invitations: PendingInvitationSummary[] = []) => {
       bumpSessionEpoch()
       clearLogoutWarning()
-      clearPerUserBrowserState()
+      // A password change hands this tab a new token for the same user (#1342): keep that user's scope,
+      // dismissals and activity stamps. Register/setup run signed out or as someone else, so they still clear.
+      // userIdRef only moves on render, so another tab may have stored a different user's token since: the stored
+      // token's identity counts too, or that user's scope and activity markers would be kept for this one.
+      const storedToken = safeStorage.getItem(_TOKEN_KEY)
+      const storedId = storedToken ? (parseJwtPayload(storedToken)?.id ?? null) : null
+      if (userIdRef.current !== authUser.id || (storedId !== null && storedId !== authUser.id)) {
+        clearPerUserBrowserState()
+      }
       safeStorage.setItem(_TOKEN_KEY, jwtToken)
       setToken(jwtToken)
       setUser(authUser)
-      setPendingInvitations(invitations)
+      // Same user, new token (a password change): the pending-invite banner is still theirs. The response's
+      // pending_invitations is [] there, so replacing it would silently drop the banner (#1342).
+      if (userIdRef.current !== authUser.id || invitations.length > 0) setPendingInvitations(invitations)
       setAuthUnconfirmed(false)
       setIsLoading(false)
     },
@@ -301,6 +328,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         pendingInvitations,
         login,
         logout,
+        clearLocalSession,
         clearLogoutWarning,
         updateUser,
         setSession,

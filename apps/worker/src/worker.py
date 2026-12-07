@@ -569,7 +569,7 @@ def _handle_backfill_security_alerts(conn: psycopg.Connection, job_id: int, payl
                         if inserted and security_alerts_backfill.is_old(normalized["created_at"], received_at):
                             security_alerts_backfill.mark_announced(
                                 cur, tenant_id=payload.tenant_id, repo=full_name, kind=kind, number=normalized["number"],
-                                sla_days=sla_windows.get(normalized["severity"]),
+                                sla_days=sla_windows[kind].get(normalized["severity"]),
                             )
                         stored += 1
                 # A complete listing is the whole truth for open alerts: close the stored ones it lacks.
