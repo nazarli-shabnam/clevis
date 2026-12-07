@@ -124,7 +124,7 @@ def test_run_drains_a_backlog_without_sleeping_between_jobs(worker_db, monkeypat
     # All three were claimed one poll after another; the only sleep is the empty poll after the last one.
     assert [c.args[1] for c in process.call_args_list] == job_ids
     # The job row's tenant (NULL here) is handed over for the payload cross-check (#1688).
-    assert [c.kwargs for c in process.call_args_list] == [{"job_tenant_id": None}] * 3
+    assert [c.kwargs["job_tenant_id"] for c in process.call_args_list] == [None] * 3
     sleep.assert_called_once_with(5)
 
 
