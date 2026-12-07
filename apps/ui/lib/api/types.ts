@@ -693,6 +693,8 @@ export interface GithubOutsideCollaboratorsResponse {
   collaborators: GithubOutsideCollaborator[]
   repos_scanned: number
   repos_total: number
+  /** The org has more repos than the listing reads, so `repos_total` is "at least". */
+  repos_total_capped?: boolean
 }
 
 export interface GithubOrgInvitation {
@@ -760,6 +762,7 @@ export interface PermissionAuditResponse {
   generated_at: string
   repos_scanned: number
   repos_total: number
+  repos_total_capped?: boolean
   repos: RepoPermissions[]
   repos_failed: string[]
   risk_summary: PermissionRiskSummary

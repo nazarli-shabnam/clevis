@@ -89,7 +89,7 @@ def _create_waiver(db: Session, ctx: OrgContext, user: UserOut, body: WaiverIn, 
     # Serialize creations per tenant for this transaction, so two concurrent requests can't both read a
     # count under the cap and both insert past it.
     db.execute(text("SELECT pg_advisory_xact_lock(hashtext('check_waivers'), :t)"), {"t": ctx.org.tenant_id})
-    if waiver_repo.count_for_tenant(db, ctx.org.tenant_id) >= waiver_service.MAX_WAIVERS_PER_TENANT:
+    if waiver_repo.count_active_for_tenant(db, ctx.org.tenant_id, now) >= waiver_service.MAX_WAIVERS_PER_TENANT:
         raise HTTPException(
             status_code=409, detail=f"At most {waiver_service.MAX_WAIVERS_PER_TENANT} waivers per organization; revoke some first"
         )

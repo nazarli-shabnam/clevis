@@ -164,6 +164,27 @@ def test_a_scan_a_member_ran_before_the_change_is_still_in_the_orgs_history(db, 
     assert _scores(_client(db, member).get("/orgs/acme/analytics/history").json()) == [72]
 
 
+def test_a_members_own_scan_from_before_they_joined_is_not_the_orgs_history(db, org, member):
+    # Run with their own (possibly weaker) token before joining: counting it would let a new member drag
+    # the org's score history down.
+    from datetime import datetime, timedelta, timezone
+
+    # The membership row is stamped with the transaction's start, so a day ago is before joining.
+    joined = datetime.now(timezone.utc)
+    personal = tenant_repo.ensure_personal_tenant(db, member.id)
+    db.execute(text(f"SET LOCAL app.tenant_id = {int(personal.id)}"))
+    db.add(
+        ScanResult(
+            owner="acme", score=4, total_checks=1, failed_checks=1, checks_json="[]",
+            tenant_id=personal.id, scanned_by_user_id=member.id, created_at=joined - timedelta(days=1),
+        )
+    )
+    db.commit()
+    _seed(db, "acme", 72, personal.id, member.id)  # after joining: still counted
+
+    assert _scores(_client(db, member).get("/orgs/acme/analytics/history").json()) == [72]
+
+
 def test_a_scan_by_someone_who_is_not_a_member_is_excluded_even_from_a_personal_tenant_row(db, org, member, outsider):
     _seed(db, "acme", 72, tenant_repo.ensure_personal_tenant(db, member.id).id, member.id)
     _seed(db, "acme", 3, tenant_repo.ensure_personal_tenant(db, outsider.id).id, outsider.id)
