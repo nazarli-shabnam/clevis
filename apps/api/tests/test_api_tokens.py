@@ -4,10 +4,12 @@ import http.client
 import importlib.util
 import json
 import ssl
+import threading
 from datetime import timedelta
 from pathlib import Path
 from unittest.mock import patch
 
+import anyio
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -746,6 +748,34 @@ def test_api_token_scan_holds_no_connection_while_queued_or_scanning_and_restore
     assert seen["released_before_github"] is True
     assert seen["tenant_during_github"] in {"", None}  # nothing leaks onto the pooled connection
     assert scan_results_repo.latest_with_checks(db, "acme", acme["org"].tenant_id)["score"] == 70
+
+
+@pytest.mark.asyncio
+async def test_a_connection_release_does_not_wait_for_a_worker_thread_held_by_a_pool_waiter():
+    from src.routers import api_tokens as module
+
+    limiter = anyio.to_thread.current_default_thread_limiter()
+    old_total = limiter.total_tokens
+    started, gate, released = threading.Event(), threading.Event(), []
+
+    def pool_waiter():
+        started.set()
+        gate.wait(10)
+
+    limiter.total_tokens = 1
+    try:
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(anyio.to_thread.run_sync, pool_waiter)
+            while not started.is_set():
+                await anyio.sleep(0.01)
+            with patch.object(module, "release_connection", released.append), anyio.fail_after(5):
+                await module._release("session")
+            gate.set()
+    finally:
+        gate.set()
+        limiter.total_tokens = old_total
+
+    assert released == ["session"]
 
 
 # --- creator leaves the org (#1020) ---
