@@ -1,4 +1,4 @@
-"""Migrations 0095/0096: the foreign-key/tenant lookup indexes exist, and GitHub ids above int4 fit."""
+"""Migrations 0098/0099: the foreign-key/tenant lookup indexes exist, and GitHub ids above int4 fit."""
 
 from sqlalchemy import text
 

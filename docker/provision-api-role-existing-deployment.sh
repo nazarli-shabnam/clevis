@@ -315,7 +315,7 @@ $do$;
 -- hasn't run yet.
 DO $do$
 BEGIN
-  -- Migration 0096 replaced the integer signature with a bigint one; grant whichever this deployment has.
+  -- Migration 0099 replaced the integer signature with a bigint one; grant whichever this deployment has.
   IF to_regprocedure('public.resolve_installation_tenant_id(integer)') IS NOT NULL THEN
     GRANT EXECUTE ON FUNCTION resolve_installation_tenant_id(integer) TO clevis_api;
   END IF;
