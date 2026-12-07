@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from src.core.db import GitHubInstallation, set_session_tenant
 from src.repositories import tenant_repo
+from src.services.sweep_lock import INSTALLATION_REMOVED_MESSAGE
 
 # pg_advisory_xact_lock(namespace, tenant_id): serializes installation writes for a tenant
 # with the uninstall purge, so a new installation can't commit between the purge's
@@ -256,6 +257,16 @@ def purge_tenant_github_data_if_disconnected(db: Session, tenant_id: int) -> Non
                 "WHERE tenant_id = :t AND status IN ('queued', 'queue_failed')"
             ),
             {"t": tenant_id},
+        )
+        # Queued jobs (including ones waiting out a retry backoff) would otherwise still be claimed and fail
+        # against a connection that no longer exists. Fail them with a clear reason and drop the encrypted
+        # token like the worker does for any finished job. A job already 'processing' is left to its worker.
+        db.execute(
+            text(
+                "UPDATE jobs SET status = 'failed', result = :reason, payload = jobs_scrub_token(payload), "
+                "updated_at = now() WHERE tenant_id = :t AND status = 'queued'"
+            ),
+            {"t": tenant_id, "reason": INSTALLATION_REMOVED_MESSAGE},
         )
         db.execute(text("SELECT purge_tenant_github_data(:t)"), {"t": tenant_id})
     db.commit()  # also releases the lock
