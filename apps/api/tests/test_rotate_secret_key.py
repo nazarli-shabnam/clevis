@@ -2,6 +2,8 @@
 
 from contextlib import contextmanager
 
+import os
+
 import pytest
 from sqlalchemy import event
 
@@ -126,3 +128,18 @@ def test_every_row_is_locked_before_it_is_rewritten(cli, stored, db):
     for table in ("saved_tokens", "github_app_credentials", "notification_destinations"):
         selects = [s for s in statements if f"FROM {table}" in s and s.lstrip().upper().startswith("SELECT")]
         assert selects and all("FOR UPDATE" in s for s in selects), table
+
+
+def test_retired_keys_set_only_in_the_env_file_reach_the_process_environment(monkeypatch, tmp_path):
+    from src.core.config import export_previous_keys
+
+    env_file = tmp_path / ".env"
+    env_file.write_text("JOB_SECRET_KEY_PREVIOUS=old-from-file\n", encoding="utf-8")
+    monkeypatch.delenv("JOB_SECRET_KEY_PREVIOUS", raising=False)
+    export_previous_keys(str(env_file))
+    assert os.environ["JOB_SECRET_KEY_PREVIOUS"] == "old-from-file"
+
+    monkeypatch.setenv("JOB_SECRET_KEY_PREVIOUS", "from-the-environment")
+    export_previous_keys(str(env_file))  # an environment value wins
+    assert os.environ["JOB_SECRET_KEY_PREVIOUS"] == "from-the-environment"
+    export_previous_keys(None)  # no .env: nothing to do

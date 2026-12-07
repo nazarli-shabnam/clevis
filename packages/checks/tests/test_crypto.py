@@ -42,6 +42,7 @@ def test_wrong_key_fails_legacy_format():
 def test_the_v2_key_is_derived_once_per_key_not_on_every_call(monkeypatch):
     from checks import crypto
 
+    monkeypatch.delenv("JOB_SECRET_KEY_PREVIOUS", raising=False)  # a retired key would add derivations
     crypto._fernet_v2.cache_clear()
     calls = []
     real = crypto.PBKDF2HMAC

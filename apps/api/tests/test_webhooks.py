@@ -968,13 +968,52 @@ def test_a_delivery_that_is_still_being_applied_is_not_applied_a_second_time(db,
     body = json.dumps(_RENAME).encode()
     digest = hashlib.sha256(body).hexdigest()
     # Another worker holds the short "applying" mark for this exact body.
-    redis_client.set(f"webhook:applying:{digest}", "1", ex=300)
+    redis_client.set(f"webhook:applying:organization:{digest}", "1", ex=300)
 
+    resp = _post(webhook_client, "organization", _RENAME)
+
+    # Not 2xx: GitHub redelivers, so a mark left by an attempt that died cannot swallow the rename.
+    assert resp.status_code == 503
+    db.refresh(org)
+    assert org.github_login == "old-name"
+
+
+def test_a_body_first_sent_under_another_event_name_does_not_mark_the_real_handler_applied(db, webhook_client):
+    org = org_repo.get_or_create(db, github_login="old-name", github_org_id=321)
+
+    # The event header is not signed: the same signed body arrives first labelled "repository" ...
+    _post(webhook_client, "repository", _RENAME)
+    db.refresh(org)
+    assert org.github_login == "old-name"
+    # ... and must not stop the organization handler from applying it when it arrives correctly labelled.
+    assert _post(webhook_client, "organization", _RENAME).status_code == 200
+    db.refresh(org)
+    assert org.github_login == "new-name"
+
+
+def test_a_delivery_applied_while_this_one_took_the_applying_mark_is_not_applied_again(
+    db, webhook_client, redis_client, monkeypatch
+):
+    import hashlib
+    import json
+
+    org = org_repo.get_or_create(db, github_login="old-name", github_org_id=321)
+    digest = hashlib.sha256(json.dumps(_RENAME).encode()).hexdigest()
+    real_set = redis_client.set
+
+    def set_then_finish_elsewhere(key, *args, **kwargs):
+        ok = real_set(key, *args, **kwargs)
+        if key.startswith("webhook:applying:"):  # the first delivery finished just before we took the mark
+            real_set(f"webhook:applied:organization:{digest}", "1", ex=60)
+        return ok
+
+    monkeypatch.setattr(redis_client, "set", set_then_finish_elsewhere)
     resp = _post(webhook_client, "organization", _RENAME)
 
     assert resp.status_code == 200
     db.refresh(org)
     assert org.github_login == "old-name"
+    assert not redis_client.exists(f"webhook:applying:organization:{digest}")
 
 
 def test_an_attempt_that_died_before_completing_stays_retryable(db, webhook_client, redis_client):
@@ -984,17 +1023,17 @@ def test_an_attempt_that_died_before_completing_stays_retryable(db, webhook_clie
 
     org = org_repo.get_or_create(db, github_login="old-name", github_org_id=321)
     digest = hashlib.sha256(json.dumps(_RENAME).encode()).hexdigest()
-    redis_client.set(f"webhook:applying:{digest}", "1", ex=300)
-    assert not redis_client.exists(f"webhook:applied:{digest}")
-    redis_client.delete(f"webhook:applying:{digest}")  # what the TTL does
+    redis_client.set(f"webhook:applying:organization:{digest}", "1", ex=300)
+    assert not redis_client.exists(f"webhook:applied:organization:{digest}")
+    redis_client.delete(f"webhook:applying:organization:{digest}")  # what the TTL does
 
     resp = _post(webhook_client, "organization", _RENAME)
 
     assert resp.status_code == 200
     db.refresh(org)
     assert org.github_login == "new-name"
-    assert redis_client.exists(f"webhook:applied:{digest}")
-    assert not redis_client.exists(f"webhook:applying:{digest}")
+    assert redis_client.exists(f"webhook:applied:organization:{digest}")
+    assert not redis_client.exists(f"webhook:applying:organization:{digest}")
 
 
 def test_the_applied_mark_is_written_only_after_the_rename_is_committed(db, webhook_client, monkeypatch):

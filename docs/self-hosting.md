@@ -282,7 +282,7 @@ Without losing anything (recommended):
 
 If you have lost the old key, set the new key and re-enter what is stored; nothing else can recover it. Re-enter each saved token and each notification destination's URL, signing secret or recipients in Settings (they are write-only, so make sure you still have them), and recreate the GitHub App credentials (Settings, GitHub App: create the App again from Clevis, or put `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` and the other `GITHUB_APP_*` values in `.env`, which win over the stored ones). A destination that cannot be decrypted keeps failing to send, audited as `notification.sent` with `ok: false`, until you do.
 
-To roll back after step 4, keep both keys available: put the **new** key in `JOB_SECRET_KEY_PREVIOUS` and the old one back in `JOB_SECRET_KEY`, restart (worker first), and run `rotate_secret_key --apply` again to move everything back under the old key before you drop the new one. Values the restarted API already wrote under the new key would otherwise become unreadable. Restoring a database backup taken before the rotation also works.
+To roll back after step 4, keep both keys available: put the old key back in `JOB_SECRET_KEY` and put the **new** key at the front of `JOB_SECRET_KEY_PREVIOUS`, keeping every other retired key after it (rotating `K1` to `K2` leaves `K1,K0` as previous; rolling back gives current `K1`, previous `K2,K0`), restart (worker first), and run `rotate_secret_key --apply` again to move everything back under the old key before you drop the new one. Values the restarted API already wrote under the new key would otherwise become unreadable. Restoring a database backup taken before the rotation also works.
 
 ### Backup and restore
 

@@ -166,10 +166,10 @@ def _dispatch_event(db: Session, event: str, delivery_id: str, raw_body: bytes, 
     # installation_repositories has nothing to sync yet -- github_installations tracks
     # the installation itself, not per-repo access. Accepted (200) so GitHub doesn't retry.
     elif event == "repository" and payload.get("action") in {"renamed", "transferred"}:
-        _apply_once(db, raw_body, lambda: _handle_repository_moved(db, payload))
+        _apply_once(db, raw_body, "repository", lambda: _handle_repository_moved(db, payload))
     elif event in _INGESTED_EVENT_TYPES:
         if event == "organization" and payload.get("action") == "renamed":
-            _apply_once(db, raw_body, lambda: _handle_organization_renamed(db, payload))
+            _apply_once(db, raw_body, "organization", lambda: _handle_organization_renamed(db, payload))
         _handle_ingested_event(db, event, delivery_id, raw_body, payload)
 
 
@@ -184,25 +184,35 @@ _APPLIED_DELIVERY_TTL_SECONDS = 7 * 24 * 3600
 _APPLYING_TTL_SECONDS = 300
 
 
-def _apply_once(db: Session, raw_body: bytes, apply) -> None:
+def _apply_once(db: Session, raw_body: bytes, scope: str, apply) -> None:
     """Run a rename/move handler unless this exact signed body was already applied.
 
     Keyed by a hash of the verified body, not X-GitHub-Delivery: that header is not covered by the
-    signature, so a replayed old delivery could carry any id. Without this, replaying an old
+    signature, so a replayed old delivery could carry any id. `scope` is the handler that was selected (the event
+    header is not signed either), so a body first sent under the wrong event name cannot mark it applied for the
+    right handler. Without this, replaying an old
     ``organization.renamed`` would rename the org back. The long-lived "applied" mark is written only after
     the handler's changes are committed; while it runs a short "applying" mark stops a concurrent duplicate. If
     Redis can't be reached the handler still runs (the behaviour before this check).
     """
     digest = hashlib.sha256(raw_body).hexdigest()
-    applied_key, applying_key = f"webhook:applied:{digest}", f"webhook:applying:{digest}"
+    applied_key, applying_key = f"webhook:applied:{scope}:{digest}", f"webhook:applying:{scope}:{digest}"
     try:
         client = get_redis_client()
         if client.exists(applied_key):
             logger.info("Ignoring an already-applied rename/move webhook delivery")
             return
         if not client.set(applying_key, "1", nx=True, ex=_APPLYING_TTL_SECONDS):
-            logger.info("Ignoring a rename/move webhook delivery that is already being applied")
+            # Another attempt is running, or one died within the mark's lifetime: answer so GitHub redelivers
+            # instead of treating a rename that may never have been applied as done.
+            logger.info("A rename/move webhook delivery is already being applied; asking for a redelivery")
+            raise HTTPException(status_code=503, detail="This delivery is being processed; retry shortly")
+        if client.exists(applied_key):  # applied while we were taking the mark: do not apply an older one again
+            client.delete(applying_key)
+            logger.info("Ignoring an already-applied rename/move webhook delivery")
             return
+    except HTTPException:
+        raise
     except Exception:
         logger.warning("Could not check webhook replay state in Redis; applying the delivery", exc_info=True)
         apply()

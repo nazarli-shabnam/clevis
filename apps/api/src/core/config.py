@@ -1,7 +1,9 @@
+import os
 from pathlib import Path
 from typing import Literal
 
 from pydantic import SecretStr, field_validator
+from dotenv import dotenv_values
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 AUTH_SECRET_MIN_LENGTH = 32
@@ -22,6 +24,16 @@ while _root != _root.parent:
         _env_file = str(candidate)
         break
     _root = _root.parent
+
+
+def export_previous_keys(env_file: str | None) -> None:
+    """checks.crypto reads the retired keys from the process environment, but a process started from source only
+    has `.env` read by Settings, so JOB_SECRET_KEY_PREVIOUS set there alone would be invisible to decryption and
+    to the rotation command. An environment value (Docker passes one) always wins."""
+    if env_file and "JOB_SECRET_KEY_PREVIOUS" not in os.environ:
+        value = dotenv_values(env_file).get("JOB_SECRET_KEY_PREVIOUS")
+        if value:
+            os.environ["JOB_SECRET_KEY_PREVIOUS"] = value
 
 
 class Settings(BaseSettings):
@@ -93,4 +105,5 @@ class Settings(BaseSettings):
         return SecretStr(v.get_secret_value().strip().replace("\\n", "\n"))
 
 
+export_previous_keys(_env_file)
 settings = Settings()
