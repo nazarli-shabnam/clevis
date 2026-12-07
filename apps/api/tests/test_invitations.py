@@ -795,7 +795,8 @@ def test_emails_per_org_are_capped_but_invitations_and_links_still_come_back(db,
 
     results = bulk.json()["results"]
     assert [r["status"] for r in results] == ["created"] * 4
-    assert [r["email_status"] for r in results] == ["sent", "sent", "limited", "limited"]
+    # The emails go out from a thread pool, so which two recipients win the cap of 2 is a race: assert the counts.
+    assert sorted(r["email_status"] for r in results) == ["limited", "limited", "sent", "sent"]
     assert all(r["invite_link"] for r in results)
     assert single.status_code == 200 and single.json()["email_status"] == "limited" and single.json()["invite_link"]
     assert send.call_count == 2  # nothing past the cap reached the mail server

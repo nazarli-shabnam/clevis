@@ -89,7 +89,7 @@ def test_a_personal_tenant_has_no_org_to_compare_against_and_still_runs():
 
 
 def test_a_missing_privilege_skips_the_check_instead_of_failing_the_job():
-    """A worker started before the grant of migration 0095 cannot read orgs.github_login: that is "cannot verify"."""
+    """A worker started before the grant of migration 0100 cannot read orgs.github_login: that is "cannot verify"."""
     conn = MagicMock()
     conn.cursor.return_value.__enter__.return_value.execute.side_effect = psycopg.errors.InsufficientPrivilege("denied")
     handler = MagicMock()

@@ -137,8 +137,10 @@ jobs:
       # hand-built throwaway test role.
       DATABASE_URL: postgresql+psycopg://clevis:clevis@localhost:5432/clevis
       API_DB_PASSWORD: ci-dummy-api-db-password-not-for-production-use-0
-      JOB_SECRET_KEY: ${{ secrets.JOB_SECRET_KEY || 'ci-dummy-secret-key-not-for-production-use-00' }}
-      AUTH_SECRET: ${{ secrets.AUTH_SECRET || 'ci-dummy-auth-secret-not-for-production-use-000' }}
+      # Fixed dummy values, never repository secrets: the tests only need some valid value, and test code
+      # (including a pull request's) should not run with a real secret in its environment.
+      JOB_SECRET_KEY: ci-dummy-secret-key-not-for-production-use-00
+      AUTH_SECRET: ci-dummy-auth-secret-not-for-production-use-000
       REDIS_URL: redis://localhost:6379/0
     steps:
       - name: Checkout (full history for diff coverage)
@@ -412,10 +414,24 @@ jobs:
           docker compose -f docker-compose.yml -f docker-compose.local.yml exec -T api test -s /run/clevis/job/job_secret
           docker compose -f docker-compose.yml -f docker-compose.local.yml exec -T api test -s /run/clevis/auth/auth_secret
 
+      # The opt-in hardened override (docker-compose.hardened.yml): internal backend network, read-only root
+      # filesystems, minimal capabilities. Start the same stack with it and require every healthcheck to pass, then
+      # prove the point of the network: the internet-facing ui container cannot even resolve db or redis.
+      - name: Restart the stack with the hardened override
+        run: |
+          docker compose -f docker-compose.yml -f docker-compose.local.yml down -v
+          docker compose -f docker-compose.yml -f docker-compose.hardened.yml -f docker-compose.local.yml up -d --wait
+
+      - name: The ui container cannot reach db or redis on the hardened stack
+        run: |
+          for host in db redis; do
+            docker compose -f docker-compose.yml -f docker-compose.hardened.yml -f docker-compose.local.yml exec -T ui               node -e "require('dns').lookup('$host', (e) => process.exit(e ? 0 : 1))"               || { echo "ui can resolve $host: the backend network is not isolated"; exit 1; }
+          done
+
       - name: Stack logs (on failure)
         if: failure()
-        run: docker compose -f docker-compose.yml -f docker-compose.local.yml logs
+        run: docker compose -f docker-compose.yml -f docker-compose.hardened.yml -f docker-compose.local.yml logs
 
       - name: Tear down stack
         if: always()
-        run: docker compose -f docker-compose.yml -f docker-compose.local.yml down -v
+        run: docker compose -f docker-compose.yml -f docker-compose.hardened.yml -f docker-compose.local.yml down -v

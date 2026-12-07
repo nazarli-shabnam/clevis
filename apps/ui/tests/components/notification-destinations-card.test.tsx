@@ -118,6 +118,26 @@ describe("NotificationDestinationsCard", () => {
     expect(await screen.findByText("Sent 3 open alerts.")).toBeInTheDocument()
   })
 
+  it("refreshes this org's activity log after announcing, not only the workspace audit log (#1690)", async () => {
+    const invalidate = vi.spyOn(QueryClient.prototype, "invalidateQueries")
+    try {
+      listMock.mockResolvedValue([])
+      createMock.mockResolvedValue(dest())
+      announceMock.mockResolvedValue({ announced: 1, truncated: false })
+      renderCard()
+      await screen.findByText(/No destinations yet/)
+      fireEvent.change(screen.getByLabelText("Name"), { target: { value: "#sec" } })
+      fireEvent.change(screen.getByLabelText("Webhook URL"), { target: { value: "https://hooks.slack.com/x" } })
+      fireEvent.click(screen.getByLabelText("New critical/high alert"))
+      fireEvent.click(screen.getByRole("button", { name: "Add destination" }))
+      fireEvent.click(await screen.findByRole("button", { name: "Announce open alerts" }))
+      await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ["org-audit", "acme"] }))
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: ["audit"] })
+    } finally {
+      invalidate.mockRestore()
+    }
+  })
+
   it("words the announce result for one alert and for a truncated batch, and for none", async () => {
     const addFirst = async () => {
       listMock.mockResolvedValue([])

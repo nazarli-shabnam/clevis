@@ -253,6 +253,18 @@ BEGIN
 END
 $do$;
 
+-- waiver_requests (migration 0095): members' pending requests for a waiver, read and written by the API
+-- (DELETE because account deletion clears every tenant table). Serial id, so the sequence grant too; same
+-- existence guard as above.
+DO $do$
+BEGIN
+  IF EXISTS (SELECT FROM pg_tables WHERE schemaname = 'public' AND tablename = 'waiver_requests') THEN
+    GRANT SELECT, INSERT, UPDATE, DELETE ON waiver_requests TO clevis_api;
+    GRANT USAGE, SELECT ON waiver_requests_id_seq TO clevis_api;
+  END IF;
+END
+$do$;
+
 -- notification_preferences (migration 0066): per-user muted notification kinds, read and upserted by
 -- the API. Composite primary key, so no sequence; same reasoning as notification_reads above.
 DO $do$
@@ -303,8 +315,12 @@ $do$;
 -- hasn't run yet.
 DO $do$
 BEGIN
-  IF EXISTS (SELECT FROM pg_proc WHERE proname = 'resolve_installation_tenant_id') THEN
+  -- Migration 0099 replaced the integer signature with a bigint one; grant whichever this deployment has.
+  IF to_regprocedure('public.resolve_installation_tenant_id(integer)') IS NOT NULL THEN
     GRANT EXECUTE ON FUNCTION resolve_installation_tenant_id(integer) TO clevis_api;
+  END IF;
+  IF to_regprocedure('public.resolve_installation_tenant_id(bigint)') IS NOT NULL THEN
+    GRANT EXECUTE ON FUNCTION resolve_installation_tenant_id(bigint) TO clevis_api;
   END IF;
   -- Same pattern for migration 0047's invitation token -> tenant lookup.
   IF EXISTS (SELECT FROM pg_proc WHERE proname = 'invitation_tenant_by_token') THEN

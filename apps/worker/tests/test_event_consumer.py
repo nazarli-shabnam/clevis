@@ -1,6 +1,7 @@
 """Tests for the webhook_events Redis Streams consumer."""
 
 import json
+import time
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -171,7 +172,7 @@ def test_normalizes_a_push_event(pg_conn, tenant_id):
         ),
         (
             "release",
-            {"release": {"tag_name": "v1.2.3"}},
+            {"action": "published", "release": {"tag_name": "v1.2.3"}},
             "created release v1.2.3",
         ),
         (
@@ -194,6 +195,98 @@ def test_normalizes_each_ingested_event_type(pg_conn, tenant_id, event_type, pay
         cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
         cur.execute("SELECT summary FROM repo_events WHERE delivery_id = %s", (delivery_id,))
         assert cur.fetchone()[0] == expected_summary
+
+
+@pytest.mark.parametrize("action", ["created", "released", "edited", "deleted", None])
+def test_release_actions_other_than_published_are_acked_without_an_event(pg_conn, tenant_id, action):
+    conn, state = pg_conn
+    delivery_id = f"d-release-skip-{action}"
+    payload = {"release": {"tag_name": "v1"}, "repository": {"full_name": "acme/widgets"}, "sender": {"login": "octocat", "avatar_url": ""}}
+    if action:
+        payload["action"] = action
+    row_id = _make_delivery(conn, state, tenant_id=tenant_id, delivery_id=delivery_id, event_type="release", payload=payload)
+
+    event_consumer._process_entry(conn, _FakeRedis(), "1-0", _entry_fields(row_id, "release", tenant_id))
+
+    with conn.cursor() as cur:
+        cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
+        cur.execute("SELECT count(*) FROM repo_events WHERE delivery_id = %s", (delivery_id,))
+        assert cur.fetchone()[0] == 0
+        cur.execute("SELECT status FROM webhook_deliveries WHERE id = %s", (row_id,))
+        assert cur.fetchone()[0] == "processed"
+
+
+def test_a_dropped_delivery_is_acked_without_writing_an_event(pg_conn, tenant_id):
+    conn, state = pg_conn
+    payload = {"repository": {"full_name": "acme/widgets"}, "sender": {"login": "octocat", "avatar_url": ""}, "ref_type": "tag", "ref": "v1"}
+    row_id = _make_delivery(conn, state, tenant_id=tenant_id, delivery_id="d-dropped-1", event_type="create", payload=payload)
+    with conn.cursor() as cur:
+        cur.execute("UPDATE webhook_deliveries SET status = 'dropped' WHERE id = %s", (row_id,))
+    conn.commit()
+
+    event_consumer._process_entry(conn, _FakeRedis(), "1-0", _entry_fields(row_id, "create", tenant_id))
+
+    with conn.cursor() as cur:
+        cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
+        cur.execute("SELECT count(*) FROM repo_events WHERE delivery_id = 'd-dropped-1'")
+        assert cur.fetchone()[0] == 0
+        cur.execute("SELECT status FROM webhook_deliveries WHERE id = %s", (row_id,))
+        assert cur.fetchone()[0] == "dropped"
+
+
+def test_a_redelivery_of_a_processed_entry_after_an_uninstall_purge_does_not_put_the_rows_back(pg_conn, tenant_id):
+    """The XACK after the commit can fail, so an entry may come back after the API purged the tenant's rows."""
+    conn, state = pg_conn
+    payload = {"repository": {"full_name": "acme/widgets"}, "sender": {"login": "octocat", "avatar_url": ""}, "ref_type": "tag", "ref": "v1"}
+    row_id = _make_delivery(conn, state, tenant_id=tenant_id, delivery_id="d-redelivered-1", event_type="create", payload=payload)
+    redis_client = _FakeRedis()
+    event_consumer._process_entry(conn, redis_client, "1-0", _entry_fields(row_id, "create", tenant_id))
+    with conn.cursor() as cur:
+        cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
+        cur.execute("SELECT status FROM webhook_deliveries WHERE id = %s", (row_id,))
+        assert cur.fetchone()[0] == "processed"
+        cur.execute("DELETE FROM repo_events WHERE delivery_id = 'd-redelivered-1'")  # what the purge does
+    conn.commit()
+
+    event_consumer._process_entry(conn, redis_client, "1-0", _entry_fields(row_id, "create", tenant_id))
+
+    with conn.cursor() as cur:
+        cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
+        cur.execute("SELECT count(*) FROM repo_events WHERE delivery_id = 'd-redelivered-1'")
+        assert cur.fetchone()[0] == 0
+
+
+@pytest.mark.parametrize(
+    "event_type,payload,table",
+    [
+        ("create", {"ref_type": "tag", "ref": "v1"}, "repo_events"),
+        ("dependabot_alert", {"action": "created", "alert": {"number": 1, "state": "open"}}, "security_alerts"),
+        ("organization", {"action": "member_added", "membership": {"user": {"login": "octocat", "id": 5}}}, "org_members"),
+    ],
+)
+def test_a_delivery_dropped_between_the_read_and_the_write_writes_nothing(
+    pg_conn, tenant_id, monkeypatch, event_type, payload, table
+):
+    # The uninstall purge can drop a delivery after the consumer read it as queued (#1324); the write step
+    # re-checks under a row lock.
+    conn, state = pg_conn
+    monkeypatch.setattr(event_consumer, "_delivery_is_live", lambda cur, row_id: False)
+    payload = {**payload, "repository": {"full_name": "acme/widgets"}, "sender": {"login": "octocat", "avatar_url": ""}}
+    row_id = _make_delivery(conn, state, tenant_id=tenant_id, delivery_id=f"d-race-{event_type}", event_type=event_type, payload=payload)
+    def count():
+        with conn.cursor() as cur:
+            cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
+            cur.execute(f"SELECT count(*) FROM {table} WHERE tenant_id = %s", (tenant_id,))
+            return cur.fetchone()[0]
+
+    before = count()
+
+    event_consumer._process_entry(conn, _FakeRedis(), "1-0", _entry_fields(row_id, event_type, tenant_id))
+
+    assert count() == before
+    with conn.cursor() as cur:
+        cur.execute("SELECT status FROM webhook_deliveries WHERE id = %s", (row_id,))
+        assert cur.fetchone()[0] == "queued"
 
 
 def test_processing_the_same_delivery_twice_is_idempotent(pg_conn, tenant_id):
@@ -1682,3 +1775,117 @@ def test_member_event_permission_falls_back_to_role_name_then_unknown():
     assert event_consumer._normalize_member_event({**base, "changes": {"permission": {"to": "write"}}})["permission"] == "write"
     assert event_consumer._normalize_member_event({**base, "changes": {"role_name": {"to": "maintain"}}})["permission"] == "maintain"
     assert event_consumer._normalize_member_event(base)["permission"] == "unknown"
+
+
+# --- deferred entries across replicas (#1684) ---------------------------------------------------
+
+
+def _read_as(redis_client, consumer, *field_sets):
+    event_consumer._ensure_group(redis_client)
+    for fields in field_sets:
+        redis_client.xadd(event_consumer._STREAM_KEY, fields)
+    resp = redis_client.xreadgroup(event_consumer._GROUP_NAME, consumer, {event_consumer._STREAM_KEY: ">"}, count=10)
+    return [(entry_id, fields) for _stream, entries in resp for entry_id, fields in entries]
+
+
+def _pending(redis_client):
+    rows = redis_client.xpending_range(event_consumer._STREAM_KEY, event_consumer._GROUP_NAME, min="-", max="+", count=10)
+    return {p["message_id"]: p for p in rows}
+
+
+@pytest.fixture()
+def clean_deferred():
+    event_consumer._deferred.clear()
+    event_consumer._deferred_failures.clear()
+    event_consumer._deferred_retry_at.clear()
+    yield
+    event_consumer._deferred.clear()
+    event_consumer._deferred_failures.clear()
+    event_consumer._deferred_retry_at.clear()
+
+
+def test_refreshing_deferred_entries_keeps_a_peers_sweep_from_claiming_them(redis_client, clean_deferred):
+    entries = _read_as(
+        redis_client, event_consumer._CONSUMER_NAME,
+        {"tenant_id": "7", "event_type": "organization"}, {"tenant_id": "7", "event_type": "organization"},
+    )
+    event_consumer._deferred["7"] = event_consumer.deque(entries)
+    time.sleep(0.3)  # the deferred entries go idle while they wait out a reconcile
+
+    event_consumer._refresh_deferred(redis_client, force=True)
+
+    ids = [entry_id for entry_id, _ in entries]
+    pending = _pending(redis_client)
+    assert all(pending[i]["consumer"] == event_consumer._CONSUMER_NAME for i in ids)
+    assert all(pending[i]["time_since_delivered"] < 200 for i in ids)  # idle time reset
+    assert all(pending[i]["times_delivered"] == 1 for i in ids)  # no delivery attempt spent
+    # A peer's sweep claims only entries idle past its min idle time: none now.
+    claimed = redis_client.xclaim(
+        event_consumer._STREAM_KEY, event_consumer._GROUP_NAME, "peer", min_idle_time=200, message_ids=ids
+    )
+    assert claimed == []
+    assert [e for e, _ in event_consumer._deferred["7"]] == ids
+
+
+def test_deferred_entries_a_peer_claimed_are_forgotten_not_run_twice(pg_conn, redis_client, clean_deferred, monkeypatch):
+    """#1684: a peer claimed and processed the entries; replaying them here could resurrect a removed row."""
+    conn, _ = pg_conn
+    entries = _read_as(
+        redis_client, event_consumer._CONSUMER_NAME,
+        {"tenant_id": "7", "event_type": "organization"}, {"tenant_id": "7", "event_type": "organization"},
+        {"tenant_id": "8", "event_type": "organization"},
+    )
+    (lost_id, _), (kept_id, _), (other_id, _) = entries
+    event_consumer._deferred["7"] = event_consumer.deque(entries[:2])
+    event_consumer._deferred["8"] = event_consumer.deque(entries[2:])
+    event_consumer._deferred_failures[lost_id] = 2
+    event_consumer._deferred_retry_at[lost_id] = 1.0
+    # This process stalled; a peer claimed one tenant-7 entry and the tenant-8 one, and acked the latter.
+    redis_client.xclaim(
+        event_consumer._STREAM_KEY, event_consumer._GROUP_NAME, "peer", min_idle_time=0, message_ids=[lost_id, other_id]
+    )
+    redis_client.xack(event_consumer._STREAM_KEY, event_consumer._GROUP_NAME, other_id)
+    processed = []
+    monkeypatch.setattr(
+        event_consumer, "_process_entry", lambda c, r, entry_id, f, lock_wait_s=None: processed.append(entry_id)
+    )
+
+    event_consumer._refresh_deferred(redis_client, force=True)
+    event_consumer._retry_deferred(conn, redis_client)
+
+    assert processed == [kept_id]
+    assert "8" not in event_consumer._deferred
+    assert lost_id not in event_consumer._deferred_failures and lost_id not in event_consumer._deferred_retry_at
+    assert _pending(redis_client)[lost_id]["consumer"] == "peer"  # never taken back from the peer
+
+
+def test_refresh_deferred_is_throttled_and_skips_redis_when_nothing_waits(clean_deferred, monkeypatch):
+    client = MagicMock()
+    client.eval.return_value = ["1-0"]
+    monkeypatch.setattr(event_consumer, "_deferred_refreshed_at", 0.0)
+    monkeypatch.setattr(event_consumer.time, "monotonic", lambda: 1000.0)
+
+    event_consumer._refresh_deferred(client)  # nothing deferred
+    client.eval.assert_not_called()
+
+    event_consumer._deferred["7"] = event_consumer.deque([("1-0", {"tenant_id": "7"})])
+    event_consumer._refresh_deferred(client)
+    event_consumer._refresh_deferred(client)  # within _DEFERRED_REFRESH_S
+    assert client.eval.call_count == 1
+    event_consumer._refresh_deferred(client, force=True)
+    assert client.eval.call_count == 2
+    assert [e for e, _ in event_consumer._deferred["7"]] == ["1-0"]
+
+
+def test_the_sweep_refreshes_deferred_entries_between_claimed_entries(pg_conn, tenant_id, redis_client, clean_deferred, monkeypatch):
+    conn, state = pg_conn
+    payload = {"repository": {"full_name": "acme/widgets"}, "sender": {"login": "octocat", "avatar_url": ""}, "ref_type": "tag", "ref": "v9"}
+    row_id = _make_delivery(conn, state, tenant_id=tenant_id, delivery_id="d-refresh-1", event_type="create", payload=payload)
+    _read_as(redis_client, "dead-consumer", _entry_fields(row_id, "create", tenant_id))
+    refreshes = []
+    monkeypatch.setattr(event_consumer, "_refresh_deferred", lambda client, force=False: refreshes.append(client))
+    monkeypatch.setattr(event_consumer, "_RECLAIM_IDLE_MS", 0)
+
+    event_consumer._sweep_pending(conn, redis_client)
+
+    assert refreshes == [redis_client]

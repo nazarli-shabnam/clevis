@@ -253,7 +253,18 @@ docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "\du
 
 ### What `AUTH_SECRET` and `JOB_SECRET_KEY` protect
 
-Clevis has two long-lived secrets in `.env`. Neither can be recovered from the database, so keep a copy of both somewhere other than the server (a password manager or your secrets store).
+Clevis has two long-lived secrets. Neither can be recovered from the database, so keep a copy of both somewhere other than the server (a password manager or your secrets store).
+
+**Where they live.** If `JOB_SECRET_KEY` and `AUTH_SECRET` are set in `.env`, that value wins. In the default `docker compose` install they are left empty in `.env`, and the one-shot `init-secrets` service generates each once onto the `job-secret` and `auth-secret` named volumes (Compose project `clevis`, so `clevis_job-secret` and `clevis_auth-secret`); the API and worker read them from there at startup. So with empty variables the secrets are **not in `.env`**: they are in those two volumes, which have to be backed up and restored with the database (see "Backup and restore"). To read a value (to store it in a password manager, or to copy it into `.env`):
+
+```bash
+docker compose exec api cat /run/clevis/job/job_secret    # JOB_SECRET_KEY
+docker compose exec api cat /run/clevis/auth/auth_secret  # AUTH_SECRET
+```
+
+Run these only for a secret that is **empty** in `.env`. A value in `.env` wins over the generated file, so for such a secret these commands print a value that is *not* the one in use, and copying it into `.env` would change the secret and leave everything encrypted under the old one unreadable. For a secret set in `.env`, `.env` is the copy to keep.
+
+Multi-replica or multi-host deployments cannot use the per-host volumes and must set one shared value in `.env`.
 
 | Secret | Protects | If you change or lose it |
 |--------|----------|--------------------------|
@@ -280,14 +291,20 @@ If you rotate by accident or lose the new value, putting the previous `JOB_SECRE
 
 ### Backup and restore
 
-Back up two things together: the Postgres database and your `.env` (at minimum `JOB_SECRET_KEY`, `AUTH_SECRET` and the GitHub App values). A database backup without `JOB_SECRET_KEY` restores fine but leaves the encrypted values unreadable, as above. Redis holds only the webhook queue (every delivery is also stored in `webhook_deliveries`, and the re-enqueue sweep recovers rows that missed the queue), so it does not need a backup.
+Back up three things together: the Postgres database, your `.env` (the `DB_*` values, the GitHub App values, and `JOB_SECRET_KEY` / `AUTH_SECRET` if you set them there), and, if **either** of those two is empty in `.env`, the `clevis_job-secret` and `clevis_auth-secret` volumes (a restore from `.env` and the database alone would generate a new key for the empty one and could not read what the old one encrypted). A database backup without `JOB_SECRET_KEY` restores fine but leaves the encrypted values unreadable, as above, and a fresh host generates new keys rather than reusing the old ones. Redis holds only the webhook queue (every delivery is also stored in `webhook_deliveries`, and the re-enqueue sweep recovers rows that missed the queue), so it does not need a backup.
 
 ```bash
 # Backup (run on the host; writes a plain-SQL dump)
 docker compose exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > clevis-$(date +%F).sql
+
+# Backup of the generated secrets (skip only if BOTH are set in .env). The archive holds both secrets: store it like a
+# password. The file is created 0600 (the umask applies to the redirection on your host, not inside the container);
+# an archive of the same name is removed first so its old, possibly looser, mode is not kept.
+( umask 077; f="clevis-secrets-$(date +%F).tgz"; rm -f "$f"
+  docker run --rm -v clevis_job-secret:/job:ro -v clevis_auth-secret:/auth:ro busybox tar czf - -C / job auth > "$f" )
 ```
 
-To restore onto a fresh volume: set the same `.env` (the same `DB_*`, `API_DB_PASSWORD` / `WORKER_DB_PASSWORD` and both secrets), start only the database (`docker compose up -d db`; on a new volume this runs the role-creation scripts, which the dump's `GRANT`s need to exist), load the dump (`docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" "$POSTGRES_DB"' < clevis-YYYY-MM-DD.sql`), then `docker compose up -d`. Test a restore before you need one.
+To restore onto a fresh volume: set the same `.env` (the same `DB_*`, `API_DB_PASSWORD` / `WORKER_DB_PASSWORD` and both secrets), and if the secrets were on the volumes, put them back **before the first start** so `init-secrets` finds them instead of generating new ones (`docker volume create clevis_job-secret; docker volume create clevis_auth-secret; docker run --rm -v clevis_job-secret:/job -v clevis_auth-secret:/auth -v "$PWD":/backup busybox tar xzf /backup/clevis-secrets-YYYY-MM-DD.tgz -C /`; the files keep their app-uid ownership). Then start only the database and wait until it has finished initializing, which on a new volume includes the role-creation scripts the dump's `GRANT`s need (`docker compose up -d db`, then wait for the *second* "ready to accept connections" line in `docker compose logs db`: the first one is the temporary server the image runs during initialization). Load the dump only once that has appeared, and stop if the load reports an error instead of carrying on to the next step (`docker compose exec -T db sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" "$POSTGRES_DB"' < clevis-YYYY-MM-DD.sql`), then `docker compose up -d`. Test a restore before you need one.
 
 ### Upgrading
 
@@ -301,6 +318,28 @@ To restore onto a fresh volume: set the same `.env` (the same `DB_*`, `API_DB_PA
 
 - The API has request-ID-tagged logs and a health endpoint at `/healthz`.
 - The worker logs each job's outcome (done/failed) as it processes the queue.
+
+## Optional: hardened containers and an isolated backend network
+
+`docker-compose.hardened.yml` is an opt-in override for the production stack (the default `docker-compose.yml` is unchanged):
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.hardened.yml up -d
+```
+
+It needs Docker Compose v2.24.4 or newer and does three things:
+
+- **An internal backend network.** `db` and `redis` live only on `backend`, a network with no route to or from the outside, so the internet-facing `ui` container cannot reach them. `api` and `worker` join it as well as the normal `clevis` network (GitHub, and the reverse proxy for the api).
+- **Read-only root filesystems** for every service, with tmpfs only where one writes at run time (`/tmp`, which holds the worker's heartbeat file, and Next.js's cache). The named volumes stay writable.
+- **A minimal capability set** for `db` and `redis`. `db` still drops to the postgres user. `redis` does **not**: its Compose command is wrapped in `sh -c` so it can refuse an empty password, which skips the image's switch to the redis user, so Redis runs as root with exactly the capabilities that needs (`CHOWN`, `SETUID`, `SETGID`, `DAC_OVERRIDE`, `FOWNER`) and nothing else.
+
+What to check before using it: anything you attached to the `clevis` network yourself to reach `db` or `redis` (a backup job, an admin shell) can no longer do so; attach it to `backend` instead (`docker network connect <project>_backend <container>`). Coolify adds its own network to services it deploys, so try this on a staging copy first. Each setting was checked against the images the stack uses (the databases start, the api and worker run, the UI serves its pages), but your own additions are not covered.
+
+The API role (`clevis_api`) also holds write grants on a few tables only the worker writes (`repo_events` and the other event tables): they exist because the worker's tests run as that role in CI, and the API itself deletes from `repo_events` and updates `security_alerts` in its retention and alert sweeps. They are left in place because revoking a privilege the API needs would fail at run time, not at deploy time.
+
+### Dependency hash pinning
+
+`apps/api/requirements.lock` and `apps/worker/requirements.lock` pin every dependency, direct and transitive, to an exact version and its release-file hashes; the Dockerfiles install them with `pip install --require-hashes`, so a tampered or substituted package fails the image build. The local `clevis-checks` package is built with hash-checked build tools too (`packages/checks/build-requirements.lock`, built without isolation), so no unchecked package is fetched during the build. `requirements.txt` stays the list of direct pins (what Dependabot bumps). After changing it, run `sh scripts/compile-requirements.sh` (it resolves inside the same Python image the Dockerfiles use) and commit the `.lock` files; `apps/api/tests/test_requirements_lock.py` fails if they disagree.
 
 ## Stopping and redeploying the worker
 

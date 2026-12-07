@@ -17,6 +17,8 @@ import type {
   MemberAccess,
   CheckWaiver,
   CheckWaiverInput,
+  WaiverRequest,
+  WaiverRequestInput,
   NotificationFeed,
   NotificationKind,
   NotificationPreferences,
@@ -57,6 +59,9 @@ import type {
   InvitationPreview,
   JobOut,
   HygieneScoringSettings,
+  TargetScore,
+  ControlMapping,
+  ScoringExclusions,
   MyOrgMembership,
   MyIssueListResponse,
   MyPrListResponse,
@@ -412,7 +417,12 @@ function normalizeCheckValueShape(id: string, raw: unknown): CheckValue {
       return { type: "ratio", numerator: Number(r.checked) - Number(r.missing), denominator: Number(r.checked) }
     }
     if ("checked" in r && "protected" in r) {
-      return { type: "ratio", numerator: Number(r.protected), denominator: Number(r.checked) }
+      return {
+        type: "ratio",
+        numerator: Number(r.protected),
+        denominator: Number(r.checked),
+        ...(Number(r.unknown) > 0 && { unknown: Number(r.unknown) }),
+      }
     }
     if ("enabled" in r && "total" in r) {
       return {
@@ -436,6 +446,10 @@ function normalizeCheckValueShape(id: string, raw: unknown): CheckValue {
 
 
 export const api = {
+  compliance: {
+    // Static check-to-control table (SOC 2, CIS, ISO 27001) for the compliance matrix.
+    controls: () => get<ControlMapping>("/compliance/controls"),
+  },
   notifications: {
     // `days` widens the window past the bell's default (14 days); `before` (the `at` of the last item
     // already loaded, with `before_id` its id so items sharing that time are not skipped) pages to older items. The server then reports `unread_count` 0.
@@ -531,8 +545,11 @@ export const api = {
       ),
   },
   security: {
-    dependabotBurndown: (orgLogin: string, days = 30) =>
-      get<DependabotBurndown>(`/orgs/${encodeURIComponent(orgLogin)}/security/dependabot-burndown?days=${days}`),
+    /** Open alerts by severity against the SLA; `kind` picks Dependabot (default), code scanning or both. */
+    dependabotBurndown: (orgLogin: string, days = 30, kind: "dependabot" | "code_scanning" | "all" = "dependabot") =>
+      get<DependabotBurndown>(
+        `/orgs/${encodeURIComponent(orgLogin)}/security/dependabot-burndown?days=${days}&kind=${kind}`,
+      ),
     matrix: (owner: string, token?: string) =>
       get<SecurityMatrixResponse>(
         `/me/analytics/security-matrix/${encodeURIComponent(owner)}`,
@@ -830,6 +847,19 @@ export const api = {
       put<CheckWaiver>(`/orgs/${encodeURIComponent(orgLogin)}/waivers/${id}`, body),
     revoke: (orgLogin: string, id: number) => del(`/orgs/${encodeURIComponent(orgLogin)}/waivers/${id}`),
   },
+  // A member asks the org admins for a waiver; an admin approves (which creates it) or denies.
+  waiverRequests: {
+    list: (orgLogin: string, status?: WaiverRequest["status"]) =>
+      get<WaiverRequest[]>(
+        `/orgs/${encodeURIComponent(orgLogin)}/waiver-requests${status ? `?status=${status}` : ""}`,
+      ),
+    create: (orgLogin: string, body: WaiverRequestInput) =>
+      post<WaiverRequest>(`/orgs/${encodeURIComponent(orgLogin)}/waiver-requests`, body),
+    approve: (orgLogin: string, id: number, body: { owner?: string; expires_at?: string } = {}) =>
+      post<WaiverRequest>(`/orgs/${encodeURIComponent(orgLogin)}/waiver-requests/${id}/approve`, body),
+    deny: (orgLogin: string, id: number, note?: string) =>
+      post<WaiverRequest>(`/orgs/${encodeURIComponent(orgLogin)}/waiver-requests/${id}/deny`, { note: note || null }),
+  },
   notificationDestinations: {
     list: (orgLogin: string) =>
       get<NotificationDestination[]>(`/orgs/${encodeURIComponent(orgLogin)}/notification-destinations`),
@@ -874,6 +904,13 @@ export const api = {
     // enabled: null clears the org's override so it follows the instance setting again.
     setHygieneScoring: (orgLogin: string, enabled: boolean | null) =>
       put<HygieneScoringSettings>(`/orgs/${encodeURIComponent(orgLogin)}/hygiene-scoring`, { enabled }),
+    targetScore: (orgLogin: string) => get<TargetScore>(`/orgs/${encodeURIComponent(orgLogin)}/target-score`),
+    setTargetScore: (orgLogin: string, target: number | null) =>
+      put<TargetScore>(`/orgs/${encodeURIComponent(orgLogin)}/target-score`, { target }),
+    scoringExclusions: (orgLogin: string) =>
+      get<ScoringExclusions>(`/orgs/${encodeURIComponent(orgLogin)}/scoring-exclusions`),
+    setScoringExclusions: (orgLogin: string, patterns: string[]) =>
+      put<ScoringExclusions>(`/orgs/${encodeURIComponent(orgLogin)}/scoring-exclusions`, { patterns }),
     scheduledScans: (orgLogin: string) =>
       get<ScheduledScanSettings>(`/orgs/${encodeURIComponent(orgLogin)}/scheduled-scans`),
     // enabled: null clears the org's override so it follows the instance cadence again.
@@ -1037,7 +1074,8 @@ export const api = {
     sessions: () => get<UserSessionOut[]>("/auth/me/sessions"),
     // Ends one other session; 204. The current session is refused (use logout).
     revokeSession: (id: string) => del(`/auth/me/sessions/${encodeURIComponent(id)}`),
-    verifyEmail: (token: string) => post<{ ok: boolean }>("/auth/verify-email", { token }),
+    /** Also sets the account password and ends every earlier session, so a squatter's password stops working. */
+    verifyEmail: (token: string, password: string) => post<{ ok: boolean }>("/auth/verify-email", { token, password }),
     /** Workspace admin only: mark an account's email verified without the emailed link (for no-SMTP deployments). */
     adminVerifyEmail: (email: string) =>
       post<{ ok: boolean; already_verified: boolean }>("/auth/admin/verify-email", { email }),

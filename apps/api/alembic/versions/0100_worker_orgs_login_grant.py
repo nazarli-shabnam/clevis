@@ -10,15 +10,15 @@ privilege as "cannot verify", never as a failure).
 
 Data risk: none. Downgrade revokes the grant.
 
-Revision ID: 0095
-Revises: 0094
+Revision ID: 0100
+Revises: 0099
 Create Date: 2026-12-06
 """
 
 from alembic import op
 
-revision = "0095"
-down_revision = "0094"
+revision = "0100"
+down_revision = "0099"
 branch_labels = None
 depends_on = None
 

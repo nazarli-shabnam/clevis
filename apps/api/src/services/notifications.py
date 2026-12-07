@@ -20,6 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote, urlsplit, urlunsplit
 
+import anyio
 import httpx
 from sqlalchemy import text as sql_text
 from sqlalchemy.orm import Session
@@ -50,6 +51,11 @@ EVENTS = (
     EVENT_SLA_BREACH,
 )
 _TIMEOUT_SECONDS = 5
+# httpx's timeout bounds each socket operation, not the whole request: an endpoint that drips its response
+# headers a byte every few seconds never trips it. This caps one delivery end to end, and _post cancels the
+# request at that point, so such an endpoint can't hold up the sweep (and every other tenant's alerts)
+# nor leave a request running behind a "timed out" answer.
+_DELIVERY_DEADLINE_SECONDS = 15
 # Destinations are messaged in parallel so one slow endpoint can't stall a scan request for
 # (destinations x timeout).
 _MAX_PARALLEL_SENDS = 5
@@ -58,6 +64,10 @@ ALERT_COOLDOWN = timedelta(hours=1)
 
 
 class UnsafeDestinationURL(ValueError):
+    pass
+
+
+class DeliveryTimeout(Exception):
     pass
 
 
@@ -76,6 +86,12 @@ def _resolve_public_ip(url: str) -> str:
     if parts.username or parts.password:
         raise UnsafeDestinationURL("destination URL must not contain credentials")
     try:
+        # What _post sends in the Host header and SNI: a host that cannot be IDNA-encoded (a label over 63
+        # characters, an empty label) is refused here, with a reason, instead of failing every delivery later.
+        parts.hostname.encode("idna")
+    except UnicodeError as exc:
+        raise UnsafeDestinationURL("destination host name is not valid") from exc
+    try:
         infos = socket.getaddrinfo(parts.hostname, port, proto=socket.IPPROTO_TCP)
     except (socket.gaierror, UnicodeError) as exc:
         raise UnsafeDestinationURL("destination host could not be resolved") from exc
@@ -92,7 +108,7 @@ def validate_destination_url(url: str) -> None:
     _resolve_public_ip(url)
 
 
-def _post(url: str, ip: str, body: bytes, headers: dict) -> tuple[int, bool]:
+async def _post_async(url: str, ip: str, body: bytes, headers: dict) -> tuple[int, bool]:
     """POST to the validated `ip` instead of re-resolving the hostname, closing the DNS-rebinding
     window between validation and connect. TLS still verifies the certificate against the hostname
     (SNI), and the Host header carries it. Returns (status code, is_success)."""
@@ -100,16 +116,40 @@ def _post(url: str, ip: str, body: bytes, headers: dict) -> tuple[int, bool]:
     host = f"[{ip}]" if ":" in ip else ip
     netloc = f"{host}:{parts.port}" if parts.port else host
     pinned = urlunsplit(("https", netloc, parts.path, parts.query, ""))
+    # httpx encodes header values as ASCII, and SNI must be ASCII too, so an IDN host (https://bücher.de/x) is
+    # sent in its punycode form (#1323). A host already ASCII, including an IP literal, is unchanged.
+    hostname = parts.hostname.encode("idna").decode("ascii")
+    host_header = f"[{hostname}]" if ":" in hostname else hostname
+    if parts.port:
+        host_header = f"{host_header}:{parts.port}"
     # stream(): only the status is needed, so a hostile endpoint can't make us buffer a huge body.
-    with httpx.Client(timeout=_TIMEOUT_SECONDS, follow_redirects=False) as client:
-        with client.stream(
+    async with httpx.AsyncClient(timeout=_TIMEOUT_SECONDS, follow_redirects=False) as client:
+        async with client.stream(
             "POST",
             pinned,
             content=body,
-            headers={**headers, "Host": parts.netloc},
-            extensions={"sni_hostname": parts.hostname},
+            headers={**headers, "Host": host_header},
+            extensions={"sni_hostname": hostname},
         ) as resp:
             return resp.status_code, resp.is_success
+
+
+def _post(url: str, ip: str, body: bytes, headers: dict) -> tuple[int, bool]:
+    """Deliver one POST within _DELIVERY_DEADLINE_SECONDS in total, raising DeliveryTimeout past it.
+
+    httpx's timeout bounds each socket operation, so an endpoint dripping its response a byte at a time never
+    trips it. The request therefore runs as a cancellable task under a hard deadline: on expiry the task is
+    cancelled, which closes its connection and client, so nothing is left running behind a "timed out" answer.
+    Callers are plain threads (the sweeps, the notify_* thread pools, a sync route), never an event loop."""
+
+    async def run() -> tuple[int, bool]:
+        with anyio.fail_after(_DELIVERY_DEADLINE_SECONDS):
+            return await _post_async(url, ip, body, headers)
+
+    try:
+        return anyio.run(run)
+    except TimeoutError:
+        raise DeliveryTimeout from None
 
 
 def build_payload(kind: str, event: str, text: str, data: dict) -> dict:
@@ -228,6 +268,8 @@ def send(
         status_code, success = _post(url, ip, body, headers)
     except UnsafeDestinationURL as exc:
         return False, str(exc)
+    except DeliveryTimeout:
+        return False, "timed out"
     except httpx.HTTPError:
         return False, "request failed"
     except Exception:  # decrypt failures etc.: don't let one bad destination break the caller
@@ -402,17 +444,20 @@ def notify_new_critical_alerts(
 def notify_sla_breaches(
     db: Session, tenant_id: int, org_login: str, breaches: list[dict], *, actor: str = "system"
 ) -> None:
-    """``breaches`` is a list of ``{"repo", "number", "severity", "sla_days"}`` dicts for open Dependabot
-    alerts that have just passed their SLA window."""
+    """``breaches`` is a list of ``{"repo", "number", "severity", "sla_days"}`` dicts (plus ``"kind"``:
+    ``dependabot`` when absent, or ``code_scanning``) for open alerts that have just passed their SLA window."""
     if not breaches:
         return
+    kinds = {b.get("kind", "dependabot") for b in breaches}
+    noun = "Dependabot" if kinds == {"dependabot"} else "code scanning" if kinds == {"code_scanning"} else "security"
+
     def render(safe) -> str:
         shown = "; ".join(
             f"{safe(b['repo'])} #{int(b['number'])} ({safe(str(b['severity']))}, SLA {b['sla_days']}d)" for b in breaches[:5]
         )
         more = f" and {len(breaches) - 5} more" if len(breaches) > 5 else ""
         return (
-            f"Clevis: {len(breaches)} Dependabot alert{'s' if len(breaches) != 1 else ''} in {org_login} "
+            f"Clevis: {len(breaches)} {noun} alert{'s' if len(breaches) != 1 else ''} in {org_login} "
             f"{'have' if len(breaches) != 1 else 'has'} passed the remediation SLA: {shown}{more}."
         )
 

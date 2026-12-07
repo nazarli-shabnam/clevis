@@ -67,16 +67,35 @@ def _web_base() -> str:
     return base
 
 
+_DOT = {".", "%2e"}
+_DOT_DOT = {"..", ".%2e", "%2e.", "%2e%2e"}
+
+
+def _resolves_to_protocol_relative(path: str) -> bool:
+    """Whether the path, once a browser resolves its dot segments, starts with "//" (e.g. "/..//evil.com")."""
+    kept: list[str] = []
+    for segment in path.split("?", 1)[0].split("#", 1)[0].split("/")[1:]:
+        lowered = segment.lower()
+        if lowered in _DOT_DOT:
+            if kept:
+                kept.pop()
+        elif lowered not in _DOT:
+            kept.append(segment)
+    return ("/" + "/".join(kept)).startswith("//")
+
+
 def safe_next_path(next_path: str | None) -> str | None:
     """Only accept unambiguous same-site relative paths -- mirrors safeNextPath() in
     apps/ui/app/login/page.tsx. Rejects protocol-relative ("//..."), backslash variants,
     and control characters that could let URL parsing reinterpret this as an external
-    navigation target. Used both to validate the incoming `next` query param before it's
+    navigation target, and paths whose dot segments resolve to a protocol-relative one. Used both to validate the incoming `next` query param before it's
     embedded in the signed state, and again when reading it back out of the state at the
     callback, so a malformed claim can never end up in a redirect."""
     if not next_path or not next_path.startswith("/") or next_path.startswith("//"):
         return None
     if "\\" in next_path or any(ord(c) < 0x20 or ord(c) == 0x7F for c in next_path):
+        return None
+    if _resolves_to_protocol_relative(next_path):
         return None
     return next_path
 

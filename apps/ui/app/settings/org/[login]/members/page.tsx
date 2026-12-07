@@ -342,14 +342,14 @@ function GithubRoster({ orgLogin, canReview }: { orgLogin: string; canReview: bo
                 name: `outside-collaborators-${orgLogin}`,
                 note:
                   outsideQuery.data!.repos_scanned < outsideQuery.data!.repos_total
-                    ? `Covers ${outsideQuery.data!.repos_scanned} of ${outsideQuery.data!.repos_total} repos`
+                    ? `Covers ${outsideQuery.data!.repos_scanned} of ${outsideQuery.data!.repos_total}${outsideQuery.data!.repos_total_capped ? "+" : ""} repos`
                     : undefined,
               }}
             />
             {outsideQuery.data && outsideQuery.data.repos_scanned < outsideQuery.data.repos_total && (
               <div className="px-4 py-2.5 border-t border-border">
                 <span className="text-xs text-muted-foreground">
-                  Scanned {outsideQuery.data.repos_scanned} of {outsideQuery.data.repos_total} repos
+                  Scanned {outsideQuery.data.repos_scanned} of {outsideQuery.data.repos_total}{outsideQuery.data.repos_total_capped ? "+" : ""} repos
                 </span>
               </div>
             )}
@@ -396,7 +396,7 @@ function GithubRoster({ orgLogin, canReview }: { orgLogin: string; canReview: bo
             <span className="text-xs text-muted-foreground ml-2">
               generated {permissionAuditQuery.data ? <Time iso={permissionAuditQuery.data.generated_at} /> : "—"}
               {permissionAuditQuery.data && permissionAuditQuery.data.repos_scanned < permissionAuditQuery.data.repos_total && (
-                <> · scanned {permissionAuditQuery.data.repos_scanned} of {permissionAuditQuery.data.repos_total} repos</>
+                <> · scanned {permissionAuditQuery.data.repos_scanned} of {permissionAuditQuery.data.repos_total}{permissionAuditQuery.data.repos_total_capped ? "+" : ""} repos</>
               )}
               {permissionAuditQuery.data && permissionAuditQuery.data.repos_failed.length > 0 && (
                 <> · {permissionAuditQuery.data.repos_failed.length} repos could not be scanned ({permissionAuditQuery.data.repos_failed.join(", ")})</>
