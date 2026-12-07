@@ -151,3 +151,72 @@ def test_an_earlier_transient_error_that_now_passes_is_not_reported_as_fixed(db,
     _scan(db, acme, [_check("a", "pass"), _check("b", "pass")], 100, 1)
     body = _client(db, world["users"]["member"]).get("/orgs/acme/analytics/changes").json()
     assert {c["id"]: c["change"] for c in body["changes"]} == {"b": "newly_passing"}
+
+
+# --- status (#1737) ----------------------------------------------------------------------------------
+
+
+def _audit(db, org, action, age, payload=None):
+    from src.core.db import AuditLog
+    import json
+    row = AuditLog(actor="system:scheduled_scan", action=action, target=org.github_login, tenant_id=org.tenant_id,
+                   payload=json.dumps(payload or {}))
+    db.add(row)
+    db.commit()
+    row.created_at = NOW - age
+    db.commit()
+
+
+def _install(db, org):
+    db.execute(text("INSERT INTO github_installations (org_id, tenant_id, installation_id, account_login, account_type, auth_mode, token_ref) "
+                    "VALUES (:o, :t, 4242, 'acme', 'Organization', 'app', 'tok_acme')"), {"o": org.id, "t": org.tenant_id})
+    db.commit()
+
+
+def _status(db, world):
+    return _client(db, world["users"]["admin"]).get("/orgs/acme/scheduled-scans/status").json()
+
+
+def test_status_is_off_when_nothing_is_scheduled(db, world):
+    with patch("src.services.scan_schedule.get_config", return_value="off"):
+        assert _status(db, world)["state"] == "off"
+
+
+def test_status_says_when_there_is_no_installation_to_scan_with(db, world):
+    with patch("src.services.scan_schedule.get_config", return_value="daily"):
+        assert _status(db, world)["state"] == "no_installation"
+
+
+def test_status_reports_the_next_due_time_from_the_last_scan(db, world):
+    _install(db, world["acme"])
+    _scan(db, world["acme"], [_check("a", "pass")], 100, age_days=0.5)
+    with patch("src.services.scan_schedule.get_config", return_value="daily"):
+        body = _status(db, world)
+    assert body["state"] == "scheduled" and body["cadence"] == "daily" and body["last_failure_at"] is None
+    due = datetime.fromisoformat(body["next_due_at"])
+    assert timedelta(hours=10) < due - NOW < timedelta(hours=12)
+
+
+def test_status_shows_a_failure_and_the_retry_delay(db, world):
+    _install(db, world["acme"])
+    _audit(db, world["acme"], "scan.scheduled_failed", timedelta(hours=1), {"error": "X", "reason": "GitHub said no"})
+    with patch("src.services.scan_schedule.get_config", return_value="daily"):
+        body = _status(db, world)
+    assert body["state"] == "retrying" and body["last_failure_reason"] == "GitHub said no"
+    assert timedelta(hours=4) < datetime.fromisoformat(body["next_due_at"]) - NOW < timedelta(hours=6)
+
+
+def test_status_survives_a_failure_recorded_before_reasons_were_kept(db, world):
+    _install(db, world["acme"])
+    _audit(db, world["acme"], "scan.scheduled_failed", timedelta(hours=20), {"error": "X"})
+    with patch("src.services.scan_schedule.get_config", return_value="daily"):
+        body = _status(db, world)
+    assert body["state"] == "scheduled" and body["last_failure_reason"] is None
+
+
+def test_status_shows_a_scan_in_progress_and_is_admin_only(db, world):
+    _install(db, world["acme"])
+    _audit(db, world["acme"], "scan.scheduled_started", timedelta(minutes=5))
+    with patch("src.services.scan_schedule.get_config", return_value="daily"):
+        assert _status(db, world)["state"] == "running"
+        assert _client(db, world["users"]["member"]).get("/orgs/acme/scheduled-scans/status").status_code == 403

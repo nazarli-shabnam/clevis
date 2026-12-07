@@ -4,8 +4,11 @@ Both read data a scan already stored. ``/analytics/changes`` compares the org's 
 check, so it works the same whether a person, CI or the scheduler ran them.
 """
 
+import json
+from datetime import datetime, timezone
+
 from fastapi import APIRouter, Depends
-from sqlalchemy import func
+from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 
 from src.core.auth import UserOut, require_auth
@@ -16,9 +19,11 @@ from src.schemas.analytics import (
     CheckChange,
     ScanChangesResponse,
     ScheduledScanSettings,
+    ScheduledScanStatus,
     ScheduledScanUpdate,
 )
-from src.services.scan_schedule import effective_cadence, instance_cadence
+from src.services import scheduled_scan_sweep as sweep
+from src.services.scan_schedule import CADENCE_INTERVAL, effective_cadence, instance_cadence
 from src.services.scan_service import comparable_scans
 
 router = APIRouter()
@@ -60,6 +65,49 @@ def set_scheduled_scans(
         )
         db.commit()
     return _settings(ctx.org)
+
+
+def _last_failure(db: Session, tenant_id: int) -> tuple[datetime | None, str | None]:
+    row = db.execute(
+        text("SELECT created_at, payload FROM audit_logs WHERE tenant_id = :t AND action = 'scan.scheduled_failed' "
+             "ORDER BY id DESC LIMIT 1"),
+        {"t": tenant_id},
+    ).first()
+    if row is None:
+        return None, None
+    try:
+        reason = json.loads(row[1]).get("reason")
+    except (ValueError, AttributeError):
+        reason = None
+    return sweep._aware(row[0]), reason
+
+
+@router.get("/orgs/{org_login}/scheduled-scans/status", response_model=ScheduledScanStatus)
+def get_scheduled_scan_status(
+    org_login: str,
+    ctx: OrgContext = Depends(require_org_role(min_role="admin")),
+    db: Session = Depends(get_db),
+):
+    """Mirrors the sweep's own due rules (``scheduled_scan_sweep._due_since``) so what is shown is what it will do."""
+    org, tenant_id, now = ctx.org, ctx.org.tenant_id, datetime.now(timezone.utc)
+    cadence = effective_cadence(org.scheduled_scans, instance_cadence())
+    latest = scan_results_repo.latest_with_checks(db, org_login, tenant_id)
+    last_scan = sweep._aware(datetime.fromisoformat(latest["scanned_at"])) if latest and latest["scanned_at"] else None
+    failed_at, reason = _last_failure(db, tenant_id)
+    status = dict(cadence=cadence, last_scan_at=last_scan, last_failure_at=failed_at, last_failure_reason=reason, next_due_at=None)
+    if cadence is None:
+        return ScheduledScanStatus(state="off", **status)
+    if not sweep._has_installation(db, org.id):
+        return ScheduledScanStatus(state="no_installation", **status)
+    started = sweep._last_action_at(db, tenant_id, "scan.scheduled_started")
+    if started is not None and now - started < sweep.IN_PROGRESS_WINDOW and (last_scan is None or started > last_scan):
+        return ScheduledScanStatus(state="running", **status)
+    due = last_scan + CADENCE_INTERVAL[cadence] - sweep._GRACE if last_scan else now
+    retrying = failed_at is not None and now - failed_at < sweep.FAILURE_RETRY
+    if retrying:
+        due = max(due, failed_at + sweep.FAILURE_RETRY)
+    status["next_due_at"] = max(due, now) if retrying else due
+    return ScheduledScanStatus(state="retrying" if retrying else "scheduled", **status)
 
 
 def _classify(old: dict | None, new: dict) -> str | None:

@@ -25,6 +25,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from src.core._sanitize import sanitize_error
 from src.core.db import Org, set_session_tenant
 from src.repositories import audit_repo, scan_results_repo
 from src.services import scan_service
@@ -151,7 +152,7 @@ def _record_failure(db: Session, tenant_id: int, org_login: str, exc: Exception)
     set_session_tenant(db, tenant_id)
     audit_repo.write(
         db, actor=ACTOR, action="scan.scheduled_failed", target=org_login,
-        payload={"error": type(exc).__name__}, tenant_id=tenant_id,
+        payload={"error": type(exc).__name__, "reason": sanitize_error(str(exc))[:200]}, tenant_id=tenant_id,
     )
     return False
 

@@ -703,3 +703,81 @@ def test_a_host_that_cannot_be_idna_encoded_is_refused_when_the_destination_is_s
     otherwise be accepted now and fail every delivery with an "internal error"."""
     with pytest.raises(notifications.UnsafeDestinationURL, match="not valid"):
         notifications.validate_destination_url("https://" + "a" * 64 + ".example.com/hook")
+
+
+# --- delivery history and resend (#1737) ---
+
+def _failed_score_drop(db, org, dest):
+    with patch("src.services.notifications.send", return_value=(False, "HTTP 500")):
+        notifications.notify_score_drop(db, org.tenant_id, "acme", previous=90, current=70)
+    rows = db.query(AuditLog).filter(AuditLog.action == "notification.sent").order_by(AuditLog.id.desc()).all()
+    return next(r for r in rows if json.loads(r.payload)["destination_id"] == dest.id)
+
+
+def test_a_delivery_audit_row_keeps_the_exact_message(db, acme):
+    dest = _dest(db, acme["org"])
+    row = _failed_score_drop(db, acme["org"], dest)
+    message = json.loads(row.payload)["message"]
+    assert message["text"].startswith("Clevis: security score for acme dropped 20 points")
+    assert message["data"] == {"org": "acme", "previous": 90, "current": 70}
+
+
+def test_an_oversized_message_is_stored_without_its_data_and_cannot_be_replayed(db, acme):
+    dest = _dest(db, acme["org"])
+    payload = notifications.sent_payload(dest, "x", False, "d", "t", {"blob": "y" * 5000})
+    assert payload["message"] == {"text": "t", "truncated": True}
+
+
+def test_history_lists_attempts_newest_first_for_this_destination_only(db, acme):
+    org = acme["org"]
+    mine, other = _dest(db, org), _dest(db, org)
+    _failed_score_drop(db, org, mine)
+    client = _client(db, acme["admin"])
+    rows = client.get(f"/orgs/acme/notification-destinations/{mine.id}/deliveries").json()
+    # both destinations were messaged by the same drop; each sees only its own row
+    assert len(rows) == 1 and rows[0]["ok"] is False and rows[0]["can_resend"] is True and rows[0]["event"] == "score_drop"
+    assert len(client.get(f"/orgs/acme/notification-destinations/{other.id}/deliveries").json()) == 1
+    assert _client(db, acme["member"]).get(f"/orgs/acme/notification-destinations/{mine.id}/deliveries").status_code == 403
+
+
+def test_resend_replays_the_stored_message_and_audits_it(db, acme):
+    org = acme["org"]
+    dest = _dest(db, org)
+    row = _failed_score_drop(db, org, dest)
+    client = _client(db, acme["admin"])
+    with patch("src.services.notifications.send", return_value=(True, "HTTP 200")) as send:
+        resp = client.post(f"/orgs/acme/notification-destinations/{dest.id}/deliveries/{row.id}/resend")
+    assert resp.json() == {"ok": True, "detail": "Delivered"}
+    assert send.call_args.args[1:4] == ("score_drop", json.loads(row.payload)["message"]["text"], {"org": "acme", "previous": 90, "current": 70})
+    newest = db.query(AuditLog).filter(AuditLog.action == "notification.sent").order_by(AuditLog.id.desc()).first()
+    payload = json.loads(newest.payload)
+    assert payload["resend_of"] == row.id and payload["ok"] is True and newest.actor == acme["admin"].email
+    # a successful delivery has nothing left to resend
+    assert client.post(f"/orgs/acme/notification-destinations/{dest.id}/deliveries/{newest.id}/resend").status_code == 409
+
+
+def test_resend_refuses_rows_it_cannot_replay_or_that_belong_elsewhere(db, acme):
+    org = acme["org"]
+    dest, other = _dest(db, org), _dest(db, org)
+    row = _failed_score_drop(db, org, dest)
+    client = _client(db, acme["admin"])
+    assert client.post(f"/orgs/acme/notification-destinations/{other.id}/deliveries/{row.id}/resend").status_code == 404
+    assert client.post(f"/orgs/acme/notification-destinations/{dest.id}/deliveries/999999/resend").status_code == 404
+    old = AuditLog(actor="system", action="notification.sent", target="acme", tenant_id=org.tenant_id,
+                   payload=json.dumps({"destination_id": dest.id, "kind": "slack", "event": "score_drop", "ok": False, "detail": "x"}))
+    db.add(old)
+    db.commit()
+    assert client.post(f"/orgs/acme/notification-destinations/{dest.id}/deliveries/{old.id}/resend").status_code == 409
+    assert _client(db, acme["member"]).post(f"/orgs/acme/notification-destinations/{dest.id}/deliveries/{row.id}/resend").status_code == 403
+
+
+def test_resend_is_rate_limited_and_re_checks_the_url(db, acme):
+    org = acme["org"]
+    dest = _dest(db, org)
+    row = _failed_score_drop(db, org, dest)
+    client = _client(db, acme["admin"])
+    # the stored ciphertext is not a real URL, so the real send fails closed instead of reaching anything
+    resp = client.post(f"/orgs/acme/notification-destinations/{dest.id}/deliveries/{row.id}/resend")
+    assert resp.status_code == 200 and resp.json()["ok"] is False
+    codes = [client.post(f"/orgs/acme/notification-destinations/{dest.id}/deliveries/{row.id}/resend").status_code for _ in range(11)]
+    assert 429 in codes

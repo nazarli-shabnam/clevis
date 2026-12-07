@@ -4,12 +4,30 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { CircleNotch } from "@phosphor-icons/react"
 import { api } from "@/lib/api/client"
 import { SectionError } from "@/components/section-error"
-import type { ScheduledScanSettings } from "@/lib/api/types"
+import type { ScheduledScanSettings, ScheduledScanStatus } from "@/lib/api/types"
 
 type Choice = "follow" | "on" | "off"
 
 const toChoice = (enabled: boolean | null): Choice => (enabled === null ? "follow" : enabled ? "on" : "off")
 const fromChoice = (choice: Choice): boolean | null => (choice === "follow" ? null : choice === "on")
+
+const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : "never")
+
+/** One plain sentence on what the scheduler is doing for this org, and why it is not scanning when it is not. */
+export function statusText(s: ScheduledScanStatus): string {
+  switch (s.state) {
+    case "off":
+      return "Not scheduled."
+    case "no_installation":
+      return "Scheduled, but nothing can run: this org has no GitHub App installation, and scheduled scans never use a pasted token."
+    case "running":
+      return "A scheduled scan is running now."
+    case "retrying":
+      return `The last scheduled scan failed${s.last_failure_reason ? ` (${s.last_failure_reason})` : ""}. It will be retried after ${when(s.next_due_at)}.`
+    default:
+      return `Next scan is due ${when(s.next_due_at)}.`
+  }
+}
 
 /** Org admins choose whether this org is re-scanned automatically, overriding the instance cadence. */
 export function ScheduledScansCard({ orgLogin }: { orgLogin: string }) {
@@ -20,9 +38,17 @@ export function ScheduledScansCard({ orgLogin }: { orgLogin: string }) {
     queryFn: () => api.orgs.scheduledScans(orgLogin),
     retry: false,
   })
+  const status = useQuery<ScheduledScanStatus>({
+    queryKey: ["scheduled-scans-status", orgLogin],
+    queryFn: () => api.orgs.scheduledScanStatus(orgLogin),
+    retry: false,
+  })
   const update = useMutation({
     mutationFn: (choice: Choice) => api.orgs.setScheduledScans(orgLogin, fromChoice(choice)),
-    onSuccess: (data) => queryClient.setQueryData(queryKey, data),
+    onSuccess: (data) => {
+      queryClient.setQueryData(queryKey, data)
+      return queryClient.invalidateQueries({ queryKey: ["scheduled-scans-status", orgLogin] })
+    },
   })
 
   return (
@@ -62,6 +88,14 @@ export function ScheduledScansCard({ orgLogin }: { orgLogin: string }) {
               : "Not scanned automatically: scores only change when someone runs a scan."}{" "}
             Needs the GitHub App installed; a pasted token is never used for scheduled scans.
           </p>
+          {status.data && (
+            <p className="text-xs text-foreground" data-testid="scan-status">
+              {statusText(status.data)} Last scan: {when(status.data.last_scan_at)}.
+              {status.data.state !== "retrying" && status.data.last_failure_at && (
+                <> Last failed attempt: {when(status.data.last_failure_at)}{status.data.last_failure_reason ? ` (${status.data.last_failure_reason})` : ""}.</>
+              )}
+            </p>
+          )}
           {update.isError && <p role="alert" className="text-xs text-destructive">{update.error.message}</p>}
         </div>
       )}

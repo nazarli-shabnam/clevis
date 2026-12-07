@@ -1194,6 +1194,25 @@ export interface DigestPreview {
   empty: boolean
 }
 
+export interface ScheduledScanStatus {
+  state: "off" | "no_installation" | "running" | "retrying" | "scheduled"
+  cadence: "daily" | "weekly" | null
+  last_scan_at: string | null
+  last_failure_at: string | null
+  last_failure_reason: string | null
+  next_due_at: string | null
+}
+
+export interface NotificationDelivery {
+  id: number
+  at: string
+  event: string
+  ok: boolean
+  detail: string
+  can_resend: boolean
+  resend_of: number | null
+}
+
 export interface ScheduledScanSettings {
   enabled: boolean | null
   effective: boolean

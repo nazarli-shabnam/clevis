@@ -5,11 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 const getMock = vi.fn()
 const setMock = vi.fn()
 const changesMock = vi.fn()
+const statusMock = vi.fn()
 
 vi.mock("@/lib/api/client", () => ({
   api: {
     orgs: {
       scheduledScans: (...a: unknown[]) => getMock(...a),
+      scheduledScanStatus: (...a: unknown[]) => statusMock(...a),
       setScheduledScans: (...a: unknown[]) => setMock(...a),
     },
     analytics: { changes: (...a: unknown[]) => changesMock(...a) },
@@ -28,6 +30,8 @@ beforeEach(() => {
   getMock.mockReset()
   setMock.mockReset()
   changesMock.mockReset()
+  statusMock.mockReset()
+  statusMock.mockResolvedValue({ state: "off", cadence: null, last_scan_at: null, last_failure_at: null, last_failure_reason: null, next_due_at: null })
 })
 afterEach(cleanup)
 
@@ -155,5 +159,29 @@ describe("ScanChangesCard", () => {
     changesMock.mockResolvedValue({ org: "acme", has_previous: false, scanned_at: null, score: null, changes: [], comparable: true })
     wrap(<ScanChangesCard org="acme" />)
     expect(await screen.findByText("No scans yet.")).toBeInTheDocument()
+  })
+})
+
+
+describe("scheduled scan status", () => {
+  const settings = { enabled: true, effective: true, cadence: "daily", instance_cadence: "off" }
+
+  it("explains a failed scan and when it retries", async () => {
+    getMock.mockResolvedValue(settings)
+    statusMock.mockResolvedValue({
+      state: "retrying", cadence: "daily", last_scan_at: null, last_failure_at: "2026-12-01T10:00:00Z",
+      last_failure_reason: "GitHub said no", next_due_at: "2026-12-01T16:00:00Z",
+    })
+    wrap(<ScheduledScansCard orgLogin="acme" />)
+    expect(await screen.findByTestId("scan-status")).toHaveTextContent(/failed \(GitHub said no\)\. It will be retried after/)
+  })
+
+  it("says why nothing runs when the org has no installation", async () => {
+    getMock.mockResolvedValue(settings)
+    statusMock.mockResolvedValue({
+      state: "no_installation", cadence: "daily", last_scan_at: null, last_failure_at: null, last_failure_reason: null, next_due_at: null,
+    })
+    wrap(<ScheduledScansCard orgLogin="acme" />)
+    expect(await screen.findByTestId("scan-status")).toHaveTextContent(/no GitHub App installation/)
   })
 })

@@ -14,6 +14,7 @@ import { Input } from "@/components/ui/input"
 import type {
   AlertEvent,
   DestinationKind,
+  NotificationDelivery,
   NotificationDestination,
   NotificationDestinationPatch,
 } from "@/lib/api/types"
@@ -181,6 +182,18 @@ function DestinationRow({ orgLogin, dest, selected, onToggle }: { orgLogin: stri
     onSettled: () => queryClient.invalidateQueries({ queryKey }),
   })
   const test = useMutation({ mutationFn: () => api.notificationDestinations.test(orgLogin, dest.id) })
+  const [showHistory, setShowHistory] = useState(false)
+  const historyKey = ["notification-deliveries", orgLogin, dest.id]
+  const history = useQuery<NotificationDelivery[]>({
+    queryKey: historyKey,
+    queryFn: () => api.notificationDestinations.deliveries(orgLogin, dest.id),
+    enabled: showHistory,
+    retry: false,
+  })
+  const resend = useMutation({
+    mutationFn: (deliveryId: number) => api.notificationDestinations.resendDelivery(orgLogin, dest.id, deliveryId),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: historyKey }),
+  })
   const remove = useMutation({
     mutationFn: () => api.notificationDestinations.remove(orgLogin, dest.id),
     onSuccess: () => {
@@ -269,6 +282,35 @@ function DestinationRow({ orgLogin, dest, selected, onToggle }: { orgLogin: stri
         </p>
       )}
       {test.isError && <p role="alert" className="text-destructive">Test failed: {test.error.message}</p>}
+      <button type="button" className="self-start text-xs text-muted-foreground underline" onClick={() => setShowHistory((v) => !v)}>
+        {showHistory ? "Hide delivery history" : "Delivery history"}
+      </button>
+      {showHistory && (
+        <div className="text-xs">
+          {history.isLoading && <p className="text-muted-foreground">Loading…</p>}
+          {history.isError && <p role="alert" className="text-destructive">Couldn&apos;t load the history: {history.error.message}</p>}
+          {history.data?.length === 0 && <p className="text-muted-foreground">Nothing has been sent to this destination yet.</p>}
+          <ul className="flex flex-col gap-1">
+            {history.data?.map((d) => (
+              <li key={d.id} className="flex flex-wrap items-center gap-2">
+                <span className="text-muted-foreground">{new Date(d.at).toLocaleString()}</span>
+                <span>{d.event}</span>
+                <span className={d.ok ? "text-muted-foreground" : "text-destructive"}>{d.ok ? "delivered" : `failed (${d.detail})`}</span>
+                {d.resend_of !== null && <span className="text-muted-foreground">resend</span>}
+                {!d.ok && d.can_resend && (
+                  <Button variant="outline" size="sm" disabled={resend.isPending} onClick={() => resend.mutate(d.id)} aria-label={`Resend the ${d.event} message from ${new Date(d.at).toLocaleString()}`}>
+                    Resend
+                  </Button>
+                )}
+              </li>
+            ))}
+          </ul>
+          {resend.isSuccess && (
+            <p role="status" className={resend.data.ok ? "text-muted-foreground" : "text-destructive"}>Resend: {resend.data.detail}</p>
+          )}
+          {resend.isError && <p role="alert" className="text-destructive">Resend failed: {resend.error.message}</p>}
+        </div>
+      )}
       {update.isError && <p role="alert" className="text-destructive">Couldn&apos;t update: {update.error.message}</p>}
       {remove.isError && <p role="alert" className="text-destructive">Couldn&apos;t delete: {remove.error.message}</p>}
 
