@@ -15,6 +15,7 @@ const NOUN: Record<NotificationItem["kind"], [string, string]> = {
   below_target: ["below-target notice", "below-target notices"],
   sla_breach: ["SLA breach", "SLA breaches"],
   api_token_expiring: ["expiring API token", "expiring API tokens"],
+  saved_token_health: ["saved-token warning", "saved-token warnings"],
 }
 
 /** Overview summary of what changed since the user last marked notifications read. Renders nothing when

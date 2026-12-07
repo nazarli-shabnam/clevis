@@ -365,6 +365,16 @@ class SavedToken(Base):
     )
     # Best-effort backfill matched on free-text org; nullable since renamed/deleted orgs won't match.
     tenant_id: Mapped[int | None] = mapped_column(ForeignKey("tenants.id"), nullable=True)
+    # What the last probe of the token against GitHub found (services/saved_token_health.py). All NULL until the
+    # first probe: "ok" (works), "invalid" (GitHub rejected it, or it cannot be decrypted) or "unknown" (the probe
+    # could not tell, e.g. a rate limit or network error). expires_at is GitHub's own expiry header, if it sent one.
+    health_status: Mapped[str | None] = mapped_column(String, nullable=True)
+    health_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # When health_status last *changed* (not when it was last checked): dates the notification-feed item.
+    health_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    health_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    scopes: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class User(Base):

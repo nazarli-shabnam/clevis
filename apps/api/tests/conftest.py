@@ -67,6 +67,13 @@ def _engine():
         logger.warning("skipping post-session DB truncate: %s", orig_type)
 
 
+@pytest.fixture(autouse=True)
+def _no_saved_token_probe(monkeypatch):
+    """Saving a token probes it against GitHub (#1739); no test may reach the network that way. Tests of the probe
+    itself patch ``src.routers.tokens.check_saved_token`` back to the real function and fake the HTTP call."""
+    monkeypatch.setattr("src.routers.tokens.check_saved_token", lambda db, row: None)
+
+
 @pytest.fixture
 def db(_engine):
     with _engine.connect() as conn:
