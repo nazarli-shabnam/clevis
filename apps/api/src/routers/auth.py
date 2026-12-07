@@ -18,7 +18,7 @@ from sqlalchemy import func, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from src.core.app_config import registration_enabled
+from src.core.app_config import email_domain_allowed, registration_enabled
 from src.core.auth import (
     SESSION_COOKIE_NAME,
     SETUP_LOCK_KEY,
@@ -311,8 +311,13 @@ def register(body: RegisterRequest, request: Request, db: Session = Depends(get_
     """Creates a non-admin account. 409 if setup hasn't run yet; 403 if registration is disabled."""
     if db.query(User).count() == 0:
         raise HTTPException(status_code=409, detail="Setup must be completed before registration")
-    if not registration_enabled(db) and not _holds_invitation_for(db, body.email, body.invite_token):
-        raise HTTPException(status_code=403, detail="Registration is disabled")
+    # An invitation for this address opens a closed or domain-restricted registration; open self-signup must
+    # also match allowed_registration_domains (unset = any address).
+    if not _holds_invitation_for(db, body.email, body.invite_token):
+        if not registration_enabled(db):
+            raise HTTPException(status_code=403, detail="Registration is disabled")
+        if not email_domain_allowed(db, body.email):
+            raise HTTPException(status_code=403, detail="Registration is limited to approved email domains")
     if len(body.password) < _MIN_PASSWORD_LEN:
         raise HTTPException(
             status_code=422,
