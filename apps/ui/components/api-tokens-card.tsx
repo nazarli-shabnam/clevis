@@ -24,6 +24,8 @@ const EXPIRY_OPTIONS: { label: string; days: number | undefined }[] = [
   { label: "90 days", days: 90 },
   { label: "1 year", days: 365 },
 ]
+// A token that never expires is still offered, but has to be chosen on purpose.
+const DEFAULT_EXPIRY = EXPIRY_OPTIONS.findIndex((o) => o.days === 90)
 
 function statusOf(t: ApiToken): "revoked" | "expired" | "active" {
   if (t.revoked_at) return "revoked"
@@ -199,7 +201,7 @@ export function ApiTokensCard({ orgLogin }: { orgLogin: string }) {
   })
 
   const [name, setName] = useState("")
-  const [expiry, setExpiry] = useState(0)
+  const [expiry, setExpiry] = useState(DEFAULT_EXPIRY)
   const [expiryFilter, setExpiryFilter] = useState<ExpiryFilter>("any")
   const visibleTokens = (query.data ?? []).filter((t) => matchesExpiry(t.expires_at, expiryFilter))
   // Only an active token can be revoked, so only those are selectable.
@@ -223,21 +225,27 @@ export function ApiTokensCard({ orgLogin }: { orgLogin: string }) {
     if (linkedVisible) document.getElementById(`api-token-${linkedToken}`)?.scrollIntoView?.({ block: "center" })
   }, [linkedToken, linkedVisible])
 
+  // The one-time secret goes straight from the response to component state inside mutationFn, and the mutation
+  // itself resolves with a copy that has no secret: it never reaches the mutation cache, so there is nothing to
+  // clean up when "I've saved it" is clicked, even while the list refetch is still running.
+  const withoutSecret = ({ token: _secret, ...rest }: ApiTokenCreated): Omit<ApiTokenCreated, "token"> => rest
   const create = useMutation({
-    mutationFn: () => api.apiTokens.create(orgLogin, name.trim(), EXPIRY_OPTIONS[expiry].days),
-    onSuccess: (data) => {
+    mutationFn: async () => {
+      const data = await api.apiTokens.create(orgLogin, name.trim(), EXPIRY_OPTIONS[expiry].days)
       setCreated(data)
       setName("")
-      return queryClient.invalidateQueries({ queryKey })
+      return withoutSecret(data)
     },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey }),
   })
   const rotate = useMutation({
-    mutationFn: (old: ApiToken) => api.apiTokens.create(orgLogin, old.name, lifetimeDays(old)),
-    onSuccess: (data, old) => {
+    mutationFn: async (old: ApiToken) => {
+      const data = await api.apiTokens.create(orgLogin, old.name, lifetimeDays(old))
       setCreated(data)
       setRotatedFrom(old)
-      return queryClient.invalidateQueries({ queryKey })
+      return withoutSecret(data)
     },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey }),
   })
   const revokeOld = useMutation({
     mutationFn: (old: ApiToken) => api.apiTokens.revoke(orgLogin, old.id),

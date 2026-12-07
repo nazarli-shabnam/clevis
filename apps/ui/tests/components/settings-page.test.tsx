@@ -725,6 +725,23 @@ describe("SettingsPage", () => {
     expect(routerReplace).toHaveBeenCalledWith("/settings");
   });
 
+  it("refreshes the org list as well as the profile after a GitHub account is linked (#1690)", async () => {
+    const invalidate = vi.spyOn(QueryClient.prototype, "invalidateQueries");
+    try {
+      searchParams = new URLSearchParams({ github: "linked" });
+      orgsMineMock.mockResolvedValue([]);
+      installationsListMock.mockResolvedValue([]);
+      tokensListMock.mockResolvedValue([]);
+      configGetAllMock.mockResolvedValue({ worker_poll_seconds: "5", registration_enabled: "true" });
+      renderPage();
+      expect(await screen.findByText("GitHub account linked.")).toBeInTheDocument();
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: ["me"] });
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: ["my-orgs"] });
+    } finally {
+      invalidate.mockRestore();
+    }
+  });
+
   it("reports the outcome of linking a GitHub account once and strips it from the URL (#1007)", async () => {
     searchParams = new URLSearchParams({ github: "linked" });
     orgsMineMock.mockResolvedValue([]);

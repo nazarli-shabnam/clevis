@@ -45,6 +45,15 @@ describe("GithubLinkField", () => {
     expect(screen.getByRole("button", { name: /Opening GitHub/ })).toBeDisabled()
   })
 
+  it("refuses to navigate to a URL that is not http(s) (#1690)", async () => {
+    meMock.mockResolvedValue({ id: 1, github_login: null })
+    linkMock.mockResolvedValue({ url: "javascript:alert(1)" })
+    renderField()
+    fireEvent.click(await screen.findByRole("button", { name: /Link GitHub account/ }))
+    expect(await screen.findByRole("alert")).toHaveTextContent("invalid GitHub address")
+    expect(window.location.href).toBe("")
+  })
+
   it("shows why linking could not start and lets the user retry", async () => {
     meMock.mockResolvedValue({ id: 1, github_login: null })
     linkMock.mockRejectedValue(new Error("GitHub sign-in isn't set up on this server yet"))

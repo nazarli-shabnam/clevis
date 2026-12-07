@@ -8,11 +8,13 @@ import { Input } from "@/components/ui/input"
 import { SectionError } from "@/components/section-error"
 import { api } from "@/lib/api/client"
 import { githubWebUrl } from "@/lib/github-web"
+import { isHttpUrl } from "@/lib/safe-url"
 import type { GithubAppManifest, GithubAppStatus } from "@/lib/api/types"
 
 /** Hands the manifest to GitHub the way its manifest flow requires: the browser itself POSTs a form whose
  * `manifest` field is the JSON, so the admin only has to click Create on github.com. */
 export function submitManifestToGithub(m: GithubAppManifest) {
+  if (!isHttpUrl(m.post_url)) throw new Error("The server returned an invalid GitHub address.")
   const form = document.createElement("form")
   form.method = "post"
   form.action = m.post_url
@@ -40,14 +42,17 @@ export function GithubAppSetupCard() {
   const [confirmReplace, setConfirmReplace] = useState(false)
 
   const start = useMutation({
-    mutationFn: () =>
-      api.githubApp.manifest({
+    // Submitted inside mutationFn so a refused post_url surfaces as the mutation's error.
+    mutationFn: async () => {
+      const m = await api.githubApp.manifest({
         ui_origin: window.location.origin,
         organization: organization.trim() || undefined,
         read_only: readOnly,
         replace: status.data?.source === "database" && confirmReplace,
-      }),
-    onSuccess: submitManifestToGithub,
+      })
+      submitManifestToGithub(m)
+      return m
+    },
   })
 
   const s = status.data

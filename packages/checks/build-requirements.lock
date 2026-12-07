@@ -4,9 +4,13 @@
 #
 #    pip-compile --allow-unsafe --cert=None --client-cert=None --generate-hashes --index-url=None --no-index --output-file=packages/checks/build-requirements.lock --pip-args=None --strip-extras packages/checks/build-requirements.txt
 #
-wheel==0.45.1 \
-    --hash=sha256:661e1abd9198507b1409a20c02106d9670b2576e916d58f520316666abca6729 \
-    --hash=sha256:708e7481cc80179af0e556bbf0cc00b8444c7321e2700b8d8580231d13017248
+packaging==26.4 \
+    --hash=sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2 \
+    --hash=sha256:c4b671c41ddb9bf26e543c37723610d28fb6bf7affc4da17cf048d419d2c062a
+    # via wheel
+wheel==0.46.2 \
+    --hash=sha256:33ae60725d69eaa249bc1982e739943c23b34b58d51f1cb6253453773aca6e65 \
+    --hash=sha256:3d79e48fde9847618a5a181f3cc35764c349c752e2fe911e65fa17faab9809b0
     # via -r packages/checks/build-requirements.txt
 
 # The following packages are considered to be unsafe in a requirements file:

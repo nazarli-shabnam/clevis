@@ -108,7 +108,7 @@ describe("OrgMembersPage CSV export", () => {
     expect(filename).toMatch(/^clevis-outside-collaborators-acme-\d{4}-\d{2}-\d{2}\.csv$/);
     const lines = csv.split(String.fromCharCode(13, 10));
     expect(lines[0]).toBe("Collaborator,Repos,Repo count");
-    expect(lines[1]).toBe("dana,api; web,2");
+    expect(lines[1]).toBe('dana,"api; web",2');
     expect(lines[2]).not.toMatch(/^=/); // formula-looking login is neutralised
   });
 });

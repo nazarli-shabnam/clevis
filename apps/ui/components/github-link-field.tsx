@@ -5,6 +5,7 @@ import { CircleNotch, GithubLogo } from "@phosphor-icons/react"
 import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
 import { api } from "@/lib/api/client"
+import { isHttpUrl } from "@/lib/safe-url"
 
 /** What each `?github_link_error=` code from the API's link callback means for the person who just came back. */
 export const GITHUB_LINK_ERRORS: Record<string, string> = {
@@ -27,7 +28,11 @@ export function githubLinkErrorMessage(code: string): string {
 export function GithubLinkField() {
   const me = useQuery({ queryKey: ["me"], queryFn: () => api.auth.me(), retry: false })
   const link = useMutation({
-    mutationFn: () => api.auth.linkGithub(),
+    mutationFn: async () => {
+      const res = await api.auth.linkGithub()
+      if (!isHttpUrl(res.url)) throw new Error("The server returned an invalid GitHub address.")
+      return res
+    },
     onSuccess: ({ url }) => {
       window.location.href = url
     },

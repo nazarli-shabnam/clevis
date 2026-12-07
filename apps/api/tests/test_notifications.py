@@ -145,9 +145,9 @@ def test_post_connects_to_the_pinned_ip_but_verifies_and_names_the_hostname():
 
 def test_post_sends_an_idn_hostname_as_punycode_in_host_and_sni():
     client_cm = _client_cm(200)
-    with patch("src.services.notifications.httpx.Client", return_value=client_cm):
+    with patch("src.services.notifications.httpx.AsyncClient", return_value=client_cm):
         notifications._post("https://bücher.de:8443/hook", "8.8.8.8", b"{}", {})
-    _, kwargs = client_cm.__enter__.return_value.stream.call_args
+    _, kwargs = client_cm.__aenter__.return_value.stream.call_args
     assert kwargs["headers"]["Host"] == "xn--bcher-kva.de:8443"
     assert kwargs["extensions"] == {"sni_hostname": "xn--bcher-kva.de"}
     kwargs["headers"]["Host"].encode("ascii")
