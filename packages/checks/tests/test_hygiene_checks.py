@@ -30,7 +30,7 @@ def _run(check, repos, get):
 def test_all_hygiene_checks_are_informational_with_unique_ids():
     metas = [c.metadata for c in h.HYGIENE_CHECKS]
     assert all(m.informational for m in metas)
-    assert len({m.check_id for m in metas}) == len(metas) == 5
+    assert len({m.check_id for m in metas}) == len(metas) == 7
 
 
 def test_codeowners_pass_fail_and_empty_repo():
@@ -301,3 +301,70 @@ def test_the_default_branch_is_quoted_in_the_tree_request():
     _run(h.HYGIENE_CHECKS[0](), [_repo("a", default_branch="main#2")], get)
 
     assert urls and "/git/trees/main%232?recursive=1" in urls[0]
+
+
+def _rules_get(by_repo):
+    def get(url, token, *a, **k):
+        raise AssertionError(url)
+
+    def pages(base_url, path, token, items_key=None):
+        outcome = by_repo[path.split("/")[3]]
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    return pages
+
+
+def _run_pages(check, repos, pages):
+    with patch("checks.github_checks._get_all_pages", side_effect=pages):
+        return check.run(owner="acme", token="t", repos=repos)
+
+
+def test_ruleset_check_passes_with_a_review_or_status_rule_and_fails_without():
+    pages = _rules_get(
+        {
+            "a": [{"type": "pull_request"}],
+            "b": [{"type": "required_status_checks"}],
+            "c": [{"type": "non_fast_forward"}, {"type": "deletion"}],
+            "d": [],
+        }
+    )
+    res = _run_pages(h.DefaultBranchRulesetRequired(), [_repo(n) for n in "abcd"], pages)
+    assert res["status"] == "fail"
+    assert res["value"]["checked"] == 4 and res["value"]["missing"] == 2
+    ok = _run_pages(h.DefaultBranchRulesetRequired(), [_repo("a"), _repo("b")], pages)
+    assert ok["status"] == "pass"
+
+
+def test_ruleset_check_skips_empty_repos_and_reports_unknown_for_api_errors():
+    pages = _rules_get({"a": [{"type": "pull_request"}], "gone": _status_error(404), "boom": _status_error(500)})
+    res = _run_pages(h.DefaultBranchRulesetRequired(), [_repo("a"), _repo("gone"), _repo("empty", default_branch=None)], pages)
+    assert res["status"] == "pass" and res["value"]["unknown"] == 0
+    errored = _run_pages(h.DefaultBranchRulesetRequired(), [_repo("a"), _repo("boom")], pages)
+    assert errored["status"] == "error" and errored["value"]["unknown"] == 1
+
+
+def _env(name, reviewers=True, branches=True):
+    return {
+        "name": name,
+        "protection_rules": [{"type": "required_reviewers", "reviewers": [{}]}] if reviewers else [{"type": "wait_timer"}],
+        "deployment_branch_policy": {"protected_branches": True, "custom_branch_policies": False} if branches else None,
+    }
+
+
+def test_production_environment_check():
+    pages = _rules_get(
+        {
+            "ok": [_env("production"), _env("staging", reviewers=False, branches=False)],
+            "noreview": [_env("Prod", reviewers=False)],
+            "nobranch": [_env("production", branches=False)],
+            "none": [],
+            "unavailable": _status_error(404),
+        }
+    )
+    check = h.ProductionEnvironmentProtected()
+    assert _run_pages(check, [_repo("ok"), _repo("none"), _repo("unavailable")], pages)["status"] == "pass"
+    res = _run_pages(check, [_repo("ok"), _repo("noreview"), _repo("nobranch")], pages)
+    assert res["status"] == "fail"
+    assert res["value"]["missing"] == 2 and res["value"]["unprotected_environments"] == 2

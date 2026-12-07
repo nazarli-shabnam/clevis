@@ -57,7 +57,7 @@ export function HygieneScoringCard({ orgLogin }: { orgLogin: string }) {
             <option value="off">Never count them</option>
           </select>
           <p className="text-xs text-muted-foreground">
-            CODEOWNERS, SECURITY.md, license, stale branches and unpinned Actions. Currently{" "}
+            CODEOWNERS, SECURITY.md, license, stale branches, unpinned Actions, a default-branch ruleset and production-environment protection. Currently{" "}
             {query.data.effective ? "counted in" : "left out of"} this organization&rsquo;s score; the change applies to the next scan.
           </p>
           {update.isError && <p role="alert" className="text-xs text-destructive">{update.error.message}</p>}
