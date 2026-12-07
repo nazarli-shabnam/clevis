@@ -1,10 +1,10 @@
 name: Delete merged or abandoned branch
 
 on:
-  # pull_request_target runs this file from the base branch and never checks out PR code,
-  # same as triage.yml. Fork PRs are skipped below, so the write token is only ever used
-  # on this repo's own branches.
-  pull_request_target:
+  # Not pull_request_target: GitHub blocks that event by default in public repos (since 2026-12-02),
+  # which made every run fail at startup. A same-repo PR gets a write token under pull_request, and
+  # fork PRs (read-only token) are skipped below anyway. No PR code is checked out or run.
+  pull_request:
     types: [closed]
 
 permissions: {}
