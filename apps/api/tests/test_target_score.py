@@ -92,7 +92,7 @@ def test_a_member_reads_but_cannot_change_it_and_an_outsider_cannot_read(db, wor
     member = _client(db, world["users"]["member"])
     assert member.get("/orgs/acme-ts/target-score").json() == {"target": 90}
     assert member.put("/orgs/acme-ts/target-score", json={"target": 10}).status_code == 403
-    assert _client(db, world["users"]["outsider"]).get("/orgs/acme-ts/target-score").status_code == 403
+    assert _client(db, world["users"]["outsider"]).get("/orgs/acme-ts/target-score").status_code == 404
 
 
 def test_the_feed_shows_a_standing_item_for_every_member_while_the_latest_score_is_under_the_target(db, world):
