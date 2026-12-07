@@ -17,15 +17,15 @@ or ``repo_events``, so the pause is short. ``CONCURRENTLY`` is not used for the 
 
 Downgrade drops the six indexes.
 
-Revision ID: 0095
-Revises: 0094
+Revision ID: 0098
+Revises: 0097
 Create Date: 2026-11-29
 """
 
 from alembic import op
 
-revision = "0095"
-down_revision = "0094"
+revision = "0098"
+down_revision = "0097"
 branch_labels = None
 depends_on = None
 

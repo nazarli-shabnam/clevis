@@ -25,16 +25,16 @@ and redeliver the failed ones; GitHub keeps them for three days.
 Downgrade narrows the columns back to integer and restores the integer function. It fails if a stored id no
 longer fits in integer, which is the case this migration exists for.
 
-Revision ID: 0096
-Revises: 0095
+Revision ID: 0099
+Revises: 0098
 Create Date: 2026-11-29
 """
 
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0096"
-down_revision = "0095"
+revision = "0099"
+down_revision = "0098"
 branch_labels = None
 depends_on = None
 
