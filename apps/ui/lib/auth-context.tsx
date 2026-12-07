@@ -88,6 +88,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [sessionCheckFailed, setSessionCheckFailed] = useState(false)
   const [pendingInvitations, setPendingInvitations] = useState<PendingInvitationSummary[]>([])
   const sessionEpochRef = useRef(0)
+  // Latest reconnect check wins: an older response must not overrule a newer one (a 200 still reading its body
+  // when a later 401 clears the user would otherwise restore the revoked session).
+  const reconnectSeqRef = useRef(0)
+  // An `online` event that arrived while the initial check was still in flight, before the failure state
+  // (and so the listener below) existed. Replayed once that state is entered.
+  const missedOnlineRef = useRef(false)
 
   const dismissPendingInvitations = useCallback(() => {
     setPendingInvitations([])
@@ -163,6 +169,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     function checkMe(attempt: number) {
+      if (attempt === 0) missedOnlineRef.current = false
       const controller = new AbortController()
       const timer = setTimeout(() => controller.abort(), 15000)
       let willRetry = false
@@ -215,41 +222,51 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [logout])
 
   // Re-check on reconnect; the mount effect has no periodic re-check of its own.
-  useEffect(() => {
-    if (!authUnconfirmed && !sessionCheckFailed) return
-    function handleOnline() {
-      const epochAtStart = sessionEpochRef.current
-      const stored = safeStorage.getItem(_TOKEN_KEY)
-      fetch(`${BASE}/auth/me`, {
-        headers: stored ? { Authorization: `Bearer ${stored}` } : {},
-        credentials: "include",
-      })
-        .then(async (res) => {
-          if (sessionEpochRef.current !== epochAtStart) return
-          if (res.status === 401) {
-            if (stored) logout()
-            else {
-              // The server says there is no session. An earlier overlapping check may already have set `user`
-              // from a 200, so a 401 that arrives later clears it too, or a signed-out cookie user would stay in.
-              setUser(null)
-              setSessionCheckFailed(false)
-            }
-            return
+  const recheckSession = useCallback(() => {
+    const epochAtStart = sessionEpochRef.current
+    const seq = ++reconnectSeqRef.current
+    const stored = safeStorage.getItem(_TOKEN_KEY)
+    const stale = () => sessionEpochRef.current !== epochAtStart || reconnectSeqRef.current !== seq
+    fetch(`${BASE}/auth/me`, {
+      headers: stored ? { Authorization: `Bearer ${stored}` } : {},
+      credentials: "include",
+    })
+      .then(async (res) => {
+        if (stale()) return
+        if (res.status === 401) {
+          if (stored) logout()
+          else {
+            // The server says there is no session, so clear a user an earlier check may have set from a 200.
+            setUser(null)
+            setSessionCheckFailed(false)
           }
-          if (!res.ok) return
-          const data = (await res.json()) as AuthUser
-          // Re-check after the await: a concurrent login()/logout() may have bumped the epoch, making this stale.
-          if (sessionEpochRef.current !== epochAtStart) return
-          if (stored) setToken(stored)
-          setUser(data)
-          setAuthUnconfirmed(false)
-          setSessionCheckFailed(false)
-        })
-        .catch(() => {})
+          return
+        }
+        if (!res.ok) return
+        const data = (await res.json()) as AuthUser
+        // Re-check after the await: a login()/logout() or a newer reconnect check may have made this stale.
+        if (stale()) return
+        if (stored) setToken(stored)
+        setUser(data)
+        setAuthUnconfirmed(false)
+        setSessionCheckFailed(false)
+      })
+      .catch(() => {})
+  }, [logout])
+
+  const needsRecheck = authUnconfirmed || sessionCheckFailed
+  useEffect(() => {
+    function handleOnline() {
+      if (needsRecheck) recheckSession()
+      else missedOnlineRef.current = true
     }
     window.addEventListener("online", handleOnline)
+    if (needsRecheck && missedOnlineRef.current) {
+      missedOnlineRef.current = false
+      recheckSession()
+    }
     return () => window.removeEventListener("online", handleOnline)
-  }, [authUnconfirmed, sessionCheckFailed, logout])
+  }, [needsRecheck, recheckSession])
 
   // Another tab signing in, out or switching accounts rewrites the shared token. This tab's requests already
   // carry that token, so without this it would keep showing the old user's name, role gating and cached data

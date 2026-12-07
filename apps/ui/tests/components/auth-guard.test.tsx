@@ -316,7 +316,7 @@ describe("AuthGuard cookie session check failure (#1690)", () => {
       await vi.advanceTimersByTimeAsync(2000);
     });
 
-    expect(await screen.findByText(/couldn.t reach the server to check your session/i)).toBeInTheDocument();
+    expect(await screen.findByText(/couldn.t check your session/i)).toBeInTheDocument();
     expect(replace).not.toHaveBeenCalled();
 
     const reload = vi.fn();
@@ -359,7 +359,7 @@ describe("AuthGuard cookie session check failure (#1690)", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(2000);
     });
-    expect(await screen.findByText(/couldn.t reach the server to check your session/i)).toBeInTheDocument();
+    expect(await screen.findByText(/couldn.t check your session/i)).toBeInTheDocument();
 
     meStatus = 401;
     await act(async () => {

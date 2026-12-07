@@ -74,7 +74,7 @@ export function AuthGuard({ children }: { children: React.ReactNode }) {
 
   if (!user && sessionCheckFailed) return (
     <div role="alert" className="min-h-screen bg-background flex flex-col items-center justify-center gap-3 text-sm">
-      <p className="text-muted-foreground">Couldn&rsquo;t reach the server to check your session.</p>
+      <p className="text-muted-foreground">Couldn&rsquo;t check your session. The server is unreachable or returned an error.</p>
       <button type="button" onClick={() => window.location.reload()} className="underline text-primary">
         Retry
       </button>

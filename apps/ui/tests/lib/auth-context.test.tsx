@@ -561,7 +561,7 @@ describe("AuthProvider authUnconfirmed", () => {
     expect(result.current.sessionCheckFailed).toBe(true);
   });
 
-  it("signs a cookie user out when an overlapping reconnect check answers 401 after an earlier one answered 200", async () => {
+  it("lets the latest reconnect check decide: a 200 that resolves after a newer 401 does not restore the session", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const resolvers: Array<(r: Response) => void> = [];
     let meCalls = 0;
@@ -592,14 +592,46 @@ describe("AuthProvider authUnconfirmed", () => {
     await waitFor(() => expect(resolvers).toHaveLength(2));
 
     await act(async () => {
-      resolvers[0](jsonResponse(cookieUser)); // first check: signed in
+      resolvers[1](new Response(null, { status: 401 })); // the later check: the session is gone
     });
-    await waitFor(() => expect(result.current.user).toEqual(cookieUser));
+    await waitFor(() => expect(result.current.sessionCheckFailed).toBe(false));
     await act(async () => {
-      resolvers[1](new Response(null, { status: 401 })); // the later one: the session is gone
+      resolvers[0](jsonResponse(cookieUser)); // the older check's 200 arrives late and must be ignored
     });
 
     expect(result.current.user).toBeNull();
+    expect(result.current.sessionCheckFailed).toBe(false);
+  });
+
+  it("re-checks after an online event that arrived while the initial check was still in flight", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let meCalls = 0;
+    let failRetry: (() => void) | undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (!url.endsWith("/auth/me")) return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+        meCalls += 1;
+        if (meCalls === 1) return Promise.reject(new Error("network down"));
+        if (meCalls === 2) return new Promise<Response>((_, reject) => (failRetry = () => reject(new Error("still down"))));
+        return Promise.resolve(jsonResponse(cookieUser)); // the re-check once connectivity is back
+      }),
+    );
+    const wrapper = ({ children }: { children: React.ReactNode }) => <AuthProvider>{children}</AuthProvider>;
+    const { result } = renderHook(() => useAuth(), { wrapper });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    await waitFor(() => expect(failRetry).toBeDefined());
+
+    // Connectivity returns while the retry is in flight; then that retry fails.
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+      failRetry?.();
+    });
+
+    await waitFor(() => expect(result.current.user).toEqual(cookieUser));
     expect(result.current.sessionCheckFailed).toBe(false);
   });
 
