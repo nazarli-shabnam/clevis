@@ -18,13 +18,12 @@ export function tokenHealth(t: SavedTokenMeta, now: number = Date.now()): TokenH
   if (t.health_status === "invalid" || (expires !== null && expires <= now)) {
     return { label: expires !== null && expires <= now ? "Expired" : "Not working", tone: "bad", detail }
   }
-  if (t.health_status === "ok") {
-    if (expires !== null && expires - now <= WARN_DAYS * day) {
-      const days = Math.max(1, Math.ceil((expires - now) / day))
-      return { label: `Expires in ${days} day${days === 1 ? "" : "s"}`, tone: "bad", detail }
-    }
-    return { label: "Working", tone: "ok", detail }
+  // A known upcoming expiry outlives an inconclusive later probe (the API keeps it), as in the notification feed.
+  if (expires !== null && expires - now <= WARN_DAYS * day) {
+    const days = Math.max(1, Math.ceil((expires - now) / day))
+    return { label: `Expires in ${days} day${days === 1 ? "" : "s"}`, tone: "bad", detail }
   }
+  if (t.health_status === "ok") return { label: "Working", tone: "ok", detail }
   if (t.health_status === "unknown") return { label: "Couldn't check", tone: "muted", detail }
   return { label: "Not checked yet", tone: "muted", detail }
 }

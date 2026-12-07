@@ -74,6 +74,16 @@ def _no_saved_token_probe(monkeypatch):
     monkeypatch.setattr("src.routers.tokens.check_saved_token", lambda db, row: None)
 
 
+@pytest.fixture(autouse=True)
+def _no_saved_token_loop(monkeypatch):
+    """Tests that start the app lifespan must not run the real health sweep (it would probe any committed saved
+    token against GitHub). The loop's wiring is tested in test_background_loops.py."""
+    async def idle():
+        return None
+
+    monkeypatch.setattr("src.main.saved_token_health_loop", idle)
+
+
 @pytest.fixture
 def db(_engine):
     with _engine.connect() as conn:

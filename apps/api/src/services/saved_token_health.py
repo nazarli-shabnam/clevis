@@ -96,7 +96,9 @@ def record(db: Session, row_id: int, tenant_id: int | None, probed_ciphertext: s
     if probe.status == "ok":  # an inconclusive probe must not erase what an earlier one learned
         values["scopes"] = probe.scopes
         values["expires_at"] = probe.expires_at
-    db.execute(update(SavedToken).where(SavedToken.id == row_id).values(**values))
+    # The ciphertext is part of the predicate: a re-save between the read above and here wins, and this result
+    # (about the old token) is dropped.
+    db.execute(update(SavedToken).where(SavedToken.id == row_id, SavedToken.encrypted_token == probed_ciphertext).values(**values))
     db.commit()
 
 
@@ -104,6 +106,7 @@ def check_saved_token(db: Session, row: SavedToken) -> None:
     """Probe one saved token and record the result. Best effort: a failure is logged, never raised, because the
     caller (saving a token) must not fail on a health check."""
     row_id, tenant_id, encrypted = row.id, row.tenant_id, row.encrypted_token
+    db.rollback()  # reading the expired row opened a transaction; none may stay open while GitHub answers
     try:
         record(db, row_id, tenant_id, encrypted, probe_encrypted(encrypted))
     except Exception:

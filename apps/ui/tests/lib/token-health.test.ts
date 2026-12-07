@@ -20,6 +20,9 @@ describe("tokenHealth", () => {
     expect(tokenHealth({ ...base, health_status: "invalid", health_error: "bad" }, NOW)).toMatchObject({ label: "Not working", tone: "bad", detail: "bad" })
     expect(tokenHealth({ ...base, health_status: "ok", expires_at: inDays(-1) }, NOW).label).toBe("Expired")
   })
+  it("keeps the expiry countdown when a later probe is inconclusive", () => {
+    expect(tokenHealth({ ...base, health_status: "unknown", expires_at: inDays(3) }, NOW).label).toBe("Expires in 3 days")
+  })
   it("does not call an inconclusive probe a failure", () => {
     expect(tokenHealth({ ...base, health_status: "unknown" }, NOW)).toMatchObject({ label: "Couldn't check", tone: "muted" })
   })

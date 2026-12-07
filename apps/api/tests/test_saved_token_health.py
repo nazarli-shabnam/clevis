@@ -1,7 +1,7 @@
 """Health probe for saved PATs (#1739): the probe, the stored result, the slow sweep, the save path and the feed."""
 
 from datetime import datetime, timedelta, timezone
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import httpx
 import pytest
@@ -248,3 +248,19 @@ def test_an_item_can_be_dismissed_and_a_made_up_id_cannot(db, world):
     assert admin.post(f"/orgs/acme-sth/notifications/saved_token_health:{row.id}/dismiss").status_code == 204
     assert admin.post("/orgs/acme-sth/notifications/saved_token_health:999999/dismiss").status_code == 404
     assert _feed_client(db, world["users"]["member"]).post(f"/orgs/acme-sth/notifications/saved_token_health:{row.id}/dismiss").status_code == 404
+
+
+def test_a_resave_hides_the_old_dismissal_and_read_state_of_the_expiry_warning(db, world):
+    from src.repositories import notification_dismissal_repo
+    org = world["org"]
+    row = _row(db, "acme-sth", "ghp_a", org.tenant_id)
+    row.health_status, row.expires_at = "ok", NOW + timedelta(days=3)
+    db.commit()
+    admin = world["users"]["admin"]
+    notification_dismissal_repo.dismiss(db, admin.id, org.tenant_id, f"saved_token_health:{row.id}")
+    # the re-save (updated_at set by hand: the test transaction's now() is frozen at its start)
+    row.encrypted_token, row.expires_at, row.updated_at = _enc("ghp_new"), NOW + timedelta(days=5), datetime.now(timezone.utc) + timedelta(seconds=1)
+    db.commit()
+    db.refresh(row)
+    item = _items(_feed_client(db, admin))[0]
+    assert datetime.fromisoformat(item["at"]) >= row.updated_at - timedelta(seconds=1) and item["read"] is False
