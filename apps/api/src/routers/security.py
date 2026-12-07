@@ -9,10 +9,11 @@ token resolution goes through `resolve_owner_token` rather than `require_org_rol
 import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from typing import Literal
 
 import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from src.core.path_params import Owner, Repo
@@ -76,14 +77,18 @@ def _open_alerts_by_repo(db: Session, tenant_id: int, repo_full_names: list[str]
 
     Only (repo, kind) pairs the alert backfill read in full, within ALERT_SYNC_TTL (security_alert_syncs),
     are returned: before that, the rows are whatever webhooks happened to deliver, so a repo with a few of them is not a
-    repo whose alerts are all known, and the caller must ask GitHub instead."""
+    repo whose alerts are all known, and the caller must ask GitHub instead.
+
+    Keyed by the lower-cased ``owner/name``: GitHub names are case-insensitive, and the stored rows carry
+    whatever casing the webhook or backfill saw while the caller's owner is as typed in the URL."""
     if not repo_full_names:
         return {}
+    wanted = [name.lower() for name in repo_full_names]
     synced = {
-        (s.repo, s.kind)
+        (s.repo.lower(), s.kind)
         for s in db.query(SecurityAlertSync.repo, SecurityAlertSync.kind).filter(
             SecurityAlertSync.tenant_id == tenant_id,
-            SecurityAlertSync.repo.in_(repo_full_names),
+            func.lower(SecurityAlertSync.repo).in_(wanted),
             SecurityAlertSync.synced_at >= datetime.now(timezone.utc) - ALERT_SYNC_TTL,
         )
     }
@@ -91,15 +96,15 @@ def _open_alerts_by_repo(db: Session, tenant_id: int, repo_full_names: list[str]
         db.query(SecurityAlert.repo, SecurityAlert.kind, SecurityAlert.severity, SecurityAlert.state)
         .filter(
             SecurityAlert.tenant_id == tenant_id,
-            SecurityAlert.repo.in_(repo_full_names),
+            func.lower(SecurityAlert.repo).in_(wanted),
             SecurityAlert.kind.in_(("dependabot", "code_scanning")),
         )
         .all()
     )
     by_repo: dict[str, list] = {}
     for row in rows:
-        if (row.repo, row.kind) in synced:
-            by_repo.setdefault(row.repo, []).append(row)
+        if (row.repo.lower(), row.kind) in synced:
+            by_repo.setdefault(row.repo.lower(), []).append(row)
     return by_repo
 
 
@@ -188,7 +193,7 @@ def _repo_row(client: GitHubClient, owner: str, repo: dict, alerts_by_repo: dict
     alerts_source = "github"
     # Rows arrive here only for a (repo, kind) the alert backfill read in full (see _open_alerts_by_repo);
     # otherwise the repo is asked live. Gated per-repo AND per-kind: one kind can be synced while the other isn't.
-    repo_alert_rows = alerts_by_repo.get(f"{owner}/{name}", []) if alerts_by_repo is not None else []
+    repo_alert_rows = alerts_by_repo.get(f"{owner}/{name}".lower(), []) if alerts_by_repo is not None else []
     dependabot_alert_rows = [r for r in repo_alert_rows if r.kind == "dependabot"]
     code_scanning_alert_rows = [r for r in repo_alert_rows if r.kind == "code_scanning"]
 
@@ -399,18 +404,23 @@ def personal_secret_scanning(
 @router.get("/orgs/{org_login}/security/dependabot-burndown", response_model=DependabotBurndownResponse)
 def org_dependabot_burndown(
     days: int = 30,
+    kind: Literal["dependabot", "code_scanning", "all"] = "dependabot",
     ctx: OrgContext = Depends(require_org_role(min_role="member")),
     db: Session = Depends(get_db),
 ):
+    """Burn-down of open alerts by severity. ``kind`` picks Dependabot (the default, as before), code scanning,
+    or both together; each kind is measured against its own SLA windows."""
     # Open alerts always count; a closed one only matters while it can still show in the trend window (a
     # closed alert whose close day is before the window contributes nothing), so older closed rows are
     # not loaded.
     window = max(1, min(days, dependabot_burndown.TREND_MAX_DAYS))
     now = datetime.now(timezone.utc)
+    kinds = dependabot_burndown.KINDS if kind == "all" else (kind,)
     rows = (
         db.query(
             SecurityAlert.repo,
             SecurityAlert.number,
+            SecurityAlert.kind,
             SecurityAlert.state,
             SecurityAlert.severity,
             SecurityAlert.created_at,
@@ -418,9 +428,11 @@ def org_dependabot_burndown(
         )
         .filter(
             SecurityAlert.tenant_id == ctx.org.tenant_id,
-            SecurityAlert.kind == "dependabot",
+            SecurityAlert.kind.in_(kinds),
             or_(SecurityAlert.state == "open", SecurityAlert.updated_at >= now - timedelta(days=window + 1)),
         )
         .all()
     )
-    return dependabot_burndown.compute(rows, now, days, dependabot_burndown.sla_days())
+    by_kind = dependabot_burndown.sla_by_kind(kinds)
+    shown = dependabot_burndown.shared_windows(by_kind)
+    return dependabot_burndown.compute(rows, now, days, shown, by_kind)

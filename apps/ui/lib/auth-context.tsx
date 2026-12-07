@@ -26,9 +26,15 @@ interface AuthContextValue {
   /** True when the JWT-derived user couldn't be confirmed by the server after a retry;
    *  `user` may be stale until the next successful check. */
   authUnconfirmed: boolean
+  /** True when there was no stored token and /auth/me could not be reached after a retry: a cookie (GitHub OAuth)
+   *  session may still be valid, so the guard should not treat the visitor as signed out. */
+  sessionCheckFailed: boolean
   pendingInvitations: PendingInvitationSummary[]
   login(email: string, password: string): Promise<void>
   logout(): void
+  /** Forget this browser's identity without calling the server: for when the server has already ended the session
+   *  (verifying an email revokes every session), so a logout request would only come back 401 and warn. */
+  clearLocalSession(): void
   clearLogoutWarning(): void
   updateUser(u: Partial<AuthUser>): void
   setSession(jwtToken: string, authUser: AuthUser, pendingInvitations?: PendingInvitationSummary[]): void
@@ -45,7 +51,7 @@ const _LOGOUT_WARNING =
   "Logged out locally, but the server session may still be active. Avoid shared devices until you can retry."
 
 // Per-user browser state that must not survive an identity change on this tab. Cleared on
-// logout AND login/setSession, since /register calls setSession() without going through logout().
+// logout AND login/setSession (when the user id changes), since /register calls setSession() without going through logout().
 function clearPerUserBrowserState(): void {
   clearActiveScope()
   clearTrackedJobs()
@@ -79,8 +85,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [isLoading, setIsLoading] = useState(true)
   const [logoutWarning, setLogoutWarning] = useState<string | null>(null)
   const [authUnconfirmed, setAuthUnconfirmed] = useState(false)
+  const [sessionCheckFailed, setSessionCheckFailed] = useState(false)
   const [pendingInvitations, setPendingInvitations] = useState<PendingInvitationSummary[]>([])
   const sessionEpochRef = useRef(0)
+  // Latest reconnect check wins: an older response must not overrule a newer one (a 200 still reading its body
+  // when a later 401 clears the user would otherwise restore the revoked session).
+  const reconnectSeqRef = useRef(0)
+  // An `online` event that arrived while the initial check was still in flight, before the failure state
+  // (and so the listener below) existed. Replayed once that state is entered.
+  const missedOnlineRef = useRef(false)
 
   const dismissPendingInvitations = useCallback(() => {
     setPendingInvitations([])
@@ -120,6 +133,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setToken(null)
     setUser(null)
     setAuthUnconfirmed(false)
+    setSessionCheckFailed(false)
+    setPendingInvitations([])
+  }, [bumpSessionEpoch])
+
+  const clearLocalSession = useCallback(() => {
+    bumpSessionEpoch()
+    safeStorage.removeItem(_TOKEN_KEY)
+    clearPerUserBrowserState()
+    setToken(null)
+    setUser(null)
+    setAuthUnconfirmed(false)
     setPendingInvitations([])
   }, [bumpSessionEpoch])
 
@@ -145,6 +169,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     function checkMe(attempt: number) {
+      if (attempt === 0) missedOnlineRef.current = false
       const controller = new AbortController()
       const timer = setTimeout(() => controller.abort(), 15000)
       let willRetry = false
@@ -167,6 +192,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           if (stored) setToken(stored)
           setUser(data)
           setAuthUnconfirmed(false)
+          setSessionCheckFailed(false)
         })
         .catch(() => {
           if (stale()) return
@@ -177,6 +203,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             return
           }
           if (stored) setAuthUnconfirmed(true)
+          // Without a stored token the session can only be the cookie, and it is unknown rather than absent.
+          else setSessionCheckFailed(true)
         })
         .finally(() => {
           clearTimeout(timer)
@@ -194,34 +222,51 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [logout])
 
   // Re-check on reconnect; the mount effect has no periodic re-check of its own.
-  useEffect(() => {
-    if (!authUnconfirmed) return
-    function handleOnline() {
-      const epochAtStart = sessionEpochRef.current
-      const stored = safeStorage.getItem(_TOKEN_KEY)
-      fetch(`${BASE}/auth/me`, {
-        headers: stored ? { Authorization: `Bearer ${stored}` } : {},
-        credentials: "include",
-      })
-        .then(async (res) => {
-          if (sessionEpochRef.current !== epochAtStart) return
-          if (res.status === 401) {
-            if (stored) logout()
-            return
+  const recheckSession = useCallback(() => {
+    const epochAtStart = sessionEpochRef.current
+    const seq = ++reconnectSeqRef.current
+    const stored = safeStorage.getItem(_TOKEN_KEY)
+    const stale = () => sessionEpochRef.current !== epochAtStart || reconnectSeqRef.current !== seq
+    fetch(`${BASE}/auth/me`, {
+      headers: stored ? { Authorization: `Bearer ${stored}` } : {},
+      credentials: "include",
+    })
+      .then(async (res) => {
+        if (stale()) return
+        if (res.status === 401) {
+          if (stored) logout()
+          else {
+            // The server says there is no session, so clear a user an earlier check may have set from a 200.
+            setUser(null)
+            setSessionCheckFailed(false)
           }
-          if (!res.ok) return
-          const data = (await res.json()) as AuthUser
-          // Re-check after the await: a concurrent login()/logout() may have bumped the epoch, making this stale.
-          if (sessionEpochRef.current !== epochAtStart) return
-          if (stored) setToken(stored)
-          setUser(data)
-          setAuthUnconfirmed(false)
-        })
-        .catch(() => {})
+          return
+        }
+        if (!res.ok) return
+        const data = (await res.json()) as AuthUser
+        // Re-check after the await: a login()/logout() or a newer reconnect check may have made this stale.
+        if (stale()) return
+        if (stored) setToken(stored)
+        setUser(data)
+        setAuthUnconfirmed(false)
+        setSessionCheckFailed(false)
+      })
+      .catch(() => {})
+  }, [logout])
+
+  const needsRecheck = authUnconfirmed || sessionCheckFailed
+  useEffect(() => {
+    function handleOnline() {
+      if (needsRecheck) recheckSession()
+      else missedOnlineRef.current = true
     }
     window.addEventListener("online", handleOnline)
+    if (needsRecheck && missedOnlineRef.current) {
+      missedOnlineRef.current = false
+      recheckSession()
+    }
     return () => window.removeEventListener("online", handleOnline)
-  }, [authUnconfirmed, logout])
+  }, [needsRecheck, recheckSession])
 
   // Another tab signing in, out or switching accounts rewrites the shared token. This tab's requests already
   // carry that token, so without this it would keep showing the old user's name, role gating and cached data
@@ -237,6 +282,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setToken(parsed ? next : null)
       setUser(parsed)
       setAuthUnconfirmed(false)
+      setSessionCheckFailed(false)
       setPendingInvitations([])
       setIsLoading(false)
     }
@@ -268,6 +314,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser(u)
     setPendingInvitations(pending_invitations ?? [])
     setAuthUnconfirmed(false)
+    setSessionCheckFailed(false)
     setIsLoading(false)
   }, [bumpSessionEpoch, clearLogoutWarning])
 
@@ -275,16 +322,31 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser((prev) => (prev ? { ...prev, ...patch } : prev))
   }, [])
 
+  // Read inside setSession so it can tell a new identity from a fresh token for the same user.
+  const userIdRef = useRef<number | null>(null)
+  userIdRef.current = user?.id ?? null
+
   const setSession = useCallback(
     (jwtToken: string, authUser: AuthUser, invitations: PendingInvitationSummary[] = []) => {
       bumpSessionEpoch()
       clearLogoutWarning()
-      clearPerUserBrowserState()
+      // A password change hands this tab a new token for the same user (#1342): keep that user's scope,
+      // dismissals and activity stamps. Register/setup run signed out or as someone else, so they still clear.
+      // userIdRef only moves on render, so another tab may have stored a different user's token since: the stored
+      // token's identity counts too, or that user's scope and activity markers would be kept for this one.
+      const storedToken = safeStorage.getItem(_TOKEN_KEY)
+      const storedId = storedToken ? (parseJwtPayload(storedToken)?.id ?? null) : null
+      if (userIdRef.current !== authUser.id || (storedId !== null && storedId !== authUser.id)) {
+        clearPerUserBrowserState()
+      }
       safeStorage.setItem(_TOKEN_KEY, jwtToken)
       setToken(jwtToken)
       setUser(authUser)
-      setPendingInvitations(invitations)
+      // Same user, new token (a password change): the pending-invite banner is still theirs. The response's
+      // pending_invitations is [] there, so replacing it would silently drop the banner (#1342).
+      if (userIdRef.current !== authUser.id || invitations.length > 0) setPendingInvitations(invitations)
       setAuthUnconfirmed(false)
+      setSessionCheckFailed(false)
       setIsLoading(false)
     },
     [bumpSessionEpoch, clearLogoutWarning],
@@ -298,9 +360,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         isLoading,
         logoutWarning,
         authUnconfirmed,
+        sessionCheckFailed,
         pendingInvitations,
         login,
         logout,
+        clearLocalSession,
         clearLogoutWarning,
         updateUser,
         setSession,

@@ -88,7 +88,7 @@ def test_failed_runs_dedups_to_one_entry_per_streak(client):
 
 
 def test_failed_runs_one_bad_repo_does_not_blank_others(client):
-    def _paginated_side_effect(path, params=None):
+    def _paginated_side_effect(path, params=None, **_kwargs):
         return [{"name": "repo-bad"}, {"name": "repo-good"}]
 
     def _request_side_effect(method, path, params=None):
@@ -165,3 +165,18 @@ def test_release_timeline_filters_by_days_and_excludes_missing_published_at(clie
 def test_release_timeline_no_token_returns_400(client):
     resp = client.post("/github/orgs/acme/release-timeline", json={})
     assert resp.status_code == 400
+
+
+@pytest.mark.parametrize("route", ["failed-runs", "release-timeline"])
+def test_org_feeds_stop_paging_repos_at_the_ones_they_read(client, route):
+    with patch("src.routers.github.GitHubClient") as mock_client:
+        mock_client.return_value.request_paginated.return_value = [{"name": "api"}]
+        mock_client.return_value.request.return_value = {"workflow_runs": []}
+        mock_client.return_value.request.side_effect = None
+        resp = client.post(f"/github/orgs/acme/{route}", json={"token": "ghp_testtoken123456789012345678901234"})
+
+    assert resp.status_code == 200
+    repo_calls = [
+        c for c in mock_client.return_value.request_paginated.call_args_list if c.args[0] == "/orgs/acme/repos"
+    ]
+    assert repo_calls and all(c.kwargs.get("max_items") == 20 for c in repo_calls)

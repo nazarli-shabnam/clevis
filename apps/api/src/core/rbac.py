@@ -12,7 +12,8 @@ from sqlalchemy.orm import Session
 
 from src.core.auth import UserOut, require_auth
 from src.core.db import Membership, Org, Tenant, get_db, set_session_tenant
-from src.repositories import installation_repo, org_repo, tenant_repo
+from src.core.rate_limit import check_account_rate_limit
+from src.repositories import audit_repo, installation_repo, org_repo, tenant_repo
 
 _ROLE_RANK = {"member": 0, "admin": 1}
 
@@ -50,6 +51,29 @@ def audit_tenant(db: Session, user_id: int, owner: str) -> int:
             return org.tenant_id
     tenant_id = tenant_repo.ensure_personal_tenant(db, user_id).id
     set_tenant_session_context(db, tenant_id, user_id)
+    return tenant_id
+
+
+# An outsider's writes against a connected org's repos are recorded in that org's audit log; this bounds how
+# many one account can add to it (the limiter answers 429, so the write itself is refused past the limit).
+_OUTSIDER_WRITES_PER_MINUTE = 30
+
+
+def audit_write_tenant(db: Session, user_id: int, owner: str) -> int:
+    """Like audit_tenant, for a *write* made through ``/me/repos/{owner}/...``. Returns the same tenant id.
+
+    The addition: when the caller does not belong to the connected org that owns the repo (they act with their
+    own token), the session is marked so that audit_repo.write also records each audit row in the org's own
+    log (flagged ``outsider``). That is all it does: the returned id, and so every job, notification and read
+    that uses it, stays the caller's personal tenant, and the session's RLS context is never the org's.
+    Bounded per account and org so it cannot be used to fill an org's log."""
+    tenant_id = audit_tenant(db, user_id, owner)
+    org = org_repo.get_by_login_ci(db, owner)
+    if org is not None:
+        org = org_repo.ensure_tenant_linked(db, org)
+        if org.tenant_id != tenant_id:  # audit_tenant fell back to the personal tenant: an outsider
+            check_account_rate_limit(f"outsider-write:{user_id}:{org.id}", max_requests=_OUTSIDER_WRITES_PER_MINUTE)
+            db.info[audit_repo.OUTSIDER_MIRROR_KEY] = (tenant_id, org.tenant_id)
     return tenant_id
 
 

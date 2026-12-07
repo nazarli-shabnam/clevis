@@ -34,4 +34,21 @@ describe("toCsv", () => {
     const n = [{ header: "n", value: (r: { n: number }) => r.n }];
     expect(toCsv([{ n: -5 }], n)).toBe("n\r\n-5");
   });
+
+  it("quotes a field containing ';' so a ';'-separated spreadsheet can't split a formula out of it (#1690)", () => {
+    const c = [{ header: "title", value: (r: { t: string }) => r.t }];
+    expect(toCsv([{ t: 'fix;=HYPERLINK("http://x","y")' }], c)).toBe('title\r\n"fix;\'=HYPERLINK(""http://x"",""y"")"');
+    expect(toCsv([{ t: "plain" }], c)).toBe("title\r\nplain");
+  });
+
+  it("neutralises a formula that follows a ';' in a field that is not the first column, which a quote cannot protect", () => {
+    const c = [
+      { header: "who", value: (r: { who: string; t: string }) => r.who },
+      { header: "title", value: (r: { who: string; t: string }) => r.t },
+    ];
+    expect(toCsv([{ who: "alice", t: "fix;=1+1;tail" }], c)).toBe('who,title\r\nalice,"fix;\'=1+1;tail"');
+    expect(toCsv([{ who: "a", t: "x;@SUM(A1);-5;+cmd" }], c)).toBe('who,title\r\na,"x;\'@SUM(A1);-5;\'+cmd"');
+    // A number after the ';' is data, not a formula; text that merely contains '=' later is untouched.
+    expect(toCsv([{ who: "a", t: "v;12;a=b" }], c)).toBe('who,title\r\na,"v;12;a=b"');
+  });
 });

@@ -17,6 +17,11 @@ services:
     # Pinned by digest (the tag stays for readability); Dependabot's docker-compose ecosystem bumps both.
     image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
     mem_limit: 1g
+    # Hardening (#1689): no setuid escalation inside the container and a cap on process count. Capabilities stay
+    # at Docker's default here because the official image starts as root.
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 512
     environment:
       POSTGRES_USER: ${DB_USER}
       POSTGRES_PASSWORD: ${DB_PASSWORD}
@@ -50,7 +55,14 @@ services:
     container_name: redis
     image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     mem_limit: 256m
-    command: ["sh", "-c", "redis-server --appendonly yes --requirepass \"$$REDIS_PASSWORD\""]
+    # Hardening (#1689): no setuid escalation inside the container and a cap on process count. Capabilities stay
+    # at Docker's default here because the official image starts as root.
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    # An empty REDIS_PASSWORD would start Redis with `--requirepass ""`, i.e. no auth at all; refuse instead. The
+    # api and worker entrypoints already refuse to start without it, so no working deployment depends on an empty one.
+    command: ["sh", "-c", "[ -n \"$$REDIS_PASSWORD\" ] || { echo 'ERROR: REDIS_PASSWORD must be set' >&2; exit 1; }; exec redis-server --appendonly yes --requirepass \"$$REDIS_PASSWORD\""]
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD}
     volumes:
@@ -74,6 +86,9 @@ services:
     container_name: init-secrets
     image: busybox:1.38@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
     mem_limit: 32m
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
     restart: "no"
     volumes:
       - job-secret:/job
@@ -103,6 +118,13 @@ services:
       context: .
       dockerfile: apps/api/Dockerfile
     mem_limit: 768m
+    # Hardening (#1689): runs as an unprivileged user and needs no Linux capabilities, no setuid escalation, and
+    # only a bounded number of processes/threads.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 512
     env_file:
       - .env
     expose:
@@ -133,6 +155,13 @@ services:
       context: .
       dockerfile: apps/worker/Dockerfile
     mem_limit: 512m
+    # Hardening (#1689): runs as an unprivileged user and needs no Linux capabilities, no setuid escalation, and
+    # only a bounded number of processes/threads.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 512
     # An explicit list, not env_file: the worker parses GitHub-controlled webhook payloads and reads only
     # these values (see apps/worker/src/config.py and entrypoint.sh), so AUTH_SECRET, the GitHub App
     # secrets and the Postgres superuser password must not be in its environment.
@@ -191,6 +220,13 @@ services:
         NEXT_PUBLIC_GITHUB_APP_SLUG: ${NEXT_PUBLIC_GITHUB_APP_SLUG:-}
         NEXT_PUBLIC_GITHUB_WEB_BASE: ${NEXT_PUBLIC_GITHUB_WEB_BASE:-https://github.com}
     mem_limit: 512m
+    # Hardening (#1689): runs as an unprivileged user and needs no Linux capabilities, no setuid escalation, and
+    # only a bounded number of processes/threads.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
     # Deliberately no `env_file: .env`: this container only serves the prebuilt bundle, and the
     # NEXT_PUBLIC_* values it needs are baked in at build time (build args above). Passing the
     # whole .env would hand it the DB credentials, JOB_SECRET_KEY, AUTH_SECRET, REDIS_PASSWORD

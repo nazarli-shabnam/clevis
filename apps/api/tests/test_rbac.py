@@ -7,8 +7,16 @@ from sqlalchemy import text
 
 from src.core.auth import UserOut, require_auth
 from src.core.db import User, get_db
-from src.core.rbac import OrgContext, assert_owner_matches_org, require_org_role, require_personal_tenant
-from src.repositories import org_membership_repo, org_repo
+from src.core import rbac
+from src.core.rbac import (
+    OrgContext,
+    assert_owner_matches_org,
+    audit_tenant,
+    audit_write_tenant,
+    require_org_role,
+    require_personal_tenant,
+)
+from src.repositories import audit_repo, org_membership_repo, org_repo, tenant_repo
 
 _OUTSIDER = UserOut(id=99999, email="outsider@e.com", name=None, is_workspace_admin=False)
 
@@ -177,3 +185,62 @@ def test_an_outsider_cannot_tell_a_connected_org_from_one_that_is_not_connected(
     unknown = _client(rbac_app, _OUTSIDER).get("/orgs/no-such-org/member-only")
     assert connected.status_code == unknown.status_code == 404
     assert connected.json()["detail"].replace("acme", "X") == unknown.json()["detail"].replace("no-such-org", "X")
+def _audit_rows(db, tenant_id):
+    """A tenant's audit rows, read under that tenant's context (audit_logs is row-level secured by tenant)."""
+    db.execute(text(f"SET app.tenant_id = {int(tenant_id)}"))
+    return audit_repo.list_for_tenant(db, tenant_id)
+
+
+def test_a_members_write_audits_under_the_orgs_tenant_with_no_mirror(db):
+    org = org_repo.get_or_create(db, github_login="widgets")
+    user = _make_user(db, "member@example.com")
+    org_membership_repo.get_or_create(db, org_id=org.id, user_id=user.id, role="member")
+
+    assert audit_write_tenant(db, user.id, "widgets") == org.tenant_id
+    assert _current_setting(db, "app.tenant_id") == str(org.tenant_id)
+    assert audit_repo.OUTSIDER_MIRROR_KEY not in db.info
+
+
+def test_an_outsiders_write_keeps_the_personal_tenant_and_only_the_audit_row_reaches_the_orgs_log(db):
+    org = org_repo.get_or_create(db, github_login="widgets")
+    user = _make_user(db, "outsider@example.com")
+    personal = tenant_repo.ensure_personal_tenant(db, user.id).id
+
+    # The id every caller uses for jobs, notifications and reads is the caller's own tenant...
+    assert audit_write_tenant(db, user.id, "widgets") == personal == audit_tenant(db, user.id, "widgets")
+    assert _current_setting(db, "app.tenant_id") == str(personal)
+
+    # ...and the audit write is the only thing that also lands in the org's log, flagged.
+    audit_repo.write(db, user.email, "issues.create", "widgets/api", {"title": "t"}, tenant_id=personal)
+    # The mirrored insert did not leave the session on the org's tenant.
+    assert _current_setting(db, "app.tenant_id") == str(personal)
+    own, theirs = _audit_rows(db, personal), _audit_rows(db, org.tenant_id)
+    assert [r.action for r in own] == ["issues.create"] and "outsider" not in own[0].payload
+    assert [r.action for r in theirs] == ["issues.create"] and '"outsider": true' in theirs[0].payload
+
+
+def test_an_audit_row_for_another_tenant_is_not_mirrored(db):
+    org = org_repo.get_or_create(db, github_login="widgets")
+    user = _make_user(db, "outsider2@example.com")
+    personal = tenant_repo.ensure_personal_tenant(db, user.id).id
+    audit_write_tenant(db, user.id, "widgets")
+    audit_repo.write(db, "x", "something.else", "t", {}, tenant_id=org.tenant_id)
+    assert [r.action for r in _audit_rows(db, org.tenant_id)] == ["something.else"]
+    assert _audit_rows(db, personal) == []
+
+
+def test_an_unconnected_owner_audits_under_the_personal_tenant_with_no_mirror(db):
+    user = _make_user(db, "solo@example.com")
+    assert audit_write_tenant(db, user.id, "not-a-clevis-org") == tenant_repo.ensure_personal_tenant(db, user.id).id
+    assert audit_repo.OUTSIDER_MIRROR_KEY not in db.info
+
+
+def test_an_outsider_cannot_flood_an_orgs_audit_log(db, monkeypatch):
+    org_repo.get_or_create(db, github_login="widgets")
+    user = _make_user(db, "spammer@example.com")
+    monkeypatch.setattr(rbac, "_OUTSIDER_WRITES_PER_MINUTE", 2)
+    audit_write_tenant(db, user.id, "widgets")
+    audit_write_tenant(db, user.id, "widgets")
+    with pytest.raises(HTTPException) as exc:
+        audit_write_tenant(db, user.id, "widgets")
+    assert exc.value.status_code == 429

@@ -137,6 +137,8 @@ def test_cockpit_success_all_sources(http, db, mock_user):
     assert body["total_cache_size_bytes"] == 123456
     assert body["latest_score"] == 85
     assert body["score_trend"] == [70, 85]
+    # One date per point, oldest first, so the Overview chart can label them.
+    assert len(body["score_trend_dates"]) == 2 and body["score_trend_dates"][0] <= body["score_trend_dates"][1]
     assert body["cache_job_success_rate"] == 0.75
     assert body["degraded"] is False
 
@@ -188,6 +190,7 @@ def test_cockpit_no_scans_yet(http, db, mock_user):
     body = resp.json()
     assert body["latest_score"] is None
     assert body["score_trend"] == []
+    assert body["score_trend_dates"] == []
 
 
 def test_cockpit_hides_score_trend_from_a_non_member_byo_pat_caller(http, db, mock_user):
@@ -538,6 +541,26 @@ def test_cockpit_records_todays_cache_size_for_a_connected_org_and_serves_it_as_
     resp = http.get("/orgs/acme/analytics/cache-history?days=30")
     assert resp.status_code == 200
     assert [p["total_bytes"] for p in resp.json()] == [123456]
+
+
+def test_cockpit_does_not_record_a_cache_point_measured_with_the_callers_own_token(
+    http, db, mock_user, acme_org_with_installation
+):
+    # The installation token could not be had, so the member's PAT backed the read: what it sees is not the
+    # org's view (a PAT can see fewer repos), so the point would skew the org's growth chart.
+    from src.repositories import cache_size_repo
+
+    patchers = [patch(target, **kwargs) for target, kwargs in _CONNECTED_SAFE_MOCKS.items()]
+    _start_all(patchers)
+    try:
+        with patch("src.routers.analytics.resolve_owner_token", return_value="ghp_mine"):
+            resp = http.get("/me/analytics/cockpit/acme", headers={"X-GitHub-Token": "ghp_mine"})
+    finally:
+        _stop_all(patchers)
+
+    assert resp.status_code == 200
+    assert resp.json()["total_cache_size_bytes"] == 123456
+    assert cache_size_repo.list_points(db, acme_org_with_installation.tenant_id, 30) == []
 
 
 def test_cockpit_does_not_record_a_cache_point_for_a_failed_or_partial_read(

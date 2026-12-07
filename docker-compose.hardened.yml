@@ -1,0 +1,84 @@
+# Opt-in hardening for the production stack (#1689): a backend network that cannot reach the internet or be reached
+# from the UI container, read-only root filesystems, and a minimal Linux capability set.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.hardened.yml up -d
+#
+# Needs Docker Compose v2.24.4 or newer (the `!override` tag below is not understood before that). It changes how containers are wired, so try it
+# on a staging copy first: the base docker-compose.yml is unchanged and stays the default.
+#
+# What it does
+# - `backend` is an `internal: true` network: no route to or from the outside. db and redis live only there, so
+#   the internet-facing ui container cannot reach them at all; api and worker join it (and keep `clevis` for
+#   GitHub and, behind Traefik/Coolify, the proxy).
+# - read_only root filesystems, with tmpfs where a service writes at run time (its temp files, the worker's
+#   heartbeat file, Next.js's cache). Named volumes (pgdata, redisdata, job-secret, auth-secret) stay writable.
+# - db and redis keep only the capabilities they need. Note that redis runs as root here: the compose command
+#   wraps it in `sh -c` (to refuse an empty password), so the image's entrypoint never switches to the redis user;
+#   the capabilities (CHOWN, SETUID, SETGID, DAC_OVERRIDE, FOWNER) are what that needs. db's own entrypoint does
+#   drop to the postgres user.
+#
+# Not included, on purpose: a container you attached to `clevis` yourself to reach db or redis (a backup job, an
+# admin shell) can no longer do so; attach it to `backend` instead (`docker network connect <project>_backend ...`).
+
+services:
+  db:
+    networks: !override
+      - backend
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /run/postgresql
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+
+  redis:
+    networks: !override
+      - backend
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+      # The compose `command` is a `sh -c` wrapper (it refuses an empty password), so the image's entrypoint
+      # never switches to the redis user: redis runs as root. With no DAC_OVERRIDE/FOWNER root could not write
+      # a data directory owned by the redis user (a fresh volume) or one left root-owned by the default stack.
+      - DAC_OVERRIDE
+      - FOWNER
+
+  api:
+    networks: !override
+      - clevis
+      - backend
+    read_only: true
+    tmpfs:
+      - /tmp
+
+  worker:
+    networks: !override
+      - clevis
+      - backend
+    read_only: true
+    tmpfs:
+      # worker.py's liveness file (/tmp/worker_heartbeat), read by the healthcheck.
+      - /tmp
+
+  ui:
+    read_only: true
+    tmpfs:
+      - /tmp
+      # Next.js's image and fetch cache: the one place the server writes.
+      - /app/.next/cache:uid=1000,gid=1000
+
+networks:
+  backend:
+    internal: true

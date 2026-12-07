@@ -1,9 +1,13 @@
 // Only accept unambiguous same-site relative paths: reject protocol-relative ("//..."),
 // backslash variants (some browsers normalize "/\..." to "//..."), and control characters
-// that could let URL parsing reinterpret this as an external navigation target.
+// that could let URL parsing reinterpret this as an external navigation target. Dot segments are
+// resolved first, so "/..//evil.com" (which normalises to "//evil.com") is rejected as well.
 export function safeNextPath(next: string | null): string {
   if (!next || !next.startsWith("/") || next.startsWith("//")) return "/"
   if (next.includes("\\") || /[\x00-\x1f\x7f]/.test(next)) return "/"
+  const base = "http://clevis.invalid"
+  const resolved = new URL(next, base)
+  if (resolved.origin !== base || resolved.pathname.startsWith("//")) return "/"
   return next
 }
 

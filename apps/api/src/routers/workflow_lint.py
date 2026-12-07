@@ -17,7 +17,7 @@ from src.core.db import get_db
 from src.core.rbac import (
     OrgContext,
     assert_owner_matches_org,
-    audit_tenant,
+    audit_write_tenant,
     require_org_role,
 )
 from src.repositories import audit_repo
@@ -113,7 +113,7 @@ def workflow_lint_personal(
     except NoGitHubTokenAvailable as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    tenant_id = audit_tenant(db, user.id, owner)
+    tenant_id = audit_write_tenant(db, user.id, owner)
     return _run(db, user.email, tenant_id, GitHubClient(token), owner, repo, body.open_pr)
 
 

@@ -4,9 +4,12 @@ import hashlib
 import hmac
 import json
 import socket
+import threading
+import time
 from datetime import datetime, timedelta, timezone
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
+import anyio
 import httpx
 import pytest
 from fastapi import FastAPI
@@ -31,11 +34,15 @@ def _public_dns():
 
 
 def _client_cm(status_code: int):
-    """Stand-in for httpx.Client(...): .stream(...) yields a response with that status."""
+    """Stand-in for httpx.AsyncClient(...): .stream(...) yields a response with that status."""
+    stream = MagicMock()
+    stream.__aenter__ = AsyncMock(return_value=httpx.Response(status_code))
+    stream.__aexit__ = AsyncMock(return_value=False)
     client = MagicMock()
-    client.stream.return_value.__enter__.return_value = httpx.Response(status_code)
+    client.stream.return_value = stream
     cm = MagicMock()
-    cm.__enter__.return_value = client
+    cm.__aenter__ = AsyncMock(return_value=client)
+    cm.__aexit__ = AsyncMock(return_value=False)
     return cm
 
 
@@ -126,14 +133,24 @@ def test_create_returns_422_not_500_for_a_bad_port(db, acme):
 
 def test_post_connects_to_the_pinned_ip_but_verifies_and_names_the_hostname():
     client_cm = _client_cm(204)
-    with patch("src.services.notifications.httpx.Client", return_value=client_cm) as ctor:
+    with patch("src.services.notifications.httpx.AsyncClient", return_value=client_cm) as ctor:
         status, ok = notifications._post("https://hooks.slack.com:8443/a?b=1", "8.8.8.8", b"{}", {"X-A": "1"})
     assert (status, ok) == (204, True)
     assert ctor.call_args.kwargs["follow_redirects"] is False
-    args, kwargs = client_cm.__enter__.return_value.stream.call_args
+    args, kwargs = client_cm.__aenter__.return_value.stream.call_args
     assert args == ("POST", "https://8.8.8.8:8443/a?b=1")
     assert kwargs["headers"]["Host"] == "hooks.slack.com:8443"
     assert kwargs["extensions"] == {"sni_hostname": "hooks.slack.com"}
+
+
+def test_post_sends_an_idn_hostname_as_punycode_in_host_and_sni():
+    client_cm = _client_cm(200)
+    with patch("src.services.notifications.httpx.AsyncClient", return_value=client_cm):
+        notifications._post("https://bücher.de:8443/hook", "8.8.8.8", b"{}", {})
+    _, kwargs = client_cm.__aenter__.return_value.stream.call_args
+    assert kwargs["headers"]["Host"] == "xn--bcher-kva.de:8443"
+    assert kwargs["extensions"] == {"sni_hostname": "xn--bcher-kva.de"}
+    kwargs["headers"]["Host"].encode("ascii")
 
 
 def test_pin_prefers_ipv4_over_an_earlier_ipv6_record():
@@ -144,9 +161,9 @@ def test_pin_prefers_ipv4_over_an_earlier_ipv6_record():
 
 def test_post_brackets_ipv6_pins():
     client_cm = _client_cm(200)
-    with patch("src.services.notifications.httpx.Client", return_value=client_cm):
+    with patch("src.services.notifications.httpx.AsyncClient", return_value=client_cm):
         notifications._post("https://hooks.example.com/x", "2001:4860::1", b"{}", {})
-    assert client_cm.__enter__.return_value.stream.call_args.args[1] == "https://[2001:4860::1]/x"
+    assert client_cm.__aenter__.return_value.stream.call_args.args[1] == "https://[2001:4860::1]/x"
 
 
 def test_test_send_is_rate_limited_per_org(db, acme):
@@ -299,6 +316,71 @@ def test_send_revalidates_the_url_at_delivery_time(db, acme):
         ok, detail = notifications.send(dest, "test", "hi")
     assert ok is False and "public address" in detail
     post.assert_not_called()
+
+
+def _hanging_post(cancelled, hang_url=None):
+    """A _post_async stand-in that never answers, like an endpoint dripping its headers (only for `hang_url`
+    when given; every other URL answers 200 at once). Records that it was cancelled, i.e. that the in-flight
+    request was torn down rather than left running."""
+    async def post(url, ip, body, headers):
+        if hang_url is None or url == hang_url:
+            try:
+                await anyio.sleep(30)
+            except anyio.get_cancelled_exc_class():
+                cancelled.append(url)
+                raise
+        return 200, True
+    return post
+
+
+def test_send_gives_up_on_an_endpoint_that_never_finishes_responding_and_cancels_the_request(db, acme):
+    dest_id = _create(_client(db, acme["admin"])).json()["id"]
+    dest = db.get(NotificationDestination, dest_id)
+    cancelled = []
+    threads_before = threading.active_count()
+    with _public_dns(), patch.object(notifications, "_DELIVERY_DEADLINE_SECONDS", 0.2), patch(
+        "src.services.notifications._post_async", side_effect=_hanging_post(cancelled)
+    ):
+        started = time.monotonic()
+        assert notifications.send(dest, "test", "hi") == (False, "timed out")
+        assert time.monotonic() - started < 5
+    assert cancelled == [HOOK]  # torn down before send() returned, not abandoned in the background
+    assert threading.active_count() <= threads_before  # and no worker thread was left behind
+
+
+def test_send_still_maps_errors_raised_while_posting(db, acme):
+    dest_id = _create(_client(db, acme["admin"])).json()["id"]
+    dest = db.get(NotificationDestination, dest_id)
+    with _public_dns(), patch(
+        "src.services.notifications._post_async", side_effect=httpx.ReadTimeout("slow")
+    ):
+        assert notifications.send(dest, "test", "hi") == (False, "request failed")
+
+
+def test_a_hanging_destination_does_not_stall_delivery_to_the_others(db, acme):
+    client = _client(db, acme["admin"])
+    other = "https://hooks.slack.com/services/T000/B000/OTHERSECRET"
+    hung_id = _create(client, name="slow", events=["waiver_expired"]).json()["id"]
+    ok_id = _create(client, name="fine", url=other, events=["waiver_expired"]).json()["id"]
+    cancelled = []
+    expired = [{"check_id": "branch_protection", "repos": ["api"], "owner": None, "reason": None}]
+    with _public_dns(), patch.object(notifications, "_DELIVERY_DEADLINE_SECONDS", 0.2), patch(
+        "src.services.notifications._post_async", side_effect=_hanging_post(cancelled, hang_url=HOOK)
+    ):
+        started = time.monotonic()
+        notifications.notify_waiver_expired(db, acme["org"].tenant_id, "acme", expired)
+        assert time.monotonic() - started < 5
+    assert cancelled == [HOOK]
+
+    results = {
+        json.loads(log.payload)["destination_id"]: json.loads(log.payload)
+        for log in db.query(AuditLog).filter(AuditLog.action == "notification.sent")
+    }
+    assert (results[hung_id]["ok"], results[hung_id]["detail"]) == (False, "timed out")
+    assert (results[ok_id]["ok"], results[ok_id]["detail"]) == (True, "HTTP 200")
+    hung = db.get(NotificationDestination, hung_id)
+    db.refresh(hung)
+    assert hung.last_error == "timed out"
 
 
 # --- score drop ---
@@ -614,3 +696,10 @@ def test_editing_the_target_or_re_enabling_clears_the_failure_status(db, acme, p
     db.refresh(dest)
     state = (dest.last_status, dest.last_error, dest.consecutive_failures)
     assert state == ((None, None, 0) if resets else ("failed", "HTTP 404", 3))
+
+
+def test_a_host_that_cannot_be_idna_encoded_is_refused_when_the_destination_is_saved_not_at_every_delivery():
+    """#1323: the Host header and SNI are sent in punycode; a label over 63 characters cannot be encoded, and would
+    otherwise be accepted now and fail every delivery with an "internal error"."""
+    with pytest.raises(notifications.UnsafeDestinationURL, match="not valid"):
+        notifications.validate_destination_url("https://" + "a" * 64 + ".example.com/hook")

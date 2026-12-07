@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from src.core.path_params import Owner, Repo
 from src.core.auth import UserOut, require_auth
 from src.core.db import get_db
-from src.core.rbac import audit_tenant
+from src.core.rbac import audit_write_tenant
 from src.repositories import audit_repo
 from src.services import check_remediation
 from src.services.github_client import GitHubClient
@@ -67,7 +67,7 @@ def remediate_check(
     except NoGitHubTokenAvailable as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    tenant_id = audit_tenant(db, user.id, owner)
+    tenant_id = audit_write_tenant(db, user.id, owner)
     # Record the attempt before it reaches GitHub, so a rejected write is still audited.
     audit_repo.write(
         db,
