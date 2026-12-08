@@ -144,6 +144,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setToken(null)
     setUser(null)
     setAuthUnconfirmed(false)
+    // A failed check from before (e.g. two /auth/me errors, then email verification) must not leave the guard on
+    // Retry: once the local session is cleared, a signed-out user follows the login redirect, as after logout().
+    setSessionCheckFailed(false)
     setPendingInvitations([])
   }, [bumpSessionEpoch])
 
