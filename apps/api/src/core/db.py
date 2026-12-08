@@ -846,10 +846,15 @@ def set_session_user(db: Session, user_id: int) -> None:
     """Set app.user_id alone, for write paths that know the acting user but not a single tenant.
 
     Satisfies the RLS self-access clause (user_id match) on memberships/github_installations.
+
+    Transaction-scoped (SET LOCAL) and re-applied by `_reapply_session_user` at the start of every later
+    transaction, exactly like the tenant: a plain SET survives COMMIT on the physical connection, and the
+    cleanup RESET after a rollback re-checks a connection out of the pool, which may be a different one,
+    so the request's own connection could go back to the pool still carrying this user (#1743).
     """
-    db.execute(text(f"SET app.user_id = {int(user_id)}"))
-    # Kept on the Session too: the connection setting above can be inherited from a pooled connection
-    # (a sweep reusing a request's connection before cleanup), so it is not proof of who is acting.
+    db.execute(text(f"SET LOCAL app.user_id = {int(user_id)}"))
+    # Kept on the Session too: it is what re-applies the setting after a commit, and the connection
+    # setting alone can be inherited from a pooled connection, so it is not proof of who is acting.
     db.info["user_id"] = int(user_id)
 
 
@@ -880,17 +885,25 @@ def _reapply_session_tenant(session: Session, transaction, connection) -> None:
         connection.execute(text(f"SET LOCAL app.tenant_id = {int(tenant_id)}"))
 
 
+@event.listens_for(Session, "after_begin")
+def _reapply_session_user(session: Session, transaction, connection) -> None:
+    user_id = session.info.get("user_id")
+    if user_id is not None:
+        connection.execute(text(f"SET LOCAL app.user_id = {int(user_id)}"))
+
+
 def release_connection(db: Session) -> None:
     """Hand the request's pooled connection back before a slow external call (a scan is hundreds of GitHub
     calls) instead of holding it, in an open transaction, for the whole call.
 
-    The RLS context set by the auth dependencies is a plain SET on the physical connection, so it is cleared
-    here or the next borrower would inherit it. The session reconnects on its next use; re-apply the
+    The RLS context set by the auth dependencies is remembered on the Session and re-applied to each new
+    transaction, so it is forgotten here (the RESETs below are belt and braces). The session reconnects on its next use; re-apply the
     context (`set_tenant_session_context` / `set_session_user`) before touching tenant data again, and read
     anything needed from ORM objects first: committing expires them.
     """
     db.commit()
     db.info.pop("tenant_id", None)
+    db.info.pop("user_id", None)
     db.execute(text("RESET app.tenant_id"))
     db.execute(text("RESET app.user_id"))
     db.commit()
@@ -901,8 +914,8 @@ def get_db() -> Generator[Session, None, None]:
     try:
         yield db
     finally:
-        # Plain SET (see rbac) survives commit and persists on the pooled connection, so reset it
-        # before returning to the pool or it leaks into the next request.
+        # Belt and braces: the context is SET LOCAL (transaction-scoped), so nothing should survive the
+        # rollback, but a stray plain SET must never reach the next request.
         try:
             db.rollback()
             db.execute(text("RESET app.tenant_id"))
