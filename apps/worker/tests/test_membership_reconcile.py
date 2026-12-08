@@ -364,6 +364,20 @@ def test_handler_requeues_on_roster_incomplete():
     assert "status='queued'" in sql
 
 
+def test_handler_requeues_when_a_roster_page_is_not_json():
+    conn = _FakeConn()
+    with patch(
+        "worker.membership_reconcile.fetch_org_roster", side_effect=json.JSONDecodeError("Expecting value", "<html>", 0)
+    ), patch("worker.httpx.Client"), patch("worker.org_membership_store.acquire_tenant_lock"), patch(
+        "worker.org_membership_store.release_tenant_lock"
+    ) as release:
+        worker._handle_reconcile_org_membership(conn, 4, _payload(), 0)
+
+    sql, _params = conn._cursor.calls[0]
+    assert "status='queued'" in sql
+    release.assert_called_once()
+
+
 class _FailingCursor(_FakeCursor):
     has_failed = False
 
@@ -992,3 +1006,35 @@ def test_reconcile_also_revokes_a_pat_sourced_membership_of_a_user_missing_from_
             cur.execute("DELETE FROM audit_logs WHERE tenant_id = %s AND target = %s", (tenant_id, f"github_user:{gh_id}"))
             cur.execute("DELETE FROM users WHERE id = %s", (pat_user,))
         pg_conn.commit()
+
+
+def test_without_the_2fa_overlay_only_listed_outside_collaborators_are_marked_outside(pg_conn, tenant_id):
+    """#1688: a public-only roster lacks concealed members, so it must not mark them outside collaborators."""
+    repo = f"acme/concealed-{uuid.uuid4().hex[:8]}"
+    granted = datetime.now(timezone.utc)
+    with pg_conn.cursor() as cur:
+        cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
+        cur.execute(
+            "INSERT INTO repo_collaborators (tenant_id, repo, login, permission, source, is_outside_collaborator, granted_at) "
+            "VALUES (%s, %s, 'concealed-member', 'admin', 'direct', NULL, %s), "
+            "(%s, %s, 'listed-contractor', 'push', 'direct', NULL, %s), "
+            "(%s, %s, 'public-member', 'push', 'direct', NULL, %s)",
+            (tenant_id, repo, granted, tenant_id, repo, granted, tenant_id, repo, granted),
+        )
+    roster = {
+        "members": [{"login": "public-member", "avatar_url": "a", "role": "admin"}],
+        "two_factor_disabled_logins": None,  # overlay unavailable: the member list may be public-only
+        "outside_logins": {"listed-contractor"},
+    }
+
+    with patch("worker.membership_reconcile.fetch_org_roster", return_value=roster), patch("worker.httpx.Client"):
+        worker._handle_reconcile_org_membership(pg_conn, 150, _payload_for(tenant_id, "concealed-org"), 0)
+
+    with pg_conn.cursor() as cur:
+        cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
+        cur.execute(
+            "SELECT login, is_outside_collaborator FROM repo_collaborators WHERE tenant_id = %s AND repo = %s ORDER BY login",
+            (tenant_id, repo),
+        )
+        rows = cur.fetchall()
+    assert rows == [("concealed-member", None), ("listed-contractor", True), ("public-member", False)]

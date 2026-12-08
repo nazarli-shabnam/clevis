@@ -295,7 +295,9 @@ def reconcile_repo_collaborator_outside_status(
     outside_logins. Two-step UPDATE (mark all outside, then correct members). Never creates rows. The delete
     spares rows granted at or after `synced_at`: a grant webhook processed since the roster was read is newer
     than it. `prune` must only be true for a roster known to be complete: without the 2FA overlay the member
-    list may be the public-only one, and deleting by it would drop real members' rows."""
+    list may be the public-only one, and deleting by it would drop real members' rows. For the same reason a
+    roster that is not known to be complete does not mark everyone it lacks as outside (a concealed member is
+    missing from a public-only list): only the logins GitHub lists as outside collaborators are marked."""
     if not member_logins:
         # An empty roster is never legitimate; bail before the unconditional UPDATE marks
         # everyone outside.
@@ -306,10 +308,17 @@ def reconcile_repo_collaborator_outside_status(
             "AND NOT (login = ANY(%(logins)s))",
             {"tenant_id": tenant_id, "synced_at": synced_at, "logins": list(member_logins | outside_logins)},
         )
-    cur.execute(
-        "UPDATE repo_collaborators SET is_outside_collaborator = TRUE WHERE tenant_id = %(tenant_id)s",
-        {"tenant_id": tenant_id},
-    )
+    if prune:
+        cur.execute(
+            "UPDATE repo_collaborators SET is_outside_collaborator = TRUE WHERE tenant_id = %(tenant_id)s",
+            {"tenant_id": tenant_id},
+        )
+    elif outside_logins:
+        cur.execute(
+            "UPDATE repo_collaborators SET is_outside_collaborator = TRUE "
+            "WHERE tenant_id = %(tenant_id)s AND login = ANY(%(logins)s)",
+            {"tenant_id": tenant_id, "logins": list(outside_logins)},
+        )
     direct_members = member_logins - outside_logins
     if direct_members:
         cur.execute(
