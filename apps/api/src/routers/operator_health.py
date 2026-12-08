@@ -1,7 +1,7 @@
 """Machine-readable operator health: the numbers that silently stall (#1740).
 
 GET /internal/metrics answers Prometheus text exposition format. It is for the operator running the stack, so it is
-instance-wide (not per tenant) and gated by either ``WORKER_API_TOKEN`` (a scraper's bearer token) or a workspace
+instance-wide (not per tenant) and gated by either ``METRICS_API_TOKEN`` (a scraper's bearer token) or a workspace
 admin's session. Everything is read live and nothing is stored. A section whose source is down (Redis) is left out
 and ``clevis_redis_up`` says why, so one dead dependency never hides the others.
 
@@ -21,7 +21,8 @@ from sqlalchemy.orm import Session
 from src.core.auth import require_auth, require_workspace_admin
 from src.core.db import get_db
 from src.core.redis_client import get_redis_client
-from src.routers.internal_jobs import worker_token_ok
+from src.core.config import settings
+from src.routers.internal_jobs import bearer_matches
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/internal", tags=["internal"])
@@ -36,8 +37,9 @@ _DELIVERY_STATUSES = ("queued", "queue_failed", "queue_abandoned", "processed", 
 
 
 def _authorize(authorization: str | None, db: Session) -> None:
-    """The worker/scraper token, else a workspace admin's bearer session. Never the cookie: a scraper sends a header."""
-    if worker_token_ok(authorization):
+    """The metrics token (never ``WORKER_API_TOKEN``, which can mint GitHub tokens), else a workspace admin's bearer
+    session. Never the cookie: a scraper sends a header."""
+    if bearer_matches(authorization, settings.metrics_api_token):
         return
     if not authorization or not authorization.lower().startswith("bearer "):
         raise HTTPException(status_code=401, detail="Not authenticated")

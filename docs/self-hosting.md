@@ -321,7 +321,7 @@ To restore onto a fresh volume: set the same `.env` (the same `DB_*`, `API_DB_PA
 
 ### Operator metrics (`/internal/metrics`)
 
-The API serves Prometheus text at `GET /internal/metrics` for the things that stall without an error: the job queue, the webhook backlog and the event consumer. It is instance-wide and read live. Authenticate with `Authorization: Bearer <WORKER_API_TOKEN>` (set `WORKER_API_TOKEN` in `.env` to a long random value; the same variable also enables the worker's token refresh) or with a workspace admin's session token. Anyone else gets 401/403.
+The API serves Prometheus text at `GET /internal/metrics` for the things that stall without an error: the job queue, the webhook backlog and the event consumer. It is instance-wide and read live. Authenticate with `Authorization: Bearer <METRICS_API_TOKEN>` (set `METRICS_API_TOKEN` in `.env` to a long random value; it is read-only and separate from `WORKER_API_TOKEN`, which can mint GitHub installation tokens and must not be given to a scraper) or with a workspace admin's session token. Anyone else gets 401/403.
 
 | Metric | Meaning |
 | --- | --- |
@@ -341,6 +341,7 @@ Example Prometheus scrape and alerts:
 scrape_configs:
   - job_name: clevis
     metrics_path: /internal/metrics
+    scheme: https  # the bearer token must not cross the network in cleartext; terminate TLS at your proxy
     authorization: { type: Bearer, credentials_file: /etc/prometheus/clevis_token }
     static_configs: [{ targets: ["clevis-api.internal:8080"] }]
 

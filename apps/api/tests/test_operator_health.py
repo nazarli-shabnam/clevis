@@ -27,7 +27,7 @@ def http(db):
 
 @pytest.fixture()
 def token(monkeypatch):
-    monkeypatch.setattr(settings, "worker_api_token", SecretStr(SECRET))
+    monkeypatch.setattr(settings, "metrics_api_token", SecretStr(SECRET))
     return {"Authorization": f"Bearer {SECRET}"}
 
 
@@ -56,9 +56,16 @@ def test_requires_credentials(http, token):
     assert http.get("/internal/metrics", headers={"Authorization": "Bearer nope"}).status_code == 401
 
 
-def test_unset_worker_token_never_authorises_an_empty_bearer(http, monkeypatch):
-    monkeypatch.setattr(settings, "worker_api_token", None)
+def test_unset_metrics_token_never_authorises_an_empty_bearer(http, monkeypatch):
+    monkeypatch.setattr(settings, "metrics_api_token", None)
     assert http.get("/internal/metrics", headers={"Authorization": "Bearer "}).status_code == 401
+
+
+def test_the_worker_token_does_not_open_the_metrics_endpoint(http, monkeypatch):
+    monkeypatch.setattr(settings, "metrics_api_token", SecretStr(SECRET))
+    monkeypatch.setattr(settings, "worker_api_token", SecretStr("x" * 40))
+    assert http.get("/internal/metrics", headers={"Authorization": f"Bearer {'x' * 40}"}).status_code == 401
+    assert http.get("/internal/metrics", headers={"Authorization": f"Bearer {SECRET}"}).status_code == 200
 
 
 def test_workspace_admin_session_is_accepted_and_a_plain_user_is_not(http, db):

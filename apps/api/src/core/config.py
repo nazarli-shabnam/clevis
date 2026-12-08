@@ -41,6 +41,9 @@ class Settings(BaseSettings):
     github_app_webhook_secret: SecretStr | None = None
     # Shared with the worker only: lets it fetch a fresh installation token for a running job (routers/internal_jobs.py).
     worker_api_token: SecretStr | None = None
+    # Read-only scrape credential for GET /internal/metrics (routers/operator_health.py). Deliberately not
+    # WORKER_API_TOKEN: that one can mint GitHub installation tokens, a metrics scraper must not hold it.
+    metrics_api_token: SecretStr | None = None
 
     # Session cookie defaults are production-safe (HTTPS). Set session_cookie_secure=false for local
     # http, session_cookie_samesite="none" when the UI and API are on different sites.
