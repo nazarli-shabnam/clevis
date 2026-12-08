@@ -18,7 +18,7 @@ from sqlalchemy import func, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from src.core.app_config import email_domain_allowed, registration_enabled
+from src.core.app_config import email_domain_allowed, registration_domains_restricted, registration_enabled
 from src.core.auth import (
     SESSION_COOKIE_NAME,
     SETUP_LOCK_KEY,
@@ -53,6 +53,13 @@ _MIN_PASSWORD_LEN = 12
 # would hash identically.
 _MAX_PASSWORD_LEN = 72
 _VERIFY_TOKEN_TTL = timedelta(hours=24)
+
+
+def email_verification_required(db: Session) -> bool:
+    """Whether an account must verify its email before it can sign in: when self-signup is limited to approved
+    domains (the domain list is only worth anything if the address is proven) or when SMTP is configured (the
+    verification email can actually be delivered). Open instances without either keep instant sign-up."""
+    return registration_domains_restricted(db) or smtp_configured()
 
 
 def _generate_verification_token(user: User) -> None:
@@ -168,6 +175,13 @@ class TokenResponse(BaseModel):
     token_type: str = "bearer"
     user: UserOut
     pending_invitations: list[PendingInvitationSummary] = []
+
+
+class VerificationPendingResponse(BaseModel):
+    """Answer to /auth/register when the address must be verified before the account can sign in."""
+
+    verification_required: bool = True
+    email: str
 
 
 class MeResponse(BaseModel):
@@ -306,7 +320,12 @@ def _holds_invitation_for(db: Session, email: str, token: str | None) -> bool:
     )
 
 
-@router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED, dependencies=[Depends(rate_limit())])
+@router.post(
+    "/register",
+    response_model=TokenResponse | VerificationPendingResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(rate_limit())],
+)
 def register(body: RegisterRequest, request: Request, db: Session = Depends(get_db)):
     """Creates a non-admin account. 409 if setup hasn't run yet; 403 if registration is disabled."""
     if db.query(User).count() == 0:
@@ -357,6 +376,10 @@ def register(body: RegisterRequest, request: Request, db: Session = Depends(get_
     # Only send the real email after the commit above succeeds -- see
     # _generate_verification_token's docstring for why the two are split.
     _send_verification_email_best_effort(user)
+    if email_verification_required(db):
+        # No session: the address is not proven yet, and the domain list (or the verification email) is only
+        # worth anything if the account is unusable until the mailbox owner follows the emailed link.
+        return {"verification_required": True, "email": user.email}
     token = start_session(db, request, user)
     return {
         "access_token": token,
@@ -719,6 +742,9 @@ def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
         if user:
             auth_audit.record(db, user, "auth.login_failed", request=request, throttle=auth_audit.FAILED_LOGIN_WINDOW)
         raise HTTPException(status_code=401, detail="Invalid credentials")
+    if not user.email_verified and email_verification_required(db):
+        # Only reached with the right password, so this tells nobody anything they could not already do.
+        raise HTTPException(status_code=403, detail="Verify your email first: follow the link we sent you")
     token = start_session(db, request, user)
     auth_audit.record(db, user, "auth.login", request=request, extra={"method": "password"})
     return {

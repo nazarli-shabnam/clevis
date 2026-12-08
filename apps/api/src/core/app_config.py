@@ -101,12 +101,21 @@ def normalize_domains(raw: str) -> str:
     return ",".join(domains)
 
 
+def _allowed_registration_domains(db) -> set[str]:
+    value = db.execute(text("SELECT value FROM app_config WHERE key = 'allowed_registration_domains'")).scalar()
+    return {d for d in (value or "").lower().split(",") if d}
+
+
+def registration_domains_restricted(db) -> bool:
+    """Whether an allowed_registration_domains list is set (self-signup is limited to those domains)."""
+    return bool(_allowed_registration_domains(db))
+
+
 def email_domain_allowed(db, email: str) -> bool:
     """Whether `email` may self-register under the allowed_registration_domains list. Unset or empty keeps
     today's behaviour (anyone). The match is exact on the part after the last '@' (a subdomain must be listed
     itself). Read straight from app_config like registration_enabled, and a failed read raises, so it fails closed."""
-    value = db.execute(text("SELECT value FROM app_config WHERE key = 'allowed_registration_domains'")).scalar()
-    allowed = {d for d in (value or "").lower().split(",") if d}
+    allowed = _allowed_registration_domains(db)
     return not allowed or email.rpartition("@")[2].lower() in allowed
 
 

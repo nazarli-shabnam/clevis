@@ -1467,3 +1467,64 @@ def test_allowed_registration_domains_are_normalised_before_saving(config_client
 def test_allowed_registration_domains_reject_a_malformed_entry(config_client_owner):
     resp = config_client_owner.put("/config/allowed_registration_domains", json={"value": "corp.example, not a domain!"})
     assert resp.status_code == 422
+
+
+def _login(client, email):
+    return client.post("/auth/login", json={"email": email, "password": "supersecret1234"})
+
+
+def test_open_instance_without_smtp_keeps_instant_signup(auth_client, db):
+    _setup_owner(auth_client)
+    with patch("src.routers.auth.smtp_configured", return_value=False):
+        resp = _register(auth_client, "anyone@example.org")
+        assert resp.status_code == 201 and "access_token" in resp.json()
+        assert _login(auth_client, "anyone@example.org").status_code == 200
+
+
+def test_a_domain_restricted_instance_gives_no_session_until_the_email_is_verified(auth_client, db):
+    _setup_owner(auth_client)
+    _set_allowed_domains(db, "corp.example")
+    with patch("src.routers.auth.smtp_configured", return_value=False):
+        resp = _register(auth_client, "ann@corp.example")
+        assert resp.status_code == 201
+        assert resp.json() == {"verification_required": True, "email": "ann@corp.example"}
+        assert "access_token" not in resp.json()
+
+        assert _login(auth_client, "ann@corp.example").status_code == 403
+        user = db.query(User).filter(User.email == "ann@corp.example").one()
+        user.email_verified = True
+        db.commit()
+        assert _login(auth_client, "ann@corp.example").status_code == 200
+
+
+def test_a_wrong_password_on_an_unverified_account_is_still_a_plain_401(auth_client, db):
+    _setup_owner(auth_client)
+    _set_allowed_domains(db, "corp.example")
+    _register(auth_client, "ann@corp.example")
+    resp = auth_client.post("/auth/login", json={"email": "ann@corp.example", "password": "not-the-password-1"})
+    assert resp.status_code == 401
+
+
+def test_a_configured_smtp_also_requires_verification_without_a_domain_list(auth_client, db):
+    _setup_owner(auth_client)
+    with patch("src.routers.auth.smtp_configured", return_value=True), patch(
+        "src.routers.auth._send_verification_email_best_effort"
+    ):
+        resp = _register(auth_client, "anyone@example.org")
+        assert resp.status_code == 201 and resp.json()["verification_required"] is True
+        assert _login(auth_client, "anyone@example.org").status_code == 403
+
+
+def test_an_invited_registrant_is_gated_too_and_the_workspace_admin_is_not(auth_client, db):
+    owner = _setup_owner(auth_client)
+    org = org_repo.get_or_create(db, github_login="acme")
+    token = invitation_repo.create(
+        db, org_id=org.id, email="guest@elsewhere.example", invited_by_user_id=owner["user"]["id"]
+    ).token
+    _set_allowed_domains(db, "corp.example")
+    with patch("src.routers.auth.smtp_configured", return_value=False):
+        resp = _register(auth_client, "guest@elsewhere.example", token)
+        assert resp.json()["verification_required"] is True
+        assert _login(auth_client, "guest@elsewhere.example").status_code == 403
+        assert _login(auth_client, "owner@example.com").status_code == 200  # created by /auth/setup, verified
+

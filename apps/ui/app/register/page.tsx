@@ -24,6 +24,8 @@ function RegisterForm() {
   const [confirm, setConfirm] = useState("")
   const [error, setError] = useState("")
   const [isSubmitting, setIsSubmitting] = useState(false)
+  // Set when the server wants the address verified before the account can sign in (no session was issued).
+  const [verifyEmail, setVerifyEmail] = useState<string | null>(null)
   // Unknown until the server answers (the form shows meanwhile); false when an admin turned sign-ups off.
   const [registrationEnabled, setRegistrationEnabled] = useState(true)
 
@@ -60,13 +62,12 @@ function RegisterForm() {
 
     setIsSubmitting(true)
     try {
-      const { access_token, user: newUser, pending_invitations } = await api.auth.register(
-        email,
-        password,
-        name || undefined,
-        inviteToken ?? undefined,
-      )
-      setSession(access_token, newUser, pending_invitations)
+      const result = await api.auth.register(email, password, name || undefined, inviteToken ?? undefined)
+      if ("verification_required" in result) {
+        setVerifyEmail(result.email)
+        return
+      }
+      setSession(result.access_token, result.user, result.pending_invitations)
       router.replace(next)
     } catch (err) {
       setError(err instanceof Error ? err.message : "Registration failed")
@@ -85,7 +86,11 @@ function RegisterForm() {
           <h1 className="text-2xl font-semibold text-foreground">Create an account</h1>
         </div>
 
-        {!registrationEnabled && !inviteToken ? (
+        {verifyEmail ? (
+          <p role="status" className="text-sm text-foreground">
+            Check your inbox: we sent a verification link to {verifyEmail}. Follow it before signing in.
+          </p>
+        ) : !registrationEnabled && !inviteToken ? (
           <p role="status" className="text-sm text-muted-foreground">
             New sign-ups are turned off on this server. Ask an admin to create an account or send an invitation.
           </p>
