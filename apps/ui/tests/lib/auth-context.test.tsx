@@ -561,32 +561,51 @@ describe("AuthProvider authUnconfirmed", () => {
     expect(result.current.sessionCheckFailed).toBe(true);
   });
 
-  it("clearLocalSession drops a failed session check, so a signed-out user is sent to login again", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    vi.stubGlobal(
-      "fetch",
-      vi.fn((input: RequestInfo | URL) => {
-        const url = String(input);
-        if (url.endsWith("/auth/me")) return Promise.reject(new Error("network down"));
-        return Promise.reject(new Error(`Unexpected fetch: ${url}`));
-      }),
-    );
-    const wrapper = ({ children }: { children: React.ReactNode }) => (
-      <AuthProvider>{children}</AuthProvider>
-    );
-    const { result } = renderHook(() => useAuth(), { wrapper });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(2000);
-    });
-    await waitFor(() => expect(result.current.sessionCheckFailed).toBe(true));
+  describe("clearLocalSession after a failed session check", () => {
+    async function failCheckThenClear(meAfterClear: () => Promise<Response>) {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      let failing = true;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((input: RequestInfo | URL) => {
+          const url = String(input);
+          if (url.endsWith("/auth/me")) return failing ? Promise.reject(new Error("network down")) : meAfterClear();
+          return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+        }),
+      );
+      const wrapper = ({ children }: { children: React.ReactNode }) => (
+        <AuthProvider>{children}</AuthProvider>
+      );
+      const { result } = renderHook(() => useAuth(), { wrapper });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      await waitFor(() => expect(result.current.sessionCheckFailed).toBe(true));
+      failing = false;
+      // What the verify-email page does once verification succeeds.
+      act(() => {
+        result.current.clearLocalSession();
+      });
+      return result;
+    }
 
-    // What the verify-email page does once verification succeeds.
-    act(() => {
-      result.current.clearLocalSession();
+    it("drops the failure once the server confirms there is no cookie session, so login applies", async () => {
+      const result = await failCheckThenClear(() => Promise.resolve(new Response(null, { status: 401 })));
+      await waitFor(() => expect(result.current.sessionCheckFailed).toBe(false));
+      expect(result.current.user).toBeNull();
     });
 
-    expect(result.current.sessionCheckFailed).toBe(false);
-    expect(result.current.user).toBeNull();
+    it("restores the cookie's user when its session is still valid (another account was verified)", async () => {
+      const result = await failCheckThenClear(() =>
+        Promise.resolve(
+          new Response(JSON.stringify({ id: 9, email: "cookie@example.com", name: null, is_workspace_admin: false }), {
+            status: 200,
+          }),
+        ),
+      );
+      await waitFor(() => expect(result.current.user?.id).toBe(9));
+      expect(result.current.sessionCheckFailed).toBe(false);
+    });
   });
 
   it("lets the latest reconnect check decide: a 200 that resolves after a newer 401 does not restore the session", async () => {

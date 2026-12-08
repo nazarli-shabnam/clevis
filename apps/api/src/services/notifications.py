@@ -104,11 +104,21 @@ def _resolve_public_ip(url: str) -> str:
     return next((i[4][0] for i in infos if i[0] == socket.AF_INET), infos[0][4][0])
 
 
+# Resolver threads in flight process-wide. A slot is held until getaddrinfo really returns (not just until the
+# caller stops waiting), so a resolver that hangs can only ever pin this many threads, however many deliveries run.
+_MAX_RESOLVER_THREADS = 16
+_resolver_slots = threading.BoundedSemaphore(_MAX_RESOLVER_THREADS)
+
+
 def _resolve_within(url: str, seconds: float) -> str:
     """_resolve_public_ip, raising DeliveryTimeout when it has not answered within `seconds`.
 
     getaddrinfo has no timeout of its own, so it runs on a daemon thread the caller stops waiting for at the
-    deadline. A lookup that answers in time leaves nothing behind; one stuck past it ends when the resolver does."""
+    deadline. The thread keeps its _resolver_slots slot until the lookup ends; when every slot is taken by stuck
+    lookups, waiting for one counts against the same deadline."""
+    deadline = time.monotonic() + max(seconds, 0.0)
+    if not _resolver_slots.acquire(timeout=max(seconds, 0.0)):
+        raise DeliveryTimeout
     outcome: list = []
 
     def resolve() -> None:
@@ -116,10 +126,16 @@ def _resolve_within(url: str, seconds: float) -> str:
             outcome.append(("ok", _resolve_public_ip(url)))
         except BaseException as exc:  # handed back to the caller below
             outcome.append(("error", exc))
+        finally:
+            _resolver_slots.release()
 
-    worker = threading.Thread(target=resolve, name="notify-dns", daemon=True)
-    worker.start()
-    worker.join(max(seconds, 0.0))
+    try:
+        worker = threading.Thread(target=resolve, name="notify-dns", daemon=True)
+        worker.start()
+    except BaseException:
+        _resolver_slots.release()
+        raise
+    worker.join(max(deadline - time.monotonic(), 0.0))
     if not outcome:
         raise DeliveryTimeout
     kind, value = outcome[0]
