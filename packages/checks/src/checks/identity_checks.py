@@ -12,6 +12,15 @@ from __future__ import annotations
 
 from checks.base import Check, CheckMetadata
 
+# Repository permission levels GitHub reports below admin (``pull``/``push`` are the older names of read/write).
+# Anything else (``unknown``, which a ``member`` webhook without ``changes.permission`` is stored as, or a
+# custom role) could be admin.
+_BELOW_ADMIN = frozenset({"read", "pull", "triage", "write", "push", "maintain"})
+
+
+def _may_be_admin(collaborator: dict) -> bool:
+    return collaborator.get("permission") not in _BELOW_ADMIN
+
 
 class MembersWithout2FA(Check):
     """Fails when any org member is recorded without two-factor authentication.
@@ -56,7 +65,8 @@ class OutsideCollaboratorsWithAdmin(Check):
     reconcile that classifies them as outside collaborators, so it covers the collaborators Clevis has learned
     about, not necessarily every one on GitHub. A collaborator not yet classified (``is_outside_collaborator`` is
     NULL) who holds admin could be a violation, so with no known one the result is an ``error`` (partial), not a
-    pass; an unclassified collaborator below admin cannot matter and is ignored."""
+    pass; an unclassified collaborator below admin cannot matter and is ignored. A permission Clevis does not know
+    (stored as ``unknown``) is treated the same way: it may be admin, so it cannot count toward a pass."""
 
     metadata = CheckMetadata(
         check_id="repository_no_outside_collaborator_admins",
@@ -77,15 +87,18 @@ class OutsideCollaboratorsWithAdmin(Check):
         outside = [c for c in self._collaborators if c.get("is_outside_collaborator") is True]
         admins = [c for c in outside if c.get("permission") == "admin"]
         unclassified_admins = [
-            c for c in self._collaborators if c.get("is_outside_collaborator") is None and c.get("permission") == "admin"
+            c for c in self._collaborators if c.get("is_outside_collaborator") is None and _may_be_admin(c)
         ]
+        unknown_permission = [c for c in outside if c.get("permission") != "admin" and _may_be_admin(c)]
         if admins:
             return {"status": "fail", "value": {"checked": len(outside), "missing": len(admins)}}
-        if unclassified_admins:
-            return {
-                "status": "error",
-                "value": {"checked": len(outside), "missing": 0, "unclassified_admins": len(unclassified_admins)},
-            }
+        if unclassified_admins or unknown_permission:
+            value = {"checked": len(outside), "missing": 0}
+            if unclassified_admins:
+                value["unclassified_admins"] = len(unclassified_admins)
+            if unknown_permission:
+                value["unknown_permission"] = len(unknown_permission)
+            return {"status": "error", "value": value}
         if not outside:
             return {"status": "pass", "value": "No outside collaborators have been recorded."}
         return {"status": "pass", "value": {"checked": len(outside), "missing": 0}}

@@ -19,6 +19,18 @@ def _q(branch) -> str:
     return quote(str(branch), safe="")
 
 
+def _repo_api_path(owner: str, repo: dict) -> str:
+    """``owner/name`` for a repo's REST URLs. The repo's own ``full_name`` is used when it has one: a repo listed
+    for ``owner`` can live under a different login (a renamed account, a transfer, different letter case), and
+    building the path from ``owner`` and ``name`` then addresses a repo that does not exist."""
+    full_name = repo.get("full_name")
+    if isinstance(full_name, str):
+        parts = full_name.split("/")
+        if len(parts) == 2 and all(parts):
+            return full_name
+    return f"{owner}/{repo['name']}"
+
+
 class PaginationTruncatedError(RuntimeError):
     """More pages remained after _MAX_PAGES. The affected check reports "error" (counted against the
     score) instead of a false "pass". `results` holds what was fetched, for a caller that can
@@ -289,7 +301,7 @@ class BranchProtectionEnabled(Check):
             checked += 1
             branch = repo.get("default_branch")
             try:
-                details = _get(f"{base_url}/repos/{owner}/{repo['name']}/branches/{_q(branch)}", token)
+                details = _get(f"{base_url}/repos/{_repo_api_path(owner, repo)}/branches/{_q(branch)}", token)
                 if details.get("protected"):
                     protected += 1
                 else:
@@ -394,7 +406,7 @@ class DependabotAlertsCheck(Check):
                 # Paginated: GitHub returns 30 alerts per page by default, and counts past page 1
                 # would otherwise be dropped (a repo with 30+ low alerts hides its criticals).
                 alerts = _get_all_pages(
-                    base_url, f"/repos/{owner}/{repo['name']}/dependabot/alerts?state=open", token
+                    base_url, f"/repos/{_repo_api_path(owner, repo)}/dependabot/alerts?state=open", token
                 )
             except httpx.HTTPStatusError as exc:
                 # GitHub answers a repo with Dependabot alerts turned off with a 403 saying so
@@ -460,7 +472,7 @@ class CodeScanningCheck(Check):
         for repo in repos:
             try:
                 alerts = _get_all_pages(
-                    base_url, f"/repos/{owner}/{repo['name']}/code-scanning/alerts?state=open", token
+                    base_url, f"/repos/{_repo_api_path(owner, repo)}/code-scanning/alerts?state=open", token
                 )
             except httpx.HTTPStatusError as exc:
                 # 404 = no code scanning analysis has ever run on the repo. That is code scanning
@@ -523,11 +535,12 @@ class DefaultBranchNoForcePushCheck(Check):
         for repo in repos:
             branch = repo.get("default_branch")
             name = repo["name"]
+            repo_owner, repo_name = _repo_api_path(owner, repo).split("/", 1)
             no_classic_protection = False
             try:
                 # The plain /branches/{branch} response never includes
                 # `allow_force_pushes`; only the protection sub-resource does.
-                details = _get(f"{base_url}/repos/{owner}/{name}/branches/{_q(branch)}/protection", token)
+                details = _get(f"{base_url}/repos/{repo_owner}/{repo_name}/branches/{_q(branch)}/protection", token)
                 classic_allows = bool((details.get("allow_force_pushes") or {}).get("enabled"))
             except httpx.HTTPStatusError as exc:
                 if exc.response.status_code != 404:
@@ -543,9 +556,9 @@ class DefaultBranchNoForcePushCheck(Check):
             if classic_allows:
                 # An active ruleset can still block force pushes, whatever classic protection says.
                 try:
-                    if no_classic_protection and not _branch_exists(base_url, owner, name, branch, token):
+                    if no_classic_protection and not _branch_exists(base_url, repo_owner, repo_name, branch, token):
                         continue  # empty repo: no default branch to protect
-                    ruleset_blocks = _has_non_fast_forward_rule(base_url, owner, name, branch, token)
+                    ruleset_blocks = _has_non_fast_forward_rule(base_url, repo_owner, repo_name, branch, token)
                 except httpx.HTTPError:
                     unknown += 1
                     continue

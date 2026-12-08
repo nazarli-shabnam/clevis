@@ -96,3 +96,7 @@ def test_the_scanner_sees_an_aliased_update_target():
     assert _VERBS["update"].findall("UPDATE api_tokens t SET revoked_at = now()") == ["api_tokens"]
     assert _VERBS["update"].findall("UPDATE api_tokens AS t SET revoked_at = now()") == ["api_tokens"]
     assert _VERBS["update"].findall("UPDATE jobs SET status = 'done'") == ["jobs"]
+
+
+def test_the_worker_role_may_read_the_org_login_a_jobs_account_is_checked_against(conn):
+    assert conn.execute("SELECT has_column_privilege('orgs', 'github_login', 'SELECT')").fetchone()[0]

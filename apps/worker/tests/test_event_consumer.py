@@ -1769,6 +1769,14 @@ def test_a_webhook_received_during_the_roster_fetch_is_stamped_after_the_snapsho
     assert seen["received_at"] > seen["synced_at"]
 
 
+def test_member_event_permission_falls_back_to_role_name_then_unknown():
+    """#1688: an 'added' event may carry changes.role_name instead of changes.permission."""
+    base = {"action": "added", "repository": {"full_name": "acme/widgets"}, "member": {"login": "c"}}
+    assert event_consumer._normalize_member_event({**base, "changes": {"permission": {"to": "write"}}})["permission"] == "write"
+    assert event_consumer._normalize_member_event({**base, "changes": {"role_name": {"to": "maintain"}}})["permission"] == "maintain"
+    assert event_consumer._normalize_member_event(base)["permission"] == "unknown"
+
+
 # --- deferred entries across replicas (#1684) ---------------------------------------------------
 
 
