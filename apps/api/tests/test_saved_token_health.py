@@ -94,6 +94,21 @@ def test_status_change_time_only_moves_when_the_status_changes(db):
     assert row.health_changed_at >= first and row.health_status == "ok"
 
 
+def test_an_expiry_learned_later_moves_the_change_time_but_a_repeat_does_not(db):
+    row = _row(db)
+    health.record(db, row.id, None, row.encrypted_token, Probe("ok"))
+    db.refresh(row)
+    first = row.health_changed_at
+    expires = NOW + timedelta(days=3)
+    health.record(db, row.id, None, row.encrypted_token, Probe("ok", None, expires, None))
+    db.refresh(row)
+    learned = row.health_changed_at
+    assert learned > first
+    health.record(db, row.id, None, row.encrypted_token, Probe("ok", None, expires, None))
+    db.refresh(row)
+    assert row.health_changed_at == learned
+
+
 def test_an_inconclusive_probe_keeps_what_an_earlier_one_learned(db):
     row = _row(db)
     expires = NOW + timedelta(days=5)

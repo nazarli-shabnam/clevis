@@ -382,8 +382,13 @@ def _saved_token_health_items(db: Session, tenant_id: int) -> list[dict]:
             title = f"Saved token for {t.org} expires in {days_left} day{'s' if days_left != 1 else ''}"
             detail = "Save a replacement before scans and jobs that fall back to it start failing."
             # updated_at moves when the token is re-saved, so a replacement's warning is newer than any read
-            # marker or dismissal made for the token it replaced.
-            at = max(expires_at - timedelta(days=WINDOW_DAYS), _aware(t.updated_at))
+            # marker or dismissal made for the token it replaced; health_changed_at is when an expiry was first
+            # learned, so one discovered inside the window is not dated before the admin's last read.
+            at = max(
+                expires_at - timedelta(days=WINDOW_DAYS),
+                _aware(t.updated_at),
+                _aware(t.health_changed_at) if t.health_changed_at is not None else _aware(t.updated_at),
+            )
         else:
             continue
         items.append(

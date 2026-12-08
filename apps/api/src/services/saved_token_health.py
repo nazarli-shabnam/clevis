@@ -91,7 +91,10 @@ def record(db: Session, row_id: int, tenant_id: int | None, probed_ciphertext: s
         "health_error": probe.error,
         "updated_at": SavedToken.updated_at,
     }
-    if row.health_status != probe.status:
+    # An expiry learned now dates the feed's expiring warning (a token saved long ago may first reveal one inside
+    # the warning window), so it counts as a change like a new status does.
+    newly_learned_expiry = probe.status == "ok" and probe.expires_at is not None and row.expires_at is None
+    if row.health_status != probe.status or newly_learned_expiry:
         values["health_changed_at"] = now
     if probe.status == "ok":  # an inconclusive probe must not erase what an earlier one learned
         values["scopes"] = probe.scopes
