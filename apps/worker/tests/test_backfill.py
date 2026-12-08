@@ -952,3 +952,9 @@ def test_fetch_events_does_not_sleep_through_a_spent_primary_quota():
 
     mock_sleep.assert_not_called()
     assert len(client.calls) == 1
+
+
+@pytest.mark.parametrize("status_code, skippable", [(401, False), (403, True), (404, True), (429, False)])
+def test_an_invalid_token_is_not_skipped_like_an_unreadable_repo(status_code, skippable):
+    """#1688: a 401 means the token itself is dead; skipping it would finish the backfill "done" with nothing read."""
+    assert backfill._is_skippable(_github_status_error(status_code, {}, "")) is skippable

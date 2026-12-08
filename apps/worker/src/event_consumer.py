@@ -243,9 +243,10 @@ def _normalize_security_alert(event_type: str, payload: dict, received_at: datet
 def _normalize_member_event(payload: dict) -> dict | None:
     """Return repo_collaborators column values for a `member` event, or None if malformed.
 
-    `changes.permission` is optional on both 'added' and 'edited' per GitHub's schemas, so
-    "unknown" is a legitimate fallback. is_outside_collaborator is None: this event can't
-    determine it; the reconciliation poll fills it in."""
+    `changes.permission` is optional on both 'added' and 'edited' per GitHub's schemas; an 'added' event may carry
+    `changes.role_name` instead, which is used next, and "unknown" is the last fallback (the identity check treats
+    it as possibly admin). is_outside_collaborator is None: this event can't determine it; the reconciliation
+    poll fills it in."""
     repository = payload.get("repository") or {}
     repo_full_name = repository.get("full_name")
     member = payload.get("member") or {}
@@ -253,7 +254,8 @@ def _normalize_member_event(payload: dict) -> dict | None:
     if not repo_full_name or not login:
         return None
 
-    permission = ((payload.get("changes") or {}).get("permission") or {}).get("to")
+    changes = payload.get("changes") or {}
+    permission = (changes.get("permission") or {}).get("to") or (changes.get("role_name") or {}).get("to")
     return {
         "repo": repo_full_name,
         "login": login,

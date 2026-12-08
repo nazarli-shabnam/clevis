@@ -2,6 +2,7 @@
 
 import json
 import uuid
+from datetime import timedelta
 from unittest.mock import MagicMock, patch
 
 import httpx
@@ -9,6 +10,7 @@ import psycopg
 import pytest
 
 import security_alerts_backfill as sab
+import security_alerts_store
 import worker
 from _crypto import encrypt_job_token
 from config import settings
@@ -58,17 +60,51 @@ def _alert(number, severity="critical", **extra):
 
 # --- fetching ---
 
-def test_fetch_open_alerts_follows_pages_and_treats_404_as_no_alerts():
+_NO_ANALYSIS = _Resp({"message": "no analysis found"}, status_code=404)
+
+
+def test_fetch_open_alerts_follows_pages_and_treats_no_code_scanning_analysis_as_no_alerts():
     client = _Client({
         "acme/api/dependabot/alerts": [
             _Resp([_alert(1)], links={"next": {"url": f"{BASE}/repos/acme/api/dependabot/alerts?page=2"}}),
             _Resp([_alert(2)]),
         ],
-        "acme/off/dependabot/alerts": _Resp({}, status_code=404),
+        "acme/off/code-scanning/alerts": _NO_ANALYSIS,
     })
 
     assert [a["number"] for a in sab.fetch_open_alerts(client, BASE, {}, "acme/api", "dependabot")] == [1, 2]
-    assert sab.fetch_open_alerts(client, BASE, {}, "acme/off", "dependabot") == []
+    assert sab.fetch_open_alerts(client, BASE, {}, "acme/off", "code_scanning") == []
+
+
+@pytest.mark.parametrize(
+    "kind, response",
+    [
+        ("dependabot", _Resp({"message": "Not Found"}, status_code=404)),  # repo went private / left the installation
+        ("code_scanning", _Resp({"message": "Not Found"}, status_code=404)),
+        ("code_scanning", _Resp("<html>", status_code=404)),
+        ("dependabot", _Resp({"message": "no analysis found"}, status_code=404)),  # only a code scanning answer
+    ],
+)
+def test_any_other_404_is_unreadable_not_an_empty_list(kind, response):
+    """#1688: a 404 that does not say "no analysis found" says nothing about the alerts, so it must not close them."""
+    client = _Client({"alerts": response})
+    with pytest.raises(httpx.HTTPStatusError) as exc:
+        sab.fetch_open_alerts(client, BASE, {}, "acme/gone", kind)
+    assert sab.is_unreadable(exc.value)
+
+
+def test_a_404_body_that_is_not_json_is_not_a_missing_analysis():
+    class _BadJson(_Resp):
+        def json(self):
+            raise ValueError("not json")
+
+    assert sab._no_code_scanning_analysis(_BadJson(None, status_code=404)) is False
+
+
+def test_an_invalid_token_is_not_unreadable():
+    """#1688: a 401 (expired token) must fail the job, not be skipped like one repo it cannot read."""
+    expired = httpx.HTTPStatusError("x", request=MagicMock(), response=_Resp({}, status_code=401))
+    assert not sab.is_unreadable(expired)
 
 
 def test_fetch_open_alerts_raises_for_other_failures_and_past_the_page_cap():
@@ -152,7 +188,7 @@ def _routes(**over):
     routes = {
         "/orgs/acme/repos": _Resp([{"full_name": "acme/api"}, {"full_name": "acme/locked"}]),
         "acme/api/dependabot/alerts": _Resp([_alert(1), _alert(2, "low")]),
-        "acme/api/code-scanning/alerts": _Resp({}, status_code=404),  # code scanning is off for this repo
+        "acme/api/code-scanning/alerts": _NO_ANALYSIS,  # code scanning never ran on this repo
         "acme/locked/dependabot/alerts": _Resp({}, status_code=403),  # the token cannot read these
         "acme/locked/code-scanning/alerts": _Resp([_alert(7, "error")]),
     }
@@ -167,7 +203,7 @@ def test_job_stores_open_alerts_and_records_only_the_lists_it_read_in_full(pg_co
     assert [(r, k, n) for r, k, n, _s, _a in alerts] == [
         ("acme/api", "dependabot", 1), ("acme/api", "dependabot", 2), ("acme/locked", "code_scanning", 7),
     ]
-    # api: dependabot read, code scanning 404 (off => complete with zero alerts); locked: dependabot 403 => NOT recorded
+    # api: dependabot read, code scanning "no analysis found" (=> complete with zero alerts); locked: dependabot 403 => NOT recorded
     assert synced == [("acme/api", "code_scanning"), ("acme/api", "dependabot"), ("acme/locked", "code_scanning")]
 
 
@@ -341,3 +377,84 @@ def test_nothing_is_recorded_when_a_rate_limit_interrupts_the_run(pg_conn, tenan
 
     alerts, synced = _rows(pg_conn, tenant_id)
     assert alerts == [] and synced == []  # the job is requeued whole; no partial completeness claim
+
+
+# --- #1688 ---
+
+def test_a_404_alert_list_closes_nothing_and_is_not_recorded_complete(pg_conn, tenant_id):
+    _insert_open_alert(pg_conn, tenant_id, 99, "now() - interval '1 day'")
+
+    _run(pg_conn, _Client(_routes(**{"acme/api/dependabot/alerts": _Resp({"message": "Not Found"}, status_code=404)})), tenant_id)
+
+    assert _state(pg_conn, tenant_id, 99) == "open"
+    _alerts, synced = _rows(pg_conn, tenant_id)
+    assert ("acme/api", "dependabot") not in synced
+
+
+def test_an_expired_token_fails_the_job_instead_of_finishing_done(pg_conn, tenant_id):
+    routes = _routes(**{"acme/api/dependabot/alerts": _Resp({"message": "Bad credentials"}, status_code=401)})
+    with patch.object(worker, "_mark_failed") as failed, patch.object(worker, "_mark_done") as done:
+        _run(pg_conn, _Client(routes), tenant_id)
+
+    done.assert_not_called()
+    assert "401" in failed.call_args.args[2]
+    assert _rows(pg_conn, tenant_id) == ([], [])
+
+
+def test_db_now_reads_the_database_clock_and_leaves_no_transaction_open(pg_conn):
+    value = sab.db_now(pg_conn)
+    assert value.tzinfo is not None
+    assert pg_conn.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
+    with pg_conn.cursor() as cur:
+        cur.execute("SELECT clock_timestamp() >= %s", (value,))
+        assert cur.fetchone()[0] is True
+    pg_conn.rollback()
+
+
+def _updated_at(conn, tenant_id, number):
+    with conn.cursor() as cur:
+        cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
+        cur.execute(
+            "SELECT state, updated_at FROM security_alerts WHERE tenant_id = %s AND repo = 'acme/api' AND number = %s",
+            (tenant_id, number),
+        )
+        return cur.fetchone()
+
+
+def test_a_close_is_stamped_with_the_listing_start_so_a_later_reopen_webhook_still_applies(pg_conn, tenant_id):
+    """#1688: stamping the close with the commit time made a reopen GitHub stamped in between look older than the
+    close, and the webhook upsert dropped it."""
+    _insert_open_alert(pg_conn, tenant_id, 96, "now() - interval '1 day'", "now() - interval '1 day'")
+    with pg_conn.cursor() as cur:
+        cur.execute("SELECT now() - interval '1 hour'")
+        fetched_before = cur.fetchone()[0]
+        cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
+        sab.close_missing(cur, tenant_id=tenant_id, repo="acme/api", kind="dependabot", open_numbers=[], fetched_before=fetched_before)
+    pg_conn.commit()
+
+    assert _updated_at(pg_conn, tenant_id, 96) == ("fixed", fetched_before)
+
+    reopened_at = fetched_before + timedelta(minutes=30)  # after the listing began, before "now"
+    with pg_conn.cursor() as cur:
+        cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
+        security_alerts_store.upsert_security_alert(
+            cur, tenant_id=tenant_id, repo="acme/api", kind="dependabot", number=96, state="open",
+            severity="critical", details={}, created_at=reopened_at, updated_at=reopened_at,
+        )
+    pg_conn.commit()
+
+    assert _updated_at(pg_conn, tenant_id, 96) == ("open", reopened_at)
+
+
+def test_closing_an_unlisted_repo_is_stamped_with_the_listing_start(pg_conn, tenant_id):
+    _insert_open_alert(pg_conn, tenant_id, 95, "now() - interval '1 day'", "now() - interval '1 day'")
+    with pg_conn.cursor() as cur:
+        cur.execute("SELECT now() - interval '1 hour'")
+        fetched_before = cur.fetchone()[0]
+        cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
+        sab.close_unlisted_repos(
+            cur, tenant_id=tenant_id, account_login="acme", listed_repos=["acme/other"], fetched_before=fetched_before
+        )
+    pg_conn.commit()
+
+    assert _updated_at(pg_conn, tenant_id, 95) == ("fixed", fetched_before)

@@ -124,9 +124,10 @@ _MAX_INSTALLATION_PAGES = 5
 
 def _is_skippable(error: httpx.HTTPStatusError) -> bool:
     """A genuine 4xx (e.g. the token can't read that repo): not worth failing the whole backfill for.
-    Rate limits and 5xx are not skippable; they propagate so the job is requeued."""
+    Rate limits and 5xx are not skippable; they propagate so the job is requeued. Nor is a 401: the token
+    itself is invalid (expired), so skipping would finish the job "done" having read almost nothing."""
     resp = error.response
-    return 400 <= resp.status_code < 500 and resp.status_code != 429 and not _is_secondary_rate_limit(resp)
+    return 400 <= resp.status_code < 500 and resp.status_code not in (401, 429) and not _is_secondary_rate_limit(resp)
 
 
 def _list_private_repos(
