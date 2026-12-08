@@ -117,7 +117,8 @@ def _resolve_within(url: str, seconds: float) -> str:
     deadline. The thread keeps its _resolver_slots slot until the lookup ends; when every slot is taken by stuck
     lookups, waiting for one counts against the same deadline."""
     deadline = time.monotonic() + max(seconds, 0.0)
-    if not _resolver_slots.acquire(timeout=max(seconds, 0.0)):
+    slots = _resolver_slots  # release the object acquired, even if the global is swapped meanwhile
+    if not slots.acquire(timeout=max(seconds, 0.0)):
         raise DeliveryTimeout
     outcome: list = []
 
@@ -127,13 +128,13 @@ def _resolve_within(url: str, seconds: float) -> str:
         except BaseException as exc:  # handed back to the caller below
             outcome.append(("error", exc))
         finally:
-            _resolver_slots.release()
+            slots.release()
 
     try:
         worker = threading.Thread(target=resolve, name="notify-dns", daemon=True)
         worker.start()
     except BaseException:
-        _resolver_slots.release()
+        slots.release()
         raise
     worker.join(max(deadline - time.monotonic(), 0.0))
     if not outcome:
