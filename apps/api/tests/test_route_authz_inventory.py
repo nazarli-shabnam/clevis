@@ -25,6 +25,7 @@ _PUBLIC = {
     ("GET", "/healthz"): "liveness probe",
     ("GET", "/invitations/{token}"): "the invitation token is the credential",
     ("POST", "/internal/jobs/{job_id}/installation-token"): "checks WORKER_API_TOKEN inline",
+    ("GET", "/internal/metrics"): "checks WORKER_API_TOKEN or a workspace admin bearer inline (operator_health._authorize)",
     ("POST", "/webhooks/github"): "authorised by the GitHub HMAC signature",
 }
 
