@@ -392,6 +392,15 @@ def test_stuck_dns_lookups_can_only_pin_a_bounded_number_of_threads(monkeypatch)
     assert notifications._resolve_within("https://x.example/h", 1) == "8.8.8.8"
 
 
+def test_a_thread_that_cannot_start_hands_its_resolver_slot_back(monkeypatch):
+    slots = threading.BoundedSemaphore(1)
+    monkeypatch.setattr(notifications, "_resolver_slots", slots)
+    with patch("src.services.notifications.threading.Thread.start", side_effect=RuntimeError("no threads")):
+        with pytest.raises(RuntimeError):
+            notifications._resolve_within("https://x.example/h", 0.05)
+    assert slots.acquire(blocking=False)  # the slot was released, not leaked
+
+
 def test_the_post_gets_only_what_is_left_of_the_deadline_after_the_lookup(db, acme):
     dest_id = _create(_client(db, acme["admin"])).json()["id"]
     dest = db.get(NotificationDestination, dest_id)
