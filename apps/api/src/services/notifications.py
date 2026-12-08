@@ -15,6 +15,7 @@ import json
 import logging
 import re
 import socket
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -103,6 +104,30 @@ def _resolve_public_ip(url: str) -> str:
     return next((i[4][0] for i in infos if i[0] == socket.AF_INET), infos[0][4][0])
 
 
+def _resolve_within(url: str, seconds: float) -> str:
+    """_resolve_public_ip, raising DeliveryTimeout when it has not answered within `seconds`.
+
+    getaddrinfo has no timeout of its own, so it runs on a daemon thread the caller stops waiting for at the
+    deadline. A lookup that answers in time leaves nothing behind; one stuck past it ends when the resolver does."""
+    outcome: list = []
+
+    def resolve() -> None:
+        try:
+            outcome.append(("ok", _resolve_public_ip(url)))
+        except BaseException as exc:  # handed back to the caller below
+            outcome.append(("error", exc))
+
+    worker = threading.Thread(target=resolve, name="notify-dns", daemon=True)
+    worker.start()
+    worker.join(max(seconds, 0.0))
+    if not outcome:
+        raise DeliveryTimeout
+    kind, value = outcome[0]
+    if kind == "error":
+        raise value
+    return value
+
+
 def validate_destination_url(url: str) -> None:
     """Raise UnsafeDestinationURL unless `url` is an https URL resolving only to public IPs."""
     _resolve_public_ip(url)
@@ -134,7 +159,7 @@ async def _post_async(url: str, ip: str, body: bytes, headers: dict) -> tuple[in
             return resp.status_code, resp.is_success
 
 
-def _post(url: str, ip: str, body: bytes, headers: dict) -> tuple[int, bool]:
+def _post(url: str, ip: str, body: bytes, headers: dict, deadline: float | None = None) -> tuple[int, bool]:
     """Deliver one POST within _DELIVERY_DEADLINE_SECONDS in total, raising DeliveryTimeout past it.
 
     httpx's timeout bounds each socket operation, so an endpoint dripping its response a byte at a time never
@@ -143,7 +168,7 @@ def _post(url: str, ip: str, body: bytes, headers: dict) -> tuple[int, bool]:
     Callers are plain threads (the sweeps, the notify_* thread pools, a sync route), never an event loop."""
 
     async def run() -> tuple[int, bool]:
-        with anyio.fail_after(_DELIVERY_DEADLINE_SECONDS):
+        with anyio.fail_after(_DELIVERY_DEADLINE_SECONDS if deadline is None else deadline):
             return await _post_async(url, ip, body, headers)
 
     try:
@@ -258,14 +283,19 @@ def send(
     key = settings.job_secret_key.get_secret_value()
     try:
         url = decrypt_job_token(dest.encrypted_url, key)
-        ip = _resolve_public_ip(url)
+        # One deadline covers the DNS lookup and the POST together, so a slow resolver can't stretch a delivery.
+        started = time.monotonic()
+        ip = _resolve_within(url, _DELIVERY_DEADLINE_SECONDS)
         body = json.dumps(build_payload(dest.kind, event, text, data or {})).encode()
         headers = {"Content-Type": "application/json", "X-Clevis-Event": event}
         if dest.kind == "generic" and dest.encrypted_secret:
             timestamp = str(int(time.time()))
             headers["X-Clevis-Timestamp"] = timestamp
             headers["X-Clevis-Signature"] = sign(decrypt_job_token(dest.encrypted_secret, key), body, timestamp)
-        status_code, success = _post(url, ip, body, headers)
+        remaining = _DELIVERY_DEADLINE_SECONDS - (time.monotonic() - started)
+        if remaining <= 0:
+            raise DeliveryTimeout
+        status_code, success = _post(url, ip, body, headers, deadline=remaining)
     except UnsafeDestinationURL as exc:
         return False, str(exc)
     except DeliveryTimeout:

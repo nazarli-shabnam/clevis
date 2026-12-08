@@ -348,6 +348,41 @@ def test_send_gives_up_on_an_endpoint_that_never_finishes_responding_and_cancels
     assert threading.active_count() <= threads_before  # and no worker thread was left behind
 
 
+def test_a_slow_dns_lookup_counts_toward_the_delivery_deadline(db, acme):
+    dest_id = _create(_client(db, acme["admin"])).json()["id"]
+    dest = db.get(NotificationDestination, dest_id)
+    release = threading.Event()
+
+    def slow_lookup(*args, **kwargs):
+        release.wait(5)
+        return [(2, 1, 6, "", ("8.8.8.8", 443))]
+
+    with patch("src.services.notifications.socket.getaddrinfo", side_effect=slow_lookup), patch.object(
+        notifications, "_DELIVERY_DEADLINE_SECONDS", 0.2
+    ), patch("src.services.notifications._post") as post:
+        started = time.monotonic()
+        assert notifications.send(dest, "test", "hi") == (False, "timed out")
+        assert time.monotonic() - started < 2
+        release.set()
+    post.assert_not_called()
+
+
+def test_the_post_gets_only_what_is_left_of_the_deadline_after_the_lookup(db, acme):
+    dest_id = _create(_client(db, acme["admin"])).json()["id"]
+    dest = db.get(NotificationDestination, dest_id)
+    with _public_dns(), patch("src.services.notifications._post", return_value=(200, True)) as post:
+        assert notifications.send(dest, "test", "hi") == (True, "HTTP 200")
+    deadline = post.call_args.kwargs["deadline"]
+    assert 0 < deadline <= notifications._DELIVERY_DEADLINE_SECONDS
+
+
+def test_a_lookup_error_inside_the_deadline_is_still_reported_as_unsafe(db, acme):
+    dest_id = _create(_client(db, acme["admin"])).json()["id"]
+    dest = db.get(NotificationDestination, dest_id)
+    with patch("src.services.notifications.socket.getaddrinfo", side_effect=socket.gaierror("no such host")):
+        assert notifications.send(dest, "test", "hi") == (False, "destination host could not be resolved")
+
+
 def test_send_still_maps_errors_raised_while_posting(db, acme):
     dest_id = _create(_client(db, acme["admin"])).json()["id"]
     dest = db.get(NotificationDestination, dest_id)
