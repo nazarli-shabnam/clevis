@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 
 from src.core.auth import UserOut, require_auth
-from src.core.db import Job, User, get_db
+from src.core.db import Job, User, get_db, set_session_user
 from src.repositories import audit_repo, installation_repo, org_membership_repo, org_repo, scan_results_repo, tenant_repo
 from src.routers.analytics import router
 
@@ -1483,7 +1483,8 @@ def test_cockpit_cache_is_not_shared_across_users(db, monkeypatch):
     for email in ("a@example.com", "b@example.com"):
         user = _make_user(db, email)
         a = FastAPI()
-        a.dependency_overrides[require_auth] = lambda user=user: user
+        # What the real require_auth does; without it the per-user context is gone after tenant_repo commits.
+        a.dependency_overrides[require_auth] = lambda user=user: (set_session_user(db, user.id), user)[1]
         a.dependency_overrides[get_db] = lambda: db
         a.include_router(router)
         clients.append(TestClient(a))
