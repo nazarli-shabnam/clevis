@@ -4,10 +4,12 @@ import http.client
 import importlib.util
 import json
 import ssl
+import threading
 from datetime import timedelta
 from pathlib import Path
 from unittest.mock import patch
 
+import anyio
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -246,22 +248,32 @@ def test_a_scan_older_than_the_reuse_window_is_rerun(db, acme):
 
 def test_concurrent_scans_for_one_org_run_once(db, acme):
     import asyncio
+    import threading
     import time
+
+    import anyio
 
     from src.routers import api_tokens
 
     token = _new_token(db, acme)
     resolved = api_token_repo.resolve(db, token)
     overview = {"owner": "acme", "score": 70, "total_checks": 2, "failed_checks": 1, "repo_count": 3, "checks": CHECKS}
+    scanning = threading.Event()
 
     def slow_overview(*_args, **_kwargs):
+        scanning.set()
         time.sleep(0.2)  # long enough that the second caller arrives while the first is scanning
         return overview
 
+    async def second_once_the_first_is_scanning():
+        # Both calls share this test's one Session, which two threads must not use at once (run_scan's DB steps
+        # run in worker threads). Production requests each have their own; here the second call starts only once
+        # the first holds no connection, during its GitHub scan, and then has to queue behind it.
+        await anyio.to_thread.run_sync(lambda: scanning.wait(10))
+        return await api_tokens.run_scan("acme", resolved, db)
+
     async def both():
-        return await asyncio.gather(
-            api_tokens.run_scan("acme", resolved, db), api_tokens.run_scan("acme", resolved, db)
-        )
+        return await asyncio.gather(api_tokens.run_scan("acme", resolved, db), second_once_the_first_is_scanning())
 
     api_tokens._scan_locks.clear()
     with (
@@ -736,6 +748,34 @@ def test_api_token_scan_holds_no_connection_while_queued_or_scanning_and_restore
     assert seen["released_before_github"] is True
     assert seen["tenant_during_github"] in {"", None}  # nothing leaks onto the pooled connection
     assert scan_results_repo.latest_with_checks(db, "acme", acme["org"].tenant_id)["score"] == 70
+
+
+@pytest.mark.asyncio
+async def test_a_connection_release_does_not_wait_for_a_worker_thread_held_by_a_pool_waiter():
+    from src.routers import api_tokens as module
+
+    limiter = anyio.to_thread.current_default_thread_limiter()
+    old_total = limiter.total_tokens
+    started, gate, released = threading.Event(), threading.Event(), []
+
+    def pool_waiter():
+        started.set()
+        gate.wait(10)
+
+    limiter.total_tokens = 1
+    try:
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(anyio.to_thread.run_sync, pool_waiter)
+            while not started.is_set():
+                await anyio.sleep(0.01)
+            with patch.object(module, "release_connection", released.append), anyio.fail_after(5):
+                await module._release("session")
+            gate.set()
+    finally:
+        gate.set()
+        limiter.total_tokens = old_total
+
+    assert released == ["session"]
 
 
 # --- creator leaves the org (#1020) ---

@@ -96,8 +96,9 @@ def resolve_org_role(db: Session, org_login: str, user_id: int, min_role: Litera
 
 
 def require_org_role(min_role: Literal["member", "admin"]):
-    """Dependency factory: 404 if org_login (path param) doesn't exist, 403 if the
-    current user isn't a member of it or is below min_role."""
+    """Dependency factory: 404 if org_login (path param) isn't connected, or the current user isn't a member
+    of it (the same answer for both, so the route can't be used to learn which orgs are connected); 403 only
+    for a member who is below min_role."""
 
     def dependency(
         org_login: str,
@@ -107,26 +108,30 @@ def require_org_role(min_role: Literal["member", "admin"]):
         ctx = resolve_org_role(db, org_login, user.id, min_role)
         if ctx is not None:
             return ctx
-        if org_repo.get_by_login_ci(db, org_login) is None:
-            if installation_repo.get_for_user(db, user.id, org_login) is not None:
-                # The caller connected the App on this personal account: it is connected, just not an org.
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail=(
-                        f"'{org_login}' is your personal account, which Clevis shows in personal scope. This "
-                        "page works for organization accounts only."
-                    ),
-                )
+        org = org_repo.get_by_login_ci(db, org_login)
+        if org is not None:
+            org = org_repo.ensure_tenant_linked(db, org)
+            if tenant_repo.get_membership(db, org.tenant_id, user.id) is not None:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Org access required")
+        # An org that is not connected and one the caller does not belong to get the identical answer below.
+        if installation_repo.get_for_user(db, user.id, org_login) is not None:
+            # The caller connected the App on this personal account: it is connected, just not an org.
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=(
-                    f"'{org_login}' isn't connected to Clevis yet — sign in with GitHub or "
-                    "install the GitHub App for this org first. A pasted personal access token "
-                    "connects the org only if it has read:org scope and GitHub confirms you "
-                    "administer it."
+                    f"'{org_login}' is your personal account, which Clevis shows in personal scope. This "
+                    "page works for organization accounts only."
                 ),
             )
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Org access required")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=(
+                f"'{org_login}' isn't connected to Clevis yet — sign in with GitHub or "
+                "install the GitHub App for this org first. A pasted personal access token "
+                "connects the org only if it has read:org scope and GitHub confirms you "
+                "administer it."
+            ),
+        )
 
     return dependency
 

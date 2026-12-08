@@ -9,6 +9,7 @@ from src.core.config import settings
 from src.core.db import engine
 from src.core.logging import setup_logging
 from src.core.middleware import CookieOriginMiddleware, RequestIdMiddleware, SecurityHeadersMiddleware
+from src.core.key_posture import warn_if_job_secret_key_short
 from src.core.rls_posture import warn_if_rls_bypassed
 from src.core.coded_errors import CodedHTTPException, coded_http_exception_handler
 from src.core.validation_errors import validation_error_handler
@@ -74,6 +75,7 @@ _cors_origins = settings.cors_origins
 async def lifespan(_: FastAPI):
     setup_logging()
     warn_if_private_key_invalid()
+    warn_if_job_secret_key_short(settings.job_secret_key.get_secret_value())
     retention_sweep.stop_requested.clear()
     # Separate tasks: unrelated concerns, each tolerating its own iteration errors.
     tasks = [

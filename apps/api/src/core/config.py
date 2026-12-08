@@ -1,12 +1,19 @@
+import os
 from pathlib import Path
 from typing import Literal
 
 from pydantic import SecretStr, field_validator
+from dotenv import dotenv_values
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 AUTH_SECRET_MIN_LENGTH = 32
 AUTH_SECRET_TOO_SHORT = (
     f"AUTH_SECRET must be at least {AUTH_SECRET_MIN_LENGTH} characters (generate one with: openssl rand -hex 32)"
+)
+
+CORS_WILDCARD_REJECTED = (
+    'CORS_ORIGINS must list the UI origins explicitly (e.g. ["https://clevis.example.com"]); "*" is not allowed '
+    "because the API sends credentialed responses"
 )
 
 _root = Path(__file__).resolve().parent
@@ -17,6 +24,16 @@ while _root != _root.parent:
         _env_file = str(candidate)
         break
     _root = _root.parent
+
+
+def export_previous_keys(env_file: str | None) -> None:
+    """checks.crypto reads the retired keys from the process environment, but a process started from source only
+    has `.env` read by Settings, so JOB_SECRET_KEY_PREVIOUS set there alone would be invisible to decryption and
+    to the rotation command. An environment value (Docker passes one) always wins."""
+    if env_file and "JOB_SECRET_KEY_PREVIOUS" not in os.environ:
+        value = dotenv_values(env_file).get("JOB_SECRET_KEY_PREVIOUS")
+        if value:
+            os.environ["JOB_SECRET_KEY_PREVIOUS"] = value
 
 
 class Settings(BaseSettings):
@@ -68,6 +85,15 @@ class Settings(BaseSettings):
             raise ValueError(AUTH_SECRET_TOO_SHORT)
         return v
 
+    @field_validator("cors_origins")
+    @classmethod
+    def _cors_origins_are_explicit(cls, v: list[str]) -> list[str]:
+        # The API allows credentials, and with credentials Starlette answers a "*" entry by echoing back
+        # whatever Origin the browser sent, so any site could read cookie-authenticated GETs (/auth/me, ...).
+        if any(origin.strip() == "*" for origin in v):
+            raise ValueError(CORS_WILDCARD_REJECTED)
+        return v
+
     @field_validator("github_app_private_key")
     @classmethod
     def _unescape_private_key_newlines(cls, v: SecretStr | None) -> SecretStr | None:
@@ -79,4 +105,5 @@ class Settings(BaseSettings):
         return SecretStr(v.get_secret_value().strip().replace("\\n", "\n"))
 
 
+export_previous_keys(_env_file)
 settings = Settings()

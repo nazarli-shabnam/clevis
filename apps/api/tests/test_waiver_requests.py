@@ -66,7 +66,7 @@ def test_a_member_can_request_and_it_is_audited_and_changes_nothing(db, world):
 
 
 def test_an_outsider_cannot_request(db, world):
-    assert _ask(db, world, who="outsider").status_code == 403
+    assert _ask(db, world, who="outsider").status_code == 404
 
 
 @pytest.mark.parametrize(

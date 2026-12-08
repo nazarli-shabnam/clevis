@@ -287,7 +287,7 @@ def test_events_non_member_forbidden(db):
     app.dependency_overrides[get_db] = lambda: db
     client = TestClient(app)
     resp = client.post("/github/orgs/acme/events", json={})
-    assert resp.status_code == 403
+    assert resp.status_code == 404
 
 
 # repo_events-backed path: only orgs with a connected GitHub App installation get ingested events.

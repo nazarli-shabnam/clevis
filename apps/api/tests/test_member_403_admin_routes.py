@@ -1,4 +1,5 @@
-"""A plain org member (and a signed-in outsider) must get 403 on every admin-gated org route (#1343).
+"""A plain org member must get 403 on every admin-gated org route (#1343), and a signed-in outsider the same 404
+an org that is not connected gets.
 
 Each route is hit with a member and with an outsider; a downgrade of its `require_org_role("admin")` to
 "member" (or its removal) turns the member case into a 2xx/4xx other than 403. The authorization check runs
@@ -76,7 +77,7 @@ def test_admin_route_refuses_non_admins_with_403(db, acme, who, method, path, bo
     with patch("src.routers.pr_nudges.resolve_org_token") as resolve_token:
         resp = client.request(method, path, json=body)
 
-    assert resp.status_code == 403, resp.text
+    assert resp.status_code == (404 if who == "outsider" else 403), resp.text
     # The nudge route posts comments and labels to GitHub as the App: it must not even look up a token.
     resolve_token.assert_not_called()
 

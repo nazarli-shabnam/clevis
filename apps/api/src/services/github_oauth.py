@@ -245,12 +245,20 @@ def fetch_identity(user_token: str) -> GitHubIdentity:
             user = u.json()
             if not isinstance(user, dict) or "id" not in user or "login" not in user:
                 raise GitHubOAuthError("GitHub profile is missing id or login")
-            email = user.get("email")
-            if not email:
-                e = client.get(f"{api}/user/emails", headers=headers)
-                e.raise_for_status()
-                emails = e.json()
-                email = _primary_verified_email(emails) if isinstance(emails, list) else None
+            # Always read /user/emails: the profile's public email carries no verified flag, and the address
+            # is what links the GitHub sign-in to an existing Clevis account.
+            e = client.get(f"{api}/user/emails", headers=headers)
+            if e.status_code in (403, 404):
+                # The App was registered without the "Email addresses: read" account permission. The server log
+                # carries the cause (the UI only shows a generic sign-in failure).
+                raise GitHubOAuthError(
+                    f"GitHub refused GET /user/emails (HTTP {e.status_code}): grant the GitHub App the "
+                    "'Email addresses: read' account permission (GitHub App settings > Permissions & events > "
+                    "Account permissions), then sign in again"
+                )
+            e.raise_for_status()
+            emails = e.json()
+            email = _primary_verified_email(emails, preferred=user.get("email")) if isinstance(emails, list) else None
     except (httpx.HTTPError, ValueError) as exc:
         raise GitHubOAuthError(f"GitHub profile lookup failed: {exc.__class__.__name__}") from exc
     if not email:
@@ -296,8 +304,14 @@ def list_user_org_memberships(user_token: str) -> list[GitHubOrgMembership]:
     return memberships
 
 
-def _primary_verified_email(emails: list[dict]) -> str | None:
+def _primary_verified_email(emails: list[dict], preferred: object = None) -> str | None:
     emails = [e for e in emails if isinstance(e, dict)]
+    if isinstance(preferred, str) and preferred:
+        # The profile's public email, but only if GitHub lists it as verified.
+        for entry in emails:
+            address = entry.get("email")
+            if entry.get("verified") and isinstance(address, str) and address.lower() == preferred.lower():
+                return address
     for entry in emails:
         if entry.get("primary") and entry.get("verified"):
             return entry.get("email")

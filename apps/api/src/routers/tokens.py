@@ -11,7 +11,7 @@ from typing import Annotated
 
 from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, Depends, HTTPException, Path
-from pydantic import BaseModel, ConfigDict, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from sqlalchemy import func, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -35,9 +35,21 @@ class TokenMeta(BaseModel):
     updated_at: datetime
 
 
+# Far above any GitHub token (fine-grained PATs are ~93 characters); refuses an oversized body before it is
+# encrypted and stored.
+_MAX_TOKEN_LEN = 1000
+
+
 class UpsertTokenRequest(BaseModel):
     token: SecretStr
-    label: str | None = None
+    label: str | None = Field(default=None, max_length=200)
+
+    @field_validator("token")
+    @classmethod
+    def _token_not_oversized(cls, v: SecretStr) -> SecretStr:
+        if len(v.get_secret_value()) > _MAX_TOKEN_LEN:
+            raise ValueError(f"token must be at most {_MAX_TOKEN_LEN} characters")
+        return v
 
 
 class VerifyTokenRequest(BaseModel):
