@@ -41,6 +41,21 @@ def webhook_client(db, monkeypatch):
     return TestClient(app)
 
 
+@pytest.fixture(autouse=True)
+def _forget_applied_deliveries():
+    # Rename/move deliveries are remembered in Redis by body hash (replay protection); several tests here
+    # post identical bodies, so each test starts with none remembered.
+    def _clear():
+        client = get_redis_client()
+        for pattern in ("webhook:applied:*", "webhook:applying:*"):
+            for key in client.scan_iter(match=pattern):
+                client.delete(key)
+
+    _clear()
+    yield
+    _clear()
+
+
 @pytest.fixture()
 def redis_client():
     # FLUSHDB, not a per-test key prefix: the ingestion path's stream key is a fixed
@@ -871,3 +886,289 @@ def test_repository_event_that_does_not_change_the_name_or_owner_changes_nothing
     db.expire_all()
     db.execute(text(f"SET LOCAL app.tenant_id = {int(org.tenant_id)}"))
     assert sorted(waiver.repos) == ["API", "other"]
+
+
+def test_a_replayed_organization_renamed_delivery_does_not_rename_the_org_back(db, webhook_client):
+    org = org_repo.get_or_create(db, github_login="first", github_org_id=321)
+    to_second = {"action": "renamed", "organization": {"id": 321, "login": "second"}, "changes": {"login": {"from": "first"}}}
+    to_third = {"action": "renamed", "organization": {"id": 321, "login": "third"}, "changes": {"login": {"from": "second"}}}
+    _post(webhook_client, "organization", to_second, headers_extra={"X-GitHub-Delivery": "d-1"})
+    _post(webhook_client, "organization", to_third, headers_extra={"X-GitHub-Delivery": "d-2"})
+
+    # The same signed body again, under a fresh delivery id (the header is not signed).
+    resp = _post(webhook_client, "organization", to_second, headers_extra={"X-GitHub-Delivery": "d-replay"})
+
+    assert resp.status_code == 200
+    db.refresh(org)
+    assert org.github_login == "third"
+
+
+def test_a_replayed_repository_renamed_delivery_is_applied_once(db, webhook_client):
+    from src.core.db import AutomationRepoSetting
+
+    _tenant_with_repo_rows(db)
+    to_service = _repo_event("renamed", name="service", old_name="api")
+    to_api = _repo_event("renamed", name="api", old_name="service")
+    _post(webhook_client, "repository", to_service)
+    _post(webhook_client, "repository", to_api)
+    _post(webhook_client, "repository", to_service)
+
+    assert [r.repo for r in db.query(AutomationRepoSetting)] == ["acme/api"]
+
+
+def test_rename_handler_still_runs_when_redis_is_unreachable(db, webhook_client, monkeypatch):
+    class _BrokenClient:
+        def exists(self, *a, **k):
+            raise ConnectionError("redis unreachable")
+
+        def set(self, *a, **k):
+            raise ConnectionError("redis unreachable")
+
+        def xadd(self, *a, **k):
+            raise ConnectionError("redis unreachable")
+
+    monkeypatch.setattr(webhooks_module, "get_redis_client", lambda: _BrokenClient())
+    org = org_repo.get_or_create(db, github_login="old-name", github_org_id=321)
+
+    resp = _post(
+        webhook_client,
+        "organization",
+        {"action": "renamed", "organization": {"id": 321, "login": "new-name"}, "changes": {"login": {"from": "old-name"}}},
+    )
+
+    assert resp.status_code == 200
+    db.refresh(org)
+    assert org.github_login == "new-name"
+
+
+def test_a_failed_rename_is_not_remembered_so_a_retry_applies_it(db, webhook_client, monkeypatch):
+    org = org_repo.get_or_create(db, github_login="old-name", github_org_id=321)
+    body = {"action": "renamed", "organization": {"id": 321, "login": "new-name"}, "changes": {"login": {"from": "old-name"}}}
+    real = webhooks_module._handle_organization_renamed
+    monkeypatch.setattr(webhooks_module, "_handle_organization_renamed", lambda *a: (_ for _ in ()).throw(RuntimeError("db down")))
+    with pytest.raises(RuntimeError):
+        _post(webhook_client, "organization", body)
+
+    monkeypatch.setattr(webhooks_module, "_handle_organization_renamed", real)
+    resp = _post(webhook_client, "organization", body)
+
+    assert resp.status_code == 200
+    db.refresh(org)
+    assert org.github_login == "new-name"
+
+
+def test_a_failed_rename_still_raises_when_the_replay_mark_cannot_be_cleared(db, webhook_client, monkeypatch):
+    class _NoDeleteClient:
+        def exists(self, *a, **k):
+            return 0
+
+        def set(self, *a, **k):
+            return True
+
+        def delete(self, *a, **k):
+            raise ConnectionError("redis gone")
+
+    monkeypatch.setattr(webhooks_module, "get_redis_client", lambda: _NoDeleteClient())
+    monkeypatch.setattr(webhooks_module, "_handle_repository_moved", lambda *a: (_ for _ in ()).throw(RuntimeError("db down")))
+    with pytest.raises(RuntimeError):
+        _post(webhook_client, "repository", _repo_event("renamed", name="service", old_name="api"))
+
+
+_RENAME = {"action": "renamed", "organization": {"id": 321, "login": "new-name"}, "changes": {"login": {"from": "old-name"}}}
+
+
+def test_a_delivery_that_is_still_being_applied_is_not_applied_a_second_time(db, webhook_client, redis_client):
+    import hashlib
+    import json
+
+    org = org_repo.get_or_create(db, github_login="old-name", github_org_id=321)
+    body = json.dumps(_RENAME).encode()
+    digest = hashlib.sha256(body).hexdigest()
+    # Another worker holds the short "applying" mark for this exact body.
+    redis_client.set(f"webhook:applying:organization:{digest}", "1", ex=300)
+
+    resp = _post(webhook_client, "organization", _RENAME)
+
+    # Not 2xx: GitHub redelivers, so a mark left by an attempt that died cannot swallow the rename.
+    assert resp.status_code == 503
+    db.refresh(org)
+    assert org.github_login == "old-name"
+
+
+def test_a_body_first_sent_under_another_event_name_does_not_mark_the_real_handler_applied(db, webhook_client):
+    org = org_repo.get_or_create(db, github_login="old-name", github_org_id=321)
+
+    # The event header is not signed: the same signed body arrives first labelled "repository" ...
+    _post(webhook_client, "repository", _RENAME)
+    db.refresh(org)
+    assert org.github_login == "old-name"
+    # ... and must not stop the organization handler from applying it when it arrives correctly labelled.
+    assert _post(webhook_client, "organization", _RENAME).status_code == 200
+    db.refresh(org)
+    assert org.github_login == "new-name"
+
+
+def test_a_delivery_applied_while_this_one_took_the_applying_mark_is_not_applied_again(
+    db, webhook_client, redis_client, monkeypatch
+):
+    import hashlib
+    import json
+
+    org = org_repo.get_or_create(db, github_login="old-name", github_org_id=321)
+    digest = hashlib.sha256(json.dumps(_RENAME).encode()).hexdigest()
+    real_set = redis_client.set
+
+    def set_then_finish_elsewhere(key, *args, **kwargs):
+        ok = real_set(key, *args, **kwargs)
+        if key.startswith("webhook:applying:"):  # the first delivery finished just before we took the mark
+            real_set(f"webhook:applied:organization:{digest}", "1", ex=60)
+        return ok
+
+    monkeypatch.setattr(redis_client, "set", set_then_finish_elsewhere)
+    resp = _post(webhook_client, "organization", _RENAME)
+
+    assert resp.status_code == 200
+    db.refresh(org)
+    assert org.github_login == "old-name"
+    assert not redis_client.exists(f"webhook:applying:organization:{digest}")
+
+
+def test_an_attempt_that_died_before_completing_stays_retryable(db, webhook_client, redis_client):
+    """A killed process leaves only the short applying mark, which expires: no week-long 'applied' mark exists."""
+    import hashlib
+    import json
+
+    org = org_repo.get_or_create(db, github_login="old-name", github_org_id=321)
+    digest = hashlib.sha256(json.dumps(_RENAME).encode()).hexdigest()
+    redis_client.set(f"webhook:applying:organization:{digest}", "1", ex=300)
+    assert not redis_client.exists(f"webhook:applied:organization:{digest}")
+    redis_client.delete(f"webhook:applying:organization:{digest}")  # what the TTL does
+
+    resp = _post(webhook_client, "organization", _RENAME)
+
+    assert resp.status_code == 200
+    db.refresh(org)
+    assert org.github_login == "new-name"
+    assert redis_client.exists(f"webhook:applied:organization:{digest}")
+    assert not redis_client.exists(f"webhook:applying:organization:{digest}")
+
+
+def test_the_applied_mark_is_written_only_after_the_rename_is_committed(db, webhook_client, monkeypatch):
+    events = []
+    real_commit = db.commit
+    monkeypatch.setattr(db, "commit", lambda: (events.append("commit"), real_commit())[1])
+
+    class _Client:
+        def exists(self, *a, **k):
+            return 0
+
+        def set(self, key, *a, **k):
+            events.append(key.split(":")[1])
+            return True
+
+        def delete(self, *a, **k):
+            events.append("delete")
+
+        def xadd(self, *a, **k):
+            return "1-0"
+
+    monkeypatch.setattr(webhooks_module, "get_redis_client", lambda: _Client())
+    org_repo.get_or_create(db, github_login="old-name", github_org_id=321)
+    _post(webhook_client, "organization", _RENAME)
+
+    # Only what happens after the attempt starts matters (setup and the request itself commit too).
+    after_start = events[events.index("applying"):]
+    assert after_start.index("commit") < after_start.index("applied")
+
+
+def test_a_rename_rejected_for_a_conflict_is_not_recorded_as_applied(db, webhook_client, redis_client):
+    import hashlib
+    import json
+
+    org = org_repo.get_or_create(db, github_login="old-name", github_org_id=321)
+    org_repo.get_or_create(db, github_login="new-name", github_org_id=999)  # another connected org holds the login
+    digest = hashlib.sha256(json.dumps(_RENAME).encode()).hexdigest()
+
+    assert _post(webhook_client, "organization", _RENAME).status_code == 200
+
+    db.refresh(org)
+    assert org.github_login == "old-name"
+    assert not redis_client.exists(f"webhook:applied:organization:{digest}")  # a redelivery may still apply it
+
+
+def test_a_known_replay_is_never_applied_when_clearing_the_applying_mark_fails(db, webhook_client, monkeypatch):
+    calls = {"exists": 0}
+    stored: dict = {}
+    deletes: list = []
+
+    class _Client:
+        def exists(self, *a, **k):
+            calls["exists"] += 1
+            return 0 if calls["exists"] == 1 else 1  # applied while we were taking the mark
+
+        def set(self, key, value, *a, **k):
+            stored[key] = value
+            return True
+
+        def get(self, key, *a, **k):
+            return stored.get(key)
+
+        def delete(self, key, *a, **k):
+            deletes.append(key)
+            raise ConnectionError("redis gone")
+
+        def xadd(self, *a, **k):
+            return "1-0"
+
+    monkeypatch.setattr(webhooks_module, "get_redis_client", lambda: _Client())
+    org = org_repo.get_or_create(db, github_login="old-name", github_org_id=321)
+    assert _post(webhook_client, "organization", _RENAME).status_code == 200
+    db.refresh(org)
+    assert org.github_login == "old-name"
+    assert len(deletes) == 1 and deletes[0].startswith("webhook:applying:")  # cleanup ran, and its failure was handled
+
+
+def test_the_applying_mark_is_cleared_even_when_the_second_replay_check_fails(db, webhook_client, redis_client, monkeypatch):
+    import hashlib
+    import json
+
+    org = org_repo.get_or_create(db, github_login="old-name", github_org_id=321)
+    digest = hashlib.sha256(json.dumps(_RENAME).encode()).hexdigest()
+    real_exists = redis_client.exists
+    seen = {"n": 0}
+
+    def flaky_exists(key):
+        seen["n"] += 1
+        if seen["n"] == 2:
+            raise ConnectionError("redis blip")
+        return real_exists(key)
+
+    monkeypatch.setattr(redis_client, "exists", flaky_exists)
+    assert _post(webhook_client, "organization", _RENAME).status_code == 200
+    db.refresh(org)
+    assert org.github_login == "new-name"  # still applied (fail open) ...
+    assert not redis_client.exists(f"webhook:applying:organization:{digest}")  # ... and finalized, no stuck mark
+
+
+def test_a_redis_failure_after_the_rename_does_not_fail_the_delivery(db, webhook_client, monkeypatch):
+    class _Client:
+        def exists(self, *a, **k):
+            return 0
+
+        def set(self, key, *a, **k):
+            if "applied" in key:
+                raise ConnectionError("redis gone")
+            return True
+
+        def delete(self, *a, **k):
+            return 1
+
+        def xadd(self, *a, **k):
+            return "1-0"
+
+    monkeypatch.setattr(webhooks_module, "get_redis_client", lambda: _Client())
+    org = org_repo.get_or_create(db, github_login="old-name", github_org_id=321)
+    resp = _post(webhook_client, "organization", _RENAME)
+    assert resp.status_code == 200
+    db.refresh(org)
+    assert org.github_login == "new-name"

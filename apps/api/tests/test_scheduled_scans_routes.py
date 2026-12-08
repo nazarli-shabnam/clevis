@@ -83,10 +83,11 @@ def test_admin_can_override_clear_it_and_each_change_is_audited(db, world):
 
 
 def test_only_org_admins_can_read_or_change_the_setting(db, world):
-    for who in ("member", "outsider"):
+    # A member below admin is refused (403); an outsider gets the same 404 as an org that is not connected.
+    for who, refused in (("member", 403), ("outsider", 404)):
         c = _client(db, world["users"][who])
-        assert c.get("/orgs/acme/scheduled-scans").status_code == 403
-        assert c.put("/orgs/acme/scheduled-scans", json={"enabled": True}).status_code == 403
+        assert c.get("/orgs/acme/scheduled-scans").status_code == refused
+        assert c.put("/orgs/acme/scheduled-scans", json={"enabled": True}).status_code == refused
 
 
 # --- changes -----------------------------------------------------------------------------------------
@@ -142,7 +143,7 @@ def test_changes_are_tenant_scoped_and_need_membership(db, world):
     _scan(db, world["globex"], [_check("a", "pass")], 90, 2)
     _scan(db, world["globex"], [_check("a", "fail")], 10, 1)
     assert _client(db, world["users"]["member"]).get("/orgs/acme/analytics/changes").json()["has_previous"] is False
-    assert _client(db, world["users"]["member"]).get("/orgs/globex/analytics/changes").status_code == 403
+    assert _client(db, world["users"]["member"]).get("/orgs/globex/analytics/changes").status_code == 404
 
 
 def test_an_earlier_transient_error_that_now_passes_is_not_reported_as_fixed(db, world):

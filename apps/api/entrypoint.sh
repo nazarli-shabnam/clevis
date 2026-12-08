@@ -56,8 +56,9 @@ fi
 
 # Trust X-Forwarded-Proto from Traefik so request.url_for() (GitHub OAuth
 # redirect_uri) reports https instead of the http uvicorn receives behind the proxy --
-# otherwise GitHub rejects the callback. The default '*' trusts forwarded headers from any peer, which is only
-# right when nothing but the proxy can reach the API (the compose file publishes no port); set
-# FORWARDED_ALLOW_IPS (comma-separated IPs/CIDRs, e.g. the proxy's address) to trust only the proxy. It matters
-# because the per-IP rate limits and the IPs recorded in audit and session rows come from X-Forwarded-For.
-exec uvicorn src.main:app --host 0.0.0.0 --port 8080 --proxy-headers --forwarded-allow-ips="${FORWARDED_ALLOW_IPS:-*}"
+# otherwise GitHub rejects the callback. The default trusts loopback and the private ranges Docker allocates
+# its networks from (so a proxy on the compose network is trusted), not every peer; set FORWARDED_ALLOW_IPS
+# (comma-separated IPs/CIDRs, e.g. the proxy's address) to narrow it further, or to '*' to trust any peer. It
+# matters because the per-IP rate limits and the IPs recorded in audit and session rows come from X-Forwarded-For.
+_default_forwarded_allow_ips="127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7"
+exec uvicorn src.main:app --host 0.0.0.0 --port 8080 --proxy-headers --forwarded-allow-ips="${FORWARDED_ALLOW_IPS:-$_default_forwarded_allow_ips}"

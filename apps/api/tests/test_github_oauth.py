@@ -154,25 +154,50 @@ def test_fetch_identity_timeout_becomes_an_oauth_error():
             github_oauth.fetch_identity("gho_x")
 
 
-def test_fetch_identity_uses_profile_email():
-    with patch("src.services.github_oauth.httpx.Client") as mock_cls:
-        client = MagicMock()
-        client.__enter__ = MagicMock(return_value=client)
-        client.__exit__ = MagicMock(return_value=False)
-        client.get = MagicMock(
-            return_value=MagicMock(
-                json=MagicMock(
-                    return_value={"id": 42, "login": "octocat", "name": "Octo", "email": "octo@example.com", "avatar_url": "http://a/x.png"}
-                )
-            )
-        )
-        mock_cls.return_value = client
+def _identity_client(profile: dict, emails: list):
+    client = MagicMock()
+    client.__enter__ = MagicMock(return_value=client)
+    client.__exit__ = MagicMock(return_value=False)
+    client.get = MagicMock(
+        side_effect=[MagicMock(json=MagicMock(return_value=profile)), MagicMock(json=MagicMock(return_value=emails))]
+    )
+    return client
+
+
+def test_fetch_identity_uses_profile_email_when_github_lists_it_as_verified():
+    profile = {"id": 42, "login": "octocat", "name": "Octo", "email": "Octo@example.com", "avatar_url": "http://a/x.png"}
+    emails = [
+        {"email": "main@example.com", "primary": True, "verified": True},
+        {"email": "octo@example.com", "primary": False, "verified": True},
+    ]
+    client = _identity_client(profile, emails)
+    with patch("src.services.github_oauth.httpx.Client", return_value=client):
         ident = github_oauth.fetch_identity("gho_x")
     assert ident.github_user_id == 42
     assert ident.login == "octocat"
     assert ident.email == "octo@example.com"
-    # profile email present -> /user/emails not needed
-    assert client.get.call_count == 1
+    assert client.get.call_args_list[1].args[0].endswith("/user/emails")
+
+
+def test_fetch_identity_ignores_an_unverified_profile_email():
+    # The public profile email has no verified flag of its own; taking it as is would let an account claim an
+    # address it doesn't own and be linked to the Clevis account that does.
+    profile = {"id": 42, "login": "octocat", "name": None, "email": "victim@example.com", "avatar_url": None}
+    emails = [
+        {"email": "victim@example.com", "primary": False, "verified": False},
+        {"email": "mine@example.com", "primary": True, "verified": True},
+    ]
+    with patch("src.services.github_oauth.httpx.Client", return_value=_identity_client(profile, emails)):
+        ident = github_oauth.fetch_identity("gho_x")
+    assert ident.email == "mine@example.com"
+
+
+def test_fetch_identity_with_only_an_unverified_profile_email_is_an_oauth_error():
+    profile = {"id": 42, "login": "octocat", "name": None, "email": "victim@example.com", "avatar_url": None}
+    emails = [{"email": "victim@example.com", "primary": True, "verified": False}]
+    with patch("src.services.github_oauth.httpx.Client", return_value=_identity_client(profile, emails)):
+        with pytest.raises(github_oauth.GitHubOAuthError):
+            github_oauth.fetch_identity("gho_x")
 
 
 def test_fetch_identity_falls_back_to_emails_endpoint():
@@ -276,3 +301,15 @@ def test_not_configured_raises(monkeypatch):
     monkeypatch.setattr(settings, "github_app_client_secret", None)
     with pytest.raises(github_oauth.GitHubOAuthNotConfigured):
         github_oauth.build_authorize_url(state="s", redirect_uri=_REDIRECT)
+
+
+@pytest.mark.parametrize("status_code", [403, 404])
+def test_fetch_identity_names_the_missing_email_permission_when_github_refuses_user_emails(status_code):
+    client = _identity_client({"id": 1, "login": "octocat", "email": "o@example.com"}, [])
+    client.get.side_effect = [
+        MagicMock(json=MagicMock(return_value={"id": 1, "login": "octocat", "email": "o@example.com"})),
+        MagicMock(status_code=status_code),
+    ]
+    with patch("src.services.github_oauth.httpx.Client", return_value=client):
+        with pytest.raises(github_oauth.GitHubOAuthError, match="Email addresses: read"):
+            github_oauth.fetch_identity("gho_x")
