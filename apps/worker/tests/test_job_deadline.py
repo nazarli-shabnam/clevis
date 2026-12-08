@@ -89,11 +89,12 @@ def test_the_deadline_cancels_a_stuck_statement_and_stops_reporting_the_job_aliv
 
     with psycopg.connect(_DB_URL) as job_conn, caplog.at_level(logging.ERROR, logger="worker"):
         started = time.monotonic()
-        with _JobHeartbeat(job_id, job_conn):
+        with _JobHeartbeat(job_id, job_conn) as heartbeat:
             process_job(job_conn, job_id, "test.stuck", "{}", 0)
             beat_at_expiry = _job(conn, job_id)[2]
             file_at_expiry = heartbeat_file.stat().st_mtime
-            time.sleep(0.3)
+            # A post-expiry tick run here, rather than a sleep hoping the watchdog thread got to one.
+            heartbeat._tick()
             assert _job(conn, job_id)[2] == beat_at_expiry  # no longer touched
             assert heartbeat_file.stat().st_mtime == file_at_expiry
 
