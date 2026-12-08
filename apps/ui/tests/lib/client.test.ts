@@ -1821,6 +1821,7 @@ describe("api.auth account and password endpoints", () => {
     ["requestEmailChange", () => api.auth.requestEmailChange("n@b.c", "pw"), "POST", "/auth/me/email", { new_email: "n@b.c", password: "pw" }],
     ["confirmEmailChange", () => api.auth.confirmEmailChange("tok"), "POST", "/auth/confirm-email-change", { token: "tok" }],
     ["deleteAccount", () => api.auth.deleteAccount("a@b.c", "pw"), "POST", "/auth/me/delete", { confirm_email: "a@b.c", password: "pw" }],
+    ["register", () => api.auth.register("a@b.c", "pw", "Ann", "inv"), "POST", "/auth/register", { email: "a@b.c", password: "pw", name: "Ann", invite_token: "inv" }],
     ["forgotPassword", () => api.auth.forgotPassword("a@b.c"), "POST", "/auth/forgot-password", { email: "a@b.c" }],
     ["resetPassword", () => api.auth.resetPassword("tok", "pw"), "POST", "/auth/reset-password", { token: "tok", password: "pw" }],
     ["changePassword", () => api.auth.changePassword("old", "new"), "POST", "/auth/me/password", { current_password: "old", new_password: "new" }],
