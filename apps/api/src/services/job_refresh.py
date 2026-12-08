@@ -19,6 +19,11 @@ ACCOUNT_FIELD = {
     "github.backfill_security_alerts": "account_login",
     "github.reconcile_org_membership": "org_login",
 }
+# Job types whose work only reads from GitHub; they are queued with a read-only token (read_only=True at
+# enqueue) and must get the same narrowing when the worker refreshes it.
+READ_ONLY_JOB_TYPES = frozenset(
+    {"github.backfill_repo_events", "github.backfill_security_alerts", "github.reconcile_org_membership"}
+)
 SIG_FIELD = "refresh_sig"
 EXP_FIELD = "refresh_exp"
 # A signature stops working this long after enqueue, so a worker that kept one (or re-marks an old job as running)

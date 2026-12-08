@@ -94,8 +94,18 @@ def job_installation_token(
     if installation is None:
         # A PAT-backed job: nothing to refresh, the worker keeps the payload token.
         raise HTTPException(status_code=404, detail="No installation for this job")
+    # The same narrowing the job got at enqueue (token_resolution read_only=True): a job that only reads gets a
+    # read-only token on every refresh too, not the full installation token. Unknown grants mean "do not narrow".
+    narrowed = (
+        github_app.read_only_permissions(installation.granted_permissions)
+        if job.job_type in job_refresh.READ_ONLY_JOB_TYPES
+        else None
+    )
+    extra = {"read_only_permissions": narrowed} if narrowed else {}
     try:
-        token = github_app.get_installation_token(installation.installation_id, github_app.JOB_TOKEN_MIN_TTL_SECONDS)
+        token = github_app.get_installation_token(
+            installation.installation_id, github_app.JOB_TOKEN_MIN_TTL_SECONDS, **extra
+        )
     except Exception:
         logger.exception("could not mint a fresh token for job %s", job_id)
         raise HTTPException(status_code=502, detail="Could not mint an installation token")
