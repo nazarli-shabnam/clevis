@@ -23,6 +23,7 @@ export const CONFIG_FIELDS: ConfigField[] = [
   { key: "code_scanning_sla_high_days", label: "High Code Scanning SLA", description: "Days a high-severity code-scanning alert may stay open before it counts as an SLA breach (default 30).", type: "number", defaultValue: "30" },
   { key: "score_hygiene_checks", label: "Score Hygiene Checks (default)", description: "Default for organizations that haven't chosen for themselves: count CODEOWNERS, SECURITY.md, license, stale-branch and unpinned-Action checks toward the security score (off: these checks are not run). Org admins can override it per organization.", type: "boolean", defaultValue: "false" },
   { key: "registration_enabled", label: "Self-Registration",     description: "Allow anyone to create an account via /register.", type: "boolean", defaultValue: "true" },
+  { key: "allowed_registration_domains", label: "Allowed Email Domains", description: "Limit self-registration (email and first GitHub sign-in) to these domains, comma-separated, e.g. corp.example, partner.example. A subdomain must be listed itself. Empty allows any address. People holding an invitation can still register. Email verification is still required before accepting an invitation.", type: "text", defaultValue: "" },
   {
     key: "digest_cadence",
     label: "Leadership Digest",
@@ -149,7 +150,7 @@ export interface ConfigGroup {
 }
 
 export const CONFIG_GROUPS: ConfigGroup[] = [
-  { id: "access", label: "Access and scoring", keys: ["registration_enabled", "score_hygiene_checks"] },
+  { id: "access", label: "Access and scoring", keys: ["registration_enabled", "allowed_registration_domains", "score_hygiene_checks"] },
   {
     id: "sla",
     label: "Alert SLAs",

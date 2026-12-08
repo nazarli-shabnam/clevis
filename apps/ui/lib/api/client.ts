@@ -1049,12 +1049,16 @@ export const api = {
         "/auth/setup",
         { email, password, name },
       ),
+    // The server answers with a session, or (verification_required) with none until the emailed link is used.
     register: (email: string, password: string, name?: string, inviteToken?: string) =>
-      post<{
-        access_token: string
-        user: { id: number; email: string; name: string | null; is_workspace_admin: boolean }
-        pending_invitations: PendingInvitationSummary[]
-      }>("/auth/register", { email, password, name, invite_token: inviteToken }),
+      post<
+        | {
+            access_token: string
+            user: { id: number; email: string; name: string | null; is_workspace_admin: boolean }
+            pending_invitations: PendingInvitationSummary[]
+          }
+        | { verification_required: true; email: string }
+      >("/auth/register", { email, password, name, invite_token: inviteToken }),
     me: () =>
       get<{
         id: number
