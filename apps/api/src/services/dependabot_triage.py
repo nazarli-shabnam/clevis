@@ -20,6 +20,7 @@ import httpx
 from src.services.github_client import GitHubClient
 
 DEPENDABOT_LOGIN = "dependabot[bot]"
+NOT_DEPENDABOT_REASON = "not a Dependabot PR"
 MODE_APPROVE_ONLY = "approve_only"
 MODE_APPROVE_AND_MERGE = "approve_and_merge"
 MODES = (MODE_APPROVE_ONLY, MODE_APPROVE_AND_MERGE)
@@ -127,7 +128,7 @@ def _review_state(client: GitHubClient, owner: str, repo: str, pr: dict) -> tupl
 def _evaluate(client: GitHubClient, owner: str, repo: str, pr: dict) -> tuple[str | None, bool]:
     """(skip-reason or ``None`` when eligible, whether Clevis already approved it)."""
     if (pr.get("user") or {}).get("login") != DEPENDABOT_LOGIN:
-        return "not a Dependabot PR", False
+        return NOT_DEPENDABOT_REASON, False
     if pr.get("draft"):
         return "draft PR", False
     patch = _bump_is_patch(pr.get("body", ""))

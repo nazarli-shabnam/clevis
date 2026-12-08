@@ -97,7 +97,9 @@ def _capture_permissions_best_effort(db: Session, installation_id: int | None, i
     if not isinstance(permissions, dict):
         return
     try:
-        installation_repo.update_permissions(db, installation_id=installation_id, permissions=permissions)
+        _, changed = installation_repo.update_permissions(db, installation_id=installation_id, permissions=permissions)
+        if changed:
+            github_app.forget_installation_tokens(installation_id)
     except Exception:
         db.rollback()
         logger.exception("failed to capture permissions for installation %s", installation_id)
@@ -162,7 +164,9 @@ def _refresh_permissions(db: Session, installation_id: int):
     permissions = _fetch_installation(installation_id).get("permissions")
     if not isinstance(permissions, dict):
         raise HTTPException(status_code=502, detail="GitHub did not return installation permissions")
-    installation_repo.update_permissions(db, installation_id=installation_id, permissions=permissions)
+    _, changed = installation_repo.update_permissions(db, installation_id=installation_id, permissions=permissions)
+    if changed:
+        github_app.forget_installation_tokens(installation_id)
 
 
 @router.get("/me/installations/lookup/{installation_id}", response_model=InstallationLookupOut)
@@ -425,7 +429,7 @@ def sync_org_installation(
         tenant_id=org.tenant_id,
         account_login=payload.account_login,
         account_type=payload.account_type,
-        resolve_token=lambda: resolve_org_token(db, org_id=org.id, account_login=payload.account_login, client_token=None, for_job=True),
+        resolve_token=lambda: resolve_org_token(db, org_id=org.id, account_login=payload.account_login, client_token=None, for_job=True, read_only=True),
     )
     if payload.installation_id is not None:
         # Connected, so the notice (if any) is done. Best-effort: a stale notice is also filtered out on read.
@@ -583,7 +587,7 @@ def sync_personal_installation(
         account_login=payload.account_login,
         account_type=payload.account_type,
         resolve_token=lambda: resolve_personal_token(
-            db, owner_user_id=user.id, account_login=payload.account_login, client_token=None, for_job=True
+            db, owner_user_id=user.id, account_login=payload.account_login, client_token=None, for_job=True, read_only=True
         ),
     )
     return {"synced": True, "token_ref": row.token_ref}

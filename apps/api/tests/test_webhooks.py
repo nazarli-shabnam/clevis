@@ -888,6 +888,37 @@ def test_repository_event_that_does_not_change_the_name_or_owner_changes_nothing
     assert sorted(waiver.repos) == ["API", "other"]
 
 
+def test_a_permission_grant_drops_that_installations_cached_tokens_only(db, webhook_client, redis_client):
+    from datetime import datetime, timezone
+
+    from src.services import github_app
+
+    org = org_repo.get_or_create(db, github_login="acme")
+    installation_repo.create(
+        db, account_login="acme", account_type="Organization", auth_mode="app", installation_id=77, org_id=org.id
+    )
+    expires = datetime.now(timezone.utc).timestamp() + 3000
+    for cache in (github_app._cache, github_app._cache_read_only):
+        cache[77] = github_app._CachedToken(token="old", expires_at=expires)
+        cache[78] = github_app._CachedToken(token="other", expires_at=expires)
+    perms = {"issues": "write", "contents": "read", "metadata": "read"}
+    try:
+        resp = _post(
+            webhook_client,
+            "installation",
+            {"action": "new_permissions_accepted", "installation": {"id": 77, "permissions": perms}},
+        )
+        assert resp.status_code == 200
+        assert 77 not in github_app._cache and 77 not in github_app._cache_read_only
+        assert 78 in github_app._cache and 78 in github_app._cache_read_only
+        # A redelivery changes nothing (permissions are unchanged), so it leaves other tokens cached.
+        github_app._cache[77] = github_app._CachedToken(token="fresh", expires_at=expires)
+        _post(webhook_client, "installation", {"action": "new_permissions_accepted", "installation": {"id": 77, "permissions": perms}})
+        assert github_app._cache[77].token == "fresh"
+    finally:
+        github_app.clear_cache()
+
+
 def test_a_replayed_organization_renamed_delivery_does_not_rename_the_org_back(db, webhook_client):
     org = org_repo.get_or_create(db, github_login="first", github_org_id=321)
     to_second = {"action": "renamed", "organization": {"id": 321, "login": "second"}, "changes": {"login": {"from": "first"}}}

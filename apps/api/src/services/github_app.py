@@ -25,6 +25,7 @@ from cryptography.hazmat.primitives.serialization import load_pem_private_key
 
 from src.core.config import settings
 from src.services import github_app_credentials
+from src.services.app_permissions import WRITE_ONLY_PERMISSIONS
 
 logger = logging.getLogger(__name__)
 
@@ -53,11 +54,14 @@ class _CachedToken:
 
 
 _cache: dict[int, _CachedToken] = {}
+# Tokens minted with every granted permission lowered to read (see read_only_permissions), for work that only reads.
+_cache_read_only: dict[int, _CachedToken] = {}
 _lock = threading.Lock()
 # One mint lock per installation_id, so a stampede for the same uncached
 # installation collapses into a single GitHub call without serialising mints for
 # *other* installations (which holding _lock across the HTTP POST used to do).
-_mint_locks: dict[int, threading.Lock] = {}
+_mint_locks: dict[object, threading.Lock] = {}
+_generations: dict[int, int] = {}  # bumped by forget_installation_tokens; guards cache insertion against in-flight mints
 
 
 def _require_config() -> tuple[str, str]:
@@ -102,7 +106,26 @@ def generate_app_jwt(*, now: int | None = None) -> str:
     return jwt.encode(payload, private_key, algorithm="RS256")
 
 
-def _request_installation_token(installation_id: int) -> _CachedToken:
+def read_only_permissions(granted: dict | None) -> dict | None:
+    """`granted` (an installation's permissions as last observed) with every level lowered to ``read``: what a
+    token for work that only reads needs. A permission GitHub only offers at ``write`` (``workflows``) is left
+    out: it has no ``read`` level, and asking for one would make every narrowed mint fail and fall back to the
+    full token. None when nothing is known, which means "do not narrow"."""
+    narrowed = {name: "read" for name in (granted or {}) if name not in WRITE_ONLY_PERMISSIONS}
+    return narrowed or None
+
+
+def forget_installation_tokens(installation_id: int) -> None:
+    """Drop this installation's cached tokens (full and read-only). Called when its permissions change, so a
+    token minted before a grant is not handed out for the rest of its lifetime without the new permission."""
+    with _lock:
+        _cache.pop(installation_id, None)
+        _cache_read_only.pop(installation_id, None)
+        # A mint already in flight was requested under the old permissions: it must not be cached afterwards.
+        _generations[installation_id] = _generations.get(installation_id, 0) + 1
+
+
+def _request_installation_token(installation_id: int, permissions: dict | None = None) -> _CachedToken:
     app_jwt = generate_app_jwt()
     url = f"{settings.github_api_base}/app/installations/{installation_id}/access_tokens"
     headers = {
@@ -111,7 +134,7 @@ def _request_installation_token(installation_id: int) -> _CachedToken:
         "X-GitHub-Api-Version": "2022-11-28",
     }
     with httpx.Client(timeout=20) as client:
-        resp = client.post(url, headers=headers)
+        resp = client.post(url, headers=headers, json={"permissions": permissions} if permissions else None)
     resp.raise_for_status()
     data = resp.json()
     # GitHub returns ISO-8601 with a trailing "Z"; normalise for fromisoformat.
@@ -171,19 +194,31 @@ def delete_installation(installation_id: int) -> None:
     resp.raise_for_status()
 
 
-def _cached_token(installation_id: int, min_ttl_seconds: int = _TOKEN_EXPIRY_MARGIN_SECONDS) -> str | None:
+def _cached_token(
+    installation_id: int, min_ttl_seconds: int = _TOKEN_EXPIRY_MARGIN_SECONDS, cache: dict[int, _CachedToken] | None = None
+) -> str | None:
     with _lock:
-        cached = _cache.get(installation_id)
+        cached = (_cache if cache is None else cache).get(installation_id)
     if cached and cached.expires_at - min_ttl_seconds > time.time():
         return cached.token
     return None
 
 
-def get_installation_token(installation_id: int, min_ttl_seconds: int = _TOKEN_EXPIRY_MARGIN_SECONDS) -> str:
+def get_installation_token(
+    installation_id: int,
+    min_ttl_seconds: int = _TOKEN_EXPIRY_MARGIN_SECONDS,
+    *,
+    read_only_permissions: dict | None = None,
+) -> str:
     """Return a valid installation access token, minting and caching it as needed.
 
     A cached token with less than ``min_ttl_seconds`` left is replaced by a fresh mint (pass
     ``JOB_TOKEN_MIN_TTL_SECONDS`` when the token is stored in a job payload).
+
+    ``read_only_permissions`` (from read_only_permissions()) asks GitHub for a token limited to those
+    permissions, for work that only reads (scans, backfills), so a leaked or over-reaching token can't write.
+    If GitHub refuses the narrowed request (a permission no longer granted, 403/422) the full token is used
+    instead, so narrowing can only reduce access, never break a request that worked.
 
     The blocking mint (`_request_installation_token` -- an httpx POST to GitHub,
     up to a 20s timeout) is done *outside* `_lock`. Holding the shared cache lock
@@ -191,21 +226,46 @@ def get_installation_token(installation_id: int, min_ttl_seconds: int = _TOKEN_E
     single slow GitHub response. A per-installation `_mint_locks` entry still
     collapses a concurrent stampede for the same uncached installation into one
     mint, and the cache is re-checked after acquiring it."""
-    hit = _cached_token(installation_id, min_ttl_seconds)
+    if read_only_permissions:
+        try:
+            return _get_token(installation_id, min_ttl_seconds, _cache_read_only, read_only_permissions)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code not in (403, 422):
+                raise
+            logger.warning("Could not mint a read-only token for installation %s; using the full one", installation_id)
+    return _get_token(installation_id, min_ttl_seconds, _cache, None)
+
+
+def _get_token(
+    installation_id: int, min_ttl_seconds: int, cache: dict[int, _CachedToken], permissions: dict | None
+) -> str:
+    # The default cache keeps the original two-argument call (tests and callers patch _cached_token).
+    lookup = (installation_id, min_ttl_seconds) if cache is _cache else (installation_id, min_ttl_seconds, cache)
+    hit = _cached_token(*lookup)
     if hit is not None:
         return hit
 
+    lock_key: object = installation_id if permissions is None else (installation_id, "read-only")
     with _lock:
-        mint_lock = _mint_locks.setdefault(installation_id, threading.Lock())
+        mint_lock = _mint_locks.setdefault(lock_key, threading.Lock())
 
     with mint_lock:
         # Another thread may have minted while we waited for mint_lock.
-        hit = _cached_token(installation_id, min_ttl_seconds)
+        hit = _cached_token(*lookup)
         if hit is not None:
             return hit
-        fresh = _request_installation_token(installation_id)
         with _lock:
-            _cache[installation_id] = fresh
+            generation = _generations.get(installation_id, 0)
+        fresh = (
+            _request_installation_token(installation_id)
+            if permissions is None
+            else _request_installation_token(installation_id, permissions)
+        )
+        with _lock:
+            # Skip caching when the installation's permissions changed during the mint; this caller still gets
+            # the token it asked for, the next one mints under the new grant.
+            if _generations.get(installation_id, 0) == generation:
+                cache[installation_id] = fresh
         return fresh.token
 
 
@@ -215,7 +275,7 @@ def token_expires_at(token: str) -> float | None:
     Lets a job payload carry the real expiry of the installation token it embeds, so the worker can refuse to
     run (or retry) a job whose token has lapsed instead of failing with an opaque 401."""
     with _lock:
-        return next((c.expires_at for c in _cache.values() if c.token == token), None)
+        return next((c.expires_at for c in (*_cache.values(), *_cache_read_only.values()) if c.token == token), None)
 
 
 def get_user_login_by_id(installation_token: str, github_user_id: int) -> str | None:
@@ -237,27 +297,57 @@ def get_user_login_by_id(installation_token: str, github_user_id: int) -> str | 
     return login if isinstance(login, str) and login else None
 
 
-def get_org_membership_role(installation_token: str, org_login: str, username: str) -> str | None:
-    """Ask GitHub, authenticated as the App installation (not a user token), what role
-    `username` holds in `org_login` -- "admin" | "member" -- or None if they have no
-    active membership visible to the installation. Requires the App's "Members: read"
-    permission. Used to bootstrap a brand-new Org/OrgMembership at install-sync time
-    without needing the caller's OAuth user token."""
+@dataclass(frozen=True)
+class OrgMembershipLookup:
+    """What GitHub said about one user's membership of one org. ``state`` is ``active`` (role and the org's id
+    are set), ``absent`` (GitHub says they are not a member, or only invited) or ``unknown`` (GitHub answered
+    404 to a token that could not have seen the membership either way)."""
+
+    state: str
+    role: str | None = None
+    org_id: int | None = None
+
+
+_ORG_READ_SCOPES = frozenset({"read:org", "write:org", "admin:org"})
+
+
+def lookup_org_membership(
+    token: str, org_login: str, username: str, *, absent_needs_scope_proof: bool = False
+) -> OrgMembershipLookup:
+    """``GET /orgs/{org}/memberships/{user}`` with `token`.
+
+    GitHub answers 404 both for "not a member" and for "this token may not see memberships", so for a personal
+    access token (``absent_needs_scope_proof=True``) a 404 counts as ``absent`` only when the response shows the
+    token carries an org-read scope (``X-OAuth-Scopes``); a fine-grained token, which sends no scope header, gets
+    ``unknown``. An installation token needs no proof (the App's "Members: read" permission is what is checked)."""
     url = f"{settings.github_api_base}/orgs/{org_login}/memberships/{username}"
     headers = {
-        "Authorization": f"Bearer {installation_token}",
+        "Authorization": f"Bearer {token}",
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
     }
     with httpx.Client(timeout=20) as client:
         resp = client.get(url, headers=headers)
     if resp.status_code == 404:
-        return None
+        if not absent_needs_scope_proof:
+            return OrgMembershipLookup("absent")
+        scopes = {s.strip() for s in resp.headers.get("X-OAuth-Scopes", "").split(",")}
+        return OrgMembershipLookup("absent" if scopes & _ORG_READ_SCOPES else "unknown")
     resp.raise_for_status()
     data = resp.json()
     if data.get("state") != "active":
-        return None
-    return data.get("role")
+        return OrgMembershipLookup("absent")
+    org_id = (data.get("organization") or {}).get("id")
+    return OrgMembershipLookup("active", data.get("role"), org_id if isinstance(org_id, int) else None)
+
+
+def get_org_membership_role(installation_token: str, org_login: str, username: str) -> str | None:
+    """Ask GitHub, authenticated as the App installation (not a user token), what role
+    `username` holds in `org_login` -- "admin" | "member" -- or None if they have no
+    active membership visible to the installation. Requires the App's "Members: read"
+    permission. Used to bootstrap a brand-new Org/OrgMembership at install-sync time
+    without needing the caller's OAuth user token."""
+    return lookup_org_membership(installation_token, org_login, username).role
 
 
 def credentials_configured() -> bool:
@@ -321,5 +411,6 @@ def clear_cache() -> None:
     global _slug_cache
     with _lock:
         _cache.clear()
+        _cache_read_only.clear()
         _mint_locks.clear()
         _slug_cache = None

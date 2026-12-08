@@ -457,3 +457,117 @@ def test_job_ttl_replaces_a_cached_token_that_is_about_to_expire(app_configured)
         assert github_app.get_installation_token(5, github_app.JOB_TOKEN_MIN_TTL_SECONDS) == "ghs_long"
 
     assert mock_client.post.call_count == 2
+
+
+def _mock_mint(tokens):
+    """httpx.Client stand-in whose POSTs answer `tokens` in turn (each a (token, status) pair)."""
+    future = (datetime.now(timezone.utc) + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    client = MagicMock()
+    client.__enter__ = MagicMock(return_value=client)
+    client.__exit__ = MagicMock(return_value=False)
+    responses = []
+    for token, status in tokens:
+        resp = MagicMock(status_code=status, json=MagicMock(return_value={"token": token, "expires_at": future}))
+        if status >= 400:
+            resp.raise_for_status = MagicMock(
+                side_effect=httpx.HTTPStatusError("nope", request=MagicMock(), response=MagicMock(status_code=status))
+            )
+        responses.append(resp)
+    client.post = MagicMock(side_effect=responses)
+    return client
+
+
+def test_read_only_permissions_lowers_every_level_and_leaves_unknown_alone():
+    assert github_app.read_only_permissions({"contents": "write", "metadata": "read", "actions": "write"}) == {
+        "contents": "read", "metadata": "read", "actions": "read",
+    }
+    assert github_app.read_only_permissions(None) is None
+    assert github_app.read_only_permissions({}) is None
+
+
+def test_a_read_only_token_is_requested_with_the_narrowed_permissions_and_cached_apart_from_the_full_one(app_configured):
+    client = _mock_mint([("ghs_ro", 201), ("ghs_full", 201)])
+    narrowed = {"contents": "read", "actions": "read"}
+    with patch("src.services.github_app.httpx.Client", return_value=client):
+        ro = github_app.get_installation_token(11, read_only_permissions=narrowed)
+        assert github_app.get_installation_token(11, read_only_permissions=narrowed) == ro  # cached
+        full = github_app.get_installation_token(11)
+
+    assert (ro, full) == ("ghs_ro", "ghs_full")
+    assert client.post.call_args_list[0].kwargs["json"] == {"permissions": narrowed}
+    assert client.post.call_args_list[1].kwargs["json"] is None  # the full token asks for no narrowing
+    assert github_app.token_expires_at("ghs_ro") is not None  # a job payload can still learn its expiry
+
+
+def test_a_refused_narrowing_falls_back_to_the_full_token(app_configured):
+    client = _mock_mint([("unused", 422), ("ghs_full", 201)])
+    with patch("src.services.github_app.httpx.Client", return_value=client):
+        token = github_app.get_installation_token(12, read_only_permissions={"contents": "read"})
+    assert token == "ghs_full"
+
+
+def test_other_mint_failures_are_not_swallowed_by_the_fallback(app_configured):
+    client = _mock_mint([("unused", 500)])
+    with patch("src.services.github_app.httpx.Client", return_value=client):
+        with pytest.raises(httpx.HTTPStatusError):
+            github_app.get_installation_token(13, read_only_permissions={"contents": "read"})
+
+
+def test_read_only_permissions_leave_out_a_permission_that_has_no_read_level():
+    granted = {"contents": "write", "workflows": "write", "metadata": "read"}
+    assert github_app.read_only_permissions(granted) == {"contents": "read", "metadata": "read"}
+    assert github_app.read_only_permissions({"workflows": "write"}) is None  # nothing left to narrow to
+
+
+def test_forgetting_an_installation_drops_both_of_its_cached_tokens_and_no_other(app_configured):
+    expires = datetime.now(timezone.utc).timestamp() + 3000
+    for cache in (github_app._cache, github_app._cache_read_only):
+        cache[5] = github_app._CachedToken(token="t5", expires_at=expires)
+        cache[6] = github_app._CachedToken(token="t6", expires_at=expires)
+    github_app.forget_installation_tokens(5)
+    assert 5 not in github_app._cache and 5 not in github_app._cache_read_only
+    assert github_app._cache[6].token == "t6" and github_app._cache_read_only[6].token == "t6"
+
+
+def test_a_token_minted_while_the_installation_was_forgotten_is_not_cached(app_configured, monkeypatch):
+    expires = datetime.now(timezone.utc).timestamp() + 3000
+
+    def mint_then_permissions_change(installation_id, permissions=None):
+        github_app.forget_installation_tokens(installation_id)  # the grant changed while GitHub was answering
+        return github_app._CachedToken(token="stale", expires_at=expires)
+
+    monkeypatch.setattr(github_app, "_request_installation_token", mint_then_permissions_change)
+    github_app._cache.pop(77, None)
+    assert github_app._get_token(77, 60, github_app._cache, None) == "stale"  # the in-flight caller still gets it
+    assert 77 not in github_app._cache
+
+
+def _membership_resp(status, body=None, scopes=None):
+    resp = MagicMock(status_code=status, headers={"X-OAuth-Scopes": scopes} if scopes is not None else {})
+    resp.json = MagicMock(return_value=body or {})
+    return resp
+
+
+def _lookup(resp, **kw):
+    with patch("src.services.github_app.httpx.Client") as mock_cls:
+        mock_cls.return_value = _mock_get_client(resp)
+        return github_app.lookup_org_membership("tok", "acme", "someone", **kw)
+
+
+def test_an_active_membership_reports_its_role_and_the_orgs_id():
+    got = _lookup(_membership_resp(200, {"state": "active", "role": "admin", "organization": {"id": 77}}))
+    assert (got.state, got.role, got.org_id) == ("active", "admin", 77)
+
+
+def test_a_404_to_an_installation_token_means_not_a_member():
+    assert _lookup(_membership_resp(404)).state == "absent"
+
+
+@pytest.mark.parametrize("scopes, state", [("repo, read:org", "absent"), ("admin:org", "absent"), ("repo", "unknown"), ("", "unknown")])
+def test_a_404_to_a_pat_only_means_not_a_member_when_the_token_has_an_org_read_scope(scopes, state):
+    assert _lookup(_membership_resp(404, scopes=scopes), absent_needs_scope_proof=True).state == state
+
+
+def test_a_404_to_a_token_that_sends_no_scope_header_is_unknown_for_a_pat():
+    """A fine-grained token has no X-OAuth-Scopes header, so nothing proves it could have seen the membership."""
+    assert _lookup(_membership_resp(404), absent_needs_scope_proof=True).state == "unknown"

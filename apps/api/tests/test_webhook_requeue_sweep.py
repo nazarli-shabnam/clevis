@@ -187,3 +187,35 @@ def test_sweep_does_not_reenqueue_a_stuck_queued_row_with_no_normalizer_yet(db):
     mock_client.xadd.assert_not_called()
     db.refresh(row)
     assert row.status == "queued"
+
+
+def test_queue_failed_rows_are_not_starved_by_a_full_batch_of_stuck_queued_rows(db, monkeypatch):
+    from src.services import webhook_requeue_sweep
+
+    monkeypatch.setattr(webhook_requeue_sweep, "_BATCH_LIMIT", 2)
+    tenant_id = _make_tenant(db, "webhook-sweep-starve@example.com")
+    stuck = datetime.now(timezone.utc) - timedelta(minutes=45)
+    for _ in range(2):  # lower ids, re-matched on every tick because they stay 'queued'
+        _make_row(db, status="queued", received_at=stuck, tenant_id=tenant_id)
+    failed = _make_row(db, status="queue_failed", tenant_id=tenant_id)
+
+    mock_client = MagicMock()
+    with patch("src.services.webhook_requeue_sweep.get_redis_client", return_value=mock_client):
+        run_webhook_requeue_sweep(db)
+
+    requeued = [c.args[1]["delivery_row_id"] for c in mock_client.xadd.call_args_list]
+    assert requeued[0] == failed.id
+    db.refresh(failed)
+    assert failed.status == "queued"
+
+
+def test_a_stuck_queued_row_past_the_max_age_is_no_longer_readded(db):
+    tenant_id = _make_tenant(db, "webhook-sweep-old-queued@example.com")
+    row = _make_row(db, status="queued", received_at=datetime.now(timezone.utc) - timedelta(hours=48), tenant_id=tenant_id)
+
+    with patch("src.services.webhook_requeue_sweep.get_redis_client") as mock_get_client:
+        run_webhook_requeue_sweep(db)
+
+    mock_get_client.assert_not_called()
+    db.refresh(row)
+    assert row.status == "queued"

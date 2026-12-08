@@ -17,7 +17,7 @@ import httpx
 import yaml
 
 from src.services.github_client import GitHubClient
-from src.services.github_paths import quote_branch
+from src.services.github_paths import quote_branch, quote_path
 
 _FIX_BRANCH = "clevis/workflow-lint-fix"
 # Real workflow files are a few KiB. Anything far larger is not linted, so parsing a hostile file
@@ -70,7 +70,7 @@ def fetch_workflows(client: GitHubClient, owner: str, repo: str) -> list[Workflo
         if not name.endswith((".yml", ".yaml")):
             continue
         # The listing's `url` is absolute (GitHubClient prepends the API base), so fetch by `path`.
-        blob = client.request("GET", f"/repos/{owner}/{repo}/contents/{entry['path']}")
+        blob = client.request("GET", f"/repos/{owner}/{repo}/contents/{quote_path(entry['path'])}")
         try:
             text = base64.b64decode(blob.get("content", "")).decode("utf-8")
         except (binascii.Error, UnicodeDecodeError):
@@ -320,7 +320,7 @@ def open_fix_pr(client: GitHubClient, owner: str, repo: str, result: LintResult)
     for path, fixed_text in result.fixes.items():
         try:
             existing = client.request(
-                "GET", f"/repos/{owner}/{repo}/contents/{path}", params={"ref": _FIX_BRANCH}
+                "GET", f"/repos/{owner}/{repo}/contents/{quote_path(path)}", params={"ref": _FIX_BRANCH}
             )
             existing_sha = existing["sha"]
         except httpx.HTTPStatusError as exc:
@@ -334,7 +334,7 @@ def open_fix_pr(client: GitHubClient, owner: str, repo: str, result: LintResult)
         }
         if existing_sha is not None:
             body["sha"] = existing_sha
-        client.request("PUT", f"/repos/{owner}/{repo}/contents/{path}", json=body)
+        client.request("PUT", f"/repos/{owner}/{repo}/contents/{quote_path(path)}", json=body)
 
     if existing_pr_url is not None:
         return existing_pr_url

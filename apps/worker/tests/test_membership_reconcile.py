@@ -974,6 +974,40 @@ def test_handler_leaves_memberships_alone_when_the_2fa_overlay_failed():
     mock_apply.assert_not_called()
 
 
+def test_reconcile_also_revokes_a_pat_sourced_membership_of_a_user_missing_from_the_roster(
+    pg_conn, tenant_id, gh_users
+):
+    """A membership created by pasting a PAT (source 'pat') mirrors GitHub too, so the worker's safety net must not skip it."""
+    suffix = uuid.uuid4().hex[:8]
+    gh_id = 970_000 + int(suffix[:4], 16)
+    with pg_conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO users (email, github_user_id) VALUES (%s, %s) RETURNING id", (f"pat-{suffix}@example.com", gh_id)
+        )
+        pat_user = cur.fetchone()[0]
+        cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
+        cur.execute(
+            "INSERT INTO memberships (tenant_id, user_id, role, source) VALUES (%s, %s, 'admin', 'pat')",
+            (tenant_id, pat_user),
+        )
+    pg_conn.commit()
+    try:
+        members = [_roster_member("gh-admin", gh_users["admin"][1], "admin")]
+        with pg_conn.cursor() as cur:
+            cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
+            org_membership_store.reconcile_github_memberships(cur, tenant_id=tenant_id, members=members)
+        pg_conn.commit()
+        assert pat_user not in _memberships(pg_conn, tenant_id, [pat_user])
+    finally:
+        pg_conn.rollback()
+        with pg_conn.cursor() as cur:
+            cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
+            cur.execute("DELETE FROM memberships WHERE user_id = %s", (pat_user,))
+            cur.execute("DELETE FROM audit_logs WHERE tenant_id = %s AND target = %s", (tenant_id, f"github_user:{gh_id}"))
+            cur.execute("DELETE FROM users WHERE id = %s", (pat_user,))
+        pg_conn.commit()
+
+
 def test_without_the_2fa_overlay_only_listed_outside_collaborators_are_marked_outside(pg_conn, tenant_id):
     """#1688: a public-only roster lacks concealed members, so it must not mark them outside collaborators."""
     repo = f"acme/concealed-{uuid.uuid4().hex[:8]}"

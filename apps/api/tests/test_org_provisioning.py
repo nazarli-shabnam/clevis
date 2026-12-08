@@ -253,3 +253,182 @@ def test_pat_connect_refuses_a_login_reused_by_a_different_github_org(db):
             org_provisioning.connect_admin_org_from_token(db, carol, "acme", "pat")
 
     assert org_membership_repo.get(db, org_id=old.id, user_id=carol.id) is None
+
+
+# --- memberships linked with a pasted token (source "pat") ---------------------------------------------
+
+
+def _pat_admin(db, email="pat@example.com", login="pat-user"):
+    org = org_repo.get_or_create(db, github_login="acme", github_org_id=1)
+    user = _make_user(db, email)
+    user.github_login = login
+    db.commit()
+    with patch.object(
+        github_oauth,
+        "list_user_org_memberships",
+        return_value=[github_oauth.GitHubOrgMembership(github_org_id=1, login="acme", role="admin")],
+    ):
+        org_provisioning.connect_admin_org_from_token(db, user, "acme", "pat")
+    return org, user
+
+
+def test_a_pat_connection_creates_a_pat_sourced_admin_membership(db):
+    org, user = _pat_admin(db)
+    membership = org_membership_repo.get(db, org_id=org.id, user_id=user.id)
+    assert membership.role == "admin" and membership.source == "pat"
+
+
+def _sign_in(db, user, orgs, *, saved="ghp_saved", gh_role="admin", gh_error=None, state=None, org_id=1):
+    """Sign in with `orgs` from the user token; the saved PAT's membership lookup answers `gh_role` (None = GitHub
+    says not a member), or `state` ("unknown" = a 404 that proves nothing), or raises `gh_error`."""
+    from src.services.github_app import OrgMembershipLookup
+
+    if state is None:
+        state = "active" if gh_role else "absent"
+    answer = OrgMembershipLookup(state, gh_role if state == "active" else None, org_id)
+    lookup = patch.object(
+        org_provisioning.github_app, "lookup_org_membership", side_effect=gh_error, return_value=answer
+    )
+    with patch.object(github_oauth, "list_user_org_memberships", return_value=orgs), patch.object(
+        org_provisioning, "saved_token", return_value=saved
+    ), lookup as asked:
+        org_provisioning.sync_org_admin_memberships(db, user, "user-token")
+    return asked
+
+
+def test_a_pat_membership_is_not_revoked_just_because_the_user_token_does_not_list_the_org(db):
+    """It was verified with the PAT, so the user token's list is not the authority on it."""
+    org, user = _pat_admin(db)
+    _sign_in(db, user, [], gh_role="admin")
+    assert org_membership_repo.get(db, org_id=org.id, user_id=user.id).role == "admin"
+
+
+def test_a_pat_membership_whose_github_grant_is_gone_is_revoked(db):
+    org, user = _pat_admin(db)
+    _add_other_admin(db, org.id, "co-admin@example.com")
+    asked = _sign_in(db, user, [], gh_role=None)
+    asked.assert_called_once_with("ghp_saved", "acme", "pat-user", absent_needs_scope_proof=True)
+    assert org_membership_repo.get(db, org_id=org.id, user_id=user.id) is None
+
+
+def test_a_pat_admin_who_is_now_a_plain_github_member_is_demoted(db):
+    org, user = _pat_admin(db)
+    _add_other_admin(db, org.id, "co-admin2@example.com")
+    _sign_in(db, user, [], gh_role="member")
+    assert org_membership_repo.get(db, org_id=org.id, user_id=user.id).role == "member"
+
+
+def test_the_last_admin_of_an_org_is_never_removed_by_the_reverification(db):
+    org, user = _pat_admin(db)
+    _sign_in(db, user, [], gh_role=None)
+    assert org_membership_repo.get(db, org_id=org.id, user_id=user.id).role == "admin"
+
+
+def test_a_pat_membership_is_kept_when_it_cannot_be_reverified(db):
+    import httpx
+
+    org, user = _pat_admin(db)
+    _add_other_admin(db, org.id, "co-admin3@example.com")
+    _sign_in(db, user, [], gh_error=httpx.ConnectError("boom"))  # GitHub unreachable
+    assert org_membership_repo.get(db, org_id=org.id, user_id=user.id) is not None
+    asked = _sign_in(db, user, [], saved=None)  # no saved PAT to ask with
+    asked.assert_not_called()
+    assert org_membership_repo.get(db, org_id=org.id, user_id=user.id) is not None
+
+
+def test_a_github_sourced_membership_is_still_revoked_by_the_user_tokens_list_without_asking_the_pat(db):
+    org = org_repo.get_or_create(db, github_login="acme", github_org_id=1)
+    user = _make_user(db, "gh@example.com")
+    user.github_login = "gh-user"
+    db.commit()
+    org_membership_repo.get_or_create(db, org_id=org.id, user_id=user.id, role="admin", source="github")
+    _add_other_admin(db, org.id, "co-admin4@example.com")
+    asked = _sign_in(db, user, [], gh_role="admin")
+    asked.assert_not_called()
+    assert org_membership_repo.get(db, org_id=org.id, user_id=user.id) is None
+
+
+def test_when_the_pat_cannot_verify_an_org_the_user_token_lists_as_member_still_demotes_an_admin(db):
+    org, user = _pat_admin(db)
+    _add_other_admin(db, org.id, "co-admin5@example.com")
+    member = [github_oauth.GitHubOrgMembership(github_org_id=1, login="acme", role="member")]
+    _sign_in(db, user, member, saved=None)  # no saved PAT to ask with
+    assert org_membership_repo.get(db, org_id=org.id, user_id=user.id).role == "member"
+
+
+def test_a_404_that_proves_nothing_does_not_revoke_the_membership(db):
+    """A PAT without org-read scope gets 404 for a member too: that is "unknown", not "not a member"."""
+    org, user = _pat_admin(db)
+    _add_other_admin(db, org.id, "co-admin6@example.com")
+    _sign_in(db, user, [], state="unknown")
+    assert org_membership_repo.get(db, org_id=org.id, user_id=user.id).role == "admin"
+
+
+def test_a_role_in_a_different_org_that_now_holds_the_login_is_not_a_grant_for_this_one(db):
+    org, user = _pat_admin(db)  # connected as GitHub org 1
+    _add_other_admin(db, org.id, "co-admin7@example.com")
+    _sign_in(db, user, [], gh_role="admin", org_id=2)  # 'acme' now belongs to GitHub org 2
+    assert org_membership_repo.get(db, org_id=org.id, user_id=user.id) is None
+
+
+def test_a_matching_org_id_keeps_the_admin_role(db):
+    org, user = _pat_admin(db)
+    _sign_in(db, user, [], gh_role="admin", org_id=1)
+    assert org_membership_repo.get(db, org_id=org.id, user_id=user.id).role == "admin"
+
+
+def test_a_membership_that_cannot_be_verified_is_kept_but_leaves_an_audit_trace(db):
+    from src.core.db import AuditLog
+    from sqlalchemy import text
+
+    org, user = _pat_admin(db)
+    _add_other_admin(db, org.id, "co-admin8@example.com")
+    _sign_in(db, user, [], state="unknown")  # a PAT that cannot see memberships (404 with no org-read scope)
+    _sign_in(db, user, [], saved=None)       # and no saved PAT at all
+
+    assert org_membership_repo.get(db, org_id=org.id, user_id=user.id).role == "admin"
+    db.execute(text(f"SET app.tenant_id = {int(org.tenant_id)}"))
+    reasons = sorted(
+        __import__("json").loads(r.payload)["reason"]
+        for r in db.query(AuditLog).filter(AuditLog.action == "membership.pat_unverified", AuditLog.tenant_id == org.tenant_id)
+    )
+    assert reasons == ["membership_not_visible_to_the_saved_pat", "no_saved_pat"]
+
+
+def test_an_org_with_a_known_id_does_not_accept_a_lookup_that_reports_no_id(db):
+    """Fail closed: when we know which GitHub org this is, a role in an org GitHub did not identify is no grant."""
+    org, user = _pat_admin(db)  # connected as GitHub org 1
+    _add_other_admin(db, org.id, "co-admin9@example.com")
+    _sign_in(db, user, [], gh_role="admin", org_id=None)
+    assert org_membership_repo.get(db, org_id=org.id, user_id=user.id) is None
+
+
+def test_an_org_with_no_recorded_id_accepts_the_role_it_cannot_compare(db):
+    org = org_repo.get_or_create(db, github_login="legacy-co")  # an older row: no github_org_id
+    user = _make_user(db, "legacy@example.com")
+    user.github_login = "legacy-user"
+    db.commit()
+    org_membership_repo.get_or_create(db, org_id=org.id, user_id=user.id, role="admin", source="pat")
+    _sign_in(db, user, [], gh_role="admin", org_id=99)
+    assert org_membership_repo.get(db, org_id=org.id, user_id=user.id).role == "admin"
+
+
+def test_a_pat_admin_who_is_now_a_plain_member_is_not_demoted_while_they_are_the_last_admin(db):
+    from src.core.db import AuditLog
+    from sqlalchemy import text
+
+    org, user = _pat_admin(db)
+    _sign_in(db, user, [], gh_role="member", org_id=1)
+    assert org_membership_repo.get(db, org_id=org.id, user_id=user.id).role == "admin"
+    db.execute(text(f"SET app.tenant_id = {int(org.tenant_id)}"))
+    assert db.query(AuditLog).filter(AuditLog.action == "membership.github_demote_refused").count() == 1
+
+
+def test_the_saved_token_helper_is_the_workspace_admin_only_lookup(db):
+    from src.services import token_resolution
+
+    user = _make_user(db, "nobody@example.com")
+    from src.core.db import set_session_user
+
+    set_session_user(db, user.id)
+    assert token_resolution.saved_token(db, "acme") is None
