@@ -19,12 +19,33 @@ from checks.identity_checks import identity_checks
 logger = logging.getLogger(__name__)
 
 
+def _owned_by(repos: list, owner: str) -> list:
+    """The repos of an installation token that belong to `owner`. A token for another account's installation (a
+    client-supplied `ghs_` token) would otherwise get its own repos scanned and reported under `owner`. A repo
+    with no owner information is kept (nothing says it is foreign)."""
+    wanted = owner.lower()
+    kept = []
+    for repo in repos:
+        login = (repo.get("owner") or {}).get("login") if isinstance(repo, dict) else None
+        if not isinstance(login, str) or login.lower() == wanted:
+            kept.append(repo)
+    return kept
+
+
 def _fetch_repos(base_url: str, owner: str, token: str, account_type: str) -> list:
     """Repo list for either a GitHub org or a personal (User-type) account.
+
+    For an org, an App installation token (``ghs_``) lists /installation/repositories: an installation limited to
+    selected repositories can only read those, while /orgs/{org}/repos also returns the org's other public repos,
+    whose alert lists then answer 403 and keep the alert checks from ever passing. Any other token (a PAT) still
+    lists /orgs/{org}/repos.
 
     A User token may be an App installation token or a PAT, so try
     /installation/repositories first and fall back to /user/repos on 401/403."""
     if account_type != "User":
+        if token.startswith("ghs_"):
+            repos = _get_all_pages(base_url, "/installation/repositories", token, items_key="repositories")
+            return _owned_by(repos, owner)
         return _get_all_pages(base_url, f"/orgs/{owner}/repos", token)
     try:
         return _get_all_pages(base_url, "/installation/repositories", token, items_key="repositories")
