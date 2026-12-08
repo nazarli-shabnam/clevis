@@ -96,6 +96,21 @@ def _publish_heartbeat(client: redis.Redis) -> None:
         log.warning("could not publish event consumer heartbeat to redis: %s", exc)
 
 
+# Progress inside a long cycle (waiting on a busy tenant lock) refreshes the Redis key too, but at most this often:
+# a stalled consumer stops calling it, so the key still expires, while a busy one is not reported as down.
+_PROGRESS_PUBLISH_INTERVAL_SECONDS = 10
+_last_progress_publish = 0.0
+
+
+def _progress_heartbeat(client: redis.Redis) -> None:
+    global _last_progress_publish
+    _touch_heartbeat()
+    now = time.monotonic()
+    if now - _last_progress_publish >= _PROGRESS_PUBLISH_INTERVAL_SECONDS:
+        _last_progress_publish = now
+        _publish_heartbeat(client)
+
+
 def _ensure_group(client: redis.Redis) -> None:
     try:
         client.xgroup_create(_STREAM_KEY, _GROUP_NAME, id="0", mkstream=True)
@@ -496,7 +511,7 @@ def _process_entry(
             pg_conn,
             tenant_id,
             timeout_s=_TENANT_LOCK_WAIT_SECONDS if lock_wait_s is None else lock_wait_s,
-            on_wait=_touch_heartbeat,
+            on_wait=lambda: _progress_heartbeat(redis_client),
         ) is None:
             raise TenantLockBusy(tenant_id)
         try:

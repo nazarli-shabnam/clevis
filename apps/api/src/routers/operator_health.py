@@ -71,13 +71,15 @@ def _db_lines(db: Session) -> list[str]:
     oldest_backlog = db.execute(
         text(
             "SELECT extract(epoch FROM min(received_at)) FROM webhook_deliveries "
-            "WHERE status IN ('queued', 'queue_failed')"
+            # A tenant-less 'queued' row (an event for an installation Clevis does not know) is acknowledged and left
+            # queued on purpose until retention purges it, so it is not a stuck delivery.
+            "WHERE status = 'queue_failed' OR (status = 'queued' AND tenant_id IS NOT NULL)"
         )
     ).scalar()
     lines += ["# HELP clevis_webhook_deliveries Stored webhook deliveries by status.", "# TYPE clevis_webhook_deliveries gauge"]
     lines += [f'clevis_webhook_deliveries{{status="{s}"}} {deliveries.get(s, 0)}' for s in _DELIVERY_STATUSES]
     lines += [
-        "# HELP clevis_webhook_deliveries_oldest_backlog_age_seconds Age of the oldest delivery still waiting to be processed (0 when none).",
+        "# HELP clevis_webhook_deliveries_oldest_backlog_age_seconds Age of the oldest delivery still waiting to be processed, leaving out tenant-less ones that are deliberately left queued (0 when none).",
         "# TYPE clevis_webhook_deliveries_oldest_backlog_age_seconds gauge",
         f"clevis_webhook_deliveries_oldest_backlog_age_seconds {max(0.0, now - float(oldest_backlog)) if oldest_backlog else 0}",
     ]

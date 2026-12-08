@@ -93,6 +93,8 @@ def test_reports_job_and_delivery_numbers(http, db, token):
         [
             WebhookDelivery(delivery_id="d1", event_type="push", payload=b"{}", status="queue_failed", received_at=now - timedelta(seconds=120)),
             WebhookDelivery(delivery_id="d2", event_type="push", payload=b"{}", status="processed", received_at=now),
+            # Old, but deliberately left queued (no tenant): must not count as a stuck backlog.
+            WebhookDelivery(delivery_id="d3", event_type="push", payload=b"{}", status="queued", received_at=now - timedelta(days=3)),
         ]
     )
     db.commit()

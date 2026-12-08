@@ -321,7 +321,7 @@ To restore onto a fresh volume: set the same `.env` (the same `DB_*`, `API_DB_PA
 
 ### Operator metrics (`/internal/metrics`)
 
-The API serves Prometheus text at `GET /internal/metrics` for the things that stall without an error: the job queue, the webhook backlog and the event consumer. It is instance-wide and read live. Authenticate with `Authorization: Bearer <METRICS_API_TOKEN>` (set `METRICS_API_TOKEN` in `.env` to a long random value; it is read-only and separate from `WORKER_API_TOKEN`, which can mint GitHub installation tokens and must not be given to a scraper) or with a workspace admin's session token. Anyone else gets 401/403.
+The API serves Prometheus text at `GET /internal/metrics` for the things that stall without an error: the job queue, the webhook backlog and the event consumer. It is instance-wide and read live. Authenticate with `Authorization: Bearer <METRICS_API_TOKEN>` (set `METRICS_API_TOKEN` in `.env` to a long random value and recreate the API container with `docker compose up -d api`, since a running container keeps its old environment and the scraper would get 401 until then; it is read-only and separate from `WORKER_API_TOKEN`, which can mint GitHub installation tokens and must not be given to a scraper) or with a workspace admin's session token. Anyone else gets 401/403.
 
 | Metric | Meaning |
 | --- | --- |
@@ -329,22 +329,28 @@ The API serves Prometheus text at `GET /internal/metrics` for the things that st
 | `clevis_jobs_oldest_queued_age_seconds` | Age of the oldest queued job; 0 when none. Grows when no worker is claiming. |
 | `clevis_jobs_processing_stalest_heartbeat_age_seconds` | Longest time since a processing job last touched its heartbeat (normally under ~10 s). |
 | `clevis_webhook_deliveries{status}` | Stored deliveries by status (`queued`, `queue_failed`, `queue_abandoned`, `processed`, `dropped`). |
-| `clevis_webhook_deliveries_oldest_backlog_age_seconds` | Age of the oldest `queued` / `queue_failed` delivery. |
+| `clevis_webhook_deliveries_oldest_backlog_age_seconds` | Age of the oldest `queue_failed` delivery, or `queued` one that has a tenant. A `queued` delivery with no tenant (an event for an installation Clevis does not know) is acknowledged and left queued on purpose until retention purges it, so it is not counted. |
 | `clevis_redis_up` | 1 when the API could read Redis. When 0 the stream metrics below are left out; the database ones are still served. |
 | `clevis_event_stream_length`, `clevis_event_stream_pending`, `clevis_event_stream_lag` | Retained entries, delivered-but-unacknowledged entries and (Redis 7+) not-yet-delivered entries of the webhook stream's consumer group. |
 | `clevis_event_stream_group_present` | 0 when the consumer group does not exist. |
 | `clevis_event_consumer_heartbeat_age_seconds` | Seconds since the worker's event consumer finished a cycle. The worker publishes it to Redis with a 120 s TTL, so the series **disappears** when the consumer is down: alert on `absent(...)`. |
 
-Example Prometheus scrape and alerts:
+Example Prometheus setup. The scrape job goes in `prometheus.yml` and the alert rules in a separate file it references with `rule_files` (Prometheus rejects `groups:` in its main config):
 
 ```yaml
+# prometheus.yml
+rule_files:
+  - /etc/prometheus/clevis_rules.yml
 scrape_configs:
   - job_name: clevis
     metrics_path: /internal/metrics
     scheme: https  # the bearer token must not cross the network in cleartext; terminate TLS at your proxy
     authorization: { type: Bearer, credentials_file: /etc/prometheus/clevis_token }
     static_configs: [{ targets: ["clevis-api.internal:8080"] }]
+```
 
+```yaml
+# /etc/prometheus/clevis_rules.yml
 groups:
   - name: clevis
     rules:
@@ -357,12 +363,23 @@ groups:
       - alert: ClevisWebhookBacklog
         expr: clevis_webhook_deliveries_oldest_backlog_age_seconds > 1800
         for: 10m
+      # Redis being unreachable also removes the heartbeat series, so "consumer down" is only claimed while
+      # Redis answers; a Redis outage has its own alert below.
+      - alert: ClevisRedisUnavailable
+        expr: clevis_redis_up == 0
+        for: 5m
       - alert: ClevisEventConsumerDown
-        expr: absent(clevis_event_consumer_heartbeat_age_seconds) or clevis_event_consumer_heartbeat_age_seconds > 120
+        expr: (absent(clevis_event_consumer_heartbeat_age_seconds) and on() clevis_redis_up == 1) or clevis_event_consumer_heartbeat_age_seconds > 120
         for: 5m
       - alert: ClevisEventStreamBacklog
         expr: clevis_event_stream_pending > 100 or clevis_event_stream_lag > 1000
         for: 10m
+      # Redis reports a null lag once undelivered entries have been trimmed, and Redis before 7 never reports one;
+      # the API then leaves `clevis_event_stream_lag` out and the rule above cannot see that backlog. Drop this
+      # alert on Redis < 7, where it would always fire.
+      - alert: ClevisEventStreamLagUnavailable
+        expr: absent(clevis_event_stream_lag) and on() (clevis_redis_up == 1 and clevis_event_stream_group_present == 1)
+        for: 15m
 ```
 
 

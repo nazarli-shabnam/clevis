@@ -119,6 +119,9 @@ class _FakeRedis:
     def xack(self, *args, **kwargs):
         self.acked.append(args)
 
+    def set(self, *args, **kwargs):  # the heartbeat published while waiting on a tenant lock
+        self.published = args
+
 
 def test_normalizes_a_push_event(pg_conn, tenant_id):
     conn, state = pg_conn
@@ -1148,6 +1151,20 @@ def test_ensure_group_reraises_non_busygroup_errors(monkeypatch):
     fake.xgroup_create.side_effect = redis.ResponseError("some other error")
     with pytest.raises(redis.ResponseError):
         event_consumer._ensure_group(fake)
+
+
+def test_progress_heartbeat_publishes_to_redis_at_most_every_interval(monkeypatch):
+    monkeypatch.setattr(event_consumer, "_touch_heartbeat", MagicMock())
+    publish = MagicMock()
+    monkeypatch.setattr(event_consumer, "_publish_heartbeat", publish)
+    clock = iter([100.0, 101.0, 111.0])
+    monkeypatch.setattr(event_consumer.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(event_consumer, "_last_progress_publish", 0.0)
+    client = MagicMock()
+    for _ in range(3):
+        event_consumer._progress_heartbeat(client)
+    assert event_consumer._touch_heartbeat.call_count == 3  # the file is refreshed every time
+    assert publish.call_count == 2  # Redis at 100 and 111, not at 101
 
 
 def test_touch_heartbeat_writes_the_file():
