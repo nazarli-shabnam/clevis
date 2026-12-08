@@ -13,7 +13,7 @@ Numbering: written while #1699 and #1700 each also claimed ``0100`` off ``0099``
 its number; re-point ``down_revision`` at the new head (and renumber if needed) before merging this one.
 
 Revision ID: 0101
-Revises: 0099
+Revises: 0100
 Create Date: 2026-12-08
 """
 
@@ -21,7 +21,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "0101"
-down_revision = "0099"
+down_revision = "0100"
 branch_labels = None
 depends_on = None
 
