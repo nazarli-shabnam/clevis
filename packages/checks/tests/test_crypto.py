@@ -63,6 +63,7 @@ def test_the_v2_key_is_derived_once_per_key_not_on_every_call(monkeypatch):
 
 def test_a_value_written_with_a_retired_key_still_decrypts_while_it_is_listed(monkeypatch):
     old = encrypt_job_token("ghp_before_rotation", "old-key")
+    monkeypatch.delenv("JOB_SECRET_KEY_PREVIOUS", raising=False)  # an inherited retired key would make this decrypt
     with pytest.raises(InvalidToken):
         decrypt_job_token(old, "new-key")
     monkeypatch.setenv("JOB_SECRET_KEY_PREVIOUS", "older-key, old-key")

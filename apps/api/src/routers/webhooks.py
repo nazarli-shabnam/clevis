@@ -9,6 +9,7 @@ import hashlib
 import hmac
 import json
 import logging
+import uuid
 
 import anyio
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -192,43 +193,58 @@ def _apply_once(db: Session, raw_body: bytes, scope: str, apply) -> None:
     header is not signed either), so a body first sent under the wrong event name cannot mark it applied for the
     right handler. Without this, replaying an old
     ``organization.renamed`` would rename the org back. The long-lived "applied" mark is written only after
-    the handler's changes are committed; while it runs a short "applying" mark stops a concurrent duplicate. If
-    Redis can't be reached the handler still runs (the behaviour before this check).
+    the handler's changes are committed, and only when the handler did not report ``False`` (a conflict that
+    may clear later, which must stay retryable); while it runs a short "applying" mark, owned by this attempt,
+    stops a concurrent duplicate. If Redis can't be reached the handler still runs (the behaviour before this
+    check). Known limit: an attempt that outlives the applying mark's TTL can overlap a retry; the mark is
+    sized far above a handler's runtime, and the owner check keeps the late attempt from clearing the retry's mark.
     """
     digest = hashlib.sha256(raw_body).hexdigest()
     applied_key, applying_key = f"webhook:applied:{scope}:{digest}", f"webhook:applying:{scope}:{digest}"
+    owner = uuid.uuid4().hex
     try:
         client = get_redis_client()
         if client.exists(applied_key):
             logger.info("Ignoring an already-applied rename/move webhook delivery")
             return
-        if not client.set(applying_key, "1", nx=True, ex=_APPLYING_TTL_SECONDS):
+        if not client.set(applying_key, owner, nx=True, ex=_APPLYING_TTL_SECONDS):
             # Another attempt is running, or one died within the mark's lifetime: answer so GitHub redelivers
             # instead of treating a rename that may never have been applied as done.
             logger.info("A rename/move webhook delivery is already being applied; asking for a redelivery")
             raise HTTPException(status_code=503, detail="This delivery is being processed; retry shortly")
-        if client.exists(applied_key):  # applied while we were taking the mark: do not apply an older one again
-            client.delete(applying_key)
-            logger.info("Ignoring an already-applied rename/move webhook delivery")
-            return
     except HTTPException:
         raise
     except Exception:
         logger.warning("Could not check webhook replay state in Redis; applying the delivery", exc_info=True)
         apply()
         return
-    try:
-        apply()
-        db.commit()  # the rename is durable before it is recorded as applied
+
+    def release() -> None:
+        # Only our own mark: after its TTL a retry may hold it, and clearing that one would let a third attempt in.
         try:
-            client.set(applied_key, "1", ex=_APPLIED_DELIVERY_TTL_SECONDS)
-        except Exception:
-            logger.warning("Could not record the applied webhook delivery in Redis", exc_info=True)
-    finally:
-        try:
-            client.delete(applying_key)
+            if client.get(applying_key) in (owner, owner.encode()):
+                client.delete(applying_key)
         except Exception:
             logger.warning("Could not clear the webhook applying mark; it expires on its own", exc_info=True)
+
+    try:
+        try:
+            already_applied = client.exists(applied_key)  # applied while we were taking the mark
+        except Exception:
+            logger.warning("Could not re-check webhook replay state in Redis; applying the delivery", exc_info=True)
+            already_applied = False
+        if already_applied:
+            logger.info("Ignoring an already-applied rename/move webhook delivery")
+            return
+        done = apply() is not False
+        db.commit()  # the rename is durable before it is recorded as applied
+        if done:
+            try:
+                client.set(applied_key, "1", ex=_APPLIED_DELIVERY_TTL_SECONDS)
+            except Exception:
+                logger.warning("Could not record the applied webhook delivery in Redis", exc_info=True)
+    finally:
+        release()
 
 
 def _resolve_event_installation_id(payload: dict) -> int | None:
@@ -357,7 +373,7 @@ def _handle_installation_created(db: Session, payload: dict) -> None:
     )
 
 
-def _handle_organization_renamed(db: Session, payload: dict) -> None:
+def _handle_organization_renamed(db: Session, payload: dict) -> bool | None:
     """Apply a GitHub org rename now instead of at the next admin sign-in. Only an org Clevis already knows by
     its stable GitHub id is touched; an unknown id is ignored (never creates an org)."""
     organization = payload.get("organization") or {}
@@ -374,7 +390,7 @@ def _handle_organization_renamed(db: Session, payload: dict) -> None:
         # The new login is already another connected org's row (whatever GitHub id it has, or none yet); renaming
         # onto it would either reuse that org's tenant or trip the unique GitHub-id constraint.
         logger.warning("organization.renamed to %r conflicts with another connected org; not applied", new_login)
-        return
+        return False  # may clear when that org is renamed away: leave the delivery retryable
     org_repo.get_or_create(db, new_login, org_id)
 
 
