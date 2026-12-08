@@ -246,3 +246,60 @@ def test_adoption_waits_for_a_concurrent_uninstall_holding_the_tenant_lock(db, _
         with pytest.raises(DBAPIError):
             installation_repo.adopt_orphan_deliveries(db, 7, tenant_id=tenant_id)
         other_conn.rollback()
+
+
+def _jobs(db, tenant_id):
+    from sqlalchemy import text
+
+    return {
+        r.id: r
+        for r in db.execute(
+            text("SELECT id, status, result, payload FROM jobs WHERE tenant_id = :t"), {"t": tenant_id}
+        )
+    }
+
+
+def test_last_uninstall_fails_the_tenants_queued_jobs_but_not_running_or_other_tenants(db):
+    from src.repositories import job_repo
+    from src.services.sweep_lock import INSTALLATION_REMOVED_MESSAGE
+
+    org_id = _acme_org_id(db)
+    row = installation_repo.upsert(
+        db, account_login="acme", account_type="Organization", auth_mode="app", installation_id=89, org_id=org_id
+    )
+    t = row.tenant_id
+    queued = job_repo.enqueue(db, "github.backfill_repo_events", {"token": "secret", "x": 1}, t)
+    retrying = job_repo.enqueue(db, "github.reconcile_org_membership", {"token": "secret"}, t)
+    running = job_repo.enqueue(db, "github.backfill_repo_events", {"token": "secret"}, t, status="processing")
+    other_tenant = org_repo.ensure_tenant_linked(db, org_repo.get_or_create(db, github_login="other-org")).tenant_id
+    other = job_repo.enqueue(db, "github.backfill_repo_events", {"token": "secret"}, other_tenant)
+
+    installation_repo.delete_by_installation_id(db, 89)
+
+    jobs = _jobs(db, t)
+    for jid in (queued, retrying):
+        assert jobs[jid].status == "failed"
+        assert jobs[jid].result == INSTALLATION_REMOVED_MESSAGE
+        assert "secret" not in jobs[jid].payload
+    assert jobs[running].status == "processing"
+    assert _jobs(db, other_tenant)[other].status == "queued"
+
+
+def test_jobs_failed_by_an_uninstall_do_not_hold_off_the_sweeps_after_a_reinstall(db):
+    from datetime import datetime, timedelta, timezone
+
+    from src.repositories import job_repo
+    from src.services.sweep_lock import has_blocking_job
+
+    org_id = _acme_org_id(db)
+    row = installation_repo.upsert(
+        db, account_login="acme", account_type="Organization", auth_mode="app", installation_id=90, org_id=org_id
+    )
+    t = row.tenant_id
+    job_repo.enqueue(db, "github.backfill_repo_events", {"token": "x"}, t)
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=6)
+    assert has_blocking_job(db, "github.backfill_repo_events", t, cutoff) is True
+
+    installation_repo.delete_by_installation_id(db, 90)
+
+    assert has_blocking_job(db, "github.backfill_repo_events", t, cutoff) is False
