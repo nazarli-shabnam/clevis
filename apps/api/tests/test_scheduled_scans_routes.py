@@ -10,7 +10,7 @@ from sqlalchemy import text
 
 from src.core.auth import UserOut, require_auth
 from src.core.db import ScanResult, User, get_db
-from src.repositories import org_membership_repo, org_repo, scan_results_repo
+from src.repositories import installation_repo, org_membership_repo, org_repo, scan_results_repo
 from src.routers.scheduled_scans import router
 
 NOW = datetime.now(timezone.utc)
@@ -168,9 +168,7 @@ def _audit(db, org, action, age, payload=None):
 
 
 def _install(db, org):
-    db.execute(text("INSERT INTO github_installations (org_id, tenant_id, installation_id, account_login, account_type, auth_mode, token_ref) "
-                    "VALUES (:o, :t, 4242, 'acme', 'Organization', 'app', 'tok_acme')"), {"o": org.id, "t": org.tenant_id})
-    db.commit()
+    installation_repo.upsert(db, "acme", "Organization", "app", installation_id=4242, org_id=org.id)
 
 
 def _status(db, world):

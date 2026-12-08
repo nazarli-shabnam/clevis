@@ -528,4 +528,36 @@ describe("delivery history", () => {
     await screen.findByText("failed (HTTP 500)")
     expect(screen.queryByRole("button", { name: /^Resend/ })).toBeNull()
   })
+
+  it("shows an error, then an empty state, and marks a resend in the history", async () => {
+    listMock.mockResolvedValue([dest()])
+    deliveriesMock.mockRejectedValueOnce(new Error("history down"))
+    renderCard()
+    fireEvent.click(await screen.findByRole("button", { name: "Delivery history" }))
+    expect(await screen.findByText(/Couldn't load the history: history down/)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole("button", { name: "Hide delivery history" }))
+    deliveriesMock.mockResolvedValue([])
+    fireEvent.click(screen.getByRole("button", { name: "Delivery history" }))
+    expect(await screen.findByText("Nothing has been sent to this destination yet.")).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole("button", { name: "Hide delivery history" }))
+    deliveriesMock.mockResolvedValue([{ ...failed, resend_of: 3 }])
+    fireEvent.click(screen.getByRole("button", { name: "Delivery history" }))
+    expect(await screen.findByText("resend")).toBeInTheDocument()
+  })
+
+  it("shows a failed resend, whether the destination refused it or the request failed", async () => {
+    listMock.mockResolvedValue([dest()])
+    deliveriesMock.mockResolvedValue([failed])
+    resendMock.mockResolvedValueOnce({ ok: false, detail: "HTTP 500" })
+    renderCard()
+    fireEvent.click(await screen.findByRole("button", { name: "Delivery history" }))
+    fireEvent.click(await screen.findByRole("button", { name: /^Resend/ }))
+    expect(await screen.findByText("Resend: HTTP 500")).toBeInTheDocument()
+
+    resendMock.mockRejectedValueOnce(new Error("offline"))
+    fireEvent.click(screen.getByRole("button", { name: /^Resend/ }))
+    expect(await screen.findByText("Resend failed: offline")).toBeInTheDocument()
+  })
 })
