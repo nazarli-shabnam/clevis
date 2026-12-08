@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from src.core._sanitize import sanitize_error
 from src.core.auth import UserOut, require_auth
-from src.core.db import ApiToken, CheckWaiver, Job, ScanResult, SecurityAlert, WaiverRequest, get_db
+from src.core.db import ApiToken, CheckWaiver, Job, SavedToken, ScanResult, SecurityAlert, WaiverRequest, get_db
 from src.core.rbac import OrgContext, require_org_role
 from src.repositories import (
     api_token_repo,
@@ -47,7 +47,7 @@ MAX_LIMIT = 200
 _PER_SOURCE = 40
 # The stable ids the feed hands out: a kind plus the source row's integer id.
 _MAX_SCANS_IN_WINDOW = 1000
-_ITEM_ID = re.compile(r"^(critical_alert|score_drop|job_failed|permission_drift|waiver_expired|waiver_expiring|waiver_request|below_target|sla_breach|api_token_expiring):[0-9]{1,18}$")
+_ITEM_ID = re.compile(r"^(critical_alert|score_drop|job_failed|permission_drift|waiver_expired|waiver_expiring|waiver_request|below_target|sla_breach|api_token_expiring|saved_token_health):[0-9]{1,18}$")
 
 
 def _aware(value: datetime) -> datetime:
@@ -361,6 +361,42 @@ def _api_token_expiring_items(db: Session, org_login: str, tenant_id: int) -> li
     return items
 
 
+def _saved_token_health_items(db: Session, tenant_id: int) -> list[dict]:
+    """Saved PATs linked to this org that GitHub rejected, or that expire within the warning window (or already
+    have). Standing warnings, so not cut by the feed's ``days``: an invalid token is dated when it turned invalid
+    and an expiring one when it entered the window, so marking the feed read clears it and it does not reappear.
+    The fix (Settings -> Saved tokens) belongs to a workspace admin; org admins see it so they can ask for it."""
+    now = datetime.now(timezone.utc)
+    items: list[dict] = []
+    for t in db.query(SavedToken).filter(SavedToken.tenant_id == tenant_id).order_by(SavedToken.id).all():
+        expires_at = _aware(t.expires_at) if t.expires_at is not None else None
+        if t.health_status == "invalid" or (expires_at is not None and expires_at <= now):
+            at = _aware(t.health_changed_at or t.health_checked_at or t.updated_at)
+            if expires_at is not None and expires_at <= now:
+                title, at = f"Saved token for {t.org} has expired", max(at, expires_at)
+            else:
+                title = f"Saved token for {t.org} no longer works"
+            detail = "Scans and jobs that fall back to it will fail until a new token is saved."
+        elif expires_at is not None and expires_at <= now + timedelta(days=WINDOW_DAYS):
+            days_left = max(1, -(-int((expires_at - now).total_seconds()) // 86400))
+            title = f"Saved token for {t.org} expires in {days_left} day{'s' if days_left != 1 else ''}"
+            detail = "Save a replacement before scans and jobs that fall back to it start failing."
+            # updated_at moves when the token is re-saved, so a replacement's warning is newer than any read
+            # marker or dismissal made for the token it replaced; health_changed_at is when an expiry was first
+            # learned, so one discovered inside the window is not dated before the admin's last read.
+            at = max(
+                expires_at - timedelta(days=WINDOW_DAYS),
+                _aware(t.updated_at),
+                _aware(t.health_changed_at) if t.health_changed_at is not None else _aware(t.updated_at),
+            )
+        else:
+            continue
+        items.append(
+            {"id": f"saved_token_health:{t.id}", "kind": "saved_token_health", "at": at, "title": title, "detail": detail, "href": "/settings"}
+        )
+    return items
+
+
 def _sla_windows() -> list[tuple[str, str, int]]:
     """(kind, severity, days) for every SLA window that is set, across the SLA-tracked alert kinds."""
     return [
@@ -533,6 +569,8 @@ def get_notifications(
         raw += _waiver_request_items(db, org_login, tenant_id)
     if is_admin and "api_token_expiring" not in muted:
         raw += _api_token_expiring_items(db, org_login, tenant_id)
+    if is_admin and "saved_token_health" not in muted:
+        raw += _saved_token_health_items(db, tenant_id)
     if "below_target" not in muted:
         raw += _below_target_items(db, org_login, ctx.org, tenant_id)
     if "sla_breach" not in muted:
@@ -626,6 +664,8 @@ def _item_exists(db: Session, ctx: OrgContext, org_login: str, kind: str, row_id
         return install is not None and install.id == row_id
     elif kind == "api_token_expiring":
         model = ApiToken
+    elif kind == "saved_token_health":
+        model = SavedToken
     elif kind == "waiver_request":
         return db.query(WaiverRequest.id).filter(
             WaiverRequest.id == row_id, WaiverRequest.tenant_id == tenant_id, WaiverRequest.status == "pending"

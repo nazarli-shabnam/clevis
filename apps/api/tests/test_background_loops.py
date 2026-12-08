@@ -34,6 +34,10 @@ LOOPS = [
         "waiver-expiry", "waiver_expiry_poll_seconds", 3600, 3600, 3600,
     ),
     # Fixed cadences: the poll key is a placeholder (not an app_config key), min = max = default.
+    (
+        "saved_token_health_loop", "saved_token_health_loop", "saved_token_health", "run_saved_token_health_sweep",
+        "saved-token-health", "saved_token_health_poll_seconds", 21600, 21600, 21600,
+    ),
     ("retention_loop", "retention_loop", "retention_sweep", "run_retention_sweep", "retention", "retention_poll_seconds", 21600, 21600, 21600),
     (
         "security_alert_loop", "security_alert_loop", "security_alert_sweep", "run_security_alert_sweep",

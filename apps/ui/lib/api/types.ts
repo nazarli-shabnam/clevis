@@ -567,6 +567,13 @@ export interface SavedTokenMeta {
   label: string | null
   created_at: string
   updated_at: string
+  /** The last probe against GitHub; all null/absent until the first one. */
+  health_status?: "ok" | "invalid" | "unknown" | null
+  health_checked_at?: string | null
+  health_error?: string | null
+  /** GitHub's expiry for the token, when it has one. */
+  expires_at?: string | null
+  scopes?: string | null
 }
 
 export interface BlockedFeature {
@@ -1131,6 +1138,7 @@ export type NotificationKind =
   | "below_target"
   | "sla_breach"
   | "api_token_expiring"
+  | "saved_token_health"
 
 export interface NotificationPreferences {
   // Kinds this user has hidden from the org's feed and unread count; empty = show everything.

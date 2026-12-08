@@ -23,6 +23,7 @@ from src.core.db import SavedToken, get_db
 from src.core.path_params import Owner
 from src.repositories import audit_repo, org_repo, tenant_repo
 from src.services import org_provisioning
+from src.services.saved_token_health import check_saved_token
 
 router = APIRouter()
 
@@ -33,6 +34,12 @@ class TokenMeta(BaseModel):
     label: str | None
     created_at: datetime
     updated_at: datetime
+    # The last probe against GitHub (services/saved_token_health.py); all None until the first one.
+    health_status: str | None = None  # "ok" | "invalid" | "unknown"
+    health_checked_at: datetime | None = None
+    health_error: str | None = None
+    expires_at: datetime | None = None
+    scopes: str | None = None
 
 
 # Far above any GitHub token (fine-grained PATs are ~93 characters); refuses an oversized body before it is
@@ -157,6 +164,9 @@ def _save_token(db: Session, org: str, body: UpsertTokenRequest, user: UserOut) 
     if row:
         row.encrypted_token = encrypted
         row.label = body.label
+        # A new credential: whatever was learned about the old one no longer applies.
+        row.health_status = row.health_checked_at = row.health_changed_at = row.health_error = None
+        row.expires_at = row.scopes = None
         if unlink_stale_tenant:
             row.tenant_id = None
         elif row.tenant_id is None:
@@ -175,6 +185,8 @@ def _save_token(db: Session, org: str, body: UpsertTokenRequest, user: UserOut) 
         commit=False,
     )
     db.commit()
+    # Probe the new token now so Settings shows its health straight away; best effort, never fails the save.
+    check_saved_token(db, row)
     db.refresh(row)
     return TokenMeta.model_validate(row)
 
