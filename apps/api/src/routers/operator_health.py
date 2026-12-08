@@ -129,7 +129,7 @@ def _redis_lines() -> list[str]:
             age = None
         if age is not None:
             lines += [
-                "# HELP clevis_event_consumer_heartbeat_age_seconds Seconds since the event consumer last completed a cycle. Absent when the heartbeat has expired.",
+                "# HELP clevis_event_consumer_heartbeat_age_seconds Seconds since the event consumer last proved it was alive (startup, a completed cycle, or progress while waiting on a busy tenant lock). Absent when the heartbeat has expired.",
                 "# TYPE clevis_event_consumer_heartbeat_age_seconds gauge",
                 f"clevis_event_consumer_heartbeat_age_seconds {age:.1f}",
             ]

@@ -333,7 +333,7 @@ The API serves Prometheus text at `GET /internal/metrics` for the things that st
 | `clevis_redis_up` | 1 when the API could read Redis. When 0 the stream metrics below are left out; the database ones are still served. |
 | `clevis_event_stream_length`, `clevis_event_stream_pending`, `clevis_event_stream_lag` | Retained entries, delivered-but-unacknowledged entries and (Redis 7+) not-yet-delivered entries of the webhook stream's consumer group. |
 | `clevis_event_stream_group_present` | 0 when the consumer group does not exist. |
-| `clevis_event_consumer_heartbeat_age_seconds` | Seconds since the worker's event consumer finished a cycle. The worker publishes it to Redis with a 120 s TTL, so the series **disappears** when the consumer is down: alert on `absent(...)`. |
+| `clevis_event_consumer_heartbeat_age_seconds` | Seconds since the worker's event consumer last proved it was alive: at startup, after each completed cycle, and (at most every 10 s) while it waits on a busy tenant lock, so a long sweep keeps it near zero without a cycle having finished. The worker publishes it to Redis with a 120 s TTL, so the series **disappears** when the consumer is down: alert on `absent(...)`. |
 
 Example Prometheus setup. The scrape job goes in `prometheus.yml` and the alert rules in a separate file it references with `rule_files` (Prometheus rejects `groups:` in its main config):
 
