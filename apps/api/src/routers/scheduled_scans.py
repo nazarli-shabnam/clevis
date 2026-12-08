@@ -100,13 +100,19 @@ def get_scheduled_scan_status(
     if not sweep._has_installation(db, org.id):
         return ScheduledScanStatus(state="no_installation", **status)
     started = sweep._last_action_at(db, tenant_id, "scan.scheduled_started")
-    if started is not None and now - started < sweep.IN_PROGRESS_WINDOW and (last_scan is None or started > last_scan):
+    # A start marker that a later failure (or scan) has superseded is not a scan in progress.
+    if (
+        started is not None
+        and now - started < sweep.IN_PROGRESS_WINDOW
+        and (last_scan is None or started > last_scan)
+        and (failed_at is None or started > failed_at)
+    ):
         return ScheduledScanStatus(state="running", **status)
     due = last_scan + CADENCE_INTERVAL[cadence] - sweep._GRACE if last_scan else now
-    retrying = failed_at is not None and now - failed_at < sweep.FAILURE_RETRY
-    if retrying:
-        due = max(due, failed_at + sweep.FAILURE_RETRY)
-    status["next_due_at"] = max(due, now) if retrying else due
+    retry_at = failed_at + sweep.FAILURE_RETRY if failed_at is not None and now - failed_at < sweep.FAILURE_RETRY else None
+    # "Retrying" only while the failure delay, not the cadence (e.g. a manual scan since), decides the next attempt.
+    retrying = retry_at is not None and retry_at > due
+    status["next_due_at"] = max(due, retry_at) if retry_at is not None else due
     return ScheduledScanStatus(state="retrying" if retrying else "scheduled", **status)
 
 

@@ -181,9 +181,16 @@ function DestinationRow({ orgLogin, dest, selected, onToggle }: { orgLogin: stri
     mutationFn: (patch: NotificationDestinationPatch) => api.notificationDestinations.update(orgLogin, dest.id, patch),
     onSettled: () => queryClient.invalidateQueries({ queryKey }),
   })
-  const test = useMutation({ mutationFn: () => api.notificationDestinations.test(orgLogin, dest.id) })
-  const [showHistory, setShowHistory] = useState(false)
   const historyKey = ["notification-deliveries", orgLogin, dest.id]
+  const test = useMutation({
+    mutationFn: () => api.notificationDestinations.test(orgLogin, dest.id),
+    // A test send is recorded as a delivery attempt, and its outcome can flip the destination's failing badge.
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: historyKey })
+      queryClient.invalidateQueries({ queryKey })
+    },
+  })
+  const [showHistory, setShowHistory] = useState(false)
   const history = useQuery<NotificationDelivery[]>({
     queryKey: historyKey,
     queryFn: () => api.notificationDestinations.deliveries(orgLogin, dest.id),
@@ -192,7 +199,11 @@ function DestinationRow({ orgLogin, dest, selected, onToggle }: { orgLogin: stri
   })
   const resend = useMutation({
     mutationFn: (deliveryId: number) => api.notificationDestinations.resendDelivery(orgLogin, dest.id, deliveryId),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: historyKey }),
+    // A delivered resend clears the destination's failure status, so the list needs a refresh too.
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: historyKey })
+      queryClient.invalidateQueries({ queryKey })
+    },
   })
   const remove = useMutation({
     mutationFn: () => api.notificationDestinations.remove(orgLogin, dest.id),

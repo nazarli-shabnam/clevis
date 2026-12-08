@@ -42,6 +42,9 @@ export function ScheduledScansCard({ orgLogin }: { orgLogin: string }) {
     queryKey: ["scheduled-scans-status", orgLogin],
     queryFn: () => api.orgs.scheduledScanStatus(orgLogin),
     retry: false,
+    refetchOnMount: "always",
+    // Poll only while a scan is running, so the card notices it finishing.
+    refetchInterval: (q) => (q.state.data?.state === "running" ? 15_000 : false),
   })
   const update = useMutation({
     mutationFn: (choice: Choice) => api.orgs.setScheduledScans(orgLogin, fromChoice(choice)),
@@ -88,6 +91,12 @@ export function ScheduledScansCard({ orgLogin }: { orgLogin: string }) {
               : "Not scanned automatically: scores only change when someone runs a scan."}{" "}
             Needs the GitHub App installed; a pasted token is never used for scheduled scans.
           </p>
+          {status.isError && (
+            <p role="alert" className="text-xs text-destructive">
+              Couldn&apos;t load the scan status: {status.error instanceof Error ? status.error.message : "unknown error"}{" "}
+              <button type="button" className="underline" onClick={() => status.refetch()} disabled={status.isFetching}>Retry</button>
+            </p>
+          )}
           {status.data && (
             <p className="text-xs text-foreground" data-testid="scan-status">
               {statusText(status.data)} Last scan: {when(status.data.last_scan_at)}.

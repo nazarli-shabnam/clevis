@@ -547,6 +547,22 @@ describe("delivery history", () => {
     expect(await screen.findByText("resend")).toBeInTheDocument()
   })
 
+  it("refreshes the history after a test send and the destination list after a resend", async () => {
+    listMock.mockResolvedValue([dest()])
+    deliveriesMock.mockResolvedValue([failed])
+    testMock.mockResolvedValue({ ok: true, detail: "ok" })
+    resendMock.mockResolvedValue({ ok: true, detail: "Delivered" })
+    renderCard()
+    fireEvent.click(await screen.findByRole("button", { name: "Delivery history" }))
+    await screen.findByText("failed (HTTP 500)")
+    const listCalls = listMock.mock.calls.length
+    const historyCalls = deliveriesMock.mock.calls.length
+    fireEvent.click(screen.getByRole("button", { name: /^Send a test/ }))
+    await waitFor(() => expect(deliveriesMock.mock.calls.length).toBeGreaterThan(historyCalls))
+    fireEvent.click(screen.getByRole("button", { name: /^Resend/ }))
+    await waitFor(() => expect(listMock.mock.calls.length).toBeGreaterThan(listCalls))
+  })
+
   it("shows a failed resend, whether the destination refused it or the request failed", async () => {
     listMock.mockResolvedValue([dest()])
     deliveriesMock.mockResolvedValue([failed])

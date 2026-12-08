@@ -206,6 +206,17 @@ describe("scheduled scan status", () => {
     expect(text).toHaveTextContent(/Last failed attempt: .* \(boom\)\./)
   })
 
+  it("shows a status error with a Retry that refetches, while the settings stay usable", async () => {
+    getMock.mockResolvedValue(settings)
+    statusMock.mockRejectedValueOnce(new Error("status down"))
+    wrap(<ScheduledScansCard orgLogin="acme" />)
+    expect(await screen.findByText(/Couldn't load the scan status: status down/)).toBeInTheDocument()
+    expect(screen.getByLabelText(/Scan this organization automatically/)).toBeInTheDocument()
+    statusMock.mockResolvedValue({ state: "running", cadence: "daily", last_scan_at: null, last_failure_at: null, last_failure_reason: null, next_due_at: null })
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+    expect(await screen.findByTestId("scan-status")).toHaveTextContent("running now")
+  })
+
   it("says 'never' for a missing date and refetches the status after a change", async () => {
     getMock.mockResolvedValue(settings)
     setMock.mockResolvedValue({ ...settings, enabled: false })

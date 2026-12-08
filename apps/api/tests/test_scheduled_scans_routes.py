@@ -204,6 +204,25 @@ def test_status_shows_a_failure_and_the_retry_delay(db, world):
     assert timedelta(hours=4) < datetime.fromisoformat(body["next_due_at"]) - NOW < timedelta(hours=6)
 
 
+def test_status_is_not_running_once_the_start_has_failed(db, world):
+    _install(db, world["acme"])
+    _audit(db, world["acme"], "scan.scheduled_started", timedelta(minutes=10))
+    _audit(db, world["acme"], "scan.scheduled_failed", timedelta(minutes=5), {"error": "X", "reason": "boom"})
+    with patch("src.services.scan_schedule.get_config", return_value="daily"):
+        body = _status(db, world)
+    assert body["state"] == "retrying" and body["next_due_at"] is not None
+
+
+def test_status_is_scheduled_not_retrying_after_a_later_manual_scan(db, world):
+    _install(db, world["acme"])
+    _audit(db, world["acme"], "scan.scheduled_failed", timedelta(hours=2), {"error": "X", "reason": "boom"})
+    _scan(db, world["acme"], [_check("a", "pass")], 100, age_days=1 / 24)
+    with patch("src.services.scan_schedule.get_config", return_value="daily"):
+        body = _status(db, world)
+    assert body["state"] == "scheduled" and body["last_failure_reason"] == "boom"
+    assert datetime.fromisoformat(body["next_due_at"]) - NOW > timedelta(hours=12)
+
+
 def test_status_survives_a_failure_recorded_before_reasons_were_kept(db, world):
     _install(db, world["acme"])
     _audit(db, world["acme"], "scan.scheduled_failed", timedelta(hours=20), {"error": "X"})
