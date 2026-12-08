@@ -561,6 +561,34 @@ describe("AuthProvider authUnconfirmed", () => {
     expect(result.current.sessionCheckFailed).toBe(true);
   });
 
+  it("clearLocalSession drops a failed session check, so a signed-out user is sent to login again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/auth/me")) return Promise.reject(new Error("network down"));
+        return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+      }),
+    );
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <AuthProvider>{children}</AuthProvider>
+    );
+    const { result } = renderHook(() => useAuth(), { wrapper });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    await waitFor(() => expect(result.current.sessionCheckFailed).toBe(true));
+
+    // What the verify-email page does once verification succeeds.
+    act(() => {
+      result.current.clearLocalSession();
+    });
+
+    expect(result.current.sessionCheckFailed).toBe(false);
+    expect(result.current.user).toBeNull();
+  });
+
   it("lets the latest reconnect check decide: a 200 that resolves after a newer 401 does not restore the session", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const resolvers: Array<(r: Response) => void> = [];

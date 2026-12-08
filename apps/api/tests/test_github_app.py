@@ -499,6 +499,20 @@ def test_a_read_only_token_is_requested_with_the_narrowed_permissions_and_cached
     assert github_app.token_expires_at("ghs_ro") is not None  # a job payload can still learn its expiry
 
 
+def test_a_read_only_token_is_reused_only_for_the_same_permission_set(app_configured):
+    client = _mock_mint([("ghs_old_grant", 201), ("ghs_new_grant", 201)])
+    before = {"contents": "read"}
+    after = {"contents": "read", "issues": "read"}
+    with patch("src.services.github_app.httpx.Client", return_value=client):
+        old = github_app.get_installation_token(14, read_only_permissions=before)
+        # A later request made after the grant changed must not get the token minted for the older subset.
+        new = github_app.get_installation_token(14, read_only_permissions=after)
+        assert github_app.get_installation_token(14, read_only_permissions=dict(reversed(after.items()))) == new
+
+    assert (old, new) == ("ghs_old_grant", "ghs_new_grant")
+    assert [c.kwargs["json"] for c in client.post.call_args_list] == [{"permissions": before}, {"permissions": after}]
+
+
 def test_a_refused_narrowing_falls_back_to_the_full_token(app_configured):
     client = _mock_mint([("unused", 422), ("ghs_full", 201)])
     with patch("src.services.github_app.httpx.Client", return_value=client):

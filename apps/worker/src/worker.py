@@ -877,6 +877,12 @@ def _handle_reconcile_org_membership(conn: psycopg.Connection, job_id: int, payl
 
         if _mark_done(conn, job_id, {"ok": True, "members_seen": len(members)}, retry_count):
             log.info("job %d done: reconciled %d members for %s", job_id, len(members), payload.org_login)
+    except BaseException:
+        # A failure here (e.g. _mark_done hitting the job session's lock_timeout) leaves the transaction aborted.
+        # Roll back first, so release_tenant_lock can run and the original error, not InFailedSqlTransaction,
+        # reaches process_job, which requeues the attempt. Same rule as the event consumer's tenant lock.
+        conn.rollback()
+        raise
     finally:
         org_membership_store.release_tenant_lock(conn, payload.tenant_id)
 

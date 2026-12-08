@@ -84,6 +84,42 @@ def test_a_running_job_gets_a_fresh_token_for_its_own_installation(http, db, con
     assert mint.call_args.args[0] == 42
 
 
+def _grant(db, permissions):
+    from src.core.db import GitHubInstallation
+
+    installation = db.query(GitHubInstallation).filter(GitHubInstallation.installation_id == 42).one()
+    installation.granted_permissions = permissions
+    db.commit()
+
+
+def test_a_read_only_job_gets_a_read_only_token_on_refresh(http, db, configured):
+    org = _org_with_installation(db)
+    _grant(db, {"contents": "write", "metadata": "read"})
+    job_id = _job(db, org.tenant_id, job_type="github.backfill_repo_events")
+    with patch("src.routers.internal_jobs.github_app.get_installation_token", return_value="fresh-ro") as mint:
+        resp = _post(http, job_id)
+    assert resp.json() == {"token": "fresh-ro"}
+    assert mint.call_args.kwargs["read_only_permissions"] == {"contents": "read", "metadata": "read"}
+
+
+def test_a_job_that_writes_keeps_the_full_token_on_refresh(http, db, configured):
+    org = _org_with_installation(db)
+    _grant(db, {"actions": "write"})
+    payload = {"owner": "acme", "token": _enc("ghs_queued")}
+    job_id = _job(db, org.tenant_id, job_type="github.clear_actions_cache", payload=payload)
+    with patch("src.routers.internal_jobs.github_app.get_installation_token", return_value="fresh") as mint:
+        assert _post(http, job_id).json() == {"token": "fresh"}
+    assert "read_only_permissions" not in mint.call_args.kwargs
+
+
+def test_unknown_grants_are_not_narrowed_on_refresh(http, db, configured):
+    org = _org_with_installation(db)
+    job_id = _job(db, org.tenant_id, job_type="github.backfill_security_alerts")
+    with patch("src.routers.internal_jobs.github_app.get_installation_token", return_value="fresh") as mint:
+        assert _post(http, job_id).status_code == 200
+    assert "read_only_permissions" not in mint.call_args.kwargs
+
+
 @pytest.mark.parametrize("status", ["queued", "done", "failed"])
 def test_a_job_that_is_not_running_gets_nothing(http, db, configured, status):
     org = _org_with_installation(db)

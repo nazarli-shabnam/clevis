@@ -51,6 +51,12 @@ class GitHubAppNotConfigured(RuntimeError):
 class _CachedToken:
     token: str
     expires_at: float  # epoch seconds (GitHub's stated expiry)
+    # For a read-only token, the exact permission set it was minted with; None for a full token.
+    permissions: tuple[tuple[str, str], ...] | None = None
+
+
+def _permission_key(permissions: dict | None) -> tuple[tuple[str, str], ...] | None:
+    return None if permissions is None else tuple(sorted((str(k), str(v)) for k, v in permissions.items()))
 
 
 _cache: dict[int, _CachedToken] = {}
@@ -241,7 +247,19 @@ def _get_token(
 ) -> str:
     # The default cache keeps the original two-argument call (tests and callers patch _cached_token).
     lookup = (installation_id, min_ttl_seconds) if cache is _cache else (installation_id, min_ttl_seconds, cache)
-    hit = _cached_token(*lookup)
+    wanted = _permission_key(permissions)
+
+    def reusable() -> str | None:
+        # A read-only token is only reused for the same permission set: one minted from an older grant must not
+        # answer a request made after a grant changed, even when the cache generation check let it be stored.
+        if permissions is not None:
+            with _lock:
+                held = cache.get(installation_id)
+            if held is not None and held.permissions != wanted:
+                return None
+        return _cached_token(*lookup)
+
+    hit = reusable()
     if hit is not None:
         return hit
 
@@ -251,7 +269,7 @@ def _get_token(
 
     with mint_lock:
         # Another thread may have minted while we waited for mint_lock.
-        hit = _cached_token(*lookup)
+        hit = reusable()
         if hit is not None:
             return hit
         with _lock:
@@ -265,6 +283,7 @@ def _get_token(
             # Skip caching when the installation's permissions changed during the mint; this caller still gets
             # the token it asked for, the next one mints under the new grant.
             if _generations.get(installation_id, 0) == generation:
+                fresh.permissions = wanted
                 cache[installation_id] = fresh
         return fresh.token
 
