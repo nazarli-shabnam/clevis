@@ -1175,3 +1175,37 @@ def test_branch_names_with_url_special_characters_are_quoted_in_every_check_requ
 
     assert urls and all("a%23b%3Fc%25d" in u for u in urls)
     assert not any("a#b" in u or "?c" in u for u in urls)
+
+
+# --- #1688: repo URLs come from full_name ---
+
+def test_repo_api_path_prefers_the_repos_own_full_name():
+    from checks.github_checks import _repo_api_path
+
+    assert _repo_api_path("acme", {"name": "api", "full_name": "Acme-Renamed/api"}) == "Acme-Renamed/api"
+    assert _repo_api_path("acme", {"name": "api"}) == "acme/api"
+    assert _repo_api_path("acme", {"name": "api", "full_name": "not-a-full-name"}) == "acme/api"
+    assert _repo_api_path("acme", {"name": "api", "full_name": None}) == "acme/api"
+
+
+def test_per_repo_checks_address_the_repo_by_full_name():
+    from checks.github_checks import BranchProtectionEnabled, CodeScanningCheck, DefaultBranchNoForcePushCheck, DependabotAlertsCheck
+
+    repos = [{"name": "api", "full_name": "moved-owner/api", "default_branch": "main"}]
+    urls = []
+
+    def fake_get(url, token):
+        urls.append(url)
+        if url.endswith("/protection"):
+            return {"allow_force_pushes": {"enabled": False}}
+        return {"protected": True}
+
+    def fake_pages(base_url, path, token, items_key=None):
+        urls.append(path)
+        return []
+
+    with patch("checks.github_checks._get", side_effect=fake_get), patch("checks.github_checks._get_all_pages", side_effect=fake_pages):
+        for check in (BranchProtectionEnabled(), DependabotAlertsCheck(), CodeScanningCheck(), DefaultBranchNoForcePushCheck()):
+            check.run(owner="acme", token="t", repos=repos)
+
+    assert urls and all("moved-owner/api" in u for u in urls)
