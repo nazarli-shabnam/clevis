@@ -168,6 +168,7 @@ def _audit(db, org, action, age, payload=None):
 
 
 def _install(db, org):
+    db.execute(text(f"SET LOCAL app.tenant_id = {int(org.tenant_id)}"))  # the insert policy checks the row's tenant
     installation_repo.upsert(db, "acme", "Organization", "app", installation_id=4242, org_id=org.id)
 
 
