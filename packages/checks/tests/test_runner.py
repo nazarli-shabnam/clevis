@@ -170,6 +170,32 @@ def test_run_all_checks_skips_hygiene_checks_when_excluded():
     assert len(without["checks"]) == 6
 
 
+def test_an_org_scanned_with_an_installation_token_lists_only_the_installations_repos():
+    """#1688: /orgs/{org}/repos also returns public repos outside a selected-repos installation, whose alert lists
+    answer 403 and keep the alert checks from ever passing."""
+    with (
+        patch("checks.runner._get_all_pages", return_value=FAKE_REPOS) as mock_pages,
+        # The alert checks list per repo through github_checks' own pager: keep them off the network.
+        patch("checks.github_checks._get_all_pages", return_value=[]),
+        patch("checks.github_checks._get", side_effect=lambda url, token: FAKE_ORG if url.endswith("/orgs/acme") else FAKE_BRANCH),
+    ):
+        run_all_checks(owner="acme", token="ghs_installation", include_hygiene=False)
+
+    mock_pages.assert_called_once_with(
+        "https://api.github.com", "/installation/repositories", "ghs_installation", items_key="repositories"
+    )
+
+
+def test_an_installation_token_for_another_account_does_not_get_that_accounts_repos_scanned_as_the_owner():
+    from checks.runner import _fetch_repos
+
+    foreign = [{"name": "secret", "owner": {"login": "beta"}}, {"name": "tools", "owner": {"login": "Beta"}}]
+    mine = [{"name": "api", "owner": {"login": "ACME"}}, {"name": "ui"}]  # case-insensitive; no owner info is kept
+    with patch("checks.runner._get_all_pages", return_value=[*foreign, *mine]):
+        repos = _fetch_repos("https://api.github.com", "acme", "ghs_installation", "Organization")
+    assert [r["name"] for r in repos] == ["api", "ui"]
+
+
 def test_excluded_repos_are_dropped_before_any_check_and_named_in_the_result():
     repos = FAKE_REPOS + [
         {"name": "Sandbox-1", "default_branch": "main", "security_and_analysis": {}},

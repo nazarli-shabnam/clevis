@@ -53,7 +53,7 @@ def _repo_paths(base_url: str, owner: str, repo: dict, token: str) -> tuple[set[
         return repo[_TREE_KEY]
     try:
         tree = _gh._get(
-            f"{base_url}/repos/{owner}/{repo['name']}/git/trees/{quote(str(repo.get('default_branch')), safe='')}?recursive=1", token
+            f"{base_url}/repos/{_gh._repo_api_path(owner, repo)}/git/trees/{quote(str(repo.get('default_branch')), safe='')}?recursive=1", token
         )
     except httpx.HTTPStatusError as exc:
         # 409: empty repository. 404 only means "empty" when there is no default branch to look up;
@@ -192,7 +192,7 @@ class StaleBranches(_PerRepoCheck):
 
     def _inspect(self, base_url, owner, repo, token):
         branches = _gh._get(
-            f"{base_url}/repos/{owner}/{repo['name']}/branches?per_page={_BRANCHES_PAGE_SIZE}", token
+            f"{base_url}/repos/{_gh._repo_api_path(owner, repo)}/branches?per_page={_BRANCHES_PAGE_SIZE}", token
         )
         # Protected branches (release lines, etc.) are deliberately long-lived.
         candidates = [b for b in branches if b.get("name") != repo.get("default_branch") and not b.get("protected")]
@@ -203,7 +203,7 @@ class StaleBranches(_PerRepoCheck):
         cutoff = _now() - timedelta(days=STALE_DAYS)
         stale = 0
         for b in candidates[:_MAX_BRANCH_LOOKUPS]:
-            commit = _gh._get(f"{base_url}/repos/{owner}/{repo['name']}/commits/{b['commit']['sha']}", token)
+            commit = _gh._get(f"{base_url}/repos/{_gh._repo_api_path(owner, repo)}/commits/{b['commit']['sha']}", token)
             when = ((commit.get("commit") or {}).get("committer") or {}).get("date")
             try:
                 if when and datetime.fromisoformat(when.replace("Z", "+00:00")) < cutoff:
@@ -251,7 +251,7 @@ class UnpinnedActions(_PerRepoCheck):
         files = workflows[:_MAX_WORKFLOW_FILES]
         unpinned = 0
         for path in files:
-            body = _gh._get(f"{base_url}/repos/{owner}/{repo['name']}/contents/{quote(path, safe='/')}", token)
+            body = _gh._get(f"{base_url}/repos/{_gh._repo_api_path(owner, repo)}/contents/{quote(path, safe='/')}", token)
             text = base64.b64decode(body.get("content", "")).decode("utf-8", errors="replace")
             unpinned += len(unpinned_third_party_uses(text, owner))
         if unpinned == 0 and found[1]:
