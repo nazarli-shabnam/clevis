@@ -555,12 +555,17 @@ describe("delivery history", () => {
     renderCard()
     fireEvent.click(await screen.findByRole("button", { name: "Delivery history" }))
     await screen.findByText("failed (HTTP 500)")
-    const listCalls = listMock.mock.calls.length
+    const listBeforeTest = listMock.mock.calls.length
     const historyCalls = deliveriesMock.mock.calls.length
     fireEvent.click(screen.getByRole("button", { name: /^Send a test/ }))
     await waitFor(() => expect(deliveriesMock.mock.calls.length).toBeGreaterThan(historyCalls))
+    // The test send refreshes the list too; let that settle so the resend is measured on its own.
+    await waitFor(() => expect(listMock.mock.calls.length).toBeGreaterThan(listBeforeTest))
+    await waitFor(() => expect(screen.getByRole("button", { name: /^Send a test/ })).not.toBeDisabled())
+    const listBeforeResend = listMock.mock.calls.length
     fireEvent.click(screen.getByRole("button", { name: /^Resend/ }))
-    await waitFor(() => expect(listMock.mock.calls.length).toBeGreaterThan(listCalls))
+    await waitFor(() => expect(resendMock).toHaveBeenCalled())
+    await waitFor(() => expect(listMock.mock.calls.length).toBeGreaterThan(listBeforeResend))
   })
 
   it("shows a failed resend, whether the destination refused it or the request failed", async () => {
