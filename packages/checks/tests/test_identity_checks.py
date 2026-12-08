@@ -82,6 +82,28 @@ def test_a_known_violation_still_fails_alongside_unclassified_admins():
     assert result["status"] == "fail"
 
 
+def test_an_outside_collaborator_with_an_unknown_permission_is_a_partial_result_not_a_pass():
+    # #1688: a `member` webhook without changes.permission stores "unknown", which may well be admin.
+    result = _run(OutsideCollaboratorsWithAdmin([_collab("acme/api", "c", "unknown"), _collab("acme/api", "d", "write")]))
+    assert result == {"status": "error", "value": {"checked": 2, "missing": 0, "unknown_permission": 1}}
+
+
+def test_an_unclassified_collaborator_with_an_unknown_permission_is_a_partial_result():
+    result = _run(OutsideCollaboratorsWithAdmin([_collab("acme/api", "c", "unknown", outside=None)]))
+    assert result["status"] == "error" and result["value"]["unclassified_admins"] == 1
+
+
+def test_every_permission_below_admin_still_passes():
+    levels = ["read", "pull", "triage", "write", "push", "maintain"]
+    result = _run(OutsideCollaboratorsWithAdmin([_collab("acme/api", f"c{i}", p) for i, p in enumerate(levels)]))
+    assert result["status"] == "pass"
+
+
+def test_a_known_violation_still_fails_alongside_unknown_permissions():
+    result = _run(OutsideCollaboratorsWithAdmin([_collab("acme/api", "c", "unknown"), _collab("acme/api", "d", "admin")]))
+    assert result["status"] == "fail"
+
+
 def test_not_applicable_when_no_collaborator_data_has_been_recorded():
     assert _run(OutsideCollaboratorsWithAdmin([]))["status"] == "not_applicable"
 
