@@ -61,6 +61,7 @@ _lock = threading.Lock()
 # installation collapses into a single GitHub call without serialising mints for
 # *other* installations (which holding _lock across the HTTP POST used to do).
 _mint_locks: dict[object, threading.Lock] = {}
+_generations: dict[int, int] = {}  # bumped by forget_installation_tokens; guards cache insertion against in-flight mints
 
 
 def _require_config() -> tuple[str, str]:
@@ -120,6 +121,8 @@ def forget_installation_tokens(installation_id: int) -> None:
     with _lock:
         _cache.pop(installation_id, None)
         _cache_read_only.pop(installation_id, None)
+        # A mint already in flight was requested under the old permissions: it must not be cached afterwards.
+        _generations[installation_id] = _generations.get(installation_id, 0) + 1
 
 
 def _request_installation_token(installation_id: int, permissions: dict | None = None) -> _CachedToken:
@@ -251,13 +254,18 @@ def _get_token(
         hit = _cached_token(*lookup)
         if hit is not None:
             return hit
+        with _lock:
+            generation = _generations.get(installation_id, 0)
         fresh = (
             _request_installation_token(installation_id)
             if permissions is None
             else _request_installation_token(installation_id, permissions)
         )
         with _lock:
-            cache[installation_id] = fresh
+            # Skip caching when the installation's permissions changed during the mint; this caller still gets
+            # the token it asked for, the next one mints under the new grant.
+            if _generations.get(installation_id, 0) == generation:
+                cache[installation_id] = fresh
         return fresh.token
 
 

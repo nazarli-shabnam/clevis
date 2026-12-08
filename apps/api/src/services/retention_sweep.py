@@ -3,10 +3,11 @@
 Three tables grow with traffic and never shrank before this sweep:
 
 * ``webhook_deliveries`` -- raw payloads up to 5 MB each. Only rows the pipeline is finished with are
-  purged (``processed``, ``dropped``, ``queue_abandoned``); ``queued`` / ``queue_failed`` rows are still
-  waiting for the requeue sweep and are never touched -- except ``queued`` rows with no tenant, which
-  nothing reprocesses (the consumer skips them and the requeue sweep needs a tenant_id), so they are
-  purged on the same window.
+  purged (``processed``, ``dropped``, ``queue_abandoned``); ``queue_failed`` rows are still waiting for the
+  requeue sweep and are never touched. ``queued`` rows are purged on the same window once past it (a hard
+  expiry, whatever their tenant: no tenant means nothing reprocesses them, and a tenant's are long past the
+  requeue sweep's retries). A stream entry for a purged row can still be unread on a quiet instance; the
+  consumer acknowledges it without processing it.
 * ``jobs`` -- terminal rows (``done``, ``failed``). The worker already scrubs the encrypted token from
   them; this removes the rows themselves.
 * ``repo_events`` -- the normalized event store. The per-day rollup ``repo_event_daily_counts`` is kept.
@@ -78,10 +79,12 @@ _DELETE_DELIVERIES = (
     "DELETE FROM webhook_deliveries WHERE id IN ("
     "SELECT id FROM webhook_deliveries WHERE status = ANY(:statuses) AND received_at < :cutoff LIMIT :limit)"
 )
-# A 'queued' row past the retention window is dead whatever its tenant: the requeue sweep stops re-adding it after
-# a day, and a stream entry the consumer never settled is long gone, so what is left is a payload nobody will read.
-# (Rows with no tenant, which the requeue sweep never touches, are the common case.) The outer WHERE repeats the
-# predicate: under READ COMMITTED only the outer conditions are re-checked against a row updated meanwhile.
+# A 'queued' row past the retention window is a hard expiry, whatever its tenant: the requeue sweep stops re-adding
+# it after a day. The stream is trimmed by entry count, not age, so on a quiet instance an unread entry can outlive
+# its row; the consumer then acknowledges it without processing it (no row, no payload). That is the configured
+# policy (the floor is 30 days), not a guarantee that the entry is gone. (Rows with no tenant, which the requeue
+# sweep never touches, are the common case.) The outer WHERE repeats the predicate: under READ COMMITTED only the
+# outer conditions are re-checked against a row updated meanwhile.
 _DELETE_STALE_QUEUED_DELIVERIES = (
     "DELETE FROM webhook_deliveries WHERE status = 'queued' AND received_at < :cutoff AND id IN ("
     "SELECT id FROM webhook_deliveries WHERE status = 'queued' AND received_at < :cutoff LIMIT :limit)"

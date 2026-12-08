@@ -529,6 +529,19 @@ def test_forgetting_an_installation_drops_both_of_its_cached_tokens_and_no_other
     assert github_app._cache[6].token == "t6" and github_app._cache_read_only[6].token == "t6"
 
 
+def test_a_token_minted_while_the_installation_was_forgotten_is_not_cached(app_configured, monkeypatch):
+    expires = datetime.now(timezone.utc).timestamp() + 3000
+
+    def mint_then_permissions_change(installation_id, permissions=None):
+        github_app.forget_installation_tokens(installation_id)  # the grant changed while GitHub was answering
+        return github_app._CachedToken(token="stale", expires_at=expires)
+
+    monkeypatch.setattr(github_app, "_request_installation_token", mint_then_permissions_change)
+    github_app._cache.pop(77, None)
+    assert github_app._get_token(77, 60, github_app._cache, None) == "stale"  # the in-flight caller still gets it
+    assert 77 not in github_app._cache
+
+
 def _membership_resp(status, body=None, scopes=None):
     resp = MagicMock(status_code=status, headers={"X-OAuth-Scopes": scopes} if scopes is not None else {})
     resp.json = MagicMock(return_value=body or {})

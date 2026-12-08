@@ -8,7 +8,9 @@ bounded pool in this process with its own DB session, and the client polls `GET 
 API-run jobs are inserted as ``running``, never ``queued``: the worker claims every ``queued`` row and would
 fail one with no handler. A running job touches ``heartbeat_at`` every HEARTBEAT_INTERVAL; if the API
 restarts mid-job the row stays ``running`` with a stale heartbeat, and `reap_orphans` (retention sweep) marks
-it failed. A reaped job never runs or records an outcome afterwards, so "run it again" can't apply it twice.
+it failed. A reaped job that has not started never runs, and a late outcome never overwrites the reaped
+`failed` row; but the runner cannot cancel a handler already running, so work in flight when a job is reaped can
+still apply its changes, and "run it again" may then apply them twice.
 
 Admission is checked in `submit()`, before the job row is written: scans and the bulk automations run on
 separate pools, and each pool caps both its total backlog and how much of it one tenant (or one user, for
