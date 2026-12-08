@@ -1098,19 +1098,23 @@ def test_a_rename_rejected_for_a_conflict_is_not_recorded_as_applied(db, webhook
 
 def test_a_known_replay_is_never_applied_when_clearing_the_applying_mark_fails(db, webhook_client, monkeypatch):
     calls = {"exists": 0}
+    stored: dict = {}
+    deletes: list = []
 
     class _Client:
         def exists(self, *a, **k):
             calls["exists"] += 1
             return 0 if calls["exists"] == 1 else 1  # applied while we were taking the mark
 
-        def set(self, *a, **k):
+        def set(self, key, value, *a, **k):
+            stored[key] = value
             return True
 
-        def get(self, *a, **k):
-            return None
+        def get(self, key, *a, **k):
+            return stored.get(key)
 
-        def delete(self, *a, **k):
+        def delete(self, key, *a, **k):
+            deletes.append(key)
             raise ConnectionError("redis gone")
 
         def xadd(self, *a, **k):
@@ -1121,6 +1125,7 @@ def test_a_known_replay_is_never_applied_when_clearing_the_applying_mark_fails(d
     assert _post(webhook_client, "organization", _RENAME).status_code == 200
     db.refresh(org)
     assert org.github_login == "old-name"
+    assert len(deletes) == 1 and deletes[0].startswith("webhook:applying:")  # cleanup ran, and its failure was handled
 
 
 def test_the_applying_mark_is_cleared_even_when_the_second_replay_check_fails(db, webhook_client, redis_client, monkeypatch):
