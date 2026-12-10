@@ -367,6 +367,40 @@ def test_a_slow_dns_lookup_counts_toward_the_delivery_deadline(db, acme):
     post.assert_not_called()
 
 
+def test_stuck_dns_lookups_can_only_pin_a_bounded_number_of_threads(monkeypatch):
+    release = threading.Event()
+    calls: list[str] = []
+
+    def stuck(url):
+        calls.append(url)
+        release.wait(5)
+        return "8.8.8.8"
+
+    monkeypatch.setattr(notifications, "_resolve_public_ip", stuck)
+    monkeypatch.setattr(notifications, "_resolver_slots", threading.BoundedSemaphore(2))
+    try:
+        for _ in range(2):
+            with pytest.raises(notifications.DeliveryTimeout):
+                notifications._resolve_within("https://x.example/h", 0.05)
+        # Both slots are still held by the stuck lookups: a third delivery gives up without starting another.
+        with pytest.raises(notifications.DeliveryTimeout):
+            notifications._resolve_within("https://x.example/h", 0.05)
+        assert len(calls) == 2
+    finally:
+        release.set()
+    time.sleep(0.2)  # the stuck lookups end and hand their slots back
+    assert notifications._resolve_within("https://x.example/h", 1) == "8.8.8.8"
+
+
+def test_a_thread_that_cannot_start_hands_its_resolver_slot_back(monkeypatch):
+    slots = threading.BoundedSemaphore(1)
+    monkeypatch.setattr(notifications, "_resolver_slots", slots)
+    with patch("src.services.notifications.threading.Thread.start", side_effect=RuntimeError("no threads")):
+        with pytest.raises(RuntimeError):
+            notifications._resolve_within("https://x.example/h", 0.05)
+    assert slots.acquire(blocking=False)  # the slot was released, not leaked
+
+
 def test_the_post_gets_only_what_is_left_of_the_deadline_after_the_lookup(db, acme):
     dest_id = _create(_client(db, acme["admin"])).json()["id"]
     dest = db.get(NotificationDestination, dest_id)

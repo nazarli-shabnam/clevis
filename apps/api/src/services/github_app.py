@@ -253,10 +253,11 @@ def _get_token(
         # A read-only token is only reused for the same permission set: one minted from an older grant must not
         # answer a request made after a grant changed, even when the cache generation check let it be stored.
         if permissions is not None:
+            # Decide on the one entry read here: a second lookup could see a concurrent mint's other permission set.
             with _lock:
                 held = cache.get(installation_id)
-            if held is not None and held.permissions != wanted:
-                return None
+            fresh_enough = held is not None and held.expires_at - min_ttl_seconds > time.time()
+            return held.token if held is not None and fresh_enough and held.permissions == wanted else None
         return _cached_token(*lookup)
 
     hit = reusable()
