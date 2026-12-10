@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
 from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 
+from checks.hygiene_checks import HYGIENE_CHECKS
 from src.core.path_params import Owner
 from src.core.app_config import get_config
 from src.core.auth import UserOut, require_auth
@@ -32,6 +33,7 @@ from src.repositories import (
     org_repo,
     scan_results_repo,
     tenant_repo,
+    waiver_repo,
 )
 from src.routers.github import _cached_events, _fetch_events_from_repo_events
 from src.schemas.analytics import (
@@ -41,7 +43,10 @@ from src.schemas.analytics import (
     CacheSizePointOut,
     HygieneScoringSettings,
     HygieneScoringUpdate,
+    ScoreSummary,
     ScoringExclusions,
+    ScoringPreview,
+    ScoringPreviewRequest,
     TargetScore,
     TargetScoreUpdate,
     AtRiskRepo,
@@ -68,7 +73,9 @@ from src.services.analytics_service import (
     instance_scores_hygiene,
     org_scores_hygiene,
     org_scoring_exclusions,
+    tally,
 )
+from src.services import waivers as waiver_service
 from src.services.github_client import GitHubClient, github_error as _github_error, list_owner_repos
 from src.services.token_resolution import (
     InsufficientOrgRole,
@@ -79,6 +86,7 @@ from src.services.token_resolution import (
 
 logger = logging.getLogger(__name__)
 
+HYGIENE_CHECK_IDS = frozenset(c.metadata.check_id for c in HYGIENE_CHECKS)
 router = APIRouter()
 
 # Caps the per-repo fan-out (one GitHub call per repo) for large orgs.
@@ -333,6 +341,63 @@ def set_hygiene_scoring(
         db.commit()
     return HygieneScoringSettings(
         enabled=body.enabled, effective=org_scores_hygiene(ctx.org), instance_default=instance_scores_hygiene()
+    )
+
+
+@router.post("/orgs/{org_login}/scoring-preview", response_model=ScoringPreview)
+def preview_scoring(
+    body: ScoringPreviewRequest,
+    ctx: OrgContext = Depends(require_org_role(min_role="admin")),
+    db: Session = Depends(get_db),
+):
+    """The newest stored scan re-scored under a proposed hygiene setting and the org's *current* waivers, without a
+    rescan; read-only. Only what the stored checks can answer is answered: turning hygiene scoring on needs those
+    checks to be in the stored scan, and a different exclusion list changes which repositories were inspected, so
+    both come back as ``exact: false`` with no ``after`` rather than as a guess."""
+    scan = scan_results_repo.latest_for_org(db, ctx.org.github_login, ctx.org.tenant_id)
+    if scan is None or scan["scanned_at"] is None:
+        raise HTTPException(status_code=404, detail="No scan yet")
+    checks = scan["checks"]
+    before = ScoreSummary(score=scan["score"], scored_checks=scan["total_checks"], failed_checks=scan["failed_checks"])
+
+    hygiene = {"on": True, "off": False, "follow": instance_scores_hygiene()}.get(body.hygiene or "", None)
+    if hygiene is None:
+        hygiene = org_scores_hygiene(ctx.org)
+
+    reasons: list[str] = []
+    if body.exclusions is not None and {p.lower() for p in body.exclusions.patterns} != {
+        p.lower() for p in org_scoring_exclusions(ctx.org)
+    }:
+        reasons.append(
+            "A different exclusion list changes which repositories the checks inspect, so it needs a rescan to score."
+        )
+    # The scan-time exclusion list is not stored, but every change to it is audited: one made after the scan means
+    # the stored checks were gathered under a different list than the one in force now (or proposed as "the same").
+    scanned_at = datetime.fromisoformat(scan["scanned_at"])
+    if scanned_at.tzinfo is None:
+        scanned_at = scanned_at.replace(tzinfo=timezone.utc)
+    if db.execute(
+        text("SELECT 1 FROM audit_logs WHERE tenant_id = :t AND action = 'scoring_exclusions.updated' AND created_at > :s LIMIT 1"),
+        {"t": ctx.org.tenant_id, "s": scanned_at},
+    ).first():
+        reasons.append("The exclusion list was changed after the latest scan, so its checks were gathered under a different list; rescan first.")
+    if hygiene and not any(c.get("id") in HYGIENE_CHECK_IDS for c in checks):
+        reasons.append("The latest scan did not run the hygiene checks, so they cannot be scored without a rescan.")
+    if reasons:
+        return ScoringPreview(scanned_at=scan["scanned_at"], before=before, after=None, exact=False, reasons=reasons)
+
+    restamped = waiver_service.rescored(
+        checks,
+        score_hygiene=hygiene,
+        waivers=waiver_repo.active_for_tenant(db, ctx.org.tenant_id, datetime.now(timezone.utc)),
+    )
+    scored, failed, score = tally(restamped)
+    return ScoringPreview(
+        scanned_at=scan["scanned_at"],
+        before=before,
+        after=ScoreSummary(score=score, scored_checks=scored, failed_checks=failed),
+        exact=True,
+        reasons=[],
     )
 
 

@@ -1898,3 +1898,21 @@ describe("postJob resilience (#1110)", () => {
     expect(fetchMock.mock.calls.length).toBe(pollsBefore);
   });
 });
+
+
+describe("orgs.scoringPreview", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    localStorage.clear();
+  });
+
+  it("POSTs the proposed policy to the org's scoring-preview route", async () => {
+    const fetchMock = vi.fn(() => Promise.resolve(new Response(JSON.stringify({ exact: true }), { status: 200 })));
+    vi.stubGlobal("fetch", fetchMock);
+    await api.orgs.scoringPreview("acme corp", { hygiene: "off" });
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toContain("/orgs/acme%20corp/scoring-preview");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(init.body as string)).toEqual({ hygiene: "off" });
+  });
+});
