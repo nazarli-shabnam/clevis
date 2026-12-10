@@ -327,3 +327,92 @@ def test_destination(
     # The target's status code or failure reason goes to the audit log only: echoing it would let an admin
     # probe internal-looking names by response.
     return TestSendResult(ok=ok, detail="Delivered" if ok else "Delivery failed; see the audit log")
+
+
+_RESENDS_PER_MINUTE = 10
+_DELIVERY_HISTORY = 20
+
+
+def _delivery_view(row) -> dict | None:
+    try:
+        payload = json.loads(row.payload)
+    except ValueError:
+        return None
+    return {
+        "id": row.id,
+        "at": row.created_at,
+        "event": payload.get("event", "test" if row.action == "notification.test_sent" else ""),
+        "ok": bool(payload.get("ok")),
+        "detail": payload.get("detail", ""),
+        # Rows written before messages were kept (and truncated ones) cannot be replayed.
+        "can_resend": row.action == "notification.sent" and "text" in (payload.get("message") or {}) and not (payload.get("message") or {}).get("truncated"),
+        "resend_of": payload.get("resend_of"),
+    }
+
+
+def _delivery_rows(db: Session, tenant_id: int, destination_id: int, limit: int):
+    # destination_id is the first key of both payload shapes, so a prefix match narrows the scan; the exact
+    # id is re-checked after parsing.
+    return db.execute(
+        text(
+            "SELECT id, action, payload, created_at FROM audit_logs WHERE tenant_id = :t "
+            "AND action IN ('notification.sent', 'notification.test_sent') AND payload LIKE :p ORDER BY id DESC LIMIT :n"
+        ),
+        {"t": tenant_id, "p": f'{{"destination_id": {int(destination_id)},%', "n": limit},
+    ).all()
+
+
+@router.get("/orgs/{org_login}/notification-destinations/{destination_id}/deliveries")
+def list_deliveries(
+    destination_id: RowId,
+    ctx: OrgContext = Depends(require_org_role(min_role="admin")),
+    db: Session = Depends(get_db),
+):
+    """The destination's most recent delivery attempts (alerts and test sends), newest first."""
+    _get_or_404(db, ctx, destination_id)
+    views = (_delivery_view(r) for r in _delivery_rows(db, ctx.org.tenant_id, destination_id, _DELIVERY_HISTORY))
+    return [v for v in views if v is not None]
+
+
+@router.post("/orgs/{org_login}/notification-destinations/{destination_id}/deliveries/{delivery_id}/resend", response_model=TestSendResult)
+def resend_delivery(
+    destination_id: RowId,
+    delivery_id: RowId,
+    ctx: OrgContext = Depends(require_org_role(min_role="admin")),
+    user: UserOut = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
+    """Send a failed delivery's stored message again, unchanged, to the same destination. Goes through
+    ``notifications.send``, so the destination URL is SSRF-checked again and the email recipients are re-checked."""
+    dest = _get_or_404(db, ctx, destination_id)
+    row = db.execute(
+        text("SELECT id, action, payload FROM audit_logs WHERE id = :i AND tenant_id = :t AND action = 'notification.sent'"),
+        {"i": delivery_id, "t": ctx.org.tenant_id},
+    ).first()
+    try:
+        payload = json.loads(row.payload) if row else {}
+    except ValueError:
+        payload = {}
+    message = payload.get("message") or {}
+    if row is None or payload.get("destination_id") != destination_id:
+        raise HTTPException(status_code=404, detail="No such delivery")
+    if payload.get("ok"):
+        raise HTTPException(status_code=409, detail="That delivery succeeded; there is nothing to resend")
+    if "text" not in message or message.get("truncated"):
+        raise HTTPException(status_code=409, detail="This delivery's message was not kept, so it cannot be resent")
+    check_account_rate_limit(f"notification-resend:{ctx.org.tenant_id}", max_requests=_RESENDS_PER_MINUTE)
+    event = payload.get("event") or "test"
+    ok, detail = notifications.send(
+        dest, event, message["text"], message.get("data") or {},
+        email_allowed=notifications.allowed_emails_for(db, ctx.org.tenant_id, [dest]),
+    )
+    notification_repo.record_delivery(db, dest.id, ok, detail)
+    audit_repo.write(
+        db,
+        actor=user.email,
+        action="notification.sent",
+        target=ctx.org.github_login,
+        payload={**notifications.sent_payload(dest, event, ok, detail, message["text"], message.get("data")), "resend_of": delivery_id},
+        tenant_id=ctx.org.tenant_id,
+    )
+    return TestSendResult(ok=ok, detail="Delivered" if ok else "Delivery failed; see the audit log")

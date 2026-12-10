@@ -13,7 +13,9 @@ import type {
   AutomationSchedules,
   DigestPreview,
   DigestSettings,
+  NotificationDelivery,
   ScheduledScanSettings,
+  ScheduledScanStatus,
   MemberAccess,
   CheckWaiver,
   CheckWaiverInput,
@@ -874,6 +876,14 @@ export const api = {
         `/orgs/${encodeURIComponent(orgLogin)}/notification-destinations/${id}/test`,
         {},
       ),
+    deliveries: (orgLogin: string, id: number) =>
+      get<NotificationDelivery[]>(`/orgs/${encodeURIComponent(orgLogin)}/notification-destinations/${id}/deliveries`),
+    // Replays a failed delivery's stored message unchanged.
+    resendDelivery: (orgLogin: string, id: number, deliveryId: number) =>
+      post<{ ok: boolean; detail: string }>(
+        `/orgs/${encodeURIComponent(orgLogin)}/notification-destinations/${id}/deliveries/${deliveryId}/resend`,
+        {},
+      ),
     // Sends the currently open critical/high alerts once; stamps nothing.
     announceOpenAlerts: (orgLogin: string) =>
       post<{ announced: number; truncated: boolean }>(
@@ -911,6 +921,8 @@ export const api = {
       get<ScoringExclusions>(`/orgs/${encodeURIComponent(orgLogin)}/scoring-exclusions`),
     setScoringExclusions: (orgLogin: string, patterns: string[]) =>
       put<ScoringExclusions>(`/orgs/${encodeURIComponent(orgLogin)}/scoring-exclusions`, { patterns }),
+    scheduledScanStatus: (orgLogin: string) =>
+      get<ScheduledScanStatus>(`/orgs/${encodeURIComponent(orgLogin)}/scheduled-scans/status`),
     scheduledScans: (orgLogin: string) =>
       get<ScheduledScanSettings>(`/orgs/${encodeURIComponent(orgLogin)}/scheduled-scans`),
     // enabled: null clears the org's override so it follows the instance cadence again.
