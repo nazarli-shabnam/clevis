@@ -44,12 +44,23 @@ def _queued_with_an_installation_token(payload: dict) -> bool:
     return token.startswith("ghs_")
 
 
+def bearer_matches(authorization: str | None, secret) -> bool:
+    """Whether the Authorization bearer equals `secret` (a SecretStr or None). False when it is unset or empty."""
+    expected = secret.get_secret_value() if secret else ""
+    presented = authorization[7:] if authorization and authorization.lower().startswith("bearer ") else ""
+    return bool(expected) and hmac.compare_digest(presented.encode(), expected.encode())
+
+
+def worker_token_ok(authorization: str | None) -> bool:
+    """Whether the bearer token is ``WORKER_API_TOKEN`` (False when it is unset or empty)."""
+    return bearer_matches(authorization, settings.worker_api_token)
+
+
 def _require_worker(authorization: str | None) -> None:
     expected = settings.worker_api_token.get_secret_value() if settings.worker_api_token else ""
     if not expected:  # unset or empty (compose passes "" when the variable is not set): the route is off
         raise HTTPException(status_code=404, detail="Not found")
-    presented = authorization[7:] if authorization and authorization.lower().startswith("bearer ") else ""
-    if not hmac.compare_digest(presented.encode(), expected.encode()):
+    if not worker_token_ok(authorization):
         raise HTTPException(status_code=401, detail="Invalid worker credential")
 
 
