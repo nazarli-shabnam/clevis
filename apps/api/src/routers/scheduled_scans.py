@@ -24,11 +24,10 @@ from src.schemas.analytics import (
 )
 from src.services import scheduled_scan_sweep as sweep
 from src.services.scan_schedule import CADENCE_INTERVAL, effective_cadence, instance_cadence
-from src.services.scan_service import comparable_scans
+from src.services.scan_service import classify_check_change, comparable_scans
 
 router = APIRouter()
 
-_FAILING = {"fail", "error"}
 
 
 def _settings(org) -> ScheduledScanSettings:
@@ -116,22 +115,6 @@ def get_scheduled_scan_status(
     return ScheduledScanStatus(state="retrying" if retrying else "scheduled", **status)
 
 
-def _classify(old: dict | None, new: dict) -> str | None:
-    """How one check moved between two scans; None when it did not change in a way worth showing."""
-    # A waived check is an accepted risk, not a regression to chase: it is left out of the change list
-    # (it keeps its "waived" badge on the Security page).
-    was_failing = old is not None and old.get("status") in _FAILING and not old.get("waived")
-    is_failing = new.get("status") in _FAILING and not new.get("waived")
-    if is_failing and not was_failing:
-        return "newly_failing"
-    if is_failing and was_failing:
-        return "still_failing"
-    # Only a real failure that now passes counts as fixed: an earlier transient error is not a remediation.
-    if old is not None and old.get("status") == "fail" and new.get("status") == "pass":
-        return "newly_passing"
-    return None
-
-
 def _repos_of(check: dict) -> list[str]:
     value = check.get("value")
     repos = value.get("repos") if isinstance(value, dict) else None
@@ -167,7 +150,7 @@ def org_scan_changes(
 
     changes: list[CheckChange] = []
     for check in new_checks:
-        kind = _classify(old_by_id.get(check.get("id")), check)
+        kind = classify_check_change(old_by_id.get(check.get("id")), check)
         if kind is None:
             continue
         old = old_by_id.get(check.get("id"))

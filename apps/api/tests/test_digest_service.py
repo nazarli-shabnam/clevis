@@ -160,3 +160,37 @@ def test_risk_items_follow_the_scoring_policy_the_scan_was_stored_with(db):
     _set_tenant(db, org3.tenant_id)
     content = digest_service.build_digest(db, tenant_id=org3.tenant_id, org_login="digest-hygiene-legacy", period_label="weekly")
     assert content.failing_checks == ["Real risk"]
+
+
+def _chk(cid, status, **extra):
+    return {"id": cid, "title": cid.upper(), "severity": "high", "status": status, "scored": True, **extra}
+
+
+def test_digest_lists_checks_that_newly_failed_and_recovered_since_the_previous_scan(db):
+    org = org_repo.get_or_create(db, github_login="digest-changes")
+    before = [_chk("a", "pass"), _chk("b", "fail"), _chk("c", "fail")]
+    after = [_chk("a", "fail"), _chk("b", "pass"), _chk("c", "fail")]
+    scan_results_repo.insert(db, owner="digest-changes", score=33, total_checks=3, failed_checks=2, checks=before, tenant_id=org.tenant_id)
+    scan_results_repo.insert(db, owner="digest-changes", score=33, total_checks=3, failed_checks=2, checks=after, tenant_id=org.tenant_id)
+    _set_tenant(db, org.tenant_id)
+
+    content = digest_service.build_digest(db, tenant_id=org.tenant_id, org_login="digest-changes", period_label="weekly")
+
+    assert content.newly_failing == ["A"] and content.recovered == ["B"]  # "c" kept failing: not a change
+    body = digest_service.render_text(content)
+    assert "Changed since the previous scan:" in body
+    assert "newly failing: A" in body and "recovered: B" in body
+
+
+def test_digest_leaves_out_changes_between_scans_that_are_not_comparable(db):
+    org = org_repo.get_or_create(db, github_login="digest-changes-noisy")
+    before = [_chk("a", "pass"), _chk("b", "pass")]
+    after = [_chk("a", "error"), _chk("b", "pass")]  # an errored check: not a real regression
+    scan_results_repo.insert(db, owner="digest-changes-noisy", score=100, total_checks=2, failed_checks=0, checks=before, tenant_id=org.tenant_id)
+    scan_results_repo.insert(db, owner="digest-changes-noisy", score=50, total_checks=2, failed_checks=1, checks=after, tenant_id=org.tenant_id)
+    _set_tenant(db, org.tenant_id)
+
+    content = digest_service.build_digest(db, tenant_id=org.tenant_id, org_login="digest-changes-noisy", period_label="weekly")
+
+    assert content.newly_failing == [] and content.recovered == []
+    assert "Changed since" not in digest_service.render_text(content)
