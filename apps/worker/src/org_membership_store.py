@@ -209,7 +209,7 @@ def upsert_repo_collaborator(
     """Upsert a repo_collaborators row keyed on (tenant_id, repo, login); source is 'direct'.
 
     `is_outside_collaborator` is only set on INSERT so a conflict doesn't clobber a value
-    the reconciliation poll filled in.
+    the reconciliation poll filled in. A permission of "unknown" never replaces a known stored one.
     """
     cur.execute(
         """
@@ -218,7 +218,10 @@ def upsert_repo_collaborator(
         VALUES (%(tenant_id)s, %(repo)s, %(login)s, %(permission)s, 'direct',
                 %(is_outside_collaborator)s, %(granted_at)s)
         ON CONFLICT (tenant_id, repo, login)
-        DO UPDATE SET permission = EXCLUDED.permission, granted_at = EXCLUDED.granted_at
+        DO UPDATE SET
+            -- An event that names no permission ("unknown") must not erase a known one (an outside admin).
+            permission = CASE WHEN EXCLUDED.permission = 'unknown' THEN repo_collaborators.permission ELSE EXCLUDED.permission END,
+            granted_at = EXCLUDED.granted_at
         WHERE EXCLUDED.granted_at >= repo_collaborators.granted_at
         """,
         {
