@@ -325,6 +325,19 @@ def send(
     return success, f"HTTP {status_code}"
 
 
+_MAX_STORED_MESSAGE_CHARS = 4000
+
+
+def sent_payload(dest: NotificationDestination, event: str, ok: bool, detail: str, text: str, data: dict | None) -> dict:
+    """The ``notification.sent`` audit payload. It carries the exact message so a failed delivery can be resent
+    verbatim (``POST .../deliveries/{id}/resend``). Everything in it already went to the destination; a message
+    too large to keep is stored without its data, and the resend then reports it cannot replay."""
+    message: dict = {"text": text, "data": data or {}}
+    if len(json.dumps(message, default=str)) > _MAX_STORED_MESSAGE_CHARS:
+        message = {"text": text[:_MAX_STORED_MESSAGE_CHARS], "truncated": True}
+    return {"destination_id": dest.id, "kind": dest.kind, "event": event, "ok": ok, "detail": detail, "message": message}
+
+
 def notify_score_drop(
     db: Session, tenant_id: int, org_login: str, previous: int | None, current: int | None, *, actor: str = "system"
 ) -> None:
@@ -364,7 +377,7 @@ def notify_score_drop(
             actor=actor,
             action="notification.sent",
             target=org_login,
-            payload={"destination_id": dest.id, "kind": dest.kind, "event": EVENT_SCORE_DROP, "ok": ok, "detail": detail},
+            payload=sent_payload(dest, EVENT_SCORE_DROP, ok, detail, text, data),
             tenant_id=tenant_id,
         )
 
@@ -425,7 +438,7 @@ def _notify_event(
             actor=actor,
             action="notification.sent",
             target=org_login,
-            payload={"destination_id": dest.id, "kind": dest.kind, "event": event, "ok": ok, "detail": detail},
+            payload=sent_payload(dest, event, ok, detail, text_for(dest), data),
             tenant_id=tenant_id,
         )
 

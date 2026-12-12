@@ -276,3 +276,9 @@ def test_no_transaction_is_open_while_the_scan_runs(db):
 
     _run(db, overview=overview)
     assert open_during == [False]
+
+
+def test_failure_reason_passes_on_only_safe_error_text():
+    from src.services.scheduled_scan_sweep import ScanAllErrored, _failure_reason
+    assert _failure_reason(ScanAllErrored("all 6 scored checks errored")) == "all 6 scored checks errored"
+    assert _failure_reason(RuntimeError('SELECT secret FROM users WHERE token = "x"')) == "Unexpected error; see the server log."

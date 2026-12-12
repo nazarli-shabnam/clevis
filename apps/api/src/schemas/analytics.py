@@ -118,6 +118,19 @@ class ScheduledScanSettings(BaseModel):
     instance_cadence: Literal["off", "daily", "weekly"]
 
 
+class ScheduledScanStatus(BaseModel):
+    """Why the scheduler has (or has not) scanned this org lately, derived from stored scans and audit rows."""
+
+    # off: not scheduled | no_installation: scheduled but no GitHub App token to scan with | running: a scan is in
+    # progress | retrying: waiting out the retry delay after a failure | scheduled: next scan is on its way
+    state: Literal["off", "no_installation", "running", "retrying", "scheduled"]
+    cadence: Literal["daily", "weekly"] | None
+    last_scan_at: datetime | None  # newest stored scan, however it was started
+    last_failure_at: datetime | None  # newest failed scheduled attempt
+    last_failure_reason: str | None  # None for failures recorded before reasons were kept
+    next_due_at: datetime | None  # None when not scheduled or nothing can run
+
+
 class CheckChange(BaseModel):
     id: str
     title: str

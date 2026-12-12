@@ -9,6 +9,9 @@ const removeMock = vi.fn()
 const testMock = vi.fn()
 const announceMock = vi.fn()
 
+const deliveriesMock = vi.fn()
+const resendMock = vi.fn()
+
 vi.mock("@/lib/api/client", () => ({
   api: {
     notificationDestinations: {
@@ -18,6 +21,8 @@ vi.mock("@/lib/api/client", () => ({
       remove: (...a: unknown[]) => removeMock(...a),
       test: (...a: unknown[]) => testMock(...a),
       announceOpenAlerts: (...a: unknown[]) => announceMock(...a),
+      deliveries: (...a: unknown[]) => deliveriesMock(...a),
+      resendDelivery: (...a: unknown[]) => resendMock(...a),
     },
   },
 }))
@@ -495,5 +500,85 @@ describe("NotificationDestinationsCard bulk delete (#1126)", () => {
 
     await waitFor(() => expect(removeMock).toHaveBeenCalledTimes(2))
     expect(removeMock.mock.calls.map((c) => c[1]).sort()).toEqual([1, 3])
+  })
+})
+
+
+describe("delivery history", () => {
+  const failed = { id: 7, at: "2026-12-01T10:00:00Z", event: "score_drop", ok: false, detail: "HTTP 500", can_resend: true, resend_of: null }
+
+  it("lists attempts and resends a failed one", async () => {
+    listMock.mockResolvedValue([dest()])
+    deliveriesMock.mockResolvedValue([failed, { ...failed, id: 6, ok: true, detail: "HTTP 200", can_resend: false }])
+    resendMock.mockResolvedValue({ ok: true, detail: "Delivered" })
+    renderCard()
+    fireEvent.click(await screen.findByRole("button", { name: "Delivery history" }))
+    expect(await screen.findByText("failed (HTTP 500)")).toBeInTheDocument()
+    expect(screen.getAllByRole("button", { name: /^Resend/ })).toHaveLength(1)
+    fireEvent.click(screen.getByRole("button", { name: /^Resend/ }))
+    await waitFor(() => expect(resendMock).toHaveBeenCalledWith("acme", 1, 7))
+    expect(await screen.findByText("Resend: Delivered")).toBeInTheDocument()
+  })
+
+  it("offers no resend for a message that was not kept", async () => {
+    listMock.mockResolvedValue([dest()])
+    deliveriesMock.mockResolvedValue([{ ...failed, can_resend: false }])
+    renderCard()
+    fireEvent.click(await screen.findByRole("button", { name: "Delivery history" }))
+    await screen.findByText("failed (HTTP 500)")
+    expect(screen.queryByRole("button", { name: /^Resend/ })).toBeNull()
+  })
+
+  it("shows an error, then an empty state, and marks a resend in the history", async () => {
+    listMock.mockResolvedValue([dest()])
+    deliveriesMock.mockRejectedValueOnce(new Error("history down"))
+    renderCard()
+    fireEvent.click(await screen.findByRole("button", { name: "Delivery history" }))
+    expect(await screen.findByText(/Couldn't load the history: history down/)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole("button", { name: "Hide delivery history" }))
+    deliveriesMock.mockResolvedValue([])
+    fireEvent.click(screen.getByRole("button", { name: "Delivery history" }))
+    expect(await screen.findByText("Nothing has been sent to this destination yet.")).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole("button", { name: "Hide delivery history" }))
+    deliveriesMock.mockResolvedValue([{ ...failed, resend_of: 3 }])
+    fireEvent.click(screen.getByRole("button", { name: "Delivery history" }))
+    expect(await screen.findByText("resend")).toBeInTheDocument()
+  })
+
+  it("refreshes the history after a test send and the destination list after a resend", async () => {
+    listMock.mockResolvedValue([dest()])
+    deliveriesMock.mockResolvedValue([failed])
+    testMock.mockResolvedValue({ ok: true, detail: "ok" })
+    resendMock.mockResolvedValue({ ok: true, detail: "Delivered" })
+    renderCard()
+    fireEvent.click(await screen.findByRole("button", { name: "Delivery history" }))
+    await screen.findByText("failed (HTTP 500)")
+    const listBeforeTest = listMock.mock.calls.length
+    const historyCalls = deliveriesMock.mock.calls.length
+    fireEvent.click(screen.getByRole("button", { name: /^Send a test/ }))
+    await waitFor(() => expect(deliveriesMock.mock.calls.length).toBeGreaterThan(historyCalls))
+    // The test send refreshes the list too; let that settle so the resend is measured on its own.
+    await waitFor(() => expect(listMock.mock.calls.length).toBeGreaterThan(listBeforeTest))
+    await waitFor(() => expect(screen.getByRole("button", { name: /^Send a test/ })).not.toBeDisabled())
+    const listBeforeResend = listMock.mock.calls.length
+    fireEvent.click(screen.getByRole("button", { name: /^Resend/ }))
+    await waitFor(() => expect(resendMock).toHaveBeenCalled())
+    await waitFor(() => expect(listMock.mock.calls.length).toBeGreaterThan(listBeforeResend))
+  })
+
+  it("shows a failed resend, whether the destination refused it or the request failed", async () => {
+    listMock.mockResolvedValue([dest()])
+    deliveriesMock.mockResolvedValue([failed])
+    resendMock.mockResolvedValueOnce({ ok: false, detail: "HTTP 500" })
+    renderCard()
+    fireEvent.click(await screen.findByRole("button", { name: "Delivery history" }))
+    fireEvent.click(await screen.findByRole("button", { name: /^Resend/ }))
+    expect(await screen.findByText("Resend: HTTP 500")).toBeInTheDocument()
+
+    resendMock.mockRejectedValueOnce(new Error("offline"))
+    fireEvent.click(screen.getByRole("button", { name: /^Resend/ }))
+    expect(await screen.findByText("Resend failed: offline")).toBeInTheDocument()
   })
 })

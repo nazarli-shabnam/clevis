@@ -1513,6 +1513,9 @@ describe("waivers, notification preferences and evidence endpoints", () => {
     await run(() => api.notificationDestinations.test("acme", 3), { ok: true, detail: "" })
     await run(() => api.notificationDestinations.remove("acme", 3), null, 204)
     await run(() => api.notificationDestinations.announceOpenAlerts("acme"), { announced: 0, truncated: false })
+    await run(() => api.notificationDestinations.deliveries("acme", 3), [])
+    await run(() => api.notificationDestinations.resendDelivery("acme", 3, 9), { ok: true, detail: "" })
+    await run(() => api.orgs.scheduledScanStatus("acme"), { state: "off" })
     expect(calls.map(([u, i]) => `${i?.method ?? "GET"} ${u.replace(/^.*\/orgs\//, "")}`)).toEqual([
       "GET a%2Fb/notification-destinations",
       "POST acme/notification-destinations",
@@ -1520,6 +1523,9 @@ describe("waivers, notification preferences and evidence endpoints", () => {
       "POST acme/notification-destinations/3/test",
       "DELETE acme/notification-destinations/3",
       "POST acme/notification-destinations/announce-open-alerts",
+      "GET acme/notification-destinations/3/deliveries",
+      "POST acme/notification-destinations/3/deliveries/9/resend",
+      "GET acme/scheduled-scans/status",
     ])
   })
 

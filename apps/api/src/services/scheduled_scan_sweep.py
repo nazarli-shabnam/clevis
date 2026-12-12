@@ -22,9 +22,11 @@ Safety rails, because this spends GitHub API quota nobody is watching:
 import logging
 from datetime import datetime, timedelta, timezone
 
+import httpx
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from src.core._sanitize import sanitize_error
 from src.core.db import Org, set_session_tenant
 from src.repositories import audit_repo, scan_results_repo
 from src.services import scan_service
@@ -142,6 +144,15 @@ def _scan_one(db: Session, org_id: int, tenant_id: int, org_login: str, cadence:
     return True
 
 
+def _failure_reason(exc: Exception) -> str:
+    """The reason shown to org admins. Only errors whose text is ours or GitHub's are passed on (redacted);
+    anything else (a database error, say) could carry SQL or internals, so it gets a fixed sentence and the
+    details stay in the server log."""
+    if isinstance(exc, (ScanAllErrored, httpx.HTTPError)):
+        return sanitize_error(str(exc))[:200]
+    return "Unexpected error; see the server log."
+
+
 def _record_failure(db: Session, tenant_id: int, org_login: str, exc: Exception) -> bool:
     """Log and audit a failed attempt so the org is retried only after FAILURE_RETRY."""
     db.rollback()
@@ -149,7 +160,7 @@ def _record_failure(db: Session, tenant_id: int, org_login: str, exc: Exception)
     set_session_tenant(db, tenant_id)
     audit_repo.write(
         db, actor=ACTOR, action="scan.scheduled_failed", target=org_login,
-        payload={"error": type(exc).__name__}, tenant_id=tenant_id,
+        payload={"error": type(exc).__name__, "reason": _failure_reason(exc)}, tenant_id=tenant_id,
     )
     return False
 
