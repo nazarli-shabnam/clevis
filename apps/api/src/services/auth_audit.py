@@ -41,14 +41,17 @@ def record(
     extra: dict | None = None,
     throttle: timedelta | None = None,
     commit: bool = True,
+    email: str | None = None,
 ) -> None:
     """Write one ``auth.*`` row for ``user``. With ``commit=True`` (a sign-in) it never raises: losing an audit
     row must not block signing in, so a failure is logged and rolled back. With ``commit=False`` the row joins
     the caller's transaction (a revoke and its row land together) and a failure propagates, so the revoke fails
     visibly instead of being half-recorded. ``throttle`` skips the write when the same action was already
-    recorded for this account within it."""
+    recorded for this account within it. ``email`` is the actor/target to record when it is not the user's
+    current address (an email change records the address the account's earlier rows carry)."""
     try:
-        user_id, email = user.id, user.email
+        user_id = user.id
+        email = email or user.email
         set_session_user(db, user_id)
         tenant_id = tenant_repo.ensure_personal_tenant(db, user_id, commit=False).id
         # audit_logs RLS is strict equality on app.tenant_id; audit_repo.write sets it for the insert, the read

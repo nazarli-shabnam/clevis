@@ -628,7 +628,10 @@ def confirm_email_change(
     user.email_verify_token_expires_at = None
     user.token_version += 1
     session_repo.forget_all(db, user.id)
-    auth_audit.record(db, user, "auth.email_changed", request=request, extra={"from": old_email, "to": new_email}, commit=False)
+    # Under the old address, so the account's history is not split at the change (from/to are in the payload).
+    auth_audit.record(
+        db, user, "auth.email_changed", request=request, extra={"from": old_email, "to": new_email}, commit=False, email=old_email
+    )
     try:
         db.commit()
     except IntegrityError:
