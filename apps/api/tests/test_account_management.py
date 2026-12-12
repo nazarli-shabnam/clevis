@@ -90,7 +90,9 @@ def test_email_change_is_confirmed_through_a_link_sent_to_the_new_address(client
     db.expire_all()
     changed = db.query(User).filter(User.email == "new@example.com").one()
     assert changed.email_verified is True and changed.token_version == 1
-    payload = json.loads(_rows(db, "auth.email_changed")[0].payload)
+    row = _rows(db, "auth.email_changed")[0]
+    assert row.actor == "member@example.com" and row.target == "member@example.com"  # the account's earlier rows' address
+    payload = json.loads(row.payload)
     assert payload["from"] == "member@example.com" and payload["to"] == "new@example.com"
 
     assert client.get("/auth/me", headers=headers).status_code == 401  # signed out: session tokens carried the old email
