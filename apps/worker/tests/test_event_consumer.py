@@ -889,6 +889,27 @@ def test_out_of_order_organization_member_removed_does_not_delete_a_newer_member
     assert _org_member(conn, tenant_id, "ooo-org-1") is not None
 
 
+def test_a_redelivered_old_member_removed_does_not_delete_a_re_added_member(pg_conn, tenant_id):
+    conn, state = pg_conn
+    t1, t2, t3 = (datetime(2026, 8, 20, h, 0, tzinfo=timezone.utc) for h in (10, 11, 12))
+    login = {"user": {"login": "readded-user"}}
+    removed = {"action": "member_removed", "membership": login}
+    added = {"action": "member_added", "membership": {"role": "member", "user": {"login": "readded-user", "avatar_url": ""}}}
+
+    for n, (delivery_id, payload, at) in enumerate([("d-readd-removed", removed, t1), ("d-readd-added", added, t2)]):
+        row_id = _make_delivery(conn, state, tenant_id=tenant_id, delivery_id=delivery_id, event_type="organization", payload=payload, received_at=at)
+        event_consumer._process_entry(conn, _FakeRedis(), f"{n}-0", _entry_fields(row_id, "organization", tenant_id))
+    assert _org_member(conn, tenant_id, "readded-user") is not None
+
+    # GitHub redelivers D1 (same delivery id) later than the re-add.
+    row_id = _make_delivery(conn, state, tenant_id=tenant_id, delivery_id="d-readd-removed", event_type="organization", payload=removed, received_at=t3)
+    redis_client = _FakeRedis()
+    event_consumer._process_entry(conn, redis_client, "9-0", _entry_fields(row_id, "organization", tenant_id))
+
+    assert _org_member(conn, tenant_id, "readded-user") is not None
+    assert redis_client.acked == [(event_consumer._STREAM_KEY, event_consumer._GROUP_NAME, "9-0")]
+
+
 def test_member_added_upserts_repo_collaborator(pg_conn, tenant_id):
     conn, state = pg_conn
     payload = {
