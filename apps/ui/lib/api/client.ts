@@ -62,6 +62,8 @@ import type {
   TargetScore,
   ControlMapping,
   ScoringExclusions,
+  ScoringPreview,
+  ScoringPreviewRequest,
   MyOrgMembership,
   MyIssueListResponse,
   MyPrListResponse,
@@ -904,6 +906,8 @@ export const api = {
     // enabled: null clears the org's override so it follows the instance setting again.
     setHygieneScoring: (orgLogin: string, enabled: boolean | null) =>
       put<HygieneScoringSettings>(`/orgs/${encodeURIComponent(orgLogin)}/hygiene-scoring`, { enabled }),
+    scoringPreview: (orgLogin: string, body: ScoringPreviewRequest) =>
+      post<ScoringPreview>(`/orgs/${encodeURIComponent(orgLogin)}/scoring-preview`, body),
     targetScore: (orgLogin: string) => get<TargetScore>(`/orgs/${encodeURIComponent(orgLogin)}/target-score`),
     setTargetScore: (orgLogin: string, target: number | null) =>
       put<TargetScore>(`/orgs/${encodeURIComponent(orgLogin)}/target-score`, { target }),

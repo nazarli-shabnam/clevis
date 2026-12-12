@@ -153,6 +153,31 @@ class ScanHistoryEntry(BaseModel):
     created_at: datetime
 
 
+class ScoringPreviewRequest(BaseModel):
+    """A proposed scoring policy. Omitted fields keep the org's current setting."""
+
+    hygiene: Literal["on", "off", "follow"] | None = None  # "follow" = the instance-wide default
+    exclusions: ScoringExclusions | None = None
+
+
+class ScoreSummary(BaseModel):
+    score: int | None
+    scored_checks: int
+    failed_checks: int
+
+
+class ScoringPreview(BaseModel):
+    """What the newest stored scan would score under a proposed policy, computed from its stored checks only
+    (nothing is rescanned or saved). ``after`` is None, with ``reasons`` saying why, when the stored scan cannot
+    answer exactly."""
+
+    scanned_at: datetime
+    before: ScoreSummary
+    after: ScoreSummary | None
+    exact: bool
+    reasons: list[str]
+
+
 class LatestScanOut(BaseModel):
     """The org's newest stored scan, for showing results before anyone rescans. ``checks`` is a permissive
     ``list[dict]`` for the same reason as ``ScanExportEntry.checks``: it replays stored rows."""

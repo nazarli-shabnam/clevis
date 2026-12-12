@@ -70,6 +70,27 @@ export interface TargetScore {
   target: number | null
 }
 
+/** POST /orgs/{org}/scoring-preview: a proposed policy; omitted fields keep the org's current setting. */
+export interface ScoringPreviewRequest {
+  hygiene?: "on" | "off" | "follow"
+  exclusions?: ScoringExclusions
+}
+
+export interface ScoreSummary {
+  score: number | null
+  scored_checks: number
+  failed_checks: number
+}
+
+/** The newest stored scan re-scored under a proposed policy. `after` is null (with `reasons`) when only a rescan can say. */
+export interface ScoringPreview {
+  scanned_at: string
+  before: ScoreSummary
+  after: ScoreSummary | null
+  exact: boolean
+  reasons: string[]
+}
+
 export interface HygieneScoringSettings {
   /** The org's own setting; null = follows the instance-wide one. */
   enabled: boolean | null
