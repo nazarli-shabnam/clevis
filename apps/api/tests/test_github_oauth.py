@@ -55,6 +55,8 @@ def test_state_rejects_missing_or_mismatched_cookie_nonce():
     # A state minted for a different flow (different nonce) must not validate either.
     other_state, _ = github_oauth.sign_state()
     assert github_oauth.verify_state(other_state, cookie_nonce=nonce) is False
+    # A non-ASCII cookie value is just a mismatch (compare_digest raises TypeError on non-ASCII str).
+    assert github_oauth.verify_state(state, cookie_nonce="\xe9bc") is False
 
 
 def test_build_authorize_url(oauth_configured):

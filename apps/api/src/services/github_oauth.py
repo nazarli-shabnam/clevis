@@ -147,7 +147,7 @@ def verify_state(state: str, *, cookie_nonce: str | None = None, purpose: str = 
     if payload.get("purpose") != purpose:
         return False
     token_nonce = payload.get("nonce")
-    if not token_nonce or not cookie_nonce or not hmac.compare_digest(token_nonce, cookie_nonce):
+    if not token_nonce or not cookie_nonce or not hmac.compare_digest(token_nonce.encode(), cookie_nonce.encode("utf-8", "replace")):
         return False
     return True
 
