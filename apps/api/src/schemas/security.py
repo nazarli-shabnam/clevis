@@ -103,4 +103,6 @@ class DependabotBurndownResponse(BaseModel):
     window_days: int
     severities: list[BurndownSeverity]
     repos: list[BurndownRepo]
+    # Repositories with open alerts; ``repos`` holds only the worst 50 of them.
+    repos_total: int
     trend: list[BurndownPoint]
