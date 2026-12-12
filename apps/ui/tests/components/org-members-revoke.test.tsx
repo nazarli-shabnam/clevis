@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -41,6 +41,14 @@ function deferred<T>() {
     reject = rej;
   });
   return { promise, resolve, reject };
+}
+
+// Revoking asks for confirmation first (#1596).
+async function confirmRevoke() {
+  const dialog = await screen.findByRole("alertdialog");
+  await act(async () => {
+    within(dialog).getByRole("button", { name: "Revoke" }).click();
+  });
 }
 
 function renderPage() {
@@ -91,6 +99,7 @@ describe("OrgMembersPage per-row revoke pending state", () => {
     await act(async () => {
       firstRevoke.click();
     });
+    await confirmRevoke();
 
     expect(firstRevoke).toBeDisabled();
     expect(secondRevoke).not.toBeDisabled();
@@ -121,9 +130,11 @@ describe("OrgMembersPage per-row revoke pending state", () => {
     await act(async () => {
       firstRevoke.click();
     });
+    await confirmRevoke();
     await act(async () => {
       secondRevoke.click();
     });
+    await confirmRevoke();
     expect(firstRevoke).toBeDisabled();
     expect(secondRevoke).toBeDisabled();
 
@@ -154,9 +165,40 @@ describe("OrgMembersPage per-row revoke pending state", () => {
     await act(async () => {
       screen.getAllByRole("button", { name: /revoke/i })[0].click();
     });
+    await confirmRevoke();
 
     await waitFor(() => {
       expect(screen.getByText("Invitation already accepted")).toBeInTheDocument();
     });
+  });
+});
+
+describe("OrgMembersPage invitation row actions (#1596)", () => {
+  beforeEach(() => {
+    listMock.mockReset();
+    revokeMock.mockReset();
+    listMock.mockResolvedValue([
+      { id: 1, org_id: 1, email: "a@example.com", status: "pending" as const, created_at: "", accepted_at: null },
+      { id: 2, org_id: 1, email: "b@example.com", status: "pending" as const, created_at: "", accepted_at: null },
+    ]);
+  });
+  afterEach(() => cleanup());
+
+  it("names every row action after its invitee and revokes only after confirming", async () => {
+    revokeMock.mockResolvedValue({});
+    renderPage();
+    await screen.findByText("a@example.com");
+    for (const email of ["a@example.com", "b@example.com"]) {
+      expect(screen.getByRole("button", { name: `Revoke invitation for ${email}` })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: `Regenerate link for ${email}` })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: `Resend invitation to ${email}` })).toBeInTheDocument();
+    }
+
+    await act(async () => {
+      screen.getByRole("button", { name: "Revoke invitation for b@example.com" }).click();
+    });
+    expect(revokeMock).not.toHaveBeenCalled();
+    await confirmRevoke();
+    await waitFor(() => expect(revokeMock).toHaveBeenCalledWith("acme", 2));
   });
 });
