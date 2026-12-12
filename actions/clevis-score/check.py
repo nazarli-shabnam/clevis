@@ -139,6 +139,10 @@ def main(env: dict[str, str] | None = None) -> int:
     if out and isinstance(data.get("score"), int):
         with open(out, "a", encoding="utf-8") as fh:
             fh.write(f"score={data['score']}\n")
+            if isinstance(data.get("reused"), bool):
+                fh.write(f"reused={str(data['reused']).lower()}\n")
+            if isinstance(data.get("scan_age_seconds"), int):
+                fh.write(f"scan-age-seconds={data['scan_age_seconds']}\n")
     for problem in problems:
         print(f"::error::Clevis gate failed: {_workflow_command_text(problem)}")
     return 1 if problems else 0

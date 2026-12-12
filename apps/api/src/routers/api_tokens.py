@@ -183,13 +183,21 @@ def revoke_token(
 
 # --- machine endpoints (bearer token) ---
 
-def _score_out(org_login: str, scan: dict) -> ScoreOut:
+def _scan_age_seconds(scanned_at: str | None) -> int | None:
+    if not scanned_at:
+        return None
+    return max(0, int((datetime.now(timezone.utc) - datetime.fromisoformat(scanned_at)).total_seconds()))
+
+
+def _score_out(org_login: str, scan: dict, *, reused: bool) -> ScoreOut:
     return ScoreOut(
         org=org_login,
         score=scan["score"],
         total_checks=scan["total_checks"],
         failed_checks=scan["failed_checks"],
         scanned_at=scan["scanned_at"],
+        reused=reused,
+        scan_age_seconds=_scan_age_seconds(scan["scanned_at"]),
         checks=[
             ScoreCheck(
                 id=str(c.get("id", "")),
@@ -216,7 +224,7 @@ def latest_score(org_login: str, token: ResolvedToken = Depends(require_scope("r
     scan = scan_results_repo.latest_with_checks(db, token.org_login, token.tenant_id)
     if scan is None:
         raise HTTPException(status_code=404, detail="No scan yet; run one with POST /api/v1/orgs/{org}/scan")
-    return _score_out(token.org_login, scan)
+    return _score_out(token.org_login, scan, reused=True)
 
 
 _RELEASE_LIMITER = anyio.CapacityLimiter(8)
@@ -242,7 +250,7 @@ async def run_scan(org_login: str, token: ResolvedToken = Depends(require_scope(
 
         recent = await anyio.to_thread.run_sync(_recent)
         if recent is not None:
-            return _score_out(token.org_login, recent)
+            return _score_out(token.org_login, recent, reused=True)
         return await _scan_and_record(token, db)
 
 
@@ -298,7 +306,7 @@ async def _scan_and_record(token: ResolvedToken, db: Session) -> ScoreOut:
         return scan_results_repo.latest_with_checks(db, token.org_login, token.tenant_id)
 
     scan = await anyio.to_thread.run_sync(_record_and_notify)
-    return _score_out(token.org_login, scan)
+    return _score_out(token.org_login, scan, reused=False)
 
 
 # --- badge (opt-in, public) ---
