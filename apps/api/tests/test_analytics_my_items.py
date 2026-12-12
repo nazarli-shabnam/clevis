@@ -444,3 +444,21 @@ def test_a_failed_search_is_an_error_not_an_empty_list(http, path, failure, stat
 
     assert resp.status_code == status
     assert "items" not in resp.json()
+
+
+@pytest.mark.parametrize("path", ["/me/github/my-prs", "/me/github/my-reviews", "/me/github/my-issues", "/me/github/my-view"])
+@pytest.mark.parametrize(
+    "failure, status",
+    [
+        (httpx.HTTPStatusError("bad", request=httpx.Request("GET", "https://x/user"), response=httpx.Response(401, json={"message": "Bad credentials"})), 400),
+        (httpx.ConnectError("down"), 503),
+    ],
+)
+def test_a_github_failure_on_user_is_mapped_not_a_500(http, path, failure, status):
+    with (
+        patch("src.routers.analytics.resolve_owner_token", return_value="ghp_revoked"),
+        patch("src.routers.analytics.GitHubClient") as mock_client,
+    ):
+        mock_client.return_value.request.side_effect = failure
+        resp = http.get(f"{path}?owner=acme")
+    assert resp.status_code == status
