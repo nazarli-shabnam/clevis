@@ -4,10 +4,13 @@ Reads accept an optional PAT via the `X-GitHub-Token` header; dispatch is a POST
 the token in the body and requires org-admin (no dry-run mode exists for dispatch).
 """
 
+import base64
+import binascii
 import logging
 from datetime import datetime
 
 import httpx
+import yaml
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from sqlalchemy.orm import Session
 
@@ -29,6 +32,7 @@ from src.schemas.automation import (
 )
 from src.services import notifications
 from src.services.github_client import GitHubClient, github_error as _github_error
+from src.services.github_paths import quote_path
 from src.services.token_resolution import (
     InsufficientOrgRole,
     NoGitHubTokenAvailable,
@@ -191,6 +195,63 @@ def _list_all_workflows(client: GitHubClient, owner: str, repo: str) -> list[dic
     return workflows
 
 
+def _declares_workflow_dispatch(client: GitHubClient, owner: str, repo: str, path: str, ref: str) -> bool:
+    """Whether the workflow file at ``path`` on ``ref`` has a ``workflow_dispatch`` trigger. Raises on a file that
+    cannot be fetched or read, so the caller reports that workflow as failed rather than guessing."""
+    blob = client.request("GET", f"/repos/{owner}/{repo}/contents/{quote_path(path)}", params={"ref": ref})
+    try:
+        doc = yaml.safe_load(base64.b64decode(blob.get("content", "")).decode("utf-8"))
+    except (binascii.Error, UnicodeDecodeError, yaml.YAMLError) as exc:
+        raise ValueError("workflow file could not be read") from exc
+    if not isinstance(doc, dict):
+        return False
+    # YAML 1.1 reads a bare `on:` key as the boolean True.
+    triggers = doc.get("on", doc.get(True))
+    if isinstance(triggers, str):
+        return triggers == "workflow_dispatch"
+    if isinstance(triggers, list):
+        return "workflow_dispatch" in triggers
+    return isinstance(triggers, dict) and "workflow_dispatch" in triggers
+
+
+def _preview_dispatch_all(
+    db: Session, owner: str, repo: str, payload: DispatchAllInput, active: list[dict], client: GitHubClient,
+    actor: str, tenant_id: int | None,
+) -> DispatchAllResponse:
+    """Dry run: nothing is dispatched. One audit row records who looked and what would have run."""
+    results: list[DispatchAllResult] = []
+    for w in active:
+        wf_id, name = w["id"], w["name"]
+        try:
+            if _declares_workflow_dispatch(client, owner, repo, w.get("path", ""), payload.ref):
+                results.append(DispatchAllResult(workflow_id=wf_id, name=name, status="would_dispatch"))
+            else:
+                results.append(
+                    DispatchAllResult(workflow_id=wf_id, name=name, status="skipped", message="No workflow_dispatch trigger")
+                )
+        except httpx.HTTPStatusError as exc:
+            message = _github_message(exc) or f"GitHub API error: {exc.response.status_code}"
+            results.append(DispatchAllResult(workflow_id=wf_id, name=name, status="failed", message=message))
+        except httpx.RequestError:
+            results.append(DispatchAllResult(workflow_id=wf_id, name=name, status="failed", message="GitHub API unreachable"))
+        except ValueError as exc:
+            results.append(DispatchAllResult(workflow_id=wf_id, name=name, status="failed", message=str(exc)))
+    audit_repo.write(
+        db, actor, "automation.workflow.dispatch_dryrun", f"{owner}/{repo}",
+        {"ref": payload.ref, "would_dispatch": [r.workflow_id for r in results if r.status == "would_dispatch"]},
+        tenant_id=tenant_id,
+    )
+    return DispatchAllResponse(
+        ref=payload.ref,
+        results=results,
+        dispatched_count=0,
+        skipped_count=sum(r.status == "skipped" for r in results),
+        failed_count=sum(r.status == "failed" for r in results),
+        dry_run=True,
+        would_dispatch_count=sum(r.status == "would_dispatch" for r in results),
+    )
+
+
 def _dispatch_all(
     db: Session,
     owner: str,
@@ -212,6 +273,9 @@ def _dispatch_all(
             status_code=422,
             detail=f"Too many workflows for bulk dispatch ({_BULK_DISPATCH_MAX} max); dispatch individually.",
         )
+
+    if payload.dry_run:
+        return _preview_dispatch_all(db, owner, repo, payload, active, client, actor, tenant_id)
 
     results: list[DispatchAllResult] = []
     for w in active:
