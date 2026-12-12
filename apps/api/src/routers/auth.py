@@ -14,7 +14,7 @@ import bcrypt
 from fastapi import APIRouter, BackgroundTasks, Cookie, Depends, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 from sqlalchemy import func, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -207,6 +207,12 @@ class MeResponse(BaseModel):
 
 class PatchMeRequest(BaseModel):
     name: str | None = Field(default=None, max_length=_MAX_NAME_LEN)
+
+    @field_validator("name")
+    @classmethod
+    def _blank_name_clears(cls, value: str | None) -> str | None:
+        """Stripped; blank means "no display name" (stored as NULL)."""
+        return (value or "").strip() or None
 
 
 class SetupRequiredResponse(BaseModel):
@@ -781,7 +787,8 @@ def patch_me(
     user = db.query(User).filter(User.id == current_user.id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
-    if body.name is not None:
+    # An omitted name leaves it alone; null or blank clears it.
+    if "name" in body.model_fields_set:
         user.name = body.name
     db.commit()
     db.refresh(user)
