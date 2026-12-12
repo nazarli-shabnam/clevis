@@ -5,10 +5,26 @@ from sqlalchemy import func, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from src.core.app_config import get_config
 from src.core.db import Invitation, set_session_tenant
 from src.repositories import tenant_repo
 
-INVITATION_LIFETIME = timedelta(days=7)
+DEFAULT_LIFETIME_DAYS = 7
+_LIFETIME_KEY = "invitation_lifetime_days"
+
+
+def lifetime_days() -> int:
+    """How long a new or reissued invitation stays valid: the instance's ``invitation_lifetime_days``, clamped to
+    [1, 90] (the value is DB-editable and only the PUT route validates it), 7 when unset or malformed."""
+    try:
+        days = int(get_config(_LIFETIME_KEY, str(DEFAULT_LIFETIME_DAYS)))
+    except ValueError:
+        days = DEFAULT_LIFETIME_DAYS
+    return min(90, max(1, days))
+
+
+def _expiry() -> datetime:
+    return datetime.now(timezone.utc) + timedelta(days=lifetime_days())
 
 
 class DuplicatePendingInvitation(Exception):
@@ -52,7 +68,7 @@ def create(
         token=secrets.token_urlsafe(32),
         status="pending",
         invited_by_user_id=invited_by_user_id,
-        expires_at=datetime.now(timezone.utc) + INVITATION_LIFETIME,
+        expires_at=_expiry(),
         tenant_id=tenant.id,
     )
     db.add(invitation)
@@ -80,7 +96,7 @@ def reissue(db: Session, invitation: Invitation) -> Invitation:
     committing: the caller commits the rotation together with its audit row."""
     _expire_lapsed(db, invitation.org_id, invitation.email, exclude_id=invitation.id)
     invitation.token = secrets.token_urlsafe(32)
-    invitation.expires_at = datetime.now(timezone.utc) + INVITATION_LIFETIME
+    invitation.expires_at = _expiry()
     invitation.status = "pending"
     try:
         db.flush()

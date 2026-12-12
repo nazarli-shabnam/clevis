@@ -84,7 +84,7 @@ def _email_invitation(address: str, org_login: str, inviter: str, link: str, ten
         logger.warning("Invitation email cap reached for %s", org_login)
         return "limited", False
     try:
-        email.send_invitation_email(address, org_login, inviter, link)
+        email.send_invitation_email(address, org_login, inviter, link, invitation_repo.lifetime_days())
     except smtplib.SMTPRecipientsRefused:
         logger.warning("The mail server refused an invitation recipient for %s", org_login, exc_info=True)
         return "failed", False
@@ -367,7 +367,7 @@ def regenerate_invitation(
     user: UserOut = Depends(require_auth),
     db: Session = Depends(get_db),
 ):
-    """New link and a fresh 7 days for an existing invitation; the previous link stops working."""
+    """New link and a fresh lifetime (``invitation_lifetime_days``) for an existing invitation; the previous link stops working."""
     invitation = _reissue(db, ctx, invitation_id)
     audit_repo.write(
         db, user.email, "invitation.regenerate", ctx.org.github_login, {"email": invitation.email},
@@ -400,7 +400,9 @@ def resend_invitation(
         tenant_id=ctx.org.tenant_id,
     )
     try:
-        email.send_invitation_email(invitation.email, ctx.org.github_login, user.email, _invite_link(invitation))
+        email.send_invitation_email(
+            invitation.email, ctx.org.github_login, user.email, _invite_link(invitation), invitation_repo.lifetime_days()
+        )
     except OSError:  # smtplib.SMTPException and ssl.SSLError are OSErrors
         logger.warning("Failed to email invitation %s", invitation.id, exc_info=True)
         raise HTTPException(
