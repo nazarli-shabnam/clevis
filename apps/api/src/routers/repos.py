@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 import httpx
 from checks.github_checks import BranchProtectionEnabled, SecretScanningEnabled
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from src.core.auth import UserOut, require_auth
@@ -129,7 +130,8 @@ def _repo_commit_activity_from_aggregate(db: Session, tenant_id: int, repo: str)
         db.query(RepoEventDailyCount.day, RepoEventDailyCount.count)
         .filter(
             RepoEventDailyCount.tenant_id == tenant_id,
-            RepoEventDailyCount.repo == repo,
+            # Case-insensitive: the URL may use any casing while the stored name is GitHub's full_name.
+            func.lower(RepoEventDailyCount.repo) == repo.lower(),
             RepoEventDailyCount.event_type == "push",
             RepoEventDailyCount.day >= oldest_week_start,
         )
@@ -213,7 +215,7 @@ def _cached_stats(owner: str, repo: str, token: str, db: Session, tenant_id: int
     # mid-TTL could serve a cached response with a stale commit_activity_source. `tenant_id`
     # is part of the key too, so cache correctness doesn't rely on (owner, repo) staying
     # unique across tenants.
-    key = (tenant_id, owner, repo, _token_hash(token), connected)
+    key = (tenant_id, owner.lower(), repo.lower(), _token_hash(token), connected)
     now = time.monotonic()
     cached = _stats_cache.get(key)
     if cached and now - cached[0] < _STATS_CACHE_TTL_SECONDS:
