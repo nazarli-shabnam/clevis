@@ -826,6 +826,7 @@ def test_policy_on_revokes_the_leavers_tokens_only_and_audits(db, acme):
     assert api_token_repo.resolve(db, boss_token) is not None
     log = db.query(AuditLog).filter(AuditLog.action == "api_token.auto_revoked").one()
     assert json.loads(log.payload)["reason"] == "creator_left_org"
+    assert log.target == "acme" and json.loads(log.payload)["token_name"]  # the org login, not the token name
 
 
 def test_turning_the_policy_on_revokes_tokens_whose_creator_already_left_and_audits_it(db, acme):
@@ -846,8 +847,10 @@ def test_turning_the_policy_on_revokes_tokens_whose_creator_already_left_and_aud
     assert api_token_repo.resolve(db, boss_token) is not None  # creator still a member
     assert api_token_repo.resolve(db, unknown_token) is not None  # unknown creator is not "departed"
     revoked = db.query(AuditLog).filter(AuditLog.action == "api_token.auto_revoked").one()
-    assert json.loads(revoked.payload) | {"token_id": None} == {
-        "token_id": None, "reason": "creator_left_org", "creator_user_id": acme["admin"].id, "when": "policy_enabled",
+    assert revoked.target == "acme"
+    assert json.loads(revoked.payload) | {"token_id": None, "token_name": None} == {
+        "token_id": None, "token_name": None, "reason": "creator_left_org", "creator_user_id": acme["admin"].id,
+        "when": "policy_enabled",
     }
     updated = db.query(AuditLog).filter(AuditLog.action == "api_token_policy.updated").one()
     assert json.loads(updated.payload) == {"revoke_on_creator_leave": True, "revoked_existing": 1}
