@@ -22,7 +22,7 @@ function renderBanner() {
 }
 
 // GET /jobs/{id} answers `status`; the first poll is 2 s after mount, so use short fake timers.
-function stubJob(status: "done" | "failed", result: string) {
+function stubJob(status: "running" | "done" | "failed", result: string) {
   vi.stubGlobal(
     "fetch",
     vi.fn(() => Promise.resolve(new Response(JSON.stringify({ id: 5, job_type: "api.x", status, result }), { status: 200 }))),
@@ -59,6 +59,15 @@ describe("RunningJobsBanner (#1124)", () => {
     expect(invalidate).toHaveBeenCalled();
     expect(listTrackedJobs()).toEqual([]);
     expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("shows 'N of M repos' while a bulk job reports progress (#1523)", async () => {
+    trackJob({ jobId: 5, label: "bulk fix", org: "acme", startedAt: Date.now() });
+    stubJob("running", JSON.stringify({ progress: { done: 3, total: 12 } }));
+    renderBanner();
+
+    await vi.advanceTimersByTimeAsync(2100);
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("A bulk fix for acme is still running (3 of 12 repos)."));
   });
 
   it("reports a job that failed while the page was away", async () => {

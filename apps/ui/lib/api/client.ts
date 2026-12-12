@@ -281,13 +281,32 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   })
 }
 
+/** "N of M repos" for a running bulk job: the server keeps `{"progress": {done, total}}` in `result` until it ends. */
+export interface JobProgress {
+  done: number
+  total: number
+}
+
+export function parseJobProgress(result: string | null | undefined): JobProgress | null {
+  if (!result) return null
+  try {
+    const p = (JSON.parse(result) as { progress?: Partial<JobProgress> } | null)?.progress
+    return typeof p?.done === "number" && typeof p.total === "number" ? { done: p.done, total: p.total } : null
+  } catch {
+    return null
+  }
+}
+
 /**
  * Polls job `jobId` until it ends and resolves with its parsed result (rejects with its message when it failed).
  * Survives a few consecutive failed polls, stops when `signal` aborts (rejecting with an `AbortError`), and
  * throws `JobStillRunningError` when it gives up while the job may still be running.
  */
-export async function awaitJob<T>(jobId: number, opts: { signal?: AbortSignal } = {}): Promise<T> {
-  const { signal } = opts
+export async function awaitJob<T>(
+  jobId: number,
+  opts: { signal?: AbortSignal; onProgress?: (progress: JobProgress) => void } = {},
+): Promise<T> {
+  const { signal, onProgress } = opts
   const deadline = Date.now() + JOB_GIVE_UP_MS
   let failures = 0
   for (;;) {
@@ -308,6 +327,10 @@ export async function awaitJob<T>(jobId: number, opts: { signal?: AbortSignal } 
       }
     }
     if (job) {
+      if (job.status === "running" && onProgress) {
+        const progress = parseJobProgress(job.result)
+        if (progress) onProgress(progress)
+      }
       if (job.status === "done") return JSON.parse(job.result ?? "null") as T
       if (job.status === "failed") throw new Error(job.result || "The operation failed")
     }

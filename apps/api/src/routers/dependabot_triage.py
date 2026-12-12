@@ -185,7 +185,8 @@ def run_triage(
         client = GitHubClient(token)
         out: list[DecisionOut] = []
         forbidden_repos = 0
-        for full_repo in target:
+        for done, full_repo in enumerate(target):
+            api_job_runner.report_progress(done, len(target))
             owner_r, _, name_r = full_repo.partition("/")
             if not name_r:
                 owner_r, name_r = owner, full_repo
