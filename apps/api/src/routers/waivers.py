@@ -9,6 +9,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import text
+from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.orm import Session
 
 from src.core.auth import UserOut, require_auth
@@ -141,11 +142,15 @@ def update_waiver(
     db: Session = Depends(get_db),
 ):
     now = datetime.now(timezone.utc)
-    _validate(body, now)
     waiver = _get_or_404(db, ctx, waiver_id)
+    _validate(body, now)
     # Re-read under lock: the expiry sweep may have advanced the stage since the load, and an assignment equal to
     # the stale loaded value would be left out of the UPDATE, so the renewal would keep the sweep's stage.
-    db.refresh(waiver, with_for_update=True)
+    try:
+        db.refresh(waiver, with_for_update=True)
+    except InvalidRequestError:
+        # Revoked (hard-deleted) between the load and the lock: the same answer as when it was already gone.
+        raise HTTPException(status_code=404, detail="Waiver not found")
     before = _payload(waiver)
     old_expiry = _aware(waiver.expires_at)
     waiver.check_id, waiver.repos, waiver.reason = body.check_id, body.repos, body.reason
