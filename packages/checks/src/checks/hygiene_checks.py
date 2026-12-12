@@ -1,4 +1,5 @@
-"""Repository-hygiene checks: CODEOWNERS, SECURITY.md, license, stale branches, unpinned Actions.
+"""Repository-hygiene checks: CODEOWNERS, SECURITY.md, license, stale branches, unpinned Actions, a default-branch
+ruleset requiring review or status checks, and protection rules on production environments.
 
 All informational (`CheckMetadata.informational`): they don't affect the score unless the instance
 opts in, and `analytics_service` only runs them at all when it will score them (see `run_all_checks`).
@@ -258,4 +259,89 @@ class UnpinnedActions(_PerRepoCheck):
         return unpinned == 0, unpinned
 
 
-HYGIENE_CHECKS = (CodeownersPresent, SecurityPolicyPresent, LicensePresent, StaleBranches, UnpinnedActions)
+def _gates_changes(rule: object) -> bool:
+    """A ruleset rule that makes a change go through review or CI before it lands: a pull_request rule that needs at
+    least one approving review (a PR with zero required approvals reviews nothing), or a status-checks rule that
+    names at least one check."""
+    if not isinstance(rule, dict):
+        return False
+    params = rule.get("parameters") or {}
+    if rule.get("type") == "pull_request":
+        return int(params.get("required_approving_review_count") or 0) >= 1
+    if rule.get("type") == "required_status_checks":
+        return bool(params.get("required_status_checks"))
+    return False
+
+
+_PRODUCTION_ENVIRONMENTS = {"production", "prod"}
+
+
+class DefaultBranchRulesetRequired(_PerRepoCheck):
+    """The classic-protection check cannot see rulesets, and many orgs now use only those: this reads the
+    rules GitHub reports as *active* on the default branch (repository and organization rulesets alike)."""
+
+    metadata = CheckMetadata(
+        check_id="repository_default_branch_ruleset_required",
+        title="Default branch ruleset requires review or status checks",
+        severity="medium",
+        remediation=(
+            "Add an active repository or organization ruleset for the default branch that requires at least one "
+            "approving review or named status checks."
+        ),
+        informational=True,
+    )
+
+    def _inspect(self, base_url, owner, repo, token):
+        branch = repo.get("default_branch")
+        if not branch:
+            return True, 0  # empty repository: no branch to protect
+        try:
+            rules = _gh._get_all_pages(base_url, f"/repos/{owner}/{repo['name']}/rules/branches/{_gh._q(branch)}", token)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 404:
+                return True, 0  # the branch does not exist yet (empty repository)
+            raise
+        return any(_gates_changes(r) for r in rules), 0
+
+
+class ProductionEnvironmentProtected(_PerRepoCheck):
+    metadata = CheckMetadata(
+        check_id="repository_production_environment_protected",
+        title="Production environments require reviewers and restrict branches",
+        severity="medium",
+        remediation=(
+            "For environments named production or prod, add required reviewers and limit deployments to "
+            "protected or selected branches (repository Settings -> Environments)."
+        ),
+        informational=True,
+    )
+    extra_label = "unprotected_environments"
+
+    def _inspect(self, base_url, owner, repo, token):
+        try:
+            environments = _gh._get_all_pages(
+                base_url, f"/repos/{owner}/{repo['name']}/environments", token, items_key="environments"
+            )
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 404:
+                return True, 0  # GitHub answers 404 where environments are unavailable: nothing to protect
+            raise
+        unprotected = 0
+        for env in environments:
+            if str(env.get("name", "")).lower() not in _PRODUCTION_ENVIRONMENTS:
+                continue
+            reviewers = any(r.get("type") == "required_reviewers" for r in env.get("protection_rules") or [])
+            if not (reviewers and env.get("deployment_branch_policy")):
+                unprotected += 1
+        return unprotected == 0, unprotected
+
+
+HYGIENE_CHECKS = (
+    CodeownersPresent,
+    SecurityPolicyPresent,
+    LicensePresent,
+    StaleBranches,
+    UnpinnedActions,
+    DefaultBranchRulesetRequired,
+    ProductionEnvironmentProtected,
+)

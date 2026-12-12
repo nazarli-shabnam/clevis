@@ -29,11 +29,11 @@ def test_a_failed_repo_list_prefetch_errors_only_the_checks_that_need_repos():
         result = run_all_checks(owner="acme", token="tok")
 
     assert result["repo_count"] == 0
-    assert len(result["checks"]) == 11
+    assert len(result["checks"]) == 13
     by_id = {c["id"]: c for c in result["checks"]}
     assert by_id["organization_members_mfa_required"]["status"] == "pass"
     others = [c for c in result["checks"] if c["id"] != "organization_members_mfa_required"]
-    assert len(others) == 10
+    assert len(others) == 12
     assert all(c["status"] == "error" for c in others)
     assert all(c["value"] == "Check failed: could not fetch repository list" for c in others)
 
@@ -44,7 +44,7 @@ def test_a_failed_repo_list_prefetch_leaves_org_mfa_not_applicable_for_a_persona
 
     by_id = {c["id"]: c for c in result["checks"]}
     assert by_id["organization_members_mfa_required"]["status"] == "not_applicable"
-    assert sum(c["status"] == "error" for c in result["checks"]) == 10
+    assert sum(c["status"] == "error" for c in result["checks"]) == 12
 
 
 def test_org_mfa_failing_on_its_own_stays_isolated_when_the_repo_list_prefetch_also_failed():
