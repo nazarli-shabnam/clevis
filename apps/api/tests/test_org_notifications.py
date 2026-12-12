@@ -735,3 +735,19 @@ def test_api_token_expiry_is_tenant_scoped_and_can_be_dismissed_and_muted(db, wo
     muted = admin().put("/orgs/acme/notifications/preferences", json={"muted_kinds": ["api_token_expiring"]})
     assert muted.status_code == 200, muted.text
     assert admin().get("/orgs/acme/notifications").json()["items"] == []
+
+
+def test_score_drop_after_an_errored_scan_is_compared_with_the_last_clean_scan(db, world):
+    # Same baseline rule as the chat alert: S1 clean 90 -> S2 errored 80 -> S3 clean 70 is a real drop from S1.
+    from src.core.db import ScanResult
+
+    t = world["acme"].tenant_id
+    _scan(db, t, 90, age_days=3)
+    _scan(db, t, 80, age_days=2, checks=[{"id": "a", "status": "error", "scored": True}])
+    _scan(db, t, 70, age_days=1)
+    s1, _, s3 = [r.id for r in db.query(ScanResult).order_by(ScanResult.created_at).all()]
+
+    drops = [i for i in _client(db, world["users"]["admin"]).get("/orgs/acme/notifications").json()["items"] if i["kind"] == "score_drop"]
+
+    assert [(d["id"], d["title"]) for d in drops] == [(f"score_drop:{s3}", "Security score dropped from 90 to 70")]
+    assert drops[0]["href"].endswith(f"compare={s1}")
