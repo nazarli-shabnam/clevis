@@ -5,7 +5,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from src.core.db import ActivitySyncCursor, GitHubInstallation, Org, OrgMembershipSyncCursor, SavedToken, ScanResult
-from src.repositories import tenant_repo
+from src.repositories import automation_settings_repo, tenant_repo
 
 logger = logging.getLogger(__name__)
 
@@ -64,7 +64,7 @@ def _apply_rename(db: Session, org: Org, new_login: str) -> None:
     and the public badge match ``scan_results.owner``, so leaving either on the old login orphans
     them after a rename. The sync cursors cache the login too, and the gap-heal and membership-reconcile
     sweeps resolve a token from it. The PAT saved for the org is keyed by login too (``saved_tokens.org``);
-    for a PAT-only org it is the only token source. Scans an org member ran from their personal tenant keep the old owner."""
+    for a PAT-only org it is the only token source. Automation opt-ins (``automation_repo_settings.repo``, ``owner/name``) follow too. Scans an org member ran from their personal tenant keep the old owner."""
     old_login = org.github_login
     org.github_login = new_login
     if org.tenant_id is not None:
@@ -84,6 +84,7 @@ def _apply_rename(db: Session, org: Org, new_login: str) -> None:
         db.query(OrgMembershipSyncCursor).filter(OrgMembershipSyncCursor.tenant_id == org.tenant_id).update(
             {OrgMembershipSyncCursor.org_login: new_login}, synchronize_session=False
         )
+        automation_settings_repo.rename_owner(db, org.tenant_id, old_login, new_login)
         # saved_tokens.org is unique. RLS hides other tenants' rows, so a pre-check could miss a token saved
         # under the new login; try the move in a savepoint and leave the old row if the name is taken.
         try:
