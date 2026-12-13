@@ -64,7 +64,7 @@ from src.services.membership_reconcile_loop import membership_reconcile_loop
 from src.services.scheduled_scan_loop import scheduled_scan_loop
 from src.services.retention_loop import retention_loop
 from src.services.security_alert_loop import security_alert_loop
-from src.services import retention_sweep
+from src.services import api_job_runner, retention_sweep
 from src.services.saved_token_health_loop import saved_token_health_loop
 from src.services.waiver_expiry_loop import waiver_expiry_loop
 from src.services.webhook_requeue_loop import webhook_requeue_loop
@@ -81,6 +81,8 @@ async def lifespan(_: FastAPI):
     retention_sweep.stop_requested.clear()
     # Separate tasks: unrelated concerns, each tolerating its own iteration errors.
     tasks = [
+        # Fails API jobs a previous process left running (best effort; a slow DB cannot delay startup).
+        asyncio.create_task(asyncio.to_thread(api_job_runner.reap_orphans_at_startup)),
         # One-time, best-effort notice when the DB role bypasses RLS (the default deployment); see
         # core/rls_posture.py. Not awaited: an unreachable DB must not delay startup.
         asyncio.create_task(asyncio.to_thread(warn_if_rls_bypassed, engine)),
