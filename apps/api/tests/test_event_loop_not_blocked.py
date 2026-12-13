@@ -19,6 +19,7 @@ from src.core.auth import UserOut, require_auth
 from src.core.config import settings
 from src.core.db import User, get_db
 from src.repositories import org_membership_repo, org_repo, scan_results_repo, tenant_repo
+from src.routers import api_tokens as api_tokens_module
 from src.routers import webhooks as webhooks_module
 from src.routers.analytics import router as analytics_router
 from src.routers.api_tokens import router as tokens_router
@@ -187,6 +188,8 @@ def test_api_token_scan_persists_off_the_event_loop(db):
     assert created.status_code == 201
     token = created.json()["token"]
     latest = _Recorder(scan_results_repo.latest_with_checks)
+    release = _Recorder(api_tokens_module.release_connection)
+    set_tenant = _Recorder(api_tokens_module.set_session_tenant)
     app = FastAPI()
     app.include_router(tokens_router)
     app.dependency_overrides[get_db] = lambda: db
@@ -195,8 +198,13 @@ def test_api_token_scan_persists_off_the_event_loop(db):
         patch("src.routers.api_tokens.resolve_org_token", return_value="ghs_x"),
         patch("src.routers.analytics.get_overview", return_value=OVERVIEW),
         patch("src.routers.api_tokens.scan_results_repo.latest_with_checks", latest),
+        patch("src.routers.api_tokens.release_connection", release),
+        patch("src.routers.api_tokens.set_session_tenant", set_tenant),
     ):
         resp = TestClient(app).post("/api/v1/orgs/acme/scan", headers={"Authorization": f"Bearer {token}"})
 
     assert resp.status_code == 200, resp.text
     latest.assert_called_off_the_loop()
+    # Releasing the connection and re-applying the tenant are DB round trips too (a commit, RESET, SET LOCAL).
+    release.assert_called_off_the_loop()
+    set_tenant.assert_called_off_the_loop()

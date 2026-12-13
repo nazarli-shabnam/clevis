@@ -70,6 +70,10 @@ CHECK_CONTROLS: dict[str, dict[str, list[str]]] = {
     "repository_no_outside_collaborator_admins": {
         "soc2": ["CC6.3"], "cis": ["6.8"], "iso27001": ["A.5.15", "A.8.2"],
     },
+    "repository_default_branch_ruleset_required": {
+        "soc2": ["CC8.1"], "cis": ["16.1"], "iso27001": ["A.8.32", "A.8.4"],
+    },
+    "repository_production_environment_protected": {"soc2": ["CC8.1"], "cis": ["16.1"], "iso27001": ["A.8.32"]},
     "repository_codeowners_present": {"soc2": ["CC8.1"], "iso27001": ["A.8.32"]},
     "repository_security_policy_present": {"soc2": ["CC2.3"], "cis": ["16.2"]},
     "repository_actions_pinned_to_sha": {"soc2": ["CC8.1"], "cis": ["16.5"], "iso27001": ["A.5.21"]},

@@ -97,7 +97,9 @@ def _capture_permissions_best_effort(db: Session, installation_id: int | None, i
     if not isinstance(permissions, dict):
         return
     try:
-        installation_repo.update_permissions(db, installation_id=installation_id, permissions=permissions)
+        _, changed = installation_repo.update_permissions(db, installation_id=installation_id, permissions=permissions)
+        if changed:
+            github_app.forget_installation_tokens(installation_id)
     except Exception:
         db.rollback()
         logger.exception("failed to capture permissions for installation %s", installation_id)
@@ -162,7 +164,9 @@ def _refresh_permissions(db: Session, installation_id: int):
     permissions = _fetch_installation(installation_id).get("permissions")
     if not isinstance(permissions, dict):
         raise HTTPException(status_code=502, detail="GitHub did not return installation permissions")
-    installation_repo.update_permissions(db, installation_id=installation_id, permissions=permissions)
+    _, changed = installation_repo.update_permissions(db, installation_id=installation_id, permissions=permissions)
+    if changed:
+        github_app.forget_installation_tokens(installation_id)
 
 
 @router.get("/me/installations/lookup/{installation_id}", response_model=InstallationLookupOut)
@@ -170,6 +174,7 @@ def lookup_installation(
     installation_id: RowId,
     request: Request,
     user: UserOut = Depends(require_auth),
+    db: Session = Depends(get_db),
 ):
     # Any id is forwarded to GitHub with the App's own credentials, so cap how fast one user (or one
     # address, across accounts) can walk ids. Keys deliberately omit the id: the path-keyed
@@ -177,12 +182,34 @@ def lookup_installation(
     check_account_rate_limit(f"installation-lookup:user:{user.id}", max_requests=_LOOKUP_LIMIT_PER_MINUTE)
     ip = request.client.host if request.client else "unknown"
     check_account_rate_limit(f"installation-lookup:ip:{ip}", max_requests=_LOOKUP_LIMIT_PER_MINUTE)
+    db_user = db.query(User).filter(User.id == user.id).first()
+    if not db_user or not db_user.github_login:
+        # Both sync endpoints need a linked GitHub account, so there is nothing to look up without one.
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Connecting an installation needs a GitHub account linked to yours. Link one in Settings > Profile.",
+        )
     installation = _fetch_installation(installation_id)
     account = installation.get("account") or {}
+    if not _caller_can_see_installation(db_user, installation_id, account):
+        # The same answer as an id GitHub doesn't know, so the endpoint can't be used to learn which
+        # account an arbitrary installation id belongs to.
+        raise HTTPException(status_code=422, detail=f"installation_id {installation_id} does not exist")
     return {
         "account_login": account.get("login", ""),
         "account_type": account.get("type", ""),
     }
+
+
+def _caller_can_see_installation(db_user: User, installation_id: int, account: dict) -> bool:
+    """Whether the installation is on the caller's own GitHub account, or on an org the caller is a
+    member of per GitHub (asked with the installation's own token, as sync's admin check is)."""
+    if account.get("type") == "User":
+        return db_user.github_user_id is not None and account.get("id") == db_user.github_user_id
+    login = account.get("login")
+    if account.get("type") != "Organization" or not isinstance(login, str) or not login:
+        return False
+    return _live_org_role(login, installation_id, db_user) is not None
 
 
 @router.post(
@@ -402,7 +429,7 @@ def sync_org_installation(
         tenant_id=org.tenant_id,
         account_login=payload.account_login,
         account_type=payload.account_type,
-        resolve_token=lambda: resolve_org_token(db, org_id=org.id, account_login=payload.account_login, client_token=None, for_job=True),
+        resolve_token=lambda: resolve_org_token(db, org_id=org.id, account_login=payload.account_login, client_token=None, for_job=True, read_only=True),
     )
     if payload.installation_id is not None:
         # Connected, so the notice (if any) is done. Best-effort: a stale notice is also filtered out on read.
@@ -560,7 +587,7 @@ def sync_personal_installation(
         account_login=payload.account_login,
         account_type=payload.account_type,
         resolve_token=lambda: resolve_personal_token(
-            db, owner_user_id=user.id, account_login=payload.account_login, client_token=None, for_job=True
+            db, owner_user_id=user.id, account_login=payload.account_login, client_token=None, for_job=True, read_only=True
         ),
     )
     return {"synced": True, "token_ref": row.token_ref}

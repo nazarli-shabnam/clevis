@@ -173,7 +173,7 @@ def test_activity_summary_non_member_forbidden(db, acme_org):
     outsider_client = TestClient(app)
 
     resp = outsider_client.get("/github/orgs/acme/activity-summary")
-    assert resp.status_code == 403
+    assert resp.status_code == 404
 
 
 # SSE stream tested against the generator function directly (not through TestClient's own

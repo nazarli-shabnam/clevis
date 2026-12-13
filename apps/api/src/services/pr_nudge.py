@@ -73,11 +73,30 @@ def _is_stale(pr: dict, cutoff: datetime) -> bool:
     return updated is None or updated <= cutoff
 
 
+# Who can have posted a real nudge: the App (a Bot account) or, for a run backed by a person's token, someone
+# with write access. Anyone else (the PR's author, any user on a public repo) could paste the hidden marker to
+# switch the nudges off for their PR.
+_NUDGE_AUTHOR_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+
+
+def _is_nudge(comment: dict) -> bool:
+    if _NUDGE_MARKER not in (comment.get("body") or ""):
+        return False
+    user = comment.get("user") if isinstance(comment.get("user"), dict) else {}
+    return user.get("type") == "Bot" or comment.get("author_association") in _NUDGE_AUTHOR_ASSOCIATIONS
+
+
+def _has_nudge(comments: list) -> bool:
+    return any(_is_nudge(c) for c in comments if isinstance(c, dict))
+
+
 def _already_nudged(client: GitHubClient, owner: str, repo: str, number: int) -> bool:
-    # Paginate: on a heavily-commented PR the marker would be past the first page
-    # and we'd post a duplicate nudge.
-    comments = client.request_paginated(f"/repos/{owner}/{repo}/issues/{number}/comments")
-    return any(_NUDGE_MARKER in (c.get("body") or "") for c in comments)
+    # Paginate: on a heavily-commented PR the marker would be past the first page and we'd post a duplicate
+    # nudge. The walk ends at the page that holds it, so a PR that was nudged does not read its whole thread.
+    comments = client.request_paginated(
+        f"/repos/{owner}/{repo}/issues/{number}/comments", stop_when=_has_nudge
+    )
+    return _has_nudge(comments)
 
 
 def run_nudge_sweep(

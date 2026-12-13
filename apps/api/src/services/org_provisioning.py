@@ -9,7 +9,10 @@ user's org memberships (role included) from GitHub in one call, then:
 2. Reconciles every existing GitHub-sourced Clevis membership against the fresh GitHub
    state: demotes to "member" if GitHub now says member, deletes the row if GitHub no
    longer lists the org for this user at all -- so admin privilege can't outlive its GitHub
-   grant. Invite-sourced memberships are Clevis's own grant and are left alone.
+   grant. Invite-sourced memberships are Clevis's own grant and are left alone. Memberships created by pasting
+   a PAT (source "pat") were verified with that PAT, not with this user token, so the user token's org list is
+   not the authority on them; their role is re-checked through the org's saved PAT instead
+   (_reverify_pat_membership).
 
 Non-admin GitHub members with no prior Clevis membership are never auto-added; they only
 gain access through the invite-accept flow. Best-effort: any GitHub API failure is
@@ -22,7 +25,8 @@ from sqlalchemy.orm import Session
 
 from src.core.db import Org, User, set_session_tenant, set_session_user
 from src.repositories import audit_repo, org_membership_repo, org_repo, tenant_repo
-from src.services import github_oauth
+from src.services import github_app, github_oauth
+from src.services.token_resolution import saved_token
 
 logger = logging.getLogger(__name__)
 
@@ -57,9 +61,10 @@ def connect_admin_org_from_token(
 
     set_session_user(db, user.id)
     org = org_repo.get_or_create(db, github_login=match.login, github_org_id=match.github_org_id)
-    membership = org_membership_repo.get_or_create(db, org_id=org.id, user_id=user.id, role="admin")
-    if membership.role != "admin":
-        org_membership_repo.update_role(db, org_id=org.id, user_id=user.id, role="admin")
+    # get_or_create also fixes a stale role on an existing row (tenant_repo.upsert_membership). Source "pat": the
+    # grant was verified with a pasted token, which the sign-in reconcile (App user token) is not the authority
+    # on, so it is re-checked through the saved PAT instead (see _reverify_pat_membership).
+    org_membership_repo.get_or_create(db, org_id=org.id, user_id=user.id, role="admin", source="pat")
     audit_repo.write(
         db, user.email, "token.org_autolinked", match.login, {"role": "admin"},
         tenant_id=org.tenant_id,
@@ -103,6 +108,9 @@ def sync_org_admin_memberships(db: Session, user: User, user_token: str) -> None
         _audit(db, user, "membership.github_granted", org, {"role": "admin"})
 
     for org, membership in tenant_repo.list_org_memberships_for_user(db, user.id):
+        if membership.source == "pat":
+            _reverify_pat_membership(db, user, org, membership, gh_role_by_org_id.get(org.github_org_id))
+            continue
         if org.github_org_id is None or membership.source != "github":
             continue
         # The last-admin count reads every admin row of this org, which RLS only shows under its tenant context.
@@ -120,6 +128,63 @@ def sync_org_admin_memberships(db: Session, user: User, user_token: str) -> None
                 continue
             org_membership_repo.update_role(db, org_id=org.id, user_id=user.id, role="member")
             _audit(db, user, "membership.github_demoted", org, {"role": "member"})
+
+
+def _reverify_pat_membership(db: Session, user: User, org: Org, membership, user_token_role: str | None) -> None:
+    """Re-check a PAT-linked membership against GitHub, with the org's saved PAT (only a workspace admin may use
+    it, and `user` is the session user here). A grant GitHub no longer shows is revoked and an admin that is now
+    a plain member is demoted, as for a GitHub-sourced row, so the role cannot outlive its GitHub grant. When it
+    cannot be asked (no saved PAT, no linked GitHub login, GitHub unreachable, or a 404 to a token that could not
+    have seen the membership, see github_app.lookup_org_membership), only what the user's own token
+    shows is used: an org it lists with a plain-member role demotes an admin (positive evidence), while an org
+    it does not list proves nothing (it never could show a PAT-connected org), so the row is left as it is and
+    the next sign-in asks again."""
+    token = saved_token(db, org.github_login)
+    gh_role: str | None = None
+    verified = False
+    why = "no_saved_pat" if not token else "no_linked_github_login" if not user.github_login else ""
+    if not why:
+        try:
+            lookup = github_app.lookup_org_membership(
+                token, org.github_login, user.github_login, absent_needs_scope_proof=True
+            )
+        except Exception:  # noqa: BLE001 -- best-effort; must never block login
+            logger.warning(
+                "Could not re-verify the PAT-linked membership of user %s in %s", user.id, org.github_login, exc_info=True
+            )
+            why = "github_lookup_failed"
+        else:
+            verified = lookup.state != "unknown"
+            why = "" if verified else "membership_not_visible_to_the_saved_pat"
+            if lookup.state == "active":
+                # The login may now belong to a different GitHub org than the one this Clevis org was connected as:
+                # a role in that other org is no grant for this one. When our org's id is known the lookup must
+                # report the same id (a response without one proves nothing); an org with no recorded id (older
+                # rows) cannot be compared, so its role is accepted.
+                same_org = org.github_org_id is None or lookup.org_id == org.github_org_id
+                gh_role = lookup.role if same_org else None
+    if not verified:
+        if user_token_role != "member":
+            # Nothing shows the grant is gone (a 404 to a token that could not see it proves nothing), so the row
+            # stays. It must not do so silently: a fine-grained PAT can never prove absence, and an admin who left
+            # the org would keep this role. Leave a trace org admins can see, and say how to fix it in the docs.
+            set_session_tenant(db, org.tenant_id)
+            _audit(db, user, "membership.pat_unverified", org, {"reason": why or "unknown", "role": membership.role})
+            return
+        gh_role = "member"
+    set_session_tenant(db, org.tenant_id)
+    if gh_role is None:
+        if _is_last_admin(db, org, membership):
+            _audit(db, user, "membership.github_revoke_refused", org, {"reason": "pat_reverify", "refused": "last_admin"})
+            return
+        org_membership_repo.delete(db, org_id=org.id, user_id=user.id)
+        _audit(db, user, "membership.github_revoked", org, {"previous_role": membership.role, "via": "saved_pat"})
+    elif gh_role == "member" and membership.role != "member":
+        if _is_last_admin(db, org, membership):
+            _audit(db, user, "membership.github_demote_refused", org, {"reason": "pat_reverify", "refused": "last_admin"})
+            return
+        org_membership_repo.update_role(db, org_id=org.id, user_id=user.id, role="member")
+        _audit(db, user, "membership.github_demoted", org, {"role": "member", "via": "saved_pat"})
 
 
 def _is_last_admin(db: Session, org: Org, membership) -> bool:

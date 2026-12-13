@@ -15,6 +15,7 @@ import json
 import logging
 import re
 import socket
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -103,6 +104,47 @@ def _resolve_public_ip(url: str) -> str:
     return next((i[4][0] for i in infos if i[0] == socket.AF_INET), infos[0][4][0])
 
 
+# Resolver threads in flight process-wide. A slot is held until getaddrinfo really returns (not just until the
+# caller stops waiting), so a resolver that hangs can only ever pin this many threads, however many deliveries run.
+_MAX_RESOLVER_THREADS = 16
+_resolver_slots = threading.BoundedSemaphore(_MAX_RESOLVER_THREADS)
+
+
+def _resolve_within(url: str, seconds: float) -> str:
+    """_resolve_public_ip, raising DeliveryTimeout when it has not answered within `seconds`.
+
+    getaddrinfo has no timeout of its own, so it runs on a daemon thread the caller stops waiting for at the
+    deadline. The thread keeps its _resolver_slots slot until the lookup ends; when every slot is taken by stuck
+    lookups, waiting for one counts against the same deadline."""
+    deadline = time.monotonic() + max(seconds, 0.0)
+    slots = _resolver_slots  # release the object acquired, even if the global is swapped meanwhile
+    if not slots.acquire(timeout=max(seconds, 0.0)):
+        raise DeliveryTimeout
+    outcome: list = []
+
+    def resolve() -> None:
+        try:
+            outcome.append(("ok", _resolve_public_ip(url)))
+        except BaseException as exc:  # handed back to the caller below
+            outcome.append(("error", exc))
+        finally:
+            slots.release()
+
+    try:
+        worker = threading.Thread(target=resolve, name="notify-dns", daemon=True)
+        worker.start()
+    except BaseException:
+        slots.release()
+        raise
+    worker.join(max(deadline - time.monotonic(), 0.0))
+    if not outcome:
+        raise DeliveryTimeout
+    kind, value = outcome[0]
+    if kind == "error":
+        raise value
+    return value
+
+
 def validate_destination_url(url: str) -> None:
     """Raise UnsafeDestinationURL unless `url` is an https URL resolving only to public IPs."""
     _resolve_public_ip(url)
@@ -134,7 +176,7 @@ async def _post_async(url: str, ip: str, body: bytes, headers: dict) -> tuple[in
             return resp.status_code, resp.is_success
 
 
-def _post(url: str, ip: str, body: bytes, headers: dict) -> tuple[int, bool]:
+def _post(url: str, ip: str, body: bytes, headers: dict, deadline: float | None = None) -> tuple[int, bool]:
     """Deliver one POST within _DELIVERY_DEADLINE_SECONDS in total, raising DeliveryTimeout past it.
 
     httpx's timeout bounds each socket operation, so an endpoint dripping its response a byte at a time never
@@ -143,7 +185,7 @@ def _post(url: str, ip: str, body: bytes, headers: dict) -> tuple[int, bool]:
     Callers are plain threads (the sweeps, the notify_* thread pools, a sync route), never an event loop."""
 
     async def run() -> tuple[int, bool]:
-        with anyio.fail_after(_DELIVERY_DEADLINE_SECONDS):
+        with anyio.fail_after(_DELIVERY_DEADLINE_SECONDS if deadline is None else deadline):
             return await _post_async(url, ip, body, headers)
 
     try:
@@ -258,14 +300,19 @@ def send(
     key = settings.job_secret_key.get_secret_value()
     try:
         url = decrypt_job_token(dest.encrypted_url, key)
-        ip = _resolve_public_ip(url)
+        # One deadline covers the DNS lookup and the POST together, so a slow resolver can't stretch a delivery.
+        started = time.monotonic()
+        ip = _resolve_within(url, _DELIVERY_DEADLINE_SECONDS)
         body = json.dumps(build_payload(dest.kind, event, text, data or {})).encode()
         headers = {"Content-Type": "application/json", "X-Clevis-Event": event}
         if dest.kind == "generic" and dest.encrypted_secret:
             timestamp = str(int(time.time()))
             headers["X-Clevis-Timestamp"] = timestamp
             headers["X-Clevis-Signature"] = sign(decrypt_job_token(dest.encrypted_secret, key), body, timestamp)
-        status_code, success = _post(url, ip, body, headers)
+        remaining = _DELIVERY_DEADLINE_SECONDS - (time.monotonic() - started)
+        if remaining <= 0:
+            raise DeliveryTimeout
+        status_code, success = _post(url, ip, body, headers, deadline=remaining)
     except UnsafeDestinationURL as exc:
         return False, str(exc)
     except DeliveryTimeout:
@@ -276,6 +323,19 @@ def send(
         logger.exception("notification destination %s could not be sent", dest.id)
         return False, "internal error"
     return success, f"HTTP {status_code}"
+
+
+_MAX_STORED_MESSAGE_CHARS = 4000
+
+
+def sent_payload(dest: NotificationDestination, event: str, ok: bool, detail: str, text: str, data: dict | None) -> dict:
+    """The ``notification.sent`` audit payload. It carries the exact message so a failed delivery can be resent
+    verbatim (``POST .../deliveries/{id}/resend``). Everything in it already went to the destination; a message
+    too large to keep is stored without its data, and the resend then reports it cannot replay."""
+    message: dict = {"text": text, "data": data or {}}
+    if len(json.dumps(message, default=str)) > _MAX_STORED_MESSAGE_CHARS:
+        message = {"text": text[:_MAX_STORED_MESSAGE_CHARS], "truncated": True}
+    return {"destination_id": dest.id, "kind": dest.kind, "event": event, "ok": ok, "detail": detail, "message": message}
 
 
 def notify_score_drop(
@@ -317,7 +377,7 @@ def notify_score_drop(
             actor=actor,
             action="notification.sent",
             target=org_login,
-            payload={"destination_id": dest.id, "kind": dest.kind, "event": EVENT_SCORE_DROP, "ok": ok, "detail": detail},
+            payload=sent_payload(dest, EVENT_SCORE_DROP, ok, detail, text, data),
             tenant_id=tenant_id,
         )
 
@@ -378,7 +438,7 @@ def _notify_event(
             actor=actor,
             action="notification.sent",
             target=org_login,
-            payload={"destination_id": dest.id, "kind": dest.kind, "event": event, "ok": ok, "detail": detail},
+            payload=sent_payload(dest, event, ok, detail, text_for(dest), data),
             tenant_id=tenant_id,
         )
 

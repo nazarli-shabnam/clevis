@@ -348,6 +348,75 @@ def test_send_gives_up_on_an_endpoint_that_never_finishes_responding_and_cancels
     assert threading.active_count() <= threads_before  # and no worker thread was left behind
 
 
+def test_a_slow_dns_lookup_counts_toward_the_delivery_deadline(db, acme):
+    dest_id = _create(_client(db, acme["admin"])).json()["id"]
+    dest = db.get(NotificationDestination, dest_id)
+    release = threading.Event()
+
+    def slow_lookup(*args, **kwargs):
+        release.wait(5)
+        return [(2, 1, 6, "", ("8.8.8.8", 443))]
+
+    with patch("src.services.notifications.socket.getaddrinfo", side_effect=slow_lookup), patch.object(
+        notifications, "_DELIVERY_DEADLINE_SECONDS", 0.2
+    ), patch("src.services.notifications._post") as post:
+        started = time.monotonic()
+        assert notifications.send(dest, "test", "hi") == (False, "timed out")
+        assert time.monotonic() - started < 2
+        release.set()
+    post.assert_not_called()
+
+
+def test_stuck_dns_lookups_can_only_pin_a_bounded_number_of_threads(monkeypatch):
+    release = threading.Event()
+    calls: list[str] = []
+
+    def stuck(url):
+        calls.append(url)
+        release.wait(5)
+        return "8.8.8.8"
+
+    monkeypatch.setattr(notifications, "_resolve_public_ip", stuck)
+    monkeypatch.setattr(notifications, "_resolver_slots", threading.BoundedSemaphore(2))
+    try:
+        for _ in range(2):
+            with pytest.raises(notifications.DeliveryTimeout):
+                notifications._resolve_within("https://x.example/h", 0.05)
+        # Both slots are still held by the stuck lookups: a third delivery gives up without starting another.
+        with pytest.raises(notifications.DeliveryTimeout):
+            notifications._resolve_within("https://x.example/h", 0.05)
+        assert len(calls) == 2
+    finally:
+        release.set()
+    time.sleep(0.2)  # the stuck lookups end and hand their slots back
+    assert notifications._resolve_within("https://x.example/h", 1) == "8.8.8.8"
+
+
+def test_a_thread_that_cannot_start_hands_its_resolver_slot_back(monkeypatch):
+    slots = threading.BoundedSemaphore(1)
+    monkeypatch.setattr(notifications, "_resolver_slots", slots)
+    with patch("src.services.notifications.threading.Thread.start", side_effect=RuntimeError("no threads")):
+        with pytest.raises(RuntimeError):
+            notifications._resolve_within("https://x.example/h", 0.05)
+    assert slots.acquire(blocking=False)  # the slot was released, not leaked
+
+
+def test_the_post_gets_only_what_is_left_of_the_deadline_after_the_lookup(db, acme):
+    dest_id = _create(_client(db, acme["admin"])).json()["id"]
+    dest = db.get(NotificationDestination, dest_id)
+    with _public_dns(), patch("src.services.notifications._post", return_value=(200, True)) as post:
+        assert notifications.send(dest, "test", "hi") == (True, "HTTP 200")
+    deadline = post.call_args.kwargs["deadline"]
+    assert 0 < deadline <= notifications._DELIVERY_DEADLINE_SECONDS
+
+
+def test_a_lookup_error_inside_the_deadline_is_still_reported_as_unsafe(db, acme):
+    dest_id = _create(_client(db, acme["admin"])).json()["id"]
+    dest = db.get(NotificationDestination, dest_id)
+    with patch("src.services.notifications.socket.getaddrinfo", side_effect=socket.gaierror("no such host")):
+        assert notifications.send(dest, "test", "hi") == (False, "destination host could not be resolved")
+
+
 def test_send_still_maps_errors_raised_while_posting(db, acme):
     dest_id = _create(_client(db, acme["admin"])).json()["id"]
     dest = db.get(NotificationDestination, dest_id)
@@ -703,3 +772,81 @@ def test_a_host_that_cannot_be_idna_encoded_is_refused_when_the_destination_is_s
     otherwise be accepted now and fail every delivery with an "internal error"."""
     with pytest.raises(notifications.UnsafeDestinationURL, match="not valid"):
         notifications.validate_destination_url("https://" + "a" * 64 + ".example.com/hook")
+
+
+# --- delivery history and resend (#1737) ---
+
+def _failed_score_drop(db, org, dest):
+    with patch("src.services.notifications.send", return_value=(False, "HTTP 500")):
+        notifications.notify_score_drop(db, org.tenant_id, "acme", previous=90, current=70)
+    rows = db.query(AuditLog).filter(AuditLog.action == "notification.sent").order_by(AuditLog.id.desc()).all()
+    return next(r for r in rows if json.loads(r.payload)["destination_id"] == dest.id)
+
+
+def test_a_delivery_audit_row_keeps_the_exact_message(db, acme):
+    dest = _dest(db, acme["org"])
+    row = _failed_score_drop(db, acme["org"], dest)
+    message = json.loads(row.payload)["message"]
+    assert message["text"].startswith("Clevis: security score for acme dropped 20 points")
+    assert message["data"] == {"org": "acme", "previous": 90, "current": 70}
+
+
+def test_an_oversized_message_is_stored_without_its_data_and_cannot_be_replayed(db, acme):
+    dest = _dest(db, acme["org"])
+    payload = notifications.sent_payload(dest, "x", False, "d", "t", {"blob": "y" * 5000})
+    assert payload["message"] == {"text": "t", "truncated": True}
+
+
+def test_history_lists_attempts_newest_first_for_this_destination_only(db, acme):
+    org = acme["org"]
+    mine, other = _dest(db, org), _dest(db, org)
+    _failed_score_drop(db, org, mine)
+    client = _client(db, acme["admin"])
+    rows = client.get(f"/orgs/acme/notification-destinations/{mine.id}/deliveries").json()
+    # both destinations were messaged by the same drop; each sees only its own row
+    assert len(rows) == 1 and rows[0]["ok"] is False and rows[0]["can_resend"] is True and rows[0]["event"] == "score_drop"
+    assert len(client.get(f"/orgs/acme/notification-destinations/{other.id}/deliveries").json()) == 1
+    assert _client(db, acme["member"]).get(f"/orgs/acme/notification-destinations/{mine.id}/deliveries").status_code == 403
+
+
+def test_resend_replays_the_stored_message_and_audits_it(db, acme):
+    org = acme["org"]
+    dest = _dest(db, org)
+    row = _failed_score_drop(db, org, dest)
+    client = _client(db, acme["admin"])
+    with patch("src.services.notifications.send", return_value=(True, "HTTP 200")) as send:
+        resp = client.post(f"/orgs/acme/notification-destinations/{dest.id}/deliveries/{row.id}/resend")
+    assert resp.json() == {"ok": True, "detail": "Delivered"}
+    assert send.call_args.args[1:4] == ("score_drop", json.loads(row.payload)["message"]["text"], {"org": "acme", "previous": 90, "current": 70})
+    newest = db.query(AuditLog).filter(AuditLog.action == "notification.sent").order_by(AuditLog.id.desc()).first()
+    payload = json.loads(newest.payload)
+    assert payload["resend_of"] == row.id and payload["ok"] is True and newest.actor == acme["admin"].email
+    # a successful delivery has nothing left to resend
+    assert client.post(f"/orgs/acme/notification-destinations/{dest.id}/deliveries/{newest.id}/resend").status_code == 409
+
+
+def test_resend_refuses_rows_it_cannot_replay_or_that_belong_elsewhere(db, acme):
+    org = acme["org"]
+    dest, other = _dest(db, org), _dest(db, org)
+    row = _failed_score_drop(db, org, dest)
+    client = _client(db, acme["admin"])
+    assert client.post(f"/orgs/acme/notification-destinations/{other.id}/deliveries/{row.id}/resend").status_code == 404
+    assert client.post(f"/orgs/acme/notification-destinations/{dest.id}/deliveries/999999/resend").status_code == 404
+    old = AuditLog(actor="system", action="notification.sent", target="acme", tenant_id=org.tenant_id,
+                   payload=json.dumps({"destination_id": dest.id, "kind": "slack", "event": "score_drop", "ok": False, "detail": "x"}))
+    db.add(old)
+    db.commit()
+    assert client.post(f"/orgs/acme/notification-destinations/{dest.id}/deliveries/{old.id}/resend").status_code == 409
+    assert _client(db, acme["member"]).post(f"/orgs/acme/notification-destinations/{dest.id}/deliveries/{row.id}/resend").status_code == 403
+
+
+def test_resend_is_rate_limited_and_re_checks_the_url(db, acme):
+    org = acme["org"]
+    dest = _dest(db, org)
+    row = _failed_score_drop(db, org, dest)
+    client = _client(db, acme["admin"])
+    # the stored ciphertext is not a real URL, so the real send fails closed instead of reaching anything
+    resp = client.post(f"/orgs/acme/notification-destinations/{dest.id}/deliveries/{row.id}/resend")
+    assert resp.status_code == 200 and resp.json()["ok"] is False
+    codes = [client.post(f"/orgs/acme/notification-destinations/{dest.id}/deliveries/{row.id}/resend").status_code for _ in range(11)]
+    assert 429 in codes

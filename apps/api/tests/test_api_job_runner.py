@@ -210,6 +210,99 @@ def test_reap_orphans_fails_only_old_running_api_jobs(db):
     assert db.get(Job, foreign).status == "running"
 
 
+def _running_job(db, age=timedelta(0), heartbeat_age=None):
+    j = Job(job_type=api_job_runner.JOB_TYPE_REMEDIATE, payload="{}", status="running")
+    db.add(j)
+    db.commit()
+    values = {"updated_at": datetime.now(timezone.utc) - age}
+    if heartbeat_age is not None:
+        values["heartbeat_at"] = datetime.now(timezone.utc) - heartbeat_age
+    db.query(Job).filter(Job.id == j.id).update(values)
+    db.commit()
+    return j.id
+
+
+def test_a_long_running_job_with_a_recent_heartbeat_is_not_reaped(db):
+    alive = _running_job(db, age=timedelta(hours=3), heartbeat_age=timedelta(minutes=1))
+    dead = _running_job(db, age=timedelta(hours=5), heartbeat_age=timedelta(hours=3))
+
+    assert api_job_runner.reap_orphans(db) == 1
+    db.expire_all()
+    assert db.get(Job, alive).status == "running"
+    assert db.get(Job, dead).status == "failed"
+
+
+def test_a_beat_records_the_heartbeat_of_a_running_job_only(db):
+    job_id = _running_job(db)
+    api_job_runner._beat(db, job_id)
+    db.expire_all()
+    assert db.get(Job, job_id).heartbeat_at is not None
+
+    db.query(Job).filter(Job.id == job_id).update({"status": "failed", "heartbeat_at": None})
+    db.commit()
+    api_job_runner._beat(db, job_id)
+    db.expire_all()
+    assert db.get(Job, job_id).heartbeat_at is None
+
+
+def test_a_job_reaped_while_it_waited_in_the_pool_never_runs(db, inline_jobs):
+    job_id = _running_job(db)
+    db.query(Job).filter(Job.id == job_id).update({"status": "failed", "result": "Interrupted by an API restart"})
+    db.commit()
+    ran = []
+
+    api_job_runner._run(job_id, None, 1, lambda session: ran.append(1), lambda: None)
+
+    assert ran == []
+    db.expire_all()
+    assert db.get(Job, job_id).status == "failed"
+
+
+def test_a_job_reaped_mid_run_keeps_its_failed_status(db, inline_jobs):
+    # The user was already told to run it again; a late "done" would make the rerun apply the work twice.
+    job_id = _running_job(db)
+
+    def work(session):
+        session.query(Job).filter(Job.id == job_id).update({"status": "failed", "result": "Interrupted"})
+        session.commit()
+        return {"ok": True}
+
+    api_job_runner._run(job_id, None, 1, work, lambda: None)
+
+    db.expire_all()
+    job = db.get(Job, job_id)
+    assert job.status == "failed" and job.result == "Interrupted"
+
+
+def test_the_heartbeat_loop_beats_until_stopped_and_survives_a_failed_beat(monkeypatch):
+    import threading
+
+    beats = []
+
+    class _Session:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def beat(_db, job_id):
+        beats.append(job_id)
+        if len(beats) == 1:
+            raise RuntimeError("db blip")
+        if len(beats) >= 3:
+            stop.set()
+
+    stop = threading.Event()
+    monkeypatch.setattr(api_job_runner, "HEARTBEAT_INTERVAL", timedelta(seconds=0.01))
+    monkeypatch.setattr(api_job_runner, "SessionLocal", _Session)
+    monkeypatch.setattr(api_job_runner, "_beat", beat)
+
+    api_job_runner._heartbeat_loop(7, stop)
+
+    assert beats == [7, 7, 7]
+
+
 EMPTY_OVERVIEW = {"owner": "acme", "score": 100, "total_checks": 0, "failed_checks": 0, "repo_count": 0, "checks": []}
 
 
@@ -328,3 +421,20 @@ def test_async_personal_scan_takes_its_slot_at_submit(db, acme, held_jobs):
             held_jobs["scan"].run_all()
 
     assert key not in scan_limiter._active
+
+
+def test_a_job_that_raises_an_http_error_fails_with_its_redacted_detail_and_still_releases_its_slot(db, inline_jobs):
+    from fastapi import HTTPException
+
+    job_id = _running_job(db)
+    released = []
+
+    def work(session):
+        raise HTTPException(status_code=403, detail="not allowed; token ghp_abcdefghijklmnopqrstuvwxyz0123456789")
+
+    api_job_runner._run(job_id, None, 1, work, lambda: released.append(1))
+
+    db.expire_all()
+    job = db.get(Job, job_id)
+    assert job.status == "failed" and "not allowed" in job.result and "ghp_abcdef" not in job.result
+    assert released == [1]

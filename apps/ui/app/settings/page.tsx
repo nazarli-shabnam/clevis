@@ -25,6 +25,7 @@ import { initialConfigValues, mergeSavedConfigValue } from "@/lib/config-values"
 import { CONFIG_FIELDS, CONFIG_GROUPS, limitsText, validateConfigValue, type ConfigField } from "@/lib/config-fields"
 import { SectionAnchor, SectionNav } from "@/components/section-nav"
 import { useAuth } from "@/lib/auth-context"
+import { tokenHealth } from "@/lib/token-health"
 import { THEMES, useTheme } from "@/lib/theme"
 import type { InstallationMeta, MyOrgMembership, SavedTokenMeta } from "@/lib/api/types"
 import { githubWebUrl } from "@/lib/github-web"
@@ -526,6 +527,16 @@ function ConnectedOrgsSection() {
 
 // Saved tokens (legacy — being replaced by the GitHub App)
 
+function TokenHealthBadge({ token }: { token: SavedTokenMeta }) {
+  const health = tokenHealth(token)
+  const tone = health.tone === "ok" ? "text-green-400" : health.tone === "bad" ? "text-destructive" : "text-muted-foreground"
+  return (
+    <span className={tone} title={health.detail || undefined}>
+      {health.label}
+    </span>
+  )
+}
+
 function SavedTokensSection() {
   const qc = useQueryClient()
   const [addOrg, setAddOrg] = useState("")
@@ -609,6 +620,7 @@ function SavedTokensSection() {
               <tr className="border-b border-border">
                 <th className="text-left text-muted-foreground font-medium px-4 py-2">Org</th>
                 <th className="text-left text-muted-foreground font-medium px-4 py-2">Label</th>
+                <th className="text-left text-muted-foreground font-medium px-4 py-2">Health</th>
                 <th className="text-left text-muted-foreground font-medium px-4 py-2">Saved</th>
                 <th className="px-4 py-2" />
               </tr>
@@ -625,6 +637,9 @@ function SavedTokensSection() {
                     )}
                   </td>
                   <td className="px-4 py-2.5 text-muted-foreground">{t.label ?? "—"}</td>
+                  <td className="px-4 py-2.5 whitespace-nowrap">
+                    <TokenHealthBadge token={t} />
+                  </td>
                   <td className="px-4 py-2.5 text-muted-foreground whitespace-nowrap">
                     {new Date(t.created_at).toLocaleDateString(undefined, {
                       month: "short", day: "numeric", year: "numeric",

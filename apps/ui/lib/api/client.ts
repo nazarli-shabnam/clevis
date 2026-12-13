@@ -13,7 +13,9 @@ import type {
   AutomationSchedules,
   DigestPreview,
   DigestSettings,
+  NotificationDelivery,
   ScheduledScanSettings,
+  ScheduledScanStatus,
   MemberAccess,
   CheckWaiver,
   CheckWaiverInput,
@@ -62,6 +64,8 @@ import type {
   TargetScore,
   ControlMapping,
   ScoringExclusions,
+  ScoringPreview,
+  ScoringPreviewRequest,
   MyOrgMembership,
   MyIssueListResponse,
   MyPrListResponse,
@@ -874,6 +878,14 @@ export const api = {
         `/orgs/${encodeURIComponent(orgLogin)}/notification-destinations/${id}/test`,
         {},
       ),
+    deliveries: (orgLogin: string, id: number) =>
+      get<NotificationDelivery[]>(`/orgs/${encodeURIComponent(orgLogin)}/notification-destinations/${id}/deliveries`),
+    // Replays a failed delivery's stored message unchanged.
+    resendDelivery: (orgLogin: string, id: number, deliveryId: number) =>
+      post<{ ok: boolean; detail: string }>(
+        `/orgs/${encodeURIComponent(orgLogin)}/notification-destinations/${id}/deliveries/${deliveryId}/resend`,
+        {},
+      ),
     // Sends the currently open critical/high alerts once; stamps nothing.
     announceOpenAlerts: (orgLogin: string) =>
       post<{ announced: number; truncated: boolean }>(
@@ -904,6 +916,8 @@ export const api = {
     // enabled: null clears the org's override so it follows the instance setting again.
     setHygieneScoring: (orgLogin: string, enabled: boolean | null) =>
       put<HygieneScoringSettings>(`/orgs/${encodeURIComponent(orgLogin)}/hygiene-scoring`, { enabled }),
+    scoringPreview: (orgLogin: string, body: ScoringPreviewRequest) =>
+      post<ScoringPreview>(`/orgs/${encodeURIComponent(orgLogin)}/scoring-preview`, body),
     targetScore: (orgLogin: string) => get<TargetScore>(`/orgs/${encodeURIComponent(orgLogin)}/target-score`),
     setTargetScore: (orgLogin: string, target: number | null) =>
       put<TargetScore>(`/orgs/${encodeURIComponent(orgLogin)}/target-score`, { target }),
@@ -911,6 +925,8 @@ export const api = {
       get<ScoringExclusions>(`/orgs/${encodeURIComponent(orgLogin)}/scoring-exclusions`),
     setScoringExclusions: (orgLogin: string, patterns: string[]) =>
       put<ScoringExclusions>(`/orgs/${encodeURIComponent(orgLogin)}/scoring-exclusions`, { patterns }),
+    scheduledScanStatus: (orgLogin: string) =>
+      get<ScheduledScanStatus>(`/orgs/${encodeURIComponent(orgLogin)}/scheduled-scans/status`),
     scheduledScans: (orgLogin: string) =>
       get<ScheduledScanSettings>(`/orgs/${encodeURIComponent(orgLogin)}/scheduled-scans`),
     // enabled: null clears the org's override so it follows the instance cadence again.
@@ -1049,12 +1065,16 @@ export const api = {
         "/auth/setup",
         { email, password, name },
       ),
+    // The server answers with a session, or (verification_required) with none until the emailed link is used.
     register: (email: string, password: string, name?: string, inviteToken?: string) =>
-      post<{
-        access_token: string
-        user: { id: number; email: string; name: string | null; is_workspace_admin: boolean }
-        pending_invitations: PendingInvitationSummary[]
-      }>("/auth/register", { email, password, name, invite_token: inviteToken }),
+      post<
+        | {
+            access_token: string
+            user: { id: number; email: string; name: string | null; is_workspace_admin: boolean }
+            pending_invitations: PendingInvitationSummary[]
+          }
+        | { verification_required: true; email: string }
+      >("/auth/register", { email, password, name, invite_token: inviteToken }),
     me: () =>
       get<{
         id: number

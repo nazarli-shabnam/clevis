@@ -11,3 +11,11 @@ def quote_branch(branch: str, safe: str = "") -> str:
     is a ref suffix (``git/ref/heads/...``), which keeps its slashes.
     """
     return quote(branch, safe=safe)
+
+
+def quote_path(path: str) -> str:
+    """Percent-encode a repository file path for the ``/contents/{path}`` endpoints, keeping its slashes.
+
+    A file name may contain ``#``, ``?`` or ``%``; unquoted, the request goes to a different URL (a ``#``
+    cuts the path, so GitHub answers for the directory)."""
+    return quote(path, safe="/")

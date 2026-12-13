@@ -394,7 +394,7 @@ def test_members_unknown_org_returns_404(db):
 def test_members_non_member_forbidden(db):
     client = _non_member_client(db)
     resp = client.get("/github/orgs/acme/members")
-    assert resp.status_code == 403
+    assert resp.status_code == 404
 
 
 # ---------------------------------------------------------------------------
@@ -524,7 +524,7 @@ def test_outside_collaborators_no_token_400(admin_collab_client):
 def test_outside_collaborators_non_member_forbidden(db):
     client = _non_member_client(db)
     resp = client.get("/github/orgs/acme/outside_collaborators")
-    assert resp.status_code == 403
+    assert resp.status_code == 404
 
 
 # ---------------------------------------------------------------------------
@@ -604,7 +604,7 @@ def test_invitations_no_token_400(admin_collab_client):
 def test_invitations_non_member_forbidden(db):
     client = _non_member_client(db)
     resp = client.get("/github/orgs/acme/invitations")
-    assert resp.status_code == 403
+    assert resp.status_code == 404
 
 
 # ---------------------------------------------------------------------------
@@ -649,7 +649,7 @@ def test_membership_no_token_400(collab_client):
 def test_membership_non_member_forbidden(db):
     client = _non_member_client(db)
     resp = client.get("/github/orgs/acme/members/alice/membership")
-    assert resp.status_code == 403
+    assert resp.status_code == 404
 
 
 @pytest.mark.parametrize("encoded", ["x%3Fy", "x%23y", "x%25y"])

@@ -4,6 +4,7 @@ The cache is a module-level dict to avoid circular imports; a TTL race costs at 
 """
 
 import logging
+import re
 import time
 
 from sqlalchemy import text
@@ -13,6 +14,7 @@ logger = logging.getLogger(__name__)
 _ACCEPTED_KEYS = {
     "worker_poll_seconds",
     "registration_enabled",
+    "allowed_registration_domains",
     "gap_heal_poll_seconds",
     "gap_heal_stale_hours",
     "membership_reconcile_poll_seconds",
@@ -79,6 +81,42 @@ def registration_enabled(db) -> bool:
     permissive default, so signup fails closed. A missing row means the code default: enabled."""
     value = db.execute(text("SELECT value FROM app_config WHERE key = 'registration_enabled'")).scalar()
     return value is None or value == "true"
+
+
+_DOMAIN_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
+
+
+def normalize_domains(raw: str) -> str:
+    """Canonical form of the allowed-domains setting: lowercase, de-duplicated, comma-separated. Accepts commas,
+    whitespace or newlines between entries and a leading '@'. Raises ValueError naming the first bad entry."""
+    domains: list[str] = []
+    for part in re.split(r"[,\s]+", raw.strip().lower()):
+        domain = part.removeprefix("@")
+        if not domain:
+            continue
+        if not _DOMAIN_RE.match(domain):
+            raise ValueError(f"{part!r} is not a valid domain")
+        if domain not in domains:
+            domains.append(domain)
+    return ",".join(domains)
+
+
+def _allowed_registration_domains(db) -> set[str]:
+    value = db.execute(text("SELECT value FROM app_config WHERE key = 'allowed_registration_domains'")).scalar()
+    return {d for d in (value or "").lower().split(",") if d}
+
+
+def registration_domains_restricted(db) -> bool:
+    """Whether an allowed_registration_domains list is set (self-signup is limited to those domains)."""
+    return bool(_allowed_registration_domains(db))
+
+
+def email_domain_allowed(db, email: str) -> bool:
+    """Whether `email` may self-register under the allowed_registration_domains list. Unset or empty keeps
+    today's behaviour (anyone). The match is exact on the part after the last '@' (a subdomain must be listed
+    itself). Read straight from app_config like registration_enabled, and a failed read raises, so it fails closed."""
+    allowed = _allowed_registration_domains(db)
+    return not allowed or email.rpartition("@")[2].lower() in allowed
 
 
 def read_all() -> dict[str, str]:

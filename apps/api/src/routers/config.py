@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from src.core.app_config import _ACCEPTED_KEYS, invalidate, read_all, set_config
+from src.core.app_config import _ACCEPTED_KEYS, invalidate, normalize_domains, read_all, set_config
 from src.core.auth import UserOut, require_workspace_admin
 from src.core.db import get_db
 from src.repositories import audit_repo, tenant_repo
@@ -92,6 +92,13 @@ def update_config(
     if key in _BOOL_KEYS and body.value not in ("true", "false"):
         raise HTTPException(status_code=422, detail=f"{key} must be 'true' or 'false'")
 
+    value = body.value
+    if key == "allowed_registration_domains":
+        try:
+            value = normalize_domains(value)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=f"{key}: {exc}")
+
     if key in _ENUM_KEYS and body.value not in _ENUM_KEYS[key]:
         allowed = ", ".join(sorted(_ENUM_KEYS[key]))
         raise HTTPException(status_code=422, detail=f"{key} must be one of: {allowed}")
@@ -99,9 +106,9 @@ def update_config(
     # Instance-wide setting: attributed to the acting admin's personal tenant (as token.resolve is).
     # The change and its audit row commit together.
     try:
-        set_config(key, body.value, db=db)
+        set_config(key, value, db=db)
         audit_repo.write(
-            db, user.email, "config.update", key, {"value": body.value},
+            db, user.email, "config.update", key, {"value": value},
             tenant_id=tenant_repo.ensure_personal_tenant(db, user.id, commit=False).id, commit=False,
         )
         db.commit()

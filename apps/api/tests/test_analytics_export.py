@@ -73,7 +73,7 @@ def _seed(db, owner: str, tenant_id: int, user_id: int | None = None, score: int
 
 def test_org_export_outsider_forbidden(http, db):
     org_repo.get_or_create(db, github_login="acme")
-    assert http.get("/orgs/acme/analytics/export").status_code == 403
+    assert http.get("/orgs/acme/analytics/export").status_code == 404
 
 
 def test_org_export_member_gets_full_check_detail(http, db, mock_user):

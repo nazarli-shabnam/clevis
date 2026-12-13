@@ -119,6 +119,9 @@ class _FakeRedis:
     def xack(self, *args, **kwargs):
         self.acked.append(args)
 
+    def set(self, *args, **kwargs):  # the heartbeat published while waiting on a tenant lock
+        self.published = args
+
 
 def test_normalizes_a_push_event(pg_conn, tenant_id):
     conn, state = pg_conn
@@ -1150,6 +1153,20 @@ def test_ensure_group_reraises_non_busygroup_errors(monkeypatch):
         event_consumer._ensure_group(fake)
 
 
+def test_progress_heartbeat_publishes_to_redis_at_most_every_interval(monkeypatch):
+    monkeypatch.setattr(event_consumer, "_touch_heartbeat", MagicMock())
+    publish = MagicMock()
+    monkeypatch.setattr(event_consumer, "_publish_heartbeat", publish)
+    clock = iter([100.0, 101.0, 111.0])
+    monkeypatch.setattr(event_consumer.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(event_consumer, "_last_progress_publish", 0.0)
+    client = MagicMock()
+    for _ in range(3):
+        event_consumer._progress_heartbeat(client)
+    assert event_consumer._touch_heartbeat.call_count == 3  # the file is refreshed every time
+    assert publish.call_count == 2  # Redis at 100 and 111, not at 101
+
+
 def test_touch_heartbeat_writes_the_file():
     event_consumer._touch_heartbeat()
     assert event_consumer._HEARTBEAT_FILE.exists()
@@ -1889,3 +1906,18 @@ def test_the_sweep_refreshes_deferred_entries_between_claimed_entries(pg_conn, t
     event_consumer._sweep_pending(conn, redis_client)
 
     assert refreshes == [redis_client]
+
+
+def test_publish_heartbeat_sets_an_expiring_key_the_api_can_read():
+    client = MagicMock()
+    event_consumer._publish_heartbeat(client)
+    key, value = client.set.call_args.args
+    assert key == "worker:event_consumer:heartbeat" == event_consumer._HEARTBEAT_REDIS_KEY
+    assert abs(float(value) - time.time()) < 5
+    assert client.set.call_args.kwargs == {"ex": event_consumer._HEARTBEAT_REDIS_TTL_SECONDS}
+
+
+def test_publish_heartbeat_swallows_redis_errors():
+    client = MagicMock()
+    client.set.side_effect = redis.ConnectionError("down")
+    event_consumer._publish_heartbeat(client)  # must not raise: a missing heartbeat is the signal

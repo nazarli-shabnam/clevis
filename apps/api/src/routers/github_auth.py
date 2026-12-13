@@ -27,7 +27,7 @@ from sqlalchemy import func, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from src.core.app_config import registration_enabled
+from src.core.app_config import email_domain_allowed, registration_enabled
 from src.core.auth import (
     SESSION_COOKIE_NAME,
     SETUP_LOCK_KEY,
@@ -62,7 +62,8 @@ def _ui_login_error_redirect(error_code: str) -> RedirectResponse:
 
 
 class RegistrationDisabled(Exception):
-    """A new (non-first) user tried to sign up via GitHub while registration_enabled is off --
+    """A new (non-first) user tried to sign up via GitHub while registration_enabled is off or their email is
+    outside allowed_registration_domains --
     same gate as /auth/register."""
 
 
@@ -127,7 +128,12 @@ def find_or_create_user(db: Session, identity: github_oauth.GitHubIdentity) -> U
     is_workspace_admin = db.query(User).count() == 0
     # A GitHub-verified email that has a pending invitation is the invited person, so a closed registration
     # does not apply to them.
-    if not is_workspace_admin and not registration_enabled(db) and not invitation_repo.list_pending_for_email(db, identity.email):
+    # The same gate as /auth/register, applied to the GitHub-verified email (a domain restriction too).
+    if (
+        not is_workspace_admin
+        and not (registration_enabled(db) and email_domain_allowed(db, identity.email))
+        and not invitation_repo.list_pending_for_email(db, identity.email)
+    ):
         db.rollback()
         raise RegistrationDisabled(identity.email)
     user = User(

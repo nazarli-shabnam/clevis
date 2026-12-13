@@ -53,3 +53,13 @@ def test_get_config_returns_fresh_cached_value_without_touching_db():
     with patch("src.core.db.SessionLocal", mock_session_factory):
         assert app_config.get_config("registration_enabled", "true") == "false"
     mock_session_factory.assert_not_called()
+
+
+def test_normalize_domains_canonicalises_and_rejects_bad_entries():
+    from src.core.app_config import normalize_domains
+
+    assert normalize_domains(" @Corp.Example,\nsub.corp.example  corp.example ") == "corp.example,sub.corp.example"
+    assert normalize_domains("") == ""
+    for bad in ("localhost", "a..b.example", "-x.example", "corp.example/path", "user@corp.example"):
+        with pytest.raises(ValueError):
+            normalize_domains(bad)

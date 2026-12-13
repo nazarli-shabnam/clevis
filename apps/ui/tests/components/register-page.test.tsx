@@ -103,6 +103,22 @@ describe("RegisterPage", () => {
     vi.restoreAllMocks();
   });
 
+  it("shows a check-your-inbox notice and starts no session when verification is required", async () => {
+    setupRequiredMock.mockResolvedValue({ setup_required: false, registration_enabled: true, github_oauth_enabled: false });
+    registerMock.mockResolvedValue({ verification_required: true, email: "ann@corp.example" });
+    searchParams = new URLSearchParams();
+    renderPage();
+
+    fireEvent.change(await screen.findByPlaceholderText("you@example.com"), { target: { value: "ann@corp.example" } });
+    fireEvent.change(screen.getByPlaceholderText("At least 12 characters"), { target: { value: "supersecret1234" } });
+    fireEvent.change(screen.getByPlaceholderText("Repeat password"), { target: { value: "supersecret1234" } });
+    fireEvent.click(screen.getByRole("button", { name: /create account/i }));
+
+    expect(await screen.findByText(/verification link to ann@corp.example/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /create account/i })).not.toBeInTheDocument();
+    expect(replace).not.toHaveBeenCalledWith("/");
+  });
+
   it("renders inside a main landmark (public routes get no shell <main>)", () => {
     renderPage();
 

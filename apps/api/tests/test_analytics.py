@@ -236,7 +236,7 @@ def test_personal_overview_account_type_request_error_returns_503(http):
 def test_org_overview_outsider_forbidden(http, db):
     org_repo.get_or_create(db, github_login="acme")
     resp = http.post("/orgs/acme/analytics/overview", json={"owner": "acme", "token": "ghp_test"})
-    assert resp.status_code == 403
+    assert resp.status_code == 404
 
 
 def test_org_overview_admin_can_scan_with_their_own_token(http, db, mock_user):

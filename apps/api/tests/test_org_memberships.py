@@ -112,7 +112,7 @@ def test_a_member_can_leave_an_org_they_joined_by_invitation_and_it_is_audited(d
     assert row.actor == "contractor@example.com" and row.target == "acme"
     assert '"source": "invite"' in row.payload
     # They are out: a second attempt finds no membership at all.
-    assert _client(db, contractor).delete("/orgs/acme/members/me").status_code == 403
+    assert _client(db, contractor).delete("/orgs/acme/members/me").status_code == 404
 
 
 def test_a_github_sourced_membership_cannot_be_left_here(db, org, admin):

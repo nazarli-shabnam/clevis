@@ -24,6 +24,7 @@ This is the infrastructure/ops guide — getting the Clevis stack itself running
    - **Homepage URL** — your deployed UI URL. Shown on the App's public listing page; not used in any redirect.
    - **Callback URL** — `<NEXT_PUBLIC_API_BASE>/auth/github/callback`. GitHub redirects here after a user clicks "Sign in with GitHub" and approves the login. Must match this exact path, or sign-in fails.
    - **Setup URL** (under "Post installation") — `<your UI URL>/settings/github-callback` (the same origin you put first in `CORS_ORIGINS`), with **"Redirect on update"** also checked. GitHub redirects here after a user clicks "Install GitHub App" on the Settings page and finishes installing the App on an org. Setting this URL is what lets Clevis learn the installation happened: on that redirect, the UI records a new `github_installations` row for the org. If the Setup URL field is left blank, GitHub instead redirects to the Homepage URL above — Clevis never sees that callback, so the org never gets connected, and the app silently behaves as if nothing was installed at all (no error, just a permanently empty org).
+   - **Account permission — Email addresses: Read-only** (required for "Sign in with GitHub"). Sign-in reads `GET /user/emails` to pick a *verified* address, and a GitHub App user token can only call it with this permission. Without it every GitHub sign-in fails (the API log says `GitHub refused GET /user/emails`); an App created from Clevis already has it.
    - **Webhook** — optional, but recommended: set the webhook URL to `<NEXT_PUBLIC_API_BASE>/webhooks/github`, generate a webhook secret in the same form, and copy that secret into `.env` as `GITHUB_APP_WEBHOOK_SECRET`. Without a webhook configured, Clevis has no way to find out when a user uninstalls the App on GitHub's side, so that org's `github_installations` row is never cleaned up — it just goes stale in the database. The same webhook is how Clevis learns that an installation a member *requested* was later approved by an owner who never reached the Setup URL: it records a notice, and the owner (if they use Clevis) sees a "Waiting to be connected" card in Settings with a Connect button. Without the webhook that approval stays invisible to Clevis.
    - **Webhook events** — subscribe to `Dependabot alert`, `Code scanning alert`, and `Secret scanning alert`, and grant the matching read-only permissions (**Dependabot alerts**, **Code scanning alerts**, **Secret scanning alerts**) under "Permissions & events". Without these, `POST /webhooks/github` never receives `dependabot_alert`/`code_scanning_alert`/`secret_scanning_alert` deliveries at all — GitHub only sends events an App is both permitted to read and subscribed to, silently, with no error on either side. These feed the Security dashboard's per-repo alert data — `apps/worker/src/event_consumer.py` normalizes them into `security_alerts` (post-S6 PR 2).
    - Also subscribe to `Member` and `Organization` — these need only the **Members** organization permission set to **Read-only**. Feeds the Collaborators dashboard's org-membership/repo-access data — normalized into `org_members`/`repo_collaborators` (post-S6 Collaborators PR 1). Don't subscribe to `Membership`/`Team`: `POST /webhooks/github` doesn't ingest them (issue #411 — team-based repo access has no normalizer yet, and ingesting with nothing to consume them just accumulated unbounded rows), so GitHub deliveries for them would only add noise with nothing on the Clevis side reading it.
@@ -218,12 +219,14 @@ It prompts for the new password twice (never taken from the command line), signs
 ## Security notes
 
 - **Sign-up is open by default; lock it down on a public host.** A fresh install ships with `registration_enabled = true`, so after first-run setup anyone who can reach the UI can create an account through `/register`. Without SMTP those accounts stay unverified and cannot accept org invitations, but they can still sign in, get a personal tenant and use the pasted-token features. Once you have created the accounts you need, turn off **Settings → Instance Configuration → Self-Registration** (the `registration_enabled` key, editable by the workspace admin only). With it off, `/auth/register` is refused unless the request carries a valid invitation link for that email, and "Sign in with GitHub" refuses a brand-new user unless they hold a pending invitation for their email. People can still join through an org invitation, so invite teammates rather than leaving sign-up open. Existing accounts are unaffected.
+- **Company-only instances: set `allowed_registration_domains` and an email domain is not enough on its own, so verification is enforced.** When that list is set, or SMTP is configured, a self-registered account gets no session until its owner follows the emailed verification link, and cannot sign in before then (an unverified `someone@corp.example` proves nothing). Without SMTP, only a workspace admin can mark an account verified (the org Members page, or `POST /auth/admin/verify-email`), so configure SMTP for a domain-restricted instance. Instances with neither setting keep instant sign-up. Sessions issued before this applied stay valid until they expire; use "Sign out of all devices" or rotate `AUTH_SECRET` to end them.
 - **Row-Level Security is opt-in, not on by default.** Tenant-scoped tables have RLS policies (`FORCE` is set on most; `orgs`, `saved_tokens`, `invitations` and `audit_logs` only have `ENABLE`, and `webhook_deliveries` has no RLS because the webhook receiver has no tenant context), but in the default deployment both the API and worker connect as the Postgres bootstrap superuser (`DB_USER`), which bypasses RLS unconditionally. Tenant isolation in a default deployment is enforced **entirely at the application layer** — every query is expected to filter by `tenant_id`, and that's the only thing standing between one tenant's data and another's. Set `API_DB_PASSWORD` (step 6) and `WORKER_DB_PASSWORD` (step 5) if you want RLS to actually enforce isolation as a second, independent layer. Both services log a one-time `Row-Level Security is NOT enforced` warning at startup while they connect as a superuser or `BYPASSRLS` role, so you can tell which posture you are in; see below to switch.
 - **How the session token is held depends on how the user signed in.** "Sign in with GitHub" sets the JWT as an httpOnly `clevis_session` cookie. Password sign-in (`/auth/setup`, `/auth/register`, `/auth/login`) returns the JWT in the response body instead; the UI keeps it in the browser's `localStorage` and sends it as an `Authorization: Bearer` header, so any script running on the UI's origin (for example via an XSS bug) can read it. The API accepts either form. Revoke sessions with sign-out (per session) or "sign out of all devices".
 - The session cookie is configured with `SESSION_COOKIE_SECURE` (default `true`; set `false` only for local HTTP dev, never in production — a `Secure` cookie is not sent over plain HTTP), `SESSION_COOKIE_SAMESITE` (default `lax`; use `none` when the UI and API are on different sites, which also requires `SESSION_COOKIE_SECURE=true`) and `SESSION_COOKIE_DOMAIN` (default unset, i.e. host-only). `SESSION_COOKIE_SECURE` and `SESSION_COOKIE_DOMAIN` also apply to the short-lived OAuth `state` cookie set at the start of GitHub sign-in; that cookie is always `SameSite=Lax` (it must be sent on the top-level redirect back from github.com), so `SESSION_COOKIE_SAMESITE` does not affect it. Because `none` makes the browser send the session cookie on cross-site requests, the API refuses any state-changing request (`POST`/`PUT`/`PATCH`/`DELETE`) that carries the session cookie, no `Authorization` header and an `Origin` that is neither listed in `CORS_ORIGINS` nor the API's own origin (403), so list every UI origin there. These are optional environment variables; see `.env.example`.
 - **Security response headers are set by the app, so a bare deployment is not frameable.** The UI sends `X-Frame-Options: DENY` and `Content-Security-Policy: frame-ancestors 'none'` (clickjacking), `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin` and `Strict-Transport-Security: max-age=15552000` (ignored over plain HTTP, no `includeSubDomains`). The API sends `X-Content-Type-Options: nosniff` on every response and `Cache-Control: no-store` on `/auth/*`. There is deliberately no full `Content-Security-Policy` for scripts and styles yet; add one at your proxy if you need it, and your proxy may override or extend any of these.
-- **Client IPs are only as trustworthy as your proxy.** The API runs uvicorn with `--proxy-headers` and, by default, `--forwarded-allow-ips='*'`, so it takes the client address from `X-Forwarded-For` whoever sends it. That address feeds the per-IP rate limits (login, register, forgot-password, the public badge) and the `ip` stored in `auth.*` audit rows and the session list. If your edge **overwrites** the header with the real client address, the default is fine because the API is only reachable through it. If it **appends** to a value the caller supplied, a caller can choose the address the limiter sees (dodging per-IP limits) and forge the IP in audit and session rows; fix that at the proxy (overwrite or strip the header at the entry point). Which one your proxy does depends on its configuration (Traefik, for instance, replaces `X-Forwarded-*` from clients it does not trust unless it is told to trust them, while some CDNs append), so verify it by sending a request with a forged `X-Forwarded-For` and looking at the `ip` in the resulting audit or session row. As defence in depth, set `FORWARDED_ALLOW_IPS` in `.env` (read through the api service's `env_file`) to the proxy's address or its Docker network CIDR, for example `172.18.0.0/16`, so the API ignores forwarded headers from any other peer. Leave it unset to keep the `*` default. Check the Docker network's subnet with `docker network inspect`; a value that does not include the proxy makes the API see every request as coming from the proxy.
+- **Client IPs are only as trustworthy as your proxy.** *Upgrade note: the default used to be `*`; it is now loopback plus the private ranges below, so a proxy that reaches the API from a public address must list its address in `FORWARDED_ALLOW_IPS` (or set `*` if it cannot be listed) or the API stops seeing real client IPs and https.* The API runs uvicorn with `--proxy-headers` and, by default, trusts forwarded headers only from loopback and the private ranges Docker allocates networks from (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`), so a proxy on the compose network is trusted and a peer on a public address is not. A trusted peer's `X-Forwarded-For` sets the client address. That address feeds the per-IP rate limits (login, register, forgot-password, the public badge) and the `ip` stored in `auth.*` audit rows and the session list. If your edge **overwrites** the header with the real client address, the default is fine because the API is only reachable through it. If it **appends** to a value the caller supplied, a caller can choose the address the limiter sees (dodging per-IP limits) and forge the IP in audit and session rows; fix that at the proxy (overwrite or strip the header at the entry point). Which one your proxy does depends on its configuration (Traefik, for instance, replaces `X-Forwarded-*` from clients it does not trust unless it is told to trust them, while some CDNs append), so verify it by sending a request with a forged `X-Forwarded-For` and looking at the `ip` in the resulting audit or session row. As defence in depth, set `FORWARDED_ALLOW_IPS` in `.env` (read through the api service's `env_file`) to the proxy's address or its Docker network CIDR, for example `172.18.0.0/16`, so the API ignores forwarded headers from any other peer. If your proxy reaches the API from a public address, list that address or its CIDR in `FORWARDED_ALLOW_IPS`; use `*` only when you cannot (it also trusts forwarded headers from any other peer that can reach the API; before this default changed, `*` was the default). Check the Docker network's subnet with `docker network inspect`; a value that does not include the proxy makes the API see every request as coming from the proxy.
 - Restrict API ingress behind your reverse proxy/SSO; the base `docker-compose.yml` deliberately publishes no host ports (Traefik-only) for this reason.
+- **An org connected by pasting a token is re-checked at a workspace admin's GitHub sign-in with the org's saved token.** Only a workspace admin's sign-in can read the saved token, so an org admin who is not a workspace admin gets `no_saved_pat` and keeps the membership. If GitHub no longer shows the grant the Clevis membership is revoked or demoted (never the last admin). That proof needs a classic token with the `read:org` scope: GitHub answers 404 both for "not a member" and for "this token may not see memberships", and a fine-grained token cannot be told apart from the second case. Such a membership is left in place and each sign-in records a `membership.pat_unverified` audit row with the reason (no saved token, no linked GitHub login, a lookup that failed, or a token that cannot see the membership), so an admin who has left the org does not keep the role unnoticed: have a workspace admin sign in after saving a classic token with `read:org`, or install the GitHub App, for authoritative removal.
 - Prefer GitHub App auth over the legacy personal-access-token path for anything beyond local testing — tokens are Fernet-encrypted at rest either way, but App installation tokens are short-lived and scoped per-org.
 
 
@@ -271,7 +274,7 @@ Multi-replica or multi-host deployments cannot use the per-host volumes and must
 | `AUTH_SECRET` (at least 32 characters) | Signs every session token, the GitHub sign-in `state`, and the password-reset and email-change links. | Everyone is signed out; sign-in links already in flight (GitHub sign-in started, reset or email-change emails already sent) stop working. Nothing stored is lost: API tokens, the badge, connected orgs and all data are unaffected, and users just sign in again. |
 | `JOB_SECRET_KEY` | Derives the key that encrypts tokens saved in Settings, notification destinations (webhook URL, signing secret, email recipients) and the GitHub token inside each queued job. The API and the worker must have the same value. | Nothing is deleted, but the encrypted values become unreadable: saved tokens are treated as absent (an org that only has a saved token stops resolving a GitHub token), every destination fails to send (each attempt is audited as `notification.sent` with `ok: false`), and jobs queued before the change fail to decrypt. The database keeps the old ciphertext, so restoring the old key brings everything back. |
 
-`JOB_SECRET_KEY` is not versioned: there is no way to run two keys at once, so a rotation is a re-entry of the encrypted values, not a transparent re-encryption.
+`JOB_SECRET_KEY` has no versioned ciphertext, but it can be rotated without re-entering anything: retired keys listed in `JOB_SECRET_KEY_PREVIOUS` are used to decrypt only, and `python -m src.cli.rotate_secret_key` re-encrypts what is stored with the new key (see below). A key shorter than 32 characters works but is logged as a warning at startup; replacing it is a rotation like any other.
 
 ### Rotating `AUTH_SECRET`
 
@@ -281,13 +284,18 @@ Multi-replica or multi-host deployments cannot use the per-host volumes and must
 
 ### Rotating `JOB_SECRET_KEY`
 
-1. Make sure you still have what you are about to re-enter: the GitHub token behind each saved token (Settings, saved tokens; a workspace admin can load it before the change), and each notification destination's webhook URL / signing secret / recipients (these are write-only and never shown again).
-2. Let the queue drain, or accept that unfinished jobs will fail: `docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT status, count(*) FROM jobs WHERE status IN ('"'"'queued'"'"','"'"'processing'"'"') GROUP BY 1"'`.
-3. Set the new value in `.env` and restart the API and the worker together (`docker compose up -d api worker`). They must never run with different values.
-4. Re-save each saved token in Settings, and re-enter the URL (and secret, for signed webhooks) or recipients of each notification destination (edit it and fill the field). A destination that cannot be decrypted keeps failing to send until you do.
-5. Re-run anything that failed while the key was changing (cache clears and backfills are enqueued again from the UI; the sweeps re-enqueue backfills on their own).
+Without losing anything (recommended):
 
-If you rotate by accident or lose the new value, putting the previous `JOB_SECRET_KEY` back and restarting recovers everything you have not re-entered yet (step 4): until then nothing was overwritten. A value re-saved under the new key is encrypted with it and replaces the old ciphertext, so the previous key can no longer read it; after re-entering, recover it from the database backup taken before the rotation, or enter it again.
+1. Back up the database and your `.env`. Generate the new key (`openssl rand -hex 32`).
+2. Find the **current** key. If `JOB_SECRET_KEY` is set in `.env`, that is it. If it is empty (the default single-host setup), the active key is the generated one in the `job-secret` volume: `docker compose exec api cat /run/clevis/job/job_secret`. Copy it somewhere safe; you need it in the next step.
+3. In `.env` set `JOB_SECRET_KEY` to the new key and `JOB_SECRET_KEY_PREVIOUS` to the old one from step 2 (comma-separated if you have rotated before). The worker receives both through `docker-compose.yml`.
+4. Restart, worker first: `docker compose up -d worker`, then `docker compose up -d api`. Recreating the API first would let it queue jobs under the new key while the old worker, which depends on the API being healthy, still holds the old one and cannot decrypt them. A worker that is stopping hands the jobs it has not started back to the queue. Everything stored under the old key still decrypts; new values are written with the new key.
+5. Re-encrypt what is stored: `docker compose exec api python -m src.cli.rotate_secret_key` (report only), then again with `--apply`. It covers saved tokens, notification destinations and the stored GitHub App credentials, locks each row while it rewrites it (a save made at the same moment is not lost), and reports any value that no configured key can open (those are left untouched). The report counts every value it can decrypt, including ones already under the new key, so it never reaches zero: the run is complete when `--apply` exits with code 0 and reports `unreadable: 0`.
+6. Once that has finished and no job is `queued` or `processing` (a queued job carries its token under the key it was queued with), remove `JOB_SECRET_KEY_PREVIOUS` and restart.
+
+If you have lost the old key, set the new key and re-enter what is stored; nothing else can recover it. Re-enter each saved token and each notification destination's URL, signing secret or recipients in Settings (they are write-only, so make sure you still have them), and recreate the GitHub App credentials (Settings, GitHub App: create the App again from Clevis, or put `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` and the other `GITHUB_APP_*` values in `.env`, which win over the stored ones). A destination that cannot be decrypted keeps failing to send, audited as `notification.sent` with `ok: false`, until you do.
+
+To roll back after step 4, keep both keys available: put the old key back in `JOB_SECRET_KEY` and put the **new** key at the front of `JOB_SECRET_KEY_PREVIOUS`, keeping every other retired key after it (rotating `K1` to `K2` leaves `K1,K0` as previous; rolling back gives current `K1`, previous `K2,K0`), restart (worker first), and run `rotate_secret_key --apply` again to move everything back under the old key before you drop the new one. Values the restarted API already wrote under the new key would otherwise become unreadable. Restoring a database backup taken before the rotation also works.
 
 ### Backup and restore
 
@@ -318,6 +326,70 @@ To restore onto a fresh volume: set the same `.env` (the same `DB_*`, `API_DB_PA
 
 - The API has request-ID-tagged logs and a health endpoint at `/healthz`.
 - The worker logs each job's outcome (done/failed) as it processes the queue.
+
+### Operator metrics (`/internal/metrics`)
+
+The API serves Prometheus text at `GET /internal/metrics` for the things that stall without an error: the job queue, the webhook backlog and the event consumer. It is instance-wide and read live. Authenticate with `Authorization: Bearer <METRICS_API_TOKEN>` (set `METRICS_API_TOKEN` in `.env` to a long random value and recreate the API container with `docker compose up -d api`, since a running container keeps its old environment and the scraper would get 401 until then; it is read-only and separate from `WORKER_API_TOKEN`, which can mint GitHub installation tokens and must not be given to a scraper) or with a workspace admin's session token. Anyone else gets 401/403.
+
+| Metric | Meaning |
+| --- | --- |
+| `clevis_jobs{status}` | Jobs by status (`queued`, `processing`, `failed`, `done`). |
+| `clevis_jobs_oldest_queued_age_seconds` | Age of the oldest queued job; 0 when none. Grows when no worker is claiming. |
+| `clevis_jobs_processing_stalest_heartbeat_age_seconds` | Longest time since a processing job last touched its heartbeat (normally under ~10 s). |
+| `clevis_webhook_deliveries{status}` | Stored deliveries by status (`queued`, `queue_failed`, `queue_abandoned`, `processed`, `dropped`). |
+| `clevis_webhook_deliveries_oldest_backlog_age_seconds` | Age of the oldest `queue_failed` delivery, or `queued` one that has a tenant. A `queued` delivery with no tenant (an event for an installation Clevis does not know) is acknowledged and left queued on purpose until retention purges it, so it is not counted. |
+| `clevis_redis_up` | 1 when the API could read Redis. When 0 the stream metrics below are left out; the database ones are still served. |
+| `clevis_event_stream_length`, `clevis_event_stream_pending`, `clevis_event_stream_lag` | Retained entries, delivered-but-unacknowledged entries and (Redis 7+) not-yet-delivered entries of the webhook stream's consumer group. |
+| `clevis_event_stream_group_present` | 0 when the consumer group does not exist. |
+| `clevis_event_consumer_heartbeat_age_seconds` | Seconds since the worker's event consumer last proved it was alive: at startup, after each completed cycle, and (at most every 10 s) while it waits on a busy tenant lock, so a long sweep keeps it near zero without a cycle having finished. The worker publishes it to Redis with a 120 s TTL, so the series **disappears** when the consumer is down: alert on `absent(...)`. |
+
+Example Prometheus setup. The scrape job goes in `prometheus.yml` and the alert rules in a separate file it references with `rule_files` (Prometheus rejects `groups:` in its main config):
+
+```yaml
+# prometheus.yml
+rule_files:
+  - /etc/prometheus/clevis_rules.yml
+scrape_configs:
+  - job_name: clevis
+    metrics_path: /internal/metrics
+    scheme: https  # the bearer token must not cross the network in cleartext; terminate TLS at your proxy
+    authorization: { type: Bearer, credentials_file: /etc/prometheus/clevis_token }
+    static_configs: [{ targets: ["clevis-api.internal:8080"] }]
+```
+
+```yaml
+# /etc/prometheus/clevis_rules.yml
+groups:
+  - name: clevis
+    rules:
+      - alert: ClevisJobsNotBeingClaimed
+        expr: clevis_jobs_oldest_queued_age_seconds > 900
+        for: 5m
+      - alert: ClevisJobStalled
+        expr: clevis_jobs_processing_stalest_heartbeat_age_seconds > 300
+        for: 5m
+      - alert: ClevisWebhookBacklog
+        expr: clevis_webhook_deliveries_oldest_backlog_age_seconds > 1800
+        for: 10m
+      # Redis being unreachable also removes the heartbeat series, so "consumer down" is only claimed while
+      # Redis answers; a Redis outage has its own alert below.
+      - alert: ClevisRedisUnavailable
+        expr: clevis_redis_up == 0
+        for: 5m
+      - alert: ClevisEventConsumerDown
+        expr: (absent(clevis_event_consumer_heartbeat_age_seconds) and on() clevis_redis_up == 1) or clevis_event_consumer_heartbeat_age_seconds > 120
+        for: 5m
+      - alert: ClevisEventStreamBacklog
+        expr: clevis_event_stream_pending > 100 or clevis_event_stream_lag > 1000
+        for: 10m
+      # Redis reports a null lag once undelivered entries have been trimmed, and Redis before 7 never reports one;
+      # the API then leaves `clevis_event_stream_lag` out and the rule above cannot see that backlog. Drop this
+      # alert on Redis < 7, where it would always fire.
+      - alert: ClevisEventStreamLagUnavailable
+        expr: absent(clevis_event_stream_lag) and on() (clevis_redis_up == 1 and clevis_event_stream_group_present == 1)
+        for: 15m
+```
+
 
 ## Optional: hardened containers and an isolated backend network
 

@@ -87,14 +87,16 @@ def test_finished_webhook_deliveries_past_the_window_are_deleted(db):
     assert _left(db, WebhookDelivery, WebhookDelivery.delivery_id, ["old-processed", "old-dropped", "old-queue_abandoned"]) == set()
 
 
-def test_webhook_deliveries_still_in_the_pipeline_are_never_deleted(db):
+def test_deliveries_still_in_the_pipeline_are_kept_but_a_queued_one_past_the_window_is_purged(db):
+    """A queued row the requeue sweep gave up on (past its 24 h retry age) would otherwise keep its payload forever."""
     tenant_id = _tenant(db, "pipeline@example.com")
     _delivery(db, status="queued", age_days=400, name="old-queued", tenant_id=tenant_id)
+    _delivery(db, status="queued", age_days=2, name="new-queued", tenant_id=tenant_id)
     _delivery(db, status="queue_failed", age_days=400, name="old-queue-failed")
     _run(db)
 
-    assert _left(db, WebhookDelivery, WebhookDelivery.delivery_id, ["old-queued", "old-queue-failed"]) == {
-        "old-queued",
+    assert _left(db, WebhookDelivery, WebhookDelivery.delivery_id, ["old-queued", "new-queued", "old-queue-failed"]) == {
+        "new-queued",
         "old-queue-failed",
     }
 

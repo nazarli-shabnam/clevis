@@ -118,6 +118,21 @@ def _waiver_for(check: dict, waivers: list[CheckWaiver]) -> dict | None:
     return _stamp(used, min(_aware(w.expires_at) for w in used), sorted(str(r) for r in failing))
 
 
+def rescored(checks: list[dict], *, score_hygiene: bool, waivers: list[CheckWaiver]) -> list[dict]:
+    """Copies of stored `checks` re-stamped the way a scan under this policy would stamp them: ``scored`` from the
+    hygiene setting, ``waived`` from `waivers`. Pure (nothing is saved); used to preview a policy without a rescan."""
+    out = []
+    for check in checks:
+        check = {k: v for k, v in check.items() if k != "waived"}
+        check["scored"] = check.get("status") != "not_applicable" and (score_hygiene or not check.get("informational"))
+        stamp = _waiver_for(check, waivers)
+        if stamp is not None:
+            check["waived"] = stamp
+            check["scored"] = False
+        out.append(check)
+    return out
+
+
 def apply_to_result(db: Session, tenant_id: int, result: dict, now: datetime | None = None) -> None:
     """Stamp waived checks into a scan result and recompute its counts and score, in place."""
     now = now or datetime.now(timezone.utc)

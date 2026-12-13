@@ -9,6 +9,7 @@ import { api } from "@/lib/api/client"
 import { orgRoleFor } from "@/lib/members-href"
 import { HygieneScoringCard } from "@/components/hygiene-scoring-card"
 import { ScoringExclusionsCard } from "@/components/scoring-exclusions-card"
+import { ScoringPreviewCard } from "@/components/scoring-preview-card"
 import { TargetScoreCard } from "@/components/target-score-card"
 import { SectionNav } from "@/components/section-nav"
 import { ScheduledScansCard } from "@/components/scheduled-scans-card"
@@ -90,6 +91,7 @@ export default function OrgSettingsPage() {
           <Section id="scanning" label="Scanning">
             <HygieneScoringCard orgLogin={orgLogin} />
             <ScoringExclusionsCard orgLogin={orgLogin} />
+            <ScoringPreviewCard orgLogin={orgLogin} />
             <TargetScoreCard orgLogin={orgLogin} />
             <ScheduledScansCard orgLogin={orgLogin} />
             <BadgeSettingsCard orgLogin={orgLogin} />

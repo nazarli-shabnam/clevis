@@ -785,3 +785,20 @@ def test_signing_out_everywhere_during_the_github_exchange_cancels_the_link(gh_c
     assert resp.headers["location"].endswith("/settings?github_link_error=session")
     sync.assert_not_called()
     assert db.execute(text("SELECT github_user_id FROM users WHERE id = :i"), {"i": user.id}).scalar() is None
+
+
+def test_github_signup_is_limited_to_the_allowed_domains_unless_invited(db):
+    from sqlalchemy import text
+
+    from src.repositories import invitation_repo, org_repo
+
+    owner = find_or_create_user(db, _identity())
+    db.execute(text("INSERT INTO app_config (key, value, updated_at) VALUES ('allowed_registration_domains', 'corp.example', NOW())"))
+    org = org_repo.get_or_create(db, github_login="acme")
+    invitation_repo.create(db, org_id=org.id, email="guest@elsewhere.example", invited_by_user_id=owner.id)
+
+    ok = find_or_create_user(db, _identity(github_user_id=2002, login="ann", email="Ann@Corp.example"))
+    invited = find_or_create_user(db, _identity(github_user_id=2003, login="guest", email="guest@elsewhere.example"))
+    with pytest.raises(RegistrationDisabled):
+        find_or_create_user(db, _identity(github_user_id=2004, login="eve", email="eve@other.example"))
+    assert ok.email == "ann@corp.example" and invited.email_verified is True

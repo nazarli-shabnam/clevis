@@ -1513,6 +1513,9 @@ describe("waivers, notification preferences and evidence endpoints", () => {
     await run(() => api.notificationDestinations.test("acme", 3), { ok: true, detail: "" })
     await run(() => api.notificationDestinations.remove("acme", 3), null, 204)
     await run(() => api.notificationDestinations.announceOpenAlerts("acme"), { announced: 0, truncated: false })
+    await run(() => api.notificationDestinations.deliveries("acme", 3), [])
+    await run(() => api.notificationDestinations.resendDelivery("acme", 3, 9), { ok: true, detail: "" })
+    await run(() => api.orgs.scheduledScanStatus("acme"), { state: "off" })
     expect(calls.map(([u, i]) => `${i?.method ?? "GET"} ${u.replace(/^.*\/orgs\//, "")}`)).toEqual([
       "GET a%2Fb/notification-destinations",
       "POST acme/notification-destinations",
@@ -1520,6 +1523,9 @@ describe("waivers, notification preferences and evidence endpoints", () => {
       "POST acme/notification-destinations/3/test",
       "DELETE acme/notification-destinations/3",
       "POST acme/notification-destinations/announce-open-alerts",
+      "GET acme/notification-destinations/3/deliveries",
+      "POST acme/notification-destinations/3/deliveries/9/resend",
+      "GET acme/scheduled-scans/status",
     ])
   })
 
@@ -1821,6 +1827,7 @@ describe("api.auth account and password endpoints", () => {
     ["requestEmailChange", () => api.auth.requestEmailChange("n@b.c", "pw"), "POST", "/auth/me/email", { new_email: "n@b.c", password: "pw" }],
     ["confirmEmailChange", () => api.auth.confirmEmailChange("tok"), "POST", "/auth/confirm-email-change", { token: "tok" }],
     ["deleteAccount", () => api.auth.deleteAccount("a@b.c", "pw"), "POST", "/auth/me/delete", { confirm_email: "a@b.c", password: "pw" }],
+    ["register", () => api.auth.register("a@b.c", "pw", "Ann", "inv"), "POST", "/auth/register", { email: "a@b.c", password: "pw", name: "Ann", invite_token: "inv" }],
     ["forgotPassword", () => api.auth.forgotPassword("a@b.c"), "POST", "/auth/forgot-password", { email: "a@b.c" }],
     ["resetPassword", () => api.auth.resetPassword("tok", "pw"), "POST", "/auth/reset-password", { token: "tok", password: "pw" }],
     ["changePassword", () => api.auth.changePassword("old", "new"), "POST", "/auth/me/password", { current_password: "old", new_password: "new" }],
@@ -1895,5 +1902,23 @@ describe("postJob resilience (#1110)", () => {
     const pollsBefore = fetchMock.mock.calls.length;
     await vi.advanceTimersByTimeAsync(10_000);
     expect(fetchMock.mock.calls.length).toBe(pollsBefore);
+  });
+});
+
+
+describe("orgs.scoringPreview", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    localStorage.clear();
+  });
+
+  it("POSTs the proposed policy to the org's scoring-preview route", async () => {
+    const fetchMock = vi.fn(() => Promise.resolve(new Response(JSON.stringify({ exact: true }), { status: 200 })));
+    vi.stubGlobal("fetch", fetchMock);
+    await api.orgs.scoringPreview("acme corp", { hygiene: "off" });
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toContain("/orgs/acme%20corp/scoring-preview");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(init.body as string)).toEqual({ hygiene: "off" });
   });
 });

@@ -74,6 +74,8 @@ def test_an_opted_in_org_is_nudged_and_triaged_with_installation_token_only(db, 
     assert m["triage"].call_args.kwargs["dry_run"] is False
     # an unattended run never accepts a caller-supplied token
     assert all(c.kwargs["client_token"] is None for c in m["token"].call_args_list)
+    # and one token backs the whole run, so it is minted with the long (job) lifetime
+    assert all(c.kwargs.get("for_job") is True for c in m["token"].call_args_list)
     audited = _actions(db, org)
     assert ("pr_nudge.scheduled", "system:pr_nudge") in audited
     assert ("dependabot_triage.scheduled", "system:dependabot_triage") in audited
@@ -326,3 +328,94 @@ def test_no_transaction_is_open_while_the_github_work_runs(db, org):
     ):
         run_automation_sweep(db)
     assert open_during == [False, False]
+
+
+def test_scheduled_triage_does_not_audit_every_pr_that_is_not_from_dependabot(db, org):
+    decisions = [
+        dependabot_triage.Decision(1, "feat: x", "skipped", dependabot_triage.NOT_DEPENDABOT_REASON),
+        dependabot_triage.Decision(2, "fix: y", "skipped", dependabot_triage.NOT_DEPENDABOT_REASON),
+        dependabot_triage.Decision(3, "Bump foo", "skipped", "draft PR"),
+        dependabot_triage.Decision(4, "Bump bar", "approved"),
+    ]
+    stack, m = _sweep()
+    with stack:
+        m["triage"].return_value = decisions
+        run_automation_sweep(db)
+    actions = [a for a, _ in _actions(db, org)]
+    assert actions.count("dependabot_triage.skipped") == 1  # the draft Dependabot PR, not the two human PRs
+    assert "dependabot_triage.approved" in actions
+
+
+def test_a_run_longer_than_the_in_progress_window_is_not_started_again_by_another_replica(db, org):
+    """#1687: the started marker alone expires after IN_PROGRESS_WINDOW; the running heartbeat keeps it alive."""
+    auto = automation_sweep.AUTOMATIONS[0]
+    now = automation_sweep.datetime.now(automation_sweep.timezone.utc)
+    window = automation_sweep.IN_PROGRESS_WINDOW
+    db.execute(text(f"SET app.tenant_id = {int(org.tenant_id)}"))
+    for action, age in ((f"{auto.name}.scheduled_started", window * 2), (f"{auto.name}.scheduled_running", window / 6)):
+        db.execute(
+            text("INSERT INTO audit_logs (actor, action, target, payload, tenant_id, created_at) "
+                 "VALUES (:a, :act, 'acme', '{}', :t, :c)"),
+            {"a": auto.actor, "act": action, "t": org.tenant_id, "c": now - age},
+        )
+    db.commit()
+    assert automation_sweep._due_since(db, auto, org.tenant_id, "daily", now) is None
+
+    # Without the heartbeat the same run looks dead and is picked up again.
+    db.execute(text("DELETE FROM audit_logs WHERE action = :a AND tenant_id = :t"), {"a": f"{auto.name}.scheduled_running", "t": org.tenant_id})
+    db.commit()
+    assert automation_sweep._due_since(db, auto, org.tenant_id, "daily", now) is not None
+
+
+def test_a_running_scheduled_run_records_a_heartbeat_from_its_own_session(db, org, monkeypatch):
+    import threading
+
+    auto = automation_sweep.AUTOMATIONS[0]
+    written = []
+    first_write = threading.Event()
+    monkeypatch.setattr(automation_sweep, "RUN_HEARTBEAT_INTERVAL", automation_sweep.timedelta(milliseconds=20))
+
+    class _Session:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def record(session, **kw):
+        written.append((type(session).__name__, kw["action"]))
+        first_write.set()
+
+    monkeypatch.setattr(automation_sweep, "SessionLocal", lambda: _Session())
+    monkeypatch.setattr(automation_sweep.audit_repo, "write", record)
+    heartbeat = automation_sweep._RunHeartbeat(auto, org.tenant_id, "acme")
+    with heartbeat:
+        assert first_write.wait(5)  # a beat arrived while the run was going: no sleep to race against
+    heartbeat._thread.join(5)  # the loop has seen the stop and finished, so nothing can append after this
+    assert not heartbeat._thread.is_alive()
+    count = len(written)
+    assert count >= 1 and all(w == ("_Session", f"{auto.name}.scheduled_running") for w in written)
+    heartbeat._stop.wait(0.1)
+    assert len(written) == count  # it stopped with the run
+
+
+def test_a_failed_heartbeat_write_is_logged_and_does_not_stop_the_run(org, monkeypatch, caplog):
+    import logging
+    import threading
+
+    auto = automation_sweep.AUTOMATIONS[0]
+    attempted = threading.Event()
+    monkeypatch.setattr(automation_sweep, "RUN_HEARTBEAT_INTERVAL", automation_sweep.timedelta(milliseconds=20))
+
+    def broken_session():
+        attempted.set()
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(automation_sweep, "SessionLocal", broken_session)
+    heartbeat = automation_sweep._RunHeartbeat(auto, org.tenant_id, "acme")
+    with caplog.at_level(logging.WARNING, logger=automation_sweep.logger.name):
+        with heartbeat:
+            assert attempted.wait(5)
+            assert heartbeat._thread.is_alive()  # one failed beat does not end the loop
+        heartbeat._thread.join(5)
+    assert "could not record the run heartbeat" in caplog.text

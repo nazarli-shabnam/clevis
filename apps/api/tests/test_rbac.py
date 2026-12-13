@@ -75,7 +75,7 @@ def test_member_route_allows_admin(rbac_app, acme_org):
 
 def test_member_route_rejects_outsider(rbac_app, acme_org):
     resp = _client(rbac_app, _OUTSIDER).get("/orgs/acme/member-only")
-    assert resp.status_code == 403
+    assert resp.status_code == 404
 
 
 def test_admin_route_rejects_member(rbac_app, acme_org):
@@ -144,7 +144,7 @@ def test_require_org_role_sets_tenant_and_user_session_vars(db):
     assert _current_setting(db, "app.user_id") == str(user.id)
 
 
-def test_require_org_role_does_not_set_session_vars_on_403(db):
+def test_require_org_role_does_not_set_session_vars_when_it_refuses(db):
     org_repo.get_or_create(db, github_login="widgets")
     user = _make_user(db, "bob@example.com")  # no membership
 
@@ -156,7 +156,7 @@ def test_require_org_role_does_not_set_session_vars_on_403(db):
     with pytest.raises(HTTPException) as exc_info:
         dependency(org_login="widgets", db=db, user=user)
 
-    assert exc_info.value.status_code == 403
+    assert exc_info.value.status_code == 404
     assert _current_setting(db, "app.tenant_id") == baseline
 
 
@@ -180,6 +180,11 @@ def test_require_personal_tenant_is_idempotent(db):
     assert second.tenant.id == first.tenant.id
 
 
+def test_an_outsider_cannot_tell_a_connected_org_from_one_that_is_not_connected(rbac_app, acme_org):
+    connected = _client(rbac_app, _OUTSIDER).get("/orgs/acme/member-only")
+    unknown = _client(rbac_app, _OUTSIDER).get("/orgs/no-such-org/member-only")
+    assert connected.status_code == unknown.status_code == 404
+    assert connected.json()["detail"].replace("acme", "X") == unknown.json()["detail"].replace("no-such-org", "X")
 def _audit_rows(db, tenant_id):
     """A tenant's audit rows, read under that tenant's context (audit_logs is row-level secured by tenant)."""
     db.execute(text(f"SET app.tenant_id = {int(tenant_id)}"))

@@ -88,7 +88,7 @@ def test_list_org_installations_returns_rows(db, acme_org):
 
 def test_list_org_installations_outsider_forbidden(db, acme_org):
     resp = _client(db, _OUTSIDER).get("/orgs/acme/installations")
-    assert resp.status_code == 403
+    assert resp.status_code == 404
 
 
 def test_list_org_installations_requires_auth(db, acme_org):
@@ -678,8 +678,17 @@ def test_sync_personal_installation_skips_verification_when_installation_id_omit
     mock_get.assert_not_called()
 
 
+def _member_of_org(role: str | None = "member"):
+    """Patches the live GitHub membership check the lookup makes for an org installation."""
+    return (
+        patch("src.routers.installations.github_app.get_installation_token", return_value="itok"),
+        patch("src.routers.installations.github_app.get_user_login_by_id", side_effect=lambda _t, _id: "shabnam"),
+        patch("src.routers.installations.github_app.get_org_membership_role", return_value=role),
+    )
+
+
 def test_lookup_installation_returns_account(db):
-    me = _make_user(db, "shabnam@e.com", github_login="shabnam")
+    me = _make_user(db, "shabnam@e.com", github_login="shabnam", github_user_id=4242)
     with _mock_installation("shabnam", "User"):
         resp = _client(db, me).get("/me/installations/lookup/3")
     assert resp.status_code == 200
@@ -687,17 +696,52 @@ def test_lookup_installation_returns_account(db):
 
 
 def test_lookup_installation_org_account(db):
-    me = _make_user(db, "shabnam@e.com", github_login="shabnam")
-    with _mock_installation("acme", "Organization"):
+    me = _make_user(db, "shabnam@e.com", github_login="shabnam", github_user_id=111)
+    token, login, role = _member_of_org("admin")
+    with _mock_installation("acme", "Organization"), token, login, role as mock_role:
         resp = _client(db, me).get("/me/installations/lookup/7")
     assert resp.status_code == 200
     assert resp.json() == {"account_login": "acme", "account_type": "Organization"}
+    mock_role.assert_called_once_with("itok", "acme", "shabnam")
+
+
+def test_lookup_installation_hides_another_users_personal_installation(db):
+    me = _make_user(db, "shabnam@e.com", github_login="shabnam", github_user_id=111)
+    with _mock_installation("someone-else", "User", account_id=999):
+        resp = _client(db, me).get("/me/installations/lookup/3")
+    # The same answer as an id GitHub doesn't know: the account behind the id is not revealed.
+    assert resp.status_code == 422
+    assert "someone-else" not in resp.text
+
+
+def test_lookup_installation_hides_an_org_installation_from_a_non_member(db):
+    me = _make_user(db, "shabnam@e.com", github_login="shabnam", github_user_id=111)
+    token, login, role = _member_of_org(None)
+    with _mock_installation("acme", "Organization"), token, login, role:
+        resp = _client(db, me).get("/me/installations/lookup/7")
+    assert resp.status_code == 422
+    assert "acme" not in resp.text
+
+
+def test_lookup_installation_hides_an_installation_on_an_unknown_account_type(db):
+    me = _make_user(db, "shabnam@e.com", github_login="shabnam", github_user_id=111)
+    with _mock_installation("ent", "Enterprise"):
+        resp = _client(db, me).get("/me/installations/lookup/7")
+    assert resp.status_code == 422
+
+
+def test_lookup_installation_needs_a_linked_github_account(db):
+    me = _make_user(db, "nogh@e.com")
+    with _mock_installation("acme", "Organization") as mock_get:
+        resp = _client(db, me).get("/me/installations/lookup/7")
+    assert resp.status_code == 403
+    mock_get.assert_not_called()
 
 
 def test_lookup_installation_is_rate_limited_per_user_across_ids(db):
-    me = _make_user(db, "shabnam@e.com", github_login="shabnam")
+    me = _make_user(db, "shabnam@e.com", github_login="shabnam", github_user_id=4242)
     client = _client(db, me)
-    with _mock_installation("acme", "Organization") as mock_get:
+    with _mock_installation("shabnam", "User") as mock_get:
         codes = [client.get(f"/me/installations/lookup/{i}").status_code for i in range(1, 23)]
     assert codes[:20] == [200] * 20
     assert codes[20:] == [429, 429]
@@ -706,8 +750,8 @@ def test_lookup_installation_is_rate_limited_per_user_across_ids(db):
 
 
 def test_lookup_installation_is_rate_limited_per_ip_across_users(db):
-    users = [_make_user(db, f"u{i}@e.com", github_login=f"u{i}") for i in range(3)]
-    with _mock_installation("acme", "Organization"):
+    users = [_make_user(db, f"u{i}@e.com", github_login=f"u{i}", github_user_id=5000 + i) for i in range(3)]
+    with _mock_installation("shabnam", "User"):
         codes = [_client(db, users[i % 3]).get(f"/me/installations/lookup/{i}").status_code for i in range(1, 23)]
     assert codes[20:] == [429, 429]
 
@@ -721,7 +765,7 @@ def test_lookup_installation_requires_auth(db):
 
 
 def test_lookup_installation_rejects_nonexistent_installation_id(db):
-    me = _make_user(db, "shabnam@e.com", github_login="shabnam")
+    me = _make_user(db, "shabnam@e.com", github_login="shabnam", github_user_id=4242)
     response = httpx.Response(404, request=httpx.Request("GET", "https://api.github.com/app/installations/3"))
     with patch(
         "src.routers.installations.github_app.get_installation",
@@ -770,7 +814,7 @@ def test_delete_org_installation_outsider_forbidden(db, acme_org):
         db, account_login="acme", account_type="Organization", auth_mode="app", installation_id=42, org_id=acme_org["org"].id
     )
     resp = _client(db, _OUTSIDER).delete("/orgs/acme/installations/42")
-    assert resp.status_code == 403
+    assert resp.status_code == 404
 
 
 def test_delete_org_installation_nonexistent_installation_id_404s(db, acme_org):

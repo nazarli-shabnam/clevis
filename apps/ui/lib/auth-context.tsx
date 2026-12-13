@@ -137,16 +137,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setPendingInvitations([])
   }, [bumpSessionEpoch])
 
-  const clearLocalSession = useCallback(() => {
-    bumpSessionEpoch()
-    safeStorage.removeItem(_TOKEN_KEY)
-    clearPerUserBrowserState()
-    setToken(null)
-    setUser(null)
-    setAuthUnconfirmed(false)
-    setPendingInvitations([])
-  }, [bumpSessionEpoch])
-
   useEffect(() => {
     const epochAtStart = sessionEpochRef.current
     const stored = safeStorage.getItem(_TOKEN_KEY)
@@ -253,6 +243,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       })
       .catch(() => {})
   }, [logout])
+
+  const sessionCheckFailedRef = useRef(false)
+  sessionCheckFailedRef.current = sessionCheckFailed
+
+  /** Forget the browser's identity without a logout round trip (the server already ended that session). */
+  const clearLocalSession = useCallback(() => {
+    bumpSessionEpoch()
+    safeStorage.removeItem(_TOKEN_KEY)
+    clearPerUserBrowserState()
+    setToken(null)
+    setUser(null)
+    setAuthUnconfirmed(false)
+    setPendingInvitations([])
+    // After a failed check the cookie session is unknown, and the caller may have revoked a different account's
+    // sessions than the cookie's. Ask the server instead of assuming it is gone: a 401 clears the failure (the
+    // login redirect applies, as after logout), a 200 restores the cookie's user, and no answer keeps Retry.
+    if (sessionCheckFailedRef.current) recheckSession()
+  }, [bumpSessionEpoch, recheckSession])
 
   const needsRecheck = authUnconfirmed || sessionCheckFailed
   useEffect(() => {

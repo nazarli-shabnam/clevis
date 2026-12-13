@@ -83,6 +83,34 @@ def _touch_heartbeat() -> None:
         log.warning("could not write event consumer heartbeat file %s: %s", _HEARTBEAT_FILE, exc)
 
 
+# Mirrors the file heartbeat into Redis so the API's /internal/metrics can report its age (the file lives in this
+# container). The TTL outlives a few cycles, so an expired key means the consumer stopped completing them.
+_HEARTBEAT_REDIS_KEY = "worker:event_consumer:heartbeat"
+_HEARTBEAT_REDIS_TTL_SECONDS = 120
+
+
+def _publish_heartbeat(client: redis.Redis) -> None:
+    try:
+        client.set(_HEARTBEAT_REDIS_KEY, str(time.time()), ex=_HEARTBEAT_REDIS_TTL_SECONDS)
+    except redis.RedisError as exc:
+        log.warning("could not publish event consumer heartbeat to redis: %s", exc)
+
+
+# Progress inside a long cycle (waiting on a busy tenant lock) refreshes the Redis key too, but at most this often:
+# a stalled consumer stops calling it, so the key still expires, while a busy one is not reported as down.
+_PROGRESS_PUBLISH_INTERVAL_SECONDS = 10
+_last_progress_publish = 0.0
+
+
+def _progress_heartbeat(client: redis.Redis) -> None:
+    global _last_progress_publish
+    _touch_heartbeat()
+    now = time.monotonic()
+    if now - _last_progress_publish >= _PROGRESS_PUBLISH_INTERVAL_SECONDS:
+        _last_progress_publish = now
+        _publish_heartbeat(client)
+
+
 def _ensure_group(client: redis.Redis) -> None:
     try:
         client.xgroup_create(_STREAM_KEY, _GROUP_NAME, id="0", mkstream=True)
@@ -483,7 +511,7 @@ def _process_entry(
             pg_conn,
             tenant_id,
             timeout_s=_TENANT_LOCK_WAIT_SECONDS if lock_wait_s is None else lock_wait_s,
-            on_wait=_touch_heartbeat,
+            on_wait=lambda: _progress_heartbeat(redis_client),
         ) is None:
             raise TenantLockBusy(tenant_id)
         try:
@@ -669,6 +697,7 @@ def run() -> None:
             time.sleep(5)
     log.info("event consumer started, group=%s consumer=%s", _GROUP_NAME, _CONSUMER_NAME)
     _touch_heartbeat()  # initialised and connected: healthy until the first cycle completes
+    _publish_heartbeat(redis_client)
 
     group_was_missing = False  # the previous cycle also found the group gone
     while True:
@@ -715,6 +744,7 @@ def run() -> None:
             # Only a cycle that reached Redis and Postgres counts as alive, so the container healthcheck
             # goes unhealthy when the consumer is stuck in an error loop instead of being refreshed by it.
             _touch_heartbeat()
+            _publish_heartbeat(redis_client)
 
 
 def start_background_thread() -> threading.Thread:

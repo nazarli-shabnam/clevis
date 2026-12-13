@@ -22,6 +22,7 @@ def test_run_all_checks_fetches_repos_once():
     with (
         patch("checks.runner._get_all_pages", return_value=FAKE_REPOS) as mock_pages,
         patch("checks.github_checks._get") as mock_get,
+        patch("checks.github_checks._get_all_pages", return_value=[]),  # ruleset / environment lookups
     ):
         # _get is called for: org detail (MFA), N branch details (BranchProtection +
         # DefaultBranchNoForcePushCheck), and N dependabot/code-scanning alert lists.
@@ -40,7 +41,7 @@ def test_run_all_checks_fetches_repos_once():
         "https://api.github.com", "/orgs/acme/repos", "tok"
     )
 
-    assert len(result["checks"]) == 11
+    assert len(result["checks"]) == 13
     check_ids = {c["id"] for c in result["checks"]}
     assert "organization_members_mfa_required" in check_ids
     assert "repository_default_branch_protection_enabled" in check_ids

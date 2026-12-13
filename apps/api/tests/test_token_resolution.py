@@ -277,3 +277,37 @@ def test_resolve_owner_token_allows_admin_role_when_min_role_is_admin(db, app_co
     with patch("src.services.token_resolution.github_app.get_installation_token", return_value="org-token"):
         token = resolve_owner_token(db, user_id=user.id, owner="acme", client_token=None, min_role="admin")
     assert token == "org-token"
+
+
+def _installed_org(db, *, granted):
+    org = org_repo.get_or_create(db, github_login="acme")
+    row = installation_repo.create(
+        db, account_login="acme", account_type="Organization", auth_mode="app", installation_id=42, org_id=org.id
+    )
+    row.granted_permissions = granted
+    db.commit()
+    return org
+
+
+@pytest.mark.parametrize("kwargs", [{"for_scan": True}, {"for_job": True, "read_only": True}, {"read_only": True}])
+def test_work_that_only_reads_gets_a_read_only_installation_token(db, app_configured, kwargs):
+    org = _installed_org(db, granted={"contents": "write", "metadata": "read", "actions": "write"})
+    with patch("src.services.token_resolution.github_app.get_installation_token", return_value="ghs_ro") as mint:
+        token = resolve_org_token(db, org_id=org.id, account_login="acme", client_token=None, **kwargs)
+    assert token == "ghs_ro"
+    assert mint.call_args.kwargs["read_only_permissions"] == {"contents": "read", "metadata": "read", "actions": "read"}
+
+
+@pytest.mark.parametrize("kwargs", [{}, {"for_job": True}])
+def test_other_work_keeps_the_full_installation_token(db, app_configured, kwargs):
+    org = _installed_org(db, granted={"contents": "write"})
+    with patch("src.services.token_resolution.github_app.get_installation_token", return_value="ghs_full") as mint:
+        resolve_org_token(db, org_id=org.id, account_login="acme", client_token=None, **kwargs)
+    assert "read_only_permissions" not in mint.call_args.kwargs
+
+
+def test_unknown_granted_permissions_never_narrow_the_token(db, app_configured):
+    org = _installed_org(db, granted=None)
+    with patch("src.services.token_resolution.github_app.get_installation_token", return_value="ghs_full") as mint:
+        resolve_org_token(db, org_id=org.id, account_login="acme", client_token=None, for_scan=True)
+    assert "read_only_permissions" not in mint.call_args.kwargs

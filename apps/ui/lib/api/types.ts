@@ -70,6 +70,27 @@ export interface TargetScore {
   target: number | null
 }
 
+/** POST /orgs/{org}/scoring-preview: a proposed policy; omitted fields keep the org's current setting. */
+export interface ScoringPreviewRequest {
+  hygiene?: "on" | "off" | "follow"
+  exclusions?: ScoringExclusions
+}
+
+export interface ScoreSummary {
+  score: number | null
+  scored_checks: number
+  failed_checks: number
+}
+
+/** The newest stored scan re-scored under a proposed policy. `after` is null (with `reasons`) when only a rescan can say. */
+export interface ScoringPreview {
+  scanned_at: string
+  before: ScoreSummary
+  after: ScoreSummary | null
+  exact: boolean
+  reasons: string[]
+}
+
 export interface HygieneScoringSettings {
   /** The org's own setting; null = follows the instance-wide one. */
   enabled: boolean | null
@@ -567,6 +588,13 @@ export interface SavedTokenMeta {
   label: string | null
   created_at: string
   updated_at: string
+  /** The last probe against GitHub; all null/absent until the first one. */
+  health_status?: "ok" | "invalid" | "unknown" | null
+  health_checked_at?: string | null
+  health_error?: string | null
+  /** GitHub's expiry for the token, when it has one. */
+  expires_at?: string | null
+  scopes?: string | null
 }
 
 export interface BlockedFeature {
@@ -1131,6 +1159,7 @@ export type NotificationKind =
   | "below_target"
   | "sla_breach"
   | "api_token_expiring"
+  | "saved_token_health"
 
 export interface NotificationPreferences {
   // Kinds this user has hidden from the org's feed and unread count; empty = show everything.
@@ -1192,6 +1221,25 @@ export interface DigestPreview {
   subject: string
   body: string
   empty: boolean
+}
+
+export interface ScheduledScanStatus {
+  state: "off" | "no_installation" | "running" | "retrying" | "scheduled"
+  cadence: "daily" | "weekly" | null
+  last_scan_at: string | null
+  last_failure_at: string | null
+  last_failure_reason: string | null
+  next_due_at: string | null
+}
+
+export interface NotificationDelivery {
+  id: number
+  at: string
+  event: string
+  ok: boolean
+  detail: string
+  can_resend: boolean
+  resend_of: number | null
 }
 
 export interface ScheduledScanSettings {

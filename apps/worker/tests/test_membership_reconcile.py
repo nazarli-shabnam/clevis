@@ -486,6 +486,33 @@ def test_handler_inserts_members_and_upserts_cursor(pg_conn, tenant_id):
     assert cursor[1] is not None
 
 
+def test_a_status_write_that_times_out_still_frees_the_lock_and_surfaces_the_timeout(pg_conn, tenant_id):
+    roster = {
+        "members": [{"login": "reconcile-timeout", "avatar_url": "a", "role": "member"}],
+        "two_factor_disabled_logins": set(),
+        "outside_logins": set(),
+    }
+
+    def timed_out(conn, *_args):
+        # What a lock_timeout on the jobs row does: the statement fails and the transaction is left aborted.
+        with pytest.raises(psycopg.errors.DivisionByZero):
+            conn.execute("SELECT 1/0")
+        raise psycopg.errors.LockNotAvailable("canceling statement due to lock timeout")
+
+    with patch("worker.membership_reconcile.fetch_org_roster", return_value=roster), patch(
+        "worker.httpx.Client"
+    ), patch("worker._mark_done", side_effect=timed_out):
+        with pytest.raises(psycopg.errors.LockNotAvailable):
+            worker._handle_reconcile_org_membership(pg_conn, 101, _payload_for(tenant_id), 0)
+
+    with pg_conn.cursor() as cur:
+        cur.execute(
+            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = %s AND granted", (tenant_id,)
+        )
+        assert cur.fetchone()[0] == 0
+    pg_conn.rollback()
+
+
 def test_handler_removes_a_member_no_longer_in_the_roster(pg_conn, tenant_id):
     first = {
         "members": [
@@ -972,6 +999,40 @@ def test_handler_leaves_memberships_alone_when_the_2fa_overlay_failed():
     ) as mock_apply:
         worker._handle_reconcile_org_membership(conn, 9, _payload(), 0)
     mock_apply.assert_not_called()
+
+
+def test_reconcile_also_revokes_a_pat_sourced_membership_of_a_user_missing_from_the_roster(
+    pg_conn, tenant_id, gh_users
+):
+    """A membership created by pasting a PAT (source 'pat') mirrors GitHub too, so the worker's safety net must not skip it."""
+    suffix = uuid.uuid4().hex[:8]
+    gh_id = 970_000 + int(suffix[:4], 16)
+    with pg_conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO users (email, github_user_id) VALUES (%s, %s) RETURNING id", (f"pat-{suffix}@example.com", gh_id)
+        )
+        pat_user = cur.fetchone()[0]
+        cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
+        cur.execute(
+            "INSERT INTO memberships (tenant_id, user_id, role, source) VALUES (%s, %s, 'admin', 'pat')",
+            (tenant_id, pat_user),
+        )
+    pg_conn.commit()
+    try:
+        members = [_roster_member("gh-admin", gh_users["admin"][1], "admin")]
+        with pg_conn.cursor() as cur:
+            cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
+            org_membership_store.reconcile_github_memberships(cur, tenant_id=tenant_id, members=members)
+        pg_conn.commit()
+        assert pat_user not in _memberships(pg_conn, tenant_id, [pat_user])
+    finally:
+        pg_conn.rollback()
+        with pg_conn.cursor() as cur:
+            cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
+            cur.execute("DELETE FROM memberships WHERE user_id = %s", (pat_user,))
+            cur.execute("DELETE FROM audit_logs WHERE tenant_id = %s AND target = %s", (tenant_id, f"github_user:{gh_id}"))
+            cur.execute("DELETE FROM users WHERE id = %s", (pat_user,))
+        pg_conn.commit()
 
 
 def test_without_the_2fa_overlay_only_listed_outside_collaborators_are_marked_outside(pg_conn, tenant_id):

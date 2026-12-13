@@ -85,7 +85,7 @@ _USAGE_SUMMARY = {
 
 def test_outsider_forbidden(http, db):
     org_repo.get_or_create(db, github_login="acme")
-    assert http.get("/orgs/acme/usage/actions").status_code == 403
+    assert http.get("/orgs/acme/usage/actions").status_code == 404
 
 
 def test_member_forbidden(http, db, user):

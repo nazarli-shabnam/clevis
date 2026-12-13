@@ -168,6 +168,8 @@ services:
     environment:
       DB_NAME: ${DB_NAME}
       JOB_SECRET_KEY: ${JOB_SECRET_KEY:-}
+      # Only while rotating JOB_SECRET_KEY: retired keys the worker may still decrypt queued jobs with.
+      JOB_SECRET_KEY_PREVIOUS: ${JOB_SECRET_KEY_PREVIOUS:-}
       REDIS_PASSWORD: ${REDIS_PASSWORD}
       # Optional: lets the worker ask the API for a fresh installation token per job attempt (shared with the API).
       WORKER_API_TOKEN: ${WORKER_API_TOKEN:-}

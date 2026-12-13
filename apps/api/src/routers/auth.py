@@ -7,6 +7,7 @@ since their email is already trusted.
 
 from datetime import datetime, timedelta, timezone
 import logging
+from typing import Annotated
 import secrets
 
 import bcrypt
@@ -18,7 +19,7 @@ from sqlalchemy import func, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from src.core.app_config import registration_enabled
+from src.core.app_config import email_domain_allowed, registration_domains_restricted, registration_enabled
 from src.core.auth import (
     SESSION_COOKIE_NAME,
     SETUP_LOCK_KEY,
@@ -53,6 +54,13 @@ _MIN_PASSWORD_LEN = 12
 # would hash identically.
 _MAX_PASSWORD_LEN = 72
 _VERIFY_TOKEN_TTL = timedelta(hours=24)
+
+
+def email_verification_required(db: Session) -> bool:
+    """Whether an account must verify its email before it can sign in: when self-signup is limited to approved
+    domains (the domain list is only worth anything if the address is proven) or when SMTP is configured (the
+    verification email can actually be delivered). Open instances without either keep instant sign-up."""
+    return registration_domains_restricted(db) or smtp_configured()
 
 
 def _generate_verification_token(user: User) -> None:
@@ -105,17 +113,22 @@ def _verify_password(password: str, password_hash: str | None) -> bool:
 # and proxy header limits.
 _MAX_NAME_LEN = 100
 
+# Request-size bound on password fields, well above the 72-byte bcrypt limit the handlers enforce, so an
+# oversized body is refused at parsing instead of being carried into the handler.
+_PASSWORD_FIELD_MAX_LEN = 1024
+_Password = Annotated[str, Field(max_length=_PASSWORD_FIELD_MAX_LEN)]
+
 
 class SetupRequest(BaseModel):
     email: EmailStr
     name: str | None = Field(default=None, max_length=_MAX_NAME_LEN)
-    password: str
+    password: _Password
 
 
 class RegisterRequest(BaseModel):
     email: EmailStr
     name: str | None = Field(default=None, max_length=_MAX_NAME_LEN)
-    password: str
+    password: _Password
     # The token of a pending invitation addressed to `email`: lets that person sign up while self-registration
     # is off. Anything else is ignored when registration is open.
     invite_token: str | None = Field(default=None, max_length=200)
@@ -127,17 +140,17 @@ class ForgotPasswordRequest(BaseModel):
 
 class ResetPasswordRequest(BaseModel):
     token: str = Field(max_length=2000)
-    password: str
+    password: _Password
 
 
 class ChangePasswordRequest(BaseModel):
-    current_password: str
-    new_password: str
+    current_password: _Password
+    new_password: _Password
 
 
 class ChangeEmailRequest(BaseModel):
     new_email: EmailStr
-    password: str
+    password: _Password
 
 
 class ConfirmEmailChangeRequest(BaseModel):
@@ -147,13 +160,13 @@ class ConfirmEmailChangeRequest(BaseModel):
 class DeleteAccountRequest(BaseModel):
     # Typing the account's own address guards against a mis-click or a copied request; the password (when the
     # account has one) proves it is really the owner.
-    confirm_email: str
-    password: str | None = None
+    confirm_email: str = Field(max_length=320)
+    password: _Password | None = None
 
 
 class LoginRequest(BaseModel):
     email: EmailStr
-    password: str
+    password: _Password
 
 
 class PendingInvitationSummary(BaseModel):
@@ -168,6 +181,13 @@ class TokenResponse(BaseModel):
     token_type: str = "bearer"
     user: UserOut
     pending_invitations: list[PendingInvitationSummary] = []
+
+
+class VerificationPendingResponse(BaseModel):
+    """Answer to /auth/register when the address must be verified before the account can sign in."""
+
+    verification_required: bool = True
+    email: str
 
 
 class MeResponse(BaseModel):
@@ -203,8 +223,8 @@ class SetupRequiredResponse(BaseModel):
 
 
 class VerifyEmailRequest(BaseModel):
-    token: str
-    password: str
+    token: str = Field(max_length=2000)
+    password: _Password
 
 
 class VerifyEmailResponse(BaseModel):
@@ -306,13 +326,23 @@ def _holds_invitation_for(db: Session, email: str, token: str | None) -> bool:
     )
 
 
-@router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED, dependencies=[Depends(rate_limit())])
+@router.post(
+    "/register",
+    response_model=TokenResponse | VerificationPendingResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(rate_limit())],
+)
 def register(body: RegisterRequest, request: Request, db: Session = Depends(get_db)):
     """Creates a non-admin account. 409 if setup hasn't run yet; 403 if registration is disabled."""
     if db.query(User).count() == 0:
         raise HTTPException(status_code=409, detail="Setup must be completed before registration")
-    if not registration_enabled(db) and not _holds_invitation_for(db, body.email, body.invite_token):
-        raise HTTPException(status_code=403, detail="Registration is disabled")
+    # An invitation for this address opens a closed or domain-restricted registration; open self-signup must
+    # also match allowed_registration_domains (unset = any address).
+    if not _holds_invitation_for(db, body.email, body.invite_token):
+        if not registration_enabled(db):
+            raise HTTPException(status_code=403, detail="Registration is disabled")
+        if not email_domain_allowed(db, body.email):
+            raise HTTPException(status_code=403, detail="Registration is limited to approved email domains")
     if len(body.password) < _MIN_PASSWORD_LEN:
         raise HTTPException(
             status_code=422,
@@ -352,6 +382,10 @@ def register(body: RegisterRequest, request: Request, db: Session = Depends(get_
     # Only send the real email after the commit above succeeds -- see
     # _generate_verification_token's docstring for why the two are split.
     _send_verification_email_best_effort(user)
+    if email_verification_required(db):
+        # No session: the address is not proven yet, and the domain list (or the verification email) is only
+        # worth anything if the account is unusable until the mailbox owner follows the emailed link.
+        return {"verification_required": True, "email": user.email}
     token = start_session(db, request, user)
     return {
         "access_token": token,
@@ -594,7 +628,10 @@ def confirm_email_change(
     user.email_verify_token_expires_at = None
     user.token_version += 1
     session_repo.forget_all(db, user.id)
-    auth_audit.record(db, user, "auth.email_changed", request=request, extra={"from": old_email, "to": new_email}, commit=False)
+    # Under the old address, so the account's history is not split at the change (from/to are in the payload).
+    auth_audit.record(
+        db, user, "auth.email_changed", request=request, extra={"from": old_email, "to": new_email}, commit=False, email=old_email
+    )
     try:
         db.commit()
     except IntegrityError:
@@ -714,6 +751,9 @@ def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
         if user:
             auth_audit.record(db, user, "auth.login_failed", request=request, throttle=auth_audit.FAILED_LOGIN_WINDOW)
         raise HTTPException(status_code=401, detail="Invalid credentials")
+    if not user.email_verified and email_verification_required(db):
+        # Only reached with the right password, so this tells nobody anything they could not already do.
+        raise HTTPException(status_code=403, detail="Verify your email first: follow the link we sent you")
     token = start_session(db, request, user)
     auth_audit.record(db, user, "auth.login", request=request, extra={"method": "password"})
     return {

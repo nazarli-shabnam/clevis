@@ -9,6 +9,7 @@ from src.core.config import settings
 from src.core.db import engine
 from src.core.logging import setup_logging
 from src.core.middleware import CookieOriginMiddleware, RequestIdMiddleware, SecurityHeadersMiddleware
+from src.core.key_posture import warn_if_job_secret_key_short
 from src.core.rls_posture import warn_if_rls_bypassed
 from src.core.coded_errors import CodedHTTPException, coded_http_exception_handler
 from src.core.validation_errors import validation_error_handler
@@ -51,6 +52,7 @@ from src.routers import (
     waivers,
     webhooks,
     internal_jobs,
+    operator_health,
     github_app_setup,
     workflow_lint,
 )
@@ -63,6 +65,7 @@ from src.services.scheduled_scan_loop import scheduled_scan_loop
 from src.services.retention_loop import retention_loop
 from src.services.security_alert_loop import security_alert_loop
 from src.services import retention_sweep
+from src.services.saved_token_health_loop import saved_token_health_loop
 from src.services.waiver_expiry_loop import waiver_expiry_loop
 from src.services.webhook_requeue_loop import webhook_requeue_loop
 
@@ -74,6 +77,7 @@ _cors_origins = settings.cors_origins
 async def lifespan(_: FastAPI):
     setup_logging()
     warn_if_private_key_invalid()
+    warn_if_job_secret_key_short(settings.job_secret_key.get_secret_value())
     retention_sweep.stop_requested.clear()
     # Separate tasks: unrelated concerns, each tolerating its own iteration errors.
     tasks = [
@@ -93,6 +97,8 @@ async def lifespan(_: FastAPI):
         # Announces lapsed check waivers once (audit row + alert destinations).
         asyncio.create_task(waiver_expiry_loop()),
         asyncio.create_task(retention_loop()),
+        # Re-checks each saved GitHub PAT against GitHub so an expiring or revoked one is flagged early.
+        asyncio.create_task(saved_token_health_loop()),
         # Announces newly ingested critical/high security alerts once to alert destinations.
         asyncio.create_task(security_alert_loop()),
     ]
@@ -176,4 +182,5 @@ app.include_router(tokens.router, prefix="/tokens", tags=["tokens"])
 app.include_router(config.router, prefix="/config", tags=["config"])
 app.include_router(webhooks.router, tags=["webhooks"])
 app.include_router(internal_jobs.router)
+app.include_router(operator_health.router)
 app.include_router(github_app_setup.router)

@@ -15,6 +15,9 @@ from dataclasses import dataclass, field
 _RANK: dict[str, int] = {"read": 1, "write": 2, "admin": 3}
 
 
+# Permissions GitHub only offers at ``write`` (there is no ``read`` level to lower them to).
+WRITE_ONLY_PERMISSIONS: frozenset[str] = frozenset({"workflows"})
+
 # What every installation needs for the core security checks + dashboards to work.
 # Sourced from docs/self-hosting.md's setup step (contents/metadata/administration/
 # members read, the three alert-read grants for webhook ingestion, pull_requests/issues
@@ -136,8 +139,8 @@ def blocked_features(granted: dict[str, str] | None) -> list[BlockedFeature]:
 # the per-feature checks above, which only compare what an installation was granted.
 ORG_ADMINISTRATION_PERMISSION: dict[str, str] = {"organization_administration": "read"}
 
-# The user permission "Email addresses": "Sign in with GitHub" falls back to ``GET /user/emails`` when the profile
-# has no public email, and a GitHub App user token can only call it with this permission (the ``user:email`` OAuth
+# The user permission "Email addresses": "Sign in with GitHub" reads ``GET /user/emails`` to pick a verified
+# address, and a GitHub App user token can only call it with this permission (the ``user:email`` OAuth
 # scope does nothing for an App). A user permission, so an installation's own permissions never list it and the
 # per-feature checks above must not require it.
 USER_EMAIL_PERMISSION: dict[str, str] = {"emails": "read"}

@@ -158,7 +158,7 @@ def revoke_github_membership(
     admins = _lock_admin_count(cur, tenant_id)
     cur.execute(
         "SELECT m.id, m.role, m.user_id FROM memberships m JOIN users u ON u.id = m.user_id "
-        "WHERE m.tenant_id = %(tenant_id)s AND m.source = 'github' AND u.github_user_id = %(gh_id)s",
+        "WHERE m.tenant_id = %(tenant_id)s AND m.source IN ('github', 'pat') AND u.github_user_id = %(gh_id)s",
         {"tenant_id": tenant_id, "gh_id": github_user_id},
     )
     for membership_id, role, user_id in cur.fetchall():
@@ -353,7 +353,7 @@ def reconcile_github_memberships(cur: psycopg.Cursor, *, tenant_id: int, members
 
     cur.execute(
         "SELECT DISTINCT u.github_user_id FROM memberships m JOIN users u ON u.id = m.user_id "
-        "WHERE m.tenant_id = %(tenant_id)s AND m.source = 'github' AND u.github_user_id IS NOT NULL "
+        "WHERE m.tenant_id = %(tenant_id)s AND m.source IN ('github', 'pat') AND u.github_user_id IS NOT NULL "
         "AND NOT (u.github_user_id = ANY(%(roster_ids)s))",
         {"tenant_id": tenant_id, "roster_ids": roster_ids},
     )
@@ -372,7 +372,7 @@ def reconcile_github_memberships(cur: psycopg.Cursor, *, tenant_id: int, members
         admins = _lock_admin_count(cur, tenant_id)
         cur.execute(
             "SELECT m.id, u.github_user_id FROM memberships m JOIN users u ON u.id = m.user_id "
-            "WHERE m.tenant_id = %(tenant_id)s AND m.source = 'github' AND m.role = 'admin' "
+            "WHERE m.tenant_id = %(tenant_id)s AND m.source IN ('github', 'pat') AND m.role = 'admin' "
             "AND u.github_user_id = ANY(%(member_ids)s)",
             {"tenant_id": tenant_id, "member_ids": ids_by_role["member"]},
         )
