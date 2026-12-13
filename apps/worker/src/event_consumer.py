@@ -621,9 +621,12 @@ def _process_entry(
         redis_client.xack(_STREAM_KEY, _GROUP_NAME, entry_id)
         return
 
-    if event_type == "release" and payload.get("action") != "published":
+    if (event_type == "release" and payload.get("action") != "published") or (
+        event_type == "push" and payload.get("deleted") is True
+    ):
         # GitHub sends created/published/released/edited/deleted separately, so one publish arrives as
-        # several deliveries; only "published" is recorded so a release is counted once.
+        # several deliveries; only "published" is recorded so a release is counted once. A push that deletes
+        # a branch or tag (e.g. delete-on-merge) carries no commits and is not a push, so it is not recorded.
         with pg_conn.cursor() as cur:
             cur.execute("UPDATE webhook_deliveries SET status = 'processed' WHERE id = %s", (delivery_row_id,))
         pg_conn.commit()
