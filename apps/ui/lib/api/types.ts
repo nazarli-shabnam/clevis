@@ -942,6 +942,7 @@ export interface DependabotBurndown {
     oldest_age_days: number
     oldest_alert_number: number
   }[]
+  repos_total: number
   trend: { date: string; critical: number; high: number; medium: number; low: number }[]
 }
 
