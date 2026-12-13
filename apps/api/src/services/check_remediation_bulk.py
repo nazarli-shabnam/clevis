@@ -18,7 +18,7 @@ from typing import Literal
 
 import httpx
 
-from src.services import check_remediation
+from src.services import api_job_runner, check_remediation
 from src.services.branch_protection_bulk import _REPO_NAME_RE
 from src.services.check_remediation import RemediationConflict, _get_branch_protection, _preserving_put_body
 from src.services.github_client import GitHubClient
@@ -91,6 +91,7 @@ def plan_bulk(client: GitHubClient, check_id: str, owner: str, repos: list[str])
     """Preview: per repo, would the fix change anything? Writes nothing."""
     items: list[BulkItem] = []
     for repo in repos:
+        api_job_runner.report_progress(len(items), len(repos))
         if not _REPO_NAME_RE.match(repo):
             items.append(BulkItem(repo, "failed", "invalid repository name"))
             continue
@@ -107,6 +108,7 @@ def apply_bulk(client: GitHubClient, check_id: str, owner: str, repos: list[str]
     """Apply the fix to each repo that needs it; repos that are already fine are left untouched."""
     items: list[BulkItem] = []
     for repo in repos:
+        api_job_runner.report_progress(len(items), len(repos))
         if not _REPO_NAME_RE.match(repo):
             items.append(BulkItem(repo, "failed", "invalid repository name"))
             continue

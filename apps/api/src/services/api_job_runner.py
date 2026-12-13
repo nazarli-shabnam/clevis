@@ -18,6 +18,7 @@ personal jobs) may hold, answering 429 straight away instead of queueing without
 in-memory limiters this is per process.
 """
 
+import contextvars
 import json
 import logging
 import threading
@@ -152,6 +153,28 @@ def submit(
     return job_id
 
 
+# The job whose work() runs on this thread, so a bulk loop can report progress without being handed the job.
+_current_job_id: contextvars.ContextVar[int | None] = contextvars.ContextVar("api_job_id", default=None)
+
+
+def report_progress(done: int, total: int) -> None:
+    """Record "done of total" repos on the running job (``result`` holds ``{"progress": {...}}`` until the job
+    ends), and count it as a sign of life. A no-op outside an API job (the synchronous call of the same route)
+    and never raises: losing a progress update must not fail the work."""
+    job_id = _current_job_id.get()
+    if job_id is None:
+        return
+    try:
+        with _open_session() as db:
+            db.query(Job).filter(Job.id == job_id, Job.status == "running").update(
+                {"result": json.dumps({"progress": {"done": done, "total": total}}), "heartbeat_at": func.now()},
+                synchronize_session=False,
+            )
+            db.commit()
+    except Exception:
+        log.warning("api job %s progress update failed", job_id, exc_info=True)
+
+
 def _still_running(db: Session, job_id: int) -> bool:
     return db.query(Job.id).filter(Job.id == job_id, Job.status == "running").first() is not None
 
@@ -197,6 +220,7 @@ def _run(
                 if tenant_id is not None:
                     set_session_tenant(db, tenant_id)
                 set_session_user(db, user_id)
+                _current_job_id.set(job_id)
                 result = work(db)
                 payload = result.model_dump_json() if isinstance(result, BaseModel) else json.dumps(result, default=str)
                 _finish(db, job_id, "done", payload)
@@ -209,6 +233,7 @@ def _run(
                 _finish(db, job_id, "failed", "Internal error")
             finally:
                 stop.set()
+                _current_job_id.set(None)  # the pool thread is reused
                 # Plain SET survives commit on the pooled connection; clear it like get_db does.
                 db.rollback()
                 db.execute(text("RESET app.tenant_id"))

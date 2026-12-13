@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import { CircleNotch } from "@phosphor-icons/react"
-import { awaitJob } from "@/lib/api/client"
+import { awaitJob, type JobProgress } from "@/lib/api/client"
 import { toast } from "@/components/ui/toast"
 import { isLive, listTrackedJobs, forgetJob, markLive, unmarkLive, type TrackedJob } from "@/lib/running-jobs"
 
@@ -13,6 +13,7 @@ import { isLive, listTrackedJobs, forgetJob, markLive, unmarkLive, type TrackedJ
 export function RunningJobsBanner() {
   const queryClient = useQueryClient()
   const [running, setRunning] = useState<TrackedJob[]>([])
+  const [progress, setProgress] = useState<Record<number, JobProgress>>({})
 
   useEffect(() => {
     const controller = new AbortController()
@@ -22,7 +23,10 @@ export function RunningJobsBanner() {
     for (const job of attached) {
       markLive(job.jobId)
       const where = job.org ? ` for ${job.org}` : ""
-      awaitJob(job.jobId, { signal: controller.signal })
+      awaitJob(job.jobId, {
+        signal: controller.signal,
+        onProgress: (p) => setProgress((prev) => ({ ...prev, [job.jobId]: p })),
+      })
         .then(() => {
           forgetJob(job.jobId)
           toast.success(`The ${job.label}${where} finished.`)
@@ -60,7 +64,9 @@ export function RunningJobsBanner() {
         <p key={j.jobId} className="flex items-center gap-2">
           <CircleNotch className="size-3.5 animate-spin" />
           A {j.label}
-          {j.org ? ` for ${j.org}` : ""} is still running. This page will refresh when it finishes.
+          {j.org ? ` for ${j.org}` : ""} is still running
+          {progress[j.jobId] ? ` (${progress[j.jobId].done} of ${progress[j.jobId].total} repos)` : ""}. This page will
+          refresh when it finishes.
         </p>
       ))}
     </div>

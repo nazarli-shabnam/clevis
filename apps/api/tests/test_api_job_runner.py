@@ -438,3 +438,28 @@ def test_a_job_that_raises_an_http_error_fails_with_its_redacted_detail_and_stil
     job = db.get(Job, job_id)
     assert job.status == "failed" and "not allowed" in job.result and "ghp_abcdef" not in job.result
     assert released == [1]
+
+
+def test_a_bulk_job_reports_per_repo_progress_and_the_final_result_replaces_it(db, acme, inline_jobs):
+    seen = []
+    real = api_job_runner.report_progress
+
+    def spy(done, total):
+        real(done, total)
+        job = db.query(Job).order_by(Job.id.desc()).first()
+        seen.append((done, total, json.loads(job.result)["progress"] if job.result else None))
+
+    with patch("src.services.api_job_runner.report_progress", side_effect=spy), patch(
+        "src.routers.remediation_bulk.GitHubClient", return_value=_GitHub()
+    ):
+        resp = _client(db, acme["admin"]).post(URL, json=BODY)
+    assert resp.status_code == 202
+    # One update before each of the two repos, recorded on the (still running) job row.
+    assert seen == [(0, 2, {"done": 0, "total": 2}), (1, 2, {"done": 1, "total": 2})]
+    job = db.get(Job, resp.json()["job_id"])
+    db.refresh(job)
+    assert job.status == "done" and "progress" not in json.loads(job.result) and json.loads(job.result)["items"]
+
+
+def test_report_progress_is_a_no_op_outside_a_job():
+    api_job_runner.report_progress(1, 2)  # no job on this thread: nothing to write, nothing raised
