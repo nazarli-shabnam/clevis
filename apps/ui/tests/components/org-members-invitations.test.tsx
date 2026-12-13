@@ -72,6 +72,10 @@ function renderPage() {
   );
 }
 
+// Regenerate and revoke ask for confirmation first (#1596).
+const confirmDialog = async (name: string) =>
+  fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name }));
+
 describe("OrgMembersPage invitations", () => {
   beforeEach(() => {
     listMock.mockReset();
@@ -160,6 +164,8 @@ describe("OrgMembersPage invitations", () => {
 
     const row = (await screen.findByText("bob@example.com")).closest("tr")!;
     fireEvent.click(within(row).getByRole("button", { name: /regenerate link/i }));
+    expect(regenerateMock).not.toHaveBeenCalled();
+    await confirmDialog("Regenerate");
 
     expect(await screen.findByText("https://clevis.example/invite/tok_new")).toBeInTheDocument();
     expect(regenerateMock).toHaveBeenCalledWith("acme", 1);
@@ -177,9 +183,11 @@ describe("OrgMembersPage invitations", () => {
 
     const row = (await screen.findByText("bob@example.com")).closest("tr")!;
     fireEvent.click(within(row).getByRole("button", { name: /regenerate link/i }));
+    await confirmDialog("Regenerate");
     expect(await within(row).findByText(/old one no longer works/i)).toBeInTheDocument();
 
     fireEvent.click(within(row).getByRole("button", { name: /revoke/i }));
+    await confirmDialog("Revoke");
 
     await waitFor(() => expect(within(row).queryByText(/old one no longer works/i)).toBeNull());
   });
@@ -432,6 +440,7 @@ describe("OrgMembersPage invitations", () => {
       const row = await inviteTwoInBulk();
 
       fireEvent.click(within(row).getByRole("button", { name: /regenerate link/i }));
+      await confirmDialog("Regenerate");
 
       expect(await screen.findByText("https://clevis.example/invite/tok_a2")).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Copy invitation link for a@example.com" })).toBeNull();
@@ -443,6 +452,7 @@ describe("OrgMembersPage invitations", () => {
       const row = await inviteTwoInBulk();
 
       fireEvent.click(within(row).getByRole("button", { name: /revoke/i }));
+      await confirmDialog("Revoke");
 
       await waitFor(() => expect(screen.queryByRole("button", { name: "Copy invitation link for a@example.com" })).toBeNull());
       expect(screen.getByRole("button", { name: "Copy invitation link for c@example.com" })).toBeInTheDocument();

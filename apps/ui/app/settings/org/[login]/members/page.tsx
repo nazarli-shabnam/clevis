@@ -8,6 +8,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tansta
 import { PageHeader } from "@/components/page-header"
 import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
+import { ConfirmDialog } from "@/components/ui/confirm-dialog"
 import { DataTable, type DataTableColumn } from "@/components/ui/data-table"
 import { ArrowsClockwise, CircleNotch, EnvelopeSimple, PaperPlaneTilt, Warning, X } from "@phosphor-icons/react"
 import { api } from "@/lib/api/client"
@@ -690,6 +691,9 @@ function OrgMembersPageForOrg() {
     },
   })
 
+  // Regenerate and revoke kill a link the admin may already have sent, so they ask first.
+  const [confirmInv, setConfirmInv] = useState<{ id: number; email: string; kind: "regenerate" | "revoke" } | null>(null)
+
   // Only pending invitations can be revoked, so only those are selectable. The expiry filter looks at the
   // effective status (a lapsed pending one counts as expired); accepted and revoked ones have no clock.
   const [expiryFilter, setExpiryFilter] = useState<ExpiryFilter>("any")
@@ -915,7 +919,8 @@ function OrgMembersPageForOrg() {
                               <Button
                                 size="sm"
                                 variant="outline"
-                                onClick={() => reissue.mutate({ id: inv.id, kind: "regenerate" })}
+                                aria-label={`Regenerate link for ${inv.email}`}
+                                onClick={() => setConfirmInv({ id: inv.id, email: inv.email, kind: "regenerate" })}
                                 disabled={busy(inv.id)}
                               >
                                 <ArrowsClockwise className="size-3" />
@@ -924,6 +929,7 @@ function OrgMembersPageForOrg() {
                               <Button
                                 size="sm"
                                 variant="outline"
+                                aria-label={`Resend invitation to ${inv.email}`}
                                 onClick={() => reissue.mutate({ id: inv.id, kind: "resend" })}
                                 disabled={busy(inv.id)}
                               >
@@ -934,7 +940,8 @@ function OrgMembersPageForOrg() {
                                 <Button
                                   size="sm"
                                   variant="outline"
-                                  onClick={() => revoke.mutate(inv.id)}
+                                  aria-label={`Revoke invitation for ${inv.email}`}
+                                  onClick={() => setConfirmInv({ id: inv.id, email: inv.email, kind: "revoke" })}
                                   disabled={busy(inv.id)}
                                 >
                                   <X className="size-3" />
@@ -956,6 +963,24 @@ function OrgMembersPageForOrg() {
         </>
       )}
 
+
+      <ConfirmDialog
+        open={confirmInv !== null}
+        onOpenChange={(open) => { if (!open) setConfirmInv(null) }}
+        title={confirmInv?.kind === "revoke" ? `Revoke the invitation for ${confirmInv.email}?` : `Regenerate the link for ${confirmInv?.email ?? ""}?`}
+        description={
+          confirmInv?.kind === "revoke"
+            ? "The invitation link stops working. You can invite this person again later."
+            : "The current link stops working and a new one replaces it. Send the new link to this person."
+        }
+        confirmLabel={confirmInv?.kind === "revoke" ? "Revoke" : "Regenerate"}
+        onConfirm={() => {
+          if (!confirmInv) return
+          if (confirmInv.kind === "revoke") revoke.mutate(confirmInv.id)
+          else reissue.mutate({ id: confirmInv.id, kind: "regenerate" })
+          setConfirmInv(null)
+        }}
+      />
 
       <div className="mt-4">
         <GithubRoster orgLogin={orgLogin} canReview={role === "admin"} />
