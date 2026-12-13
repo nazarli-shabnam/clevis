@@ -139,12 +139,12 @@ def _score_drop_items(
         # so each remaining pair is still compared with the scan before it.
         q = q.filter(ScanResult.created_at <= cursor[0])
     ordered = q.order_by(ScanResult.created_at.desc(), ScanResult.id.desc())
-    # Every scan in the window, so a drop is not hidden behind many non-dropping scans. One extra row past
-    # the cap is the predecessor of the last one; when the window is exhausted instead, the newest scans
-    # before it are (enough to find the baseline of the oldest scan in the window).
+    # Every scan in the window, so a drop is not hidden behind many non-dropping scans. _BASELINE_LOOKBACK extra
+    # rows past the cap are the predecessors of the last candidates; when the window is exhausted instead, the
+    # newest scans before it are (enough to find the baseline of the oldest scan in the window).
     # ponytail: capped so an org scanning every minute can't load a quarter of scans; drops older than the cap need the cursor.
-    rows = ordered.filter(ScanResult.created_at >= since).limit(_MAX_SCANS_IN_WINDOW + 1).all()
-    if len(rows) <= _MAX_SCANS_IN_WINDOW:
+    rows = ordered.filter(ScanResult.created_at >= since).limit(_MAX_SCANS_IN_WINDOW + _BASELINE_LOOKBACK).all()
+    if len(rows) < _MAX_SCANS_IN_WINDOW + _BASELINE_LOOKBACK:
         rows += ordered.filter(ScanResult.created_at < since).limit(_BASELINE_LOOKBACK).all()
     # rows are newest first. Like the alert (scan_service.persist_scan_and_alert), a scan is compared with the
     # scan before it, or with the newest clean one among the last _BASELINE_LOOKBACK when that one errored.
@@ -152,7 +152,8 @@ def _score_drop_items(
     suspects = [
         (i, newer)
         for i, newer in enumerate(rows)
-        if _aware(newer.created_at) >= since
+        if i < _MAX_SCANS_IN_WINDOW  # rows past the cap are only there as baselines
+        and _aware(newer.created_at) >= since
         and newer.score is not None
         and (cursor is None or (_aware(newer.created_at), "score_drop", newer.id) < cursor)
         and any(o.score is not None and o.score > newer.score for o in rows[i + 1 : i + 1 + _BASELINE_LOOKBACK])
@@ -173,7 +174,10 @@ def _score_drop_items(
         # Same rule as the score-drop alert: an errored check or a different scored set is not a real drop.
         if baseline is None or baseline.score is None or newer.score >= baseline.score:
             continue
-        if not comparable_scans(stored(baseline), stored(newer)):
+        newer_stored = stored(newer)
+        if not all(isinstance(c, dict) for c in newer_stored["checks"]):  # same shape rule as the baseline's
+            continue
+        if not comparable_scans(stored(baseline), newer_stored):
             continue
         items.append(
             {

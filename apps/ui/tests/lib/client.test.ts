@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { api, errorDetail, openActivityStream } from "@/lib/api/client";
+import { api, errorDetail, openActivityStream, parseJobProgress } from "@/lib/api/client";
 
 const TOKEN_KEY = "clevis:token";
 
@@ -484,6 +484,15 @@ describe("optional token coercion (GitHub App installation fallback)", () => {
     expect(url).toContain("until=2026-03-31");
   });
 });
+
+describe("parseJobProgress", () => {
+  it("reads done/total and treats anything else as no progress", () => {
+    expect(parseJobProgress('{"progress":{"done":2,"total":5}}')).toEqual({ done: 2, total: 5 })
+    expect(parseJobProgress("GitHub returned 403")).toBeNull()
+    expect(parseJobProgress("{}")).toBeNull()
+    expect(parseJobProgress(null)).toBeNull()
+  })
+})
 
 describe("api.analytics value normalization", () => {
   afterEach(() => {

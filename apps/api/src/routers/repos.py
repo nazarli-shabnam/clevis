@@ -137,7 +137,9 @@ def _repo_commit_activity_from_aggregate(db: Session, tenant_id: int, repo: str)
         )
         .all()
     )
-    counts_by_day = {row.day: row.count for row in rows}
+    counts_by_day: dict = {}
+    for row in rows:  # one day can have a row per stored casing of the repo name
+        counts_by_day[row.day] = counts_by_day.get(row.day, 0) + row.count
 
     weeks = []
     for i in range(52):

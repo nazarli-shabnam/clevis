@@ -1405,9 +1405,12 @@ def _my_login(client: GitHubClient, token: str, github_user_id: int | None) -> s
 async def _resolve_my_login(db: Session, user: UserOut, client: GitHubClient, token: str) -> str | None:
     """`_my_login` off the event loop, with a GitHub failure on /user answered like the search call that follows it
     (400 for a rejected token, 503 for an unreachable GitHub) instead of escaping as a 500."""
-    github_user_id = db.query(User.github_user_id).filter(User.id == user.id).scalar()
+    def lookup() -> str | None:
+        github_user_id = db.query(User.github_user_id).filter(User.id == user.id).scalar()
+        return _my_login(client, token, github_user_id)
+
     try:
-        return await anyio.to_thread.run_sync(lambda: _my_login(client, token, github_user_id))
+        return await anyio.to_thread.run_sync(lookup)
     except (httpx.HTTPStatusError, httpx.RequestError) as exc:
         raise _github_error(exc) from exc
 

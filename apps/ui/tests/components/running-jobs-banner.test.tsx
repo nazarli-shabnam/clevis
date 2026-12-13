@@ -70,6 +70,13 @@ describe("RunningJobsBanner (#1124)", () => {
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("A bulk fix for acme is still running (3 of 12 repos)."));
   });
 
+  it("omits the org when the job has none", () => {
+    trackJob({ jobId: 5, label: "bulk fix", org: "", startedAt: Date.now() });
+    stubJob("running", "{}");
+    renderBanner();
+    expect(screen.getByRole("status")).toHaveTextContent(/^A bulk fix is still running/);
+  });
+
   it("reports a job that failed while the page was away", async () => {
     trackJob({ jobId: 5, label: "bulk fix", org: "acme", startedAt: Date.now() });
     stubJob("failed", "GitHub returned 403 for every repo.");

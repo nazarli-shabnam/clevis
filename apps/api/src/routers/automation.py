@@ -199,6 +199,8 @@ def _declares_workflow_dispatch(client: GitHubClient, owner: str, repo: str, pat
     """Whether the workflow file at ``path`` on ``ref`` has a ``workflow_dispatch`` trigger. Raises on a file that
     cannot be fetched or read, so the caller reports that workflow as failed rather than guessing."""
     blob = client.request("GET", f"/repos/{owner}/{repo}/contents/{quote_path(path)}", params={"ref": ref})
+    if not isinstance(blob, dict):  # a directory on this ref comes back as a list
+        raise ValueError("workflow file could not be read")
     try:
         doc = yaml.safe_load(base64.b64decode(blob.get("content", "")).decode("utf-8"))
     except (binascii.Error, UnicodeDecodeError, yaml.YAMLError) as exc:

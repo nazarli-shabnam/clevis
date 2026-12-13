@@ -143,7 +143,6 @@ def update_waiver(
 ):
     now = datetime.now(timezone.utc)
     waiver = _get_or_404(db, ctx, waiver_id)
-    _validate(body, now)
     # Re-read under lock: the expiry sweep may have advanced the stage since the load, and an assignment equal to
     # the stale loaded value would be left out of the UPDATE, so the renewal would keep the sweep's stage.
     try:
@@ -151,6 +150,7 @@ def update_waiver(
     except InvalidRequestError:
         # Revoked (hard-deleted) between the load and the lock: the same answer as when it was already gone.
         raise HTTPException(status_code=404, detail="Waiver not found")
+    _validate(body, now)  # after the refresh, so a concurrently revoked waiver answers 404 whatever the body
     before = _payload(waiver)
     old_expiry = _aware(waiver.expires_at)
     waiver.check_id, waiver.repos, waiver.reason = body.check_id, body.repos, body.reason

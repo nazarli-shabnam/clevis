@@ -159,49 +159,6 @@ def _run_dependabot_triage(
         dependabot_triage.audit_decisions(db, actor, setting.repo, decisions, tenant_id)
     if failed:
         raise RuntimeError(f"{failed} of {len(repos)} repositories failed")
-    return {"repos": len(repos), "nudged": nudged_total, "failed": failed, "stale": stale}
-
-
-def _run_dependabot_triage(
-    db: Session, client: GitHubClient, tenant_id: int, org_login: str, repos: list, actor: str
-) -> dict:
-    acted, failed, stale = 0, 0, 0
-    for setting in repos:
-        owner, name = _repo_parts(setting.repo)
-        try:
-            decisions = dependabot_triage.triage(
-                client, owner, name, enabled=True,
-                mode=setting.mode or dependabot_triage.MODE_APPROVE_ONLY,
-                merge_method=(setting.extra or {}).get("merge_method", "squash"),
-                dry_run=False,
-            )
-        except (httpx.HTTPStatusError, httpx.RequestError) as exc:
-            if _is_stale_repo(exc, owner, name):
-                stale += 1
-                audit_repo.write(
-                    db, actor, "dependabot_triage.stale_repo", setting.repo,
-                    {"reason": type(exc).__name__, "status": exc.response.status_code}, tenant_id=tenant_id,
-                )
-                continue
-            failed += 1
-            audit_repo.write(
-                db, actor, "dependabot_triage.error", setting.repo, {"reason": type(exc).__name__}, tenant_id=tenant_id
-            )
-            continue
-        if any(d.action in ("error", "merge_failed") for d in decisions):
-            failed += 1
-        for d in decisions:
-            acted += d.action in ("approved", "merged")
-            if d.action == "skipped" and d.reason == dependabot_triage.NOT_DEPENDABOT_REASON:
-                # Every other open PR in the repo, on every scheduled run: thousands of rows that say nothing.
-                continue
-            # audit_repo.write commits per call, so a decision already acted on GitHub is never left unaudited.
-            audit_repo.write(
-                db, actor, f"dependabot_triage.{d.action}",
-                f"{setting.repo}#{d.number}" if d.number else setting.repo, {"reason": d.reason}, tenant_id=tenant_id,
-            )
-    if failed:
-        raise RuntimeError(f"{failed} of {len(repos)} repositories failed")
     return {"repos": len(repos), "acted": acted, "failed": failed, "stale": stale}
 
 

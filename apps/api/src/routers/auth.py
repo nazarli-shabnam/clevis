@@ -206,13 +206,18 @@ class MeResponse(BaseModel):
 
 
 class PatchMeRequest(BaseModel):
-    name: str | None = Field(default=None, max_length=_MAX_NAME_LEN)
+    name: str | None = None
 
-    @field_validator("name")
+    @field_validator("name", mode="before")
     @classmethod
-    def _blank_name_clears(cls, value: str | None) -> str | None:
-        """Stripped; blank means "no display name" (stored as NULL)."""
-        return (value or "").strip() or None
+    def _blank_name_clears(cls, value: object) -> object:
+        """Stripped before the length check; blank means "no display name" (stored as NULL)."""
+        if not isinstance(value, str):
+            return value
+        value = value.strip()
+        if len(value) > _MAX_NAME_LEN:
+            raise ValueError(f"name must be at most {_MAX_NAME_LEN} characters")
+        return value or None
 
 
 class SetupRequiredResponse(BaseModel):

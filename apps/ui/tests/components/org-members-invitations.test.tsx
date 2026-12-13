@@ -172,6 +172,18 @@ describe("OrgMembersPage invitations", () => {
     expect(await within(row).findByText(/old one no longer works/i)).toBeInTheDocument();
   });
 
+  it("does nothing when the regenerate confirmation is cancelled", async () => {
+    listMock.mockResolvedValue([invitation(1, "bob@example.com", "pending", inFuture(2 * DAY))]);
+    renderPage();
+
+    const row = (await screen.findByText("bob@example.com")).closest("tr")!;
+    fireEvent.click(within(row).getByRole("button", { name: /regenerate link/i }));
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Regenerate" })).toBeNull());
+    expect(regenerateMock).not.toHaveBeenCalled();
+  });
+
   it("drops a row's regenerate note once that invitation is revoked", async () => {
     listMock.mockResolvedValue([invitation(1, "bob@example.com", "pending", inFuture(2 * DAY))]);
     regenerateMock.mockResolvedValue({

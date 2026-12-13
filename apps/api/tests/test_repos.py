@@ -510,7 +510,7 @@ def test_repo_stats_cache_is_isolated_by_tenant_id(db, acme_org_with_installatio
     other_org = org_repo.get_or_create(db, github_login="other")
     org_membership_repo.get_or_create(db, org_id=other_org.id, user_id=other_user.id, role="member")
 
-    today = date.today()
+    today = datetime.now(timezone.utc).date()
     _insert_daily_count(db, acme_org_with_installation.tenant_id, repo="acme/demo", event_type="push", day=today, count=5)
     _insert_daily_count(db, other_org.tenant_id, repo="acme/demo", event_type="push", day=today, count=9)
 
@@ -528,7 +528,7 @@ def test_repo_stats_cache_is_isolated_by_tenant_id(db, acme_org_with_installatio
 
 
 def test_repo_stats_uses_aggregate_commit_activity_when_installation_connected(repos_client, db, acme_org_with_installation):
-    today = date.today()
+    today = datetime.now(timezone.utc).date()
     _insert_daily_count(db, acme_org_with_installation.tenant_id, repo="acme/demo", event_type="push", day=today, count=3)
 
     with patch("src.routers.repos.GitHubClient") as mock_client:
@@ -558,7 +558,7 @@ def test_repo_stats_uses_aggregate_commit_activity_when_installation_connected(r
 
 def test_repo_stats_aggregate_matches_the_stored_repo_name_case_insensitively(repos_client, db, acme_org_with_installation):
     # Webhooks store GitHub's canonical full_name; the URL may use any casing for it.
-    _insert_daily_count(db, acme_org_with_installation.tenant_id, repo="Acme/Demo", event_type="push", day=date.today(), count=4)
+    _insert_daily_count(db, acme_org_with_installation.tenant_id, repo="Acme/Demo", event_type="push", day=datetime.now(timezone.utc).date(), count=4)
 
     with patch("src.routers.repos.GitHubClient") as mock_client:
         mock_client.return_value.request.side_effect = _stats_side_effect(repo_meta=_REPO_META, release_error=_not_found())

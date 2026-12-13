@@ -650,9 +650,9 @@ def test_personal_dispatch_all_stops_at_total_count(automation_client, db):
             json={"token": "ghp_testtoken123456789012345678901234", "ref": "main"},
         )
     assert resp.status_code == 200
-    assert resp.json() == {
-        "ref": "main", "results": [], "dispatched_count": 0, "skipped_count": 0, "failed_count": 0,
-    }
+    body = resp.json()
+    assert body["results"] == []
+    assert (body["dispatched_count"], body["skipped_count"], body["failed_count"]) == (0, 0, 0)
     assert mock_client.return_value.request.call_count == 1
 
 

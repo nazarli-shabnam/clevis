@@ -290,6 +290,7 @@ export default function AutomationPage() {
     setRefEdited(true)
     setDispatchArmed(false)
     setDispatchAllArmed(false)
+    previewAllMutation.reset() // a preview answers for the ref it checked, not the one typed since
   }
 
   // Picking a repo prefills the ref with its default branch (still editable): a hardcoded

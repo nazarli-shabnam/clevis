@@ -78,7 +78,7 @@ describe("DependabotBurndownPage", () => {
   it("says how many repositories the table leaves out", async () => {
     burndownMock.mockResolvedValue({ ...DATA, repos_total: 80 })
     renderPage()
-    expect(await screen.findByText(/Showing the 1 repositories with the most breaches, of 80/)).toBeInTheDocument()
+    expect(await screen.findByText(/The 1 repositories with the most breaches were returned, of 80/)).toBeInTheDocument()
   })
 
   it("shows an empty state when there are no open alerts", async () => {
