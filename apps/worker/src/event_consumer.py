@@ -646,7 +646,13 @@ def _process_entry(
         cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
         if not _delivery_is_live(cur, delivery_row_id):
             return _skip_dropped(pg_conn, redis_client, entry_id, delivery_row_id)
-        repo_events_store.insert_event_and_upsert_daily_count(cur, tenant_id=tenant_id, delivery_id=delivery_id, **normalized)
+        # An install-time (or gap-heal) backfill may already have stored this event under a backfill id;
+        # counting it again here would double it in repo_events and the daily rollup (issue #1388).
+        if not repo_events_store.adopt_backfilled_twin(
+            cur, tenant_id=tenant_id, delivery_id=delivery_id, repo=normalized["repo"],
+            event_type=normalized["event_type"], actor=normalized["actor"], occurred_at=normalized["occurred_at"],
+        ):
+            repo_events_store.insert_event_and_upsert_daily_count(cur, tenant_id=tenant_id, delivery_id=delivery_id, **normalized)
         cur.execute("UPDATE webhook_deliveries SET status = 'processed' WHERE id = %s", (delivery_row_id,))
     pg_conn.commit()
     redis_client.xack(_STREAM_KEY, _GROUP_NAME, entry_id)

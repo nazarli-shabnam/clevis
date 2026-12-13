@@ -1,0 +1,50 @@
+"""Let clevis_worker re-key a backfilled repo_events row to its webhook delivery id.
+
+When the event consumer processes a webhook whose event the install-time or gap-heal backfill already stored
+(under a ``backfill:<id>`` delivery id), it re-keys that row to the webhook's delivery id instead of inserting
+a second one, so the event is counted once (issue #1388). 0036 gave the worker ``SELECT, INSERT`` on
+``repo_events``; this adds ``UPDATE`` on the ``delivery_id`` column only, so the worker still cannot rewrite
+``tenant_id``, ``repo``, ``actor`` or any other column.
+
+Privilege change only: no data or schema change. Guarded on the role existing, so a deployment without
+``WORKER_DB_PASSWORD`` (no ``clevis_worker``) is unaffected. Downgrade revokes the column grant again.
+
+Revision ID: 0103
+Revises: 0102
+Create Date: 2026-12-13
+"""
+
+from alembic import op
+
+revision = "0103"
+down_revision = "0102"
+branch_labels = None
+depends_on = None
+
+
+def upgrade() -> None:
+    op.execute(
+        """
+        DO $$
+        BEGIN
+            IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'clevis_worker') THEN
+                GRANT UPDATE (delivery_id) ON repo_events TO clevis_worker;
+            END IF;
+        END
+        $$;
+        """
+    )
+
+
+def downgrade() -> None:
+    op.execute(
+        """
+        DO $$
+        BEGIN
+            IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'clevis_worker') THEN
+                REVOKE UPDATE (delivery_id) ON repo_events FROM clevis_worker;
+            END IF;
+        END
+        $$;
+        """
+    )
