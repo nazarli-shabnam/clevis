@@ -37,6 +37,7 @@ _INT_KEYS = {
     "retention_webhook_deliveries_days",
     "retention_jobs_days",
     "retention_repo_events_days",
+    "invitation_lifetime_days",
 }
 # Retention windows in days: 0 switches that purge off, and nothing is kept longer than ten years.
 _RETENTION_KEYS = {"retention_webhook_deliveries_days", "retention_jobs_days", "retention_repo_events_days"}
@@ -44,6 +45,8 @@ _RETENTION_KEYS = {"retention_webhook_deliveries_days", "retention_jobs_days", "
 # value, so nothing is accepted beyond ten years.
 _MAX_DAYS = 3650
 _MAX_HOURS = _MAX_DAYS * 24
+# Tighter caps for settings where ten years makes no sense.
+_KEY_MAX = {"invitation_lifetime_days": 90}
 _BOOL_KEYS = {"registration_enabled", "score_hygiene_checks"}
 # key -> allowed values, for small closed-vocabulary settings.
 _ENUM_KEYS = {
@@ -85,7 +88,9 @@ def update_config(
         minimum = 0 if key in _RETENTION_KEYS else 1
         if parsed_int < minimum:
             raise HTTPException(status_code=422, detail=f"{key} must be at least {minimum}")
-        maximum = _MAX_DAYS if key.endswith("_days") else _MAX_HOURS if key.endswith("_hours") else None
+        maximum = _KEY_MAX.get(key) or (
+            _MAX_DAYS if key.endswith("_days") else _MAX_HOURS if key.endswith("_hours") else None
+        )
         if maximum is not None and parsed_int > maximum:
             raise HTTPException(status_code=422, detail=f"{key} must be at most {maximum}")
 

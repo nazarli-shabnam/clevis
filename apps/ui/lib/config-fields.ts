@@ -99,6 +99,7 @@ export const CONFIG_FIELDS: ConfigField[] = [
   { key: "membership_reconcile_poll_seconds", label: "Membership Reconcile Interval", description: "Seconds between org-membership reconciliation sweeps.", type: "number" },
   { key: "membership_reconcile_stale_hours", label: "Membership Stale After", description: "Hours since the last membership sync before it's reconciled again.", type: "number" },
   { key: "webhook_requeue_poll_seconds", label: "Webhook Re-queue Interval", description: "Seconds between retries of webhook deliveries that failed to queue.", type: "number" },
+  { key: "invitation_lifetime_days", label: "Invitation Lifetime (days)", description: "How long an organization invitation link stays valid after it is sent or regenerated (default 7).", type: "number", defaultValue: "7" },
   { key: "retention_webhook_deliveries_days", label: "Keep Webhook Deliveries (days)", description: "Days to keep webhook payloads once they are processed or given up on (default 30). Deliveries still waiting to be queued are never deleted.", type: "number", defaultValue: "30" },
   { key: "retention_jobs_days", label: "Keep Finished Jobs (days)", description: "Days to keep finished (done or failed) background jobs (default 30).", type: "number", defaultValue: "30" },
   { key: "retention_repo_events_days", label: "Keep Activity Events (days)", description: "Days to keep stored GitHub activity events (default 180). Daily activity counts, security alerts, the audit log and scan history are always kept.", type: "number", defaultValue: "180" },
@@ -121,6 +122,7 @@ const SLA_DAYS = { min: 1, max: 3650 }
 //   *_stale_hours   -> `max(1, min(168, ...))` in gap_heal_sweep.py and membership_reconcile_sweep.py
 //   pr_nudge_stale_days -> `configured_stale_days` in pr_nudge.py
 //   *_sla_*_days    -> `sla_days` in dependabot_burndown.py (and the 3650 cap in routers/config.py)
+//   invitation_lifetime_days -> `lifetime_days` in invitation_repo.py (and the 90 cap in routers/config.py)
 //   retention_*     -> the `min_days` of each policy in retention_sweep.py
 export const CONFIG_LIMITS: Record<string, ConfigLimits> = {
   worker_poll_seconds: { min: 1, max: 30 },
@@ -133,6 +135,7 @@ export const CONFIG_LIMITS: Record<string, ConfigLimits> = {
   automation_poll_seconds: SECONDS_SLOW,
   digest_poll_seconds: SECONDS_SLOW,
   pr_nudge_stale_days: { min: 1, max: 365 },
+  invitation_lifetime_days: { min: 1, max: 90 },
   dependabot_sla_critical_days: SLA_DAYS,
   dependabot_sla_high_days: SLA_DAYS,
   code_scanning_sla_critical_days: SLA_DAYS,
@@ -150,7 +153,7 @@ export interface ConfigGroup {
 }
 
 export const CONFIG_GROUPS: ConfigGroup[] = [
-  { id: "access", label: "Access and scoring", keys: ["registration_enabled", "allowed_registration_domains", "score_hygiene_checks"] },
+  { id: "access", label: "Access and scoring", keys: ["registration_enabled", "allowed_registration_domains", "invitation_lifetime_days", "score_hygiene_checks"] },
   {
     id: "sla",
     label: "Alert SLAs",
