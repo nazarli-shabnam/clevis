@@ -68,6 +68,9 @@ QUOTA_AFTER_TOKEN_EXPIRY_MESSAGE = (
 TOKEN_EXPIRED_MESSAGE = (
     "installation token expired before the job could run (it waited or was retried for too long); start it again"
 )
+TOKEN_REFRESH_UNAVAILABLE_MESSAGE = (
+    "installation token expired and the API could not issue a fresh one (unreachable or erroring); will retry"
+)
 # A 'processing' job older than this, with a stale heartbeat, is presumed crashed.
 RECLAIM_TIMEOUT_MINUTES = 30
 
@@ -167,6 +170,11 @@ def _refresh_configured() -> bool:
     return api_token is not None and bool(api_token.get_secret_value())  # compose passes "" when it is not configured
 
 
+class TokenRefreshUnavailable(RuntimeError):
+    """The token refresh could not be reached or answered with a server error while the payload token is already
+    expired: nothing says the job has no usable token, so it is retried instead of failed."""
+
+
 def _job_token(job_id: int, encrypted: str, payload_raw: str) -> str:
     """The GitHub token for this attempt. The payload's token is decrypted first (a corrupt one still fails the
     job as before) and is the fallback; when WORKER_API_TOKEN is set the API is asked for a fresh installation
@@ -178,6 +186,7 @@ def _job_token(job_id: int, encrypted: str, payload_raw: str) -> str:
     if not _refresh_configured():
         return fallback
     api_token = settings.worker_api_token
+    unavailable = False
     try:
         resp = httpx.post(
             f"{settings.api_internal_url.rstrip('/')}/internal/jobs/{job_id}/installation-token",
@@ -188,11 +197,28 @@ def _job_token(job_id: int, encrypted: str, payload_raw: str) -> str:
             return resp.json()["token"]
         if resp.status_code != 404:  # 404 = PAT-backed job / endpoint off: the normal "no refresh" answer
             log.warning("job %d: token refresh answered %d; using the payload token", job_id, resp.status_code)
+            unavailable = resp.status_code >= 500 or resp.status_code == 429
     except (httpx.HTTPError, ValueError) as error:
         log.warning("job %d: token refresh failed (%s); using the payload token", job_id, type(error).__name__)
+        unavailable = True
     if _token_expired(payload_raw):
-        raise RuntimeError(TOKEN_EXPIRED_MESSAGE)
+        # An outage of the refresh endpoint (API redeploy, 5xx, network) says nothing about the job: retry it.
+        raise TokenRefreshUnavailable(TOKEN_REFRESH_UNAVAILABLE_MESSAGE) if unavailable else RuntimeError(TOKEN_EXPIRED_MESSAGE)
     return fallback
+
+
+def _attempt_token(conn: psycopg.Connection, job_id: int, encrypted: str, payload_raw: str, retry_count: int) -> str | None:
+    """The token for this attempt, or None after the job was requeued (refresh outage with an expired payload
+    token, up to MAX_RETRIES) or failed (corrupt token, or the API answered and has no usable one)."""
+    try:
+        return _job_token(job_id, encrypted, payload_raw)
+    except TokenRefreshUnavailable as error:
+        log.warning("job %d: token refresh unavailable and its payload token expired (attempt %d)", job_id, retry_count + 1)
+        _requeue_for_retry(conn, job_id, retry_count, sanitize_error(error))
+    except Exception as error:
+        log.error("job %d has no usable GitHub token: %s", job_id, error)
+        _mark_failed(conn, job_id, sanitize_error(error), retry_count)
+    return None
 
 
 def _fenced_update(conn: psycopg.Connection, job_id: int, sql: str, params: tuple) -> bool:
@@ -495,11 +521,8 @@ def _handle_clear_actions_cache(conn: psycopg.Connection, job_id: int, payload_r
         _mark_failed(conn, job_id, sanitize_error(error), retry_count)
         return
 
-    try:
-        token = _job_token(job_id, payload.token, payload_raw)
-    except Exception as error:
-        log.error("job %d failed to decrypt its token: %s", job_id, error)
-        _mark_failed(conn, job_id, sanitize_error(error), retry_count)
+    token = _attempt_token(conn, job_id, payload.token, payload_raw, retry_count)
+    if token is None:
         return
 
     base = settings.github_api_base
@@ -567,11 +590,8 @@ def _handle_backfill_repo_events(conn: psycopg.Connection, job_id: int, payload_
         _mark_failed(conn, job_id, sanitize_error(error), retry_count)
         return
 
-    try:
-        token = _job_token(job_id, payload.token, payload_raw)
-    except Exception as error:
-        log.error("job %d failed to decrypt its token: %s", job_id, error)
-        _mark_failed(conn, job_id, sanitize_error(error), retry_count)
+    token = _attempt_token(conn, job_id, payload.token, payload_raw, retry_count)
+    if token is None:
         return
 
     base = settings.github_api_base
@@ -679,11 +699,8 @@ def _handle_backfill_security_alerts(conn: psycopg.Connection, job_id: int, payl
         _mark_failed(conn, job_id, sanitize_error(error), retry_count)
         return
 
-    try:
-        token = _job_token(job_id, payload.token, payload_raw)
-    except Exception as error:
-        log.error("job %d failed to decrypt its token: %s", job_id, error)
-        _mark_failed(conn, job_id, sanitize_error(error), retry_count)
+    token = _attempt_token(conn, job_id, payload.token, payload_raw, retry_count)
+    if token is None:
         return
 
     base = settings.github_api_base
@@ -782,11 +799,8 @@ def _handle_reconcile_org_membership(conn: psycopg.Connection, job_id: int, payl
         _mark_failed(conn, job_id, sanitize_error(error), retry_count)
         return
 
-    try:
-        token = _job_token(job_id, payload.token, payload_raw)
-    except Exception as error:
-        log.error("job %d failed to decrypt its token: %s", job_id, error)
-        _mark_failed(conn, job_id, sanitize_error(error), retry_count)
+    token = _attempt_token(conn, job_id, payload.token, payload_raw, retry_count)
+    if token is None:
         return
 
     base = settings.github_api_base
