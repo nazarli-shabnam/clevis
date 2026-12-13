@@ -30,6 +30,15 @@ def webhook_events_between(cur: psycopg.Cursor, *, tenant_id: int, start: dateti
     return index
 
 
+def stored_delivery_ids(cur: psycopg.Cursor, *, tenant_id: int, delivery_ids: list[str]) -> set[str]:
+    """The given delivery ids that are already stored. A replayed backfill id must be skipped before it can
+    consume a webhook twin that belongs to an event whose backfill row was re-keyed."""
+    cur.execute(
+        "SELECT delivery_id FROM repo_events WHERE tenant_id = %s AND delivery_id = ANY(%s)", (tenant_id, delivery_ids)
+    )
+    return {row[0] for row in cur.fetchall()}
+
+
 def consume_webhook_twin(index: dict[TwinKey, list[datetime]], *, repo: str, event_type: str, actor: str, occurred_at: datetime) -> bool:
     """True if a webhook row for the same repo/type/actor is within the window; that row is used up,
     so two backfilled events only match two webhook rows (a lone webhook row can't hide both)."""

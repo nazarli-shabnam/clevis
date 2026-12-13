@@ -645,7 +645,12 @@ def _handle_backfill_repo_events(conn: psycopg.Connection, job_id: int, payload_
                 if normalized_events
                 else {}
             )
+            stored = repo_events_store.stored_delivery_ids(
+                cur, tenant_id=payload.tenant_id, delivery_ids=[n["delivery_id"] for n in normalized_events]
+            )
             for normalized in normalized_events:
+                if normalized["delivery_id"] in stored:
+                    continue  # a replay: counting it again, or letting it consume a twin, would double-count
                 if repo_events_store.consume_webhook_twin(
                     webhook_twins,
                     repo=normalized["repo"],

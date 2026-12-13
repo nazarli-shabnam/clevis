@@ -227,7 +227,7 @@ export default function CachesPage() {
         </div>
         {jobsQuery.isError && !settled && (
           <p role="alert" className="px-4 py-2 text-xs text-destructive border-b border-border">
-            Couldn&apos;t check the status of the cache clear — {jobsQuery.error instanceof Error ? jobsQuery.error.message : "request failed"}. It may
+            Couldn&apos;t check the status of the cache clear — {jobsQuery.error.message}. It may
             still be running.{" "}
             <button type="button" className="underline underline-offset-2" onClick={() => jobsQuery.refetch()} disabled={jobsQuery.isFetching}>
               Retry

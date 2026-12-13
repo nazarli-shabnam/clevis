@@ -32,7 +32,7 @@ from typing import Any
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
-from sqlalchemy import func, text
+from sqlalchemy import and_, func, or_, text
 from sqlalchemy.orm import Session
 
 from src.core._sanitize import sanitize_error
@@ -258,7 +258,12 @@ def reap_orphans(db: Session, older_than: timedelta = ORPHAN_AFTER) -> int:
         .filter(
             Job.status == "running",
             Job.job_type.in_(API_JOB_TYPES),
-            func.coalesce(Job.heartbeat_at, Job.updated_at) < cutoff,
+            # A job with no heartbeat yet may just be waiting for an executor thread, so it keeps the
+            # long grace period; only one that was beating and stopped is reaped on the short cutoff.
+            or_(
+                Job.heartbeat_at < cutoff,
+                and_(Job.heartbeat_at.is_(None), Job.updated_at < datetime.now(timezone.utc) - ORPHAN_AFTER),
+            ),
         )
         .update(
             {"status": "failed", "result": "Interrupted by an API restart; run it again."},

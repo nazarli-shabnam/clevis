@@ -224,10 +224,11 @@ def test_release_actions_other_than_published_are_acked_without_an_event(pg_conn
 @pytest.mark.parametrize("deleted, expected_rows", [(True, 0), (False, 1)])
 def test_a_branch_deleting_push_is_acked_without_an_event(pg_conn, tenant_id, deleted, expected_rows):
     conn, state = pg_conn
-    delivery_id = f"d-push-deleted-{deleted}"
+    repo = f"acme/del-{uuid.uuid4().hex[:8]}"  # unique per run: rows persist
+    delivery_id = f"d-push-deleted-{repo}"
     payload = {
         "ref": "refs/heads/feature", "deleted": deleted, "commits": [],
-        "repository": {"full_name": "acme/widgets"}, "sender": {"login": "octocat", "avatar_url": ""},
+        "repository": {"full_name": repo}, "sender": {"login": "octocat", "avatar_url": ""},
     }
     row_id = _make_delivery(conn, state, tenant_id=tenant_id, delivery_id=delivery_id, event_type="push", payload=payload)
 
@@ -237,7 +238,7 @@ def test_a_branch_deleting_push_is_acked_without_an_event(pg_conn, tenant_id, de
         cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
         cur.execute("SELECT count(*) FROM repo_events WHERE delivery_id = %s", (delivery_id,))
         assert cur.fetchone()[0] == expected_rows
-        cur.execute("SELECT coalesce(sum(count), 0) FROM repo_event_daily_counts WHERE repo = 'acme/widgets' AND event_type = 'push'")
+        cur.execute("SELECT coalesce(sum(count), 0) FROM repo_event_daily_counts WHERE repo = %s AND event_type = 'push'", (repo,))
         assert cur.fetchone()[0] == expected_rows
         cur.execute("SELECT status FROM webhook_deliveries WHERE id = %s", (row_id,))
         assert cur.fetchone()[0] == "processed"
