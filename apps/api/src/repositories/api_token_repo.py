@@ -105,17 +105,18 @@ def revoke_for_departed_creator(db: Session, tenant_id: int, user_id: int) -> in
         text(
             """
             UPDATE api_tokens t SET revoked_at = now()
-            WHERE t.tenant_id = :t AND t.created_by_user_id = :u AND t.revoked_at IS NULL
-              AND EXISTS (SELECT 1 FROM orgs o WHERE o.tenant_id = t.tenant_id AND o.revoke_tokens_on_creator_leave)
-            RETURNING t.id, t.name
+            FROM orgs o
+            WHERE o.tenant_id = t.tenant_id AND o.revoke_tokens_on_creator_leave
+              AND t.tenant_id = :t AND t.created_by_user_id = :u AND t.revoked_at IS NULL
+            RETURNING t.id, t.name, o.github_login
             """
         ),
         {"t": tenant_id, "u": user_id},
     ).all()
-    for token_id, name in revoked:
+    for token_id, name, org_login in revoked:
         audit_repo.write(
-            db, "system", "api_token.auto_revoked", name,
-            {"token_id": token_id, "reason": "creator_left_org", "creator_user_id": user_id},
+            db, "system", "api_token.auto_revoked", org_login,
+            {"token_id": token_id, "token_name": name, "reason": "creator_left_org", "creator_user_id": user_id},
             tenant_id=tenant_id, commit=False,
         )
     return len(revoked)
@@ -130,19 +131,21 @@ def revoke_for_departed_creators(db: Session, tenant_id: int) -> int:
         text(
             """
             UPDATE api_tokens t SET revoked_at = now()
-            WHERE t.tenant_id = :t AND t.revoked_at IS NULL AND t.created_by_user_id IS NOT NULL
+            FROM orgs o
+            WHERE o.tenant_id = t.tenant_id
+              AND t.tenant_id = :t AND t.revoked_at IS NULL AND t.created_by_user_id IS NOT NULL
               AND NOT EXISTS (
                 SELECT 1 FROM memberships m WHERE m.tenant_id = t.tenant_id AND m.user_id = t.created_by_user_id
               )
-            RETURNING t.id, t.name, t.created_by_user_id
+            RETURNING t.id, t.name, t.created_by_user_id, o.github_login
             """
         ),
         {"t": tenant_id},
     ).all()
-    for token_id, name, creator_id in revoked:
+    for token_id, name, creator_id, org_login in revoked:
         audit_repo.write(
-            db, "system", "api_token.auto_revoked", name,
-            {"token_id": token_id, "reason": "creator_left_org", "creator_user_id": creator_id, "when": "policy_enabled"},
+            db, "system", "api_token.auto_revoked", org_login,
+            {"token_id": token_id, "token_name": name, "reason": "creator_left_org", "creator_user_id": creator_id, "when": "policy_enabled"},
             tenant_id=tenant_id, commit=False,
         )
     return len(revoked)

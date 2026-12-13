@@ -93,8 +93,8 @@ def test_my_view_propagates_unexpected_user_endpoint_error(http):
             request=httpx.Request("GET", "https://api.github.com/user"),
             response=httpx.Response(500, request=httpx.Request("GET", "https://api.github.com/user")),
         )
-        with pytest.raises(httpx.HTTPStatusError):
-            http.get("/me/github/my-view?owner=acme")
+        resp = http.get("/me/github/my-view?owner=acme")
+    assert resp.status_code == 400
 
 
 def test_my_view_propagates_network_error_from_user_endpoint(http):
@@ -107,8 +107,8 @@ def test_my_view_propagates_network_error_from_user_endpoint(http):
         mock_client.return_value.request.side_effect = httpx.RequestError(
             "boom", request=httpx.Request("GET", "https://api.github.com/user")
         )
-        with pytest.raises(httpx.RequestError):
-            http.get("/me/github/my-view?owner=acme")
+        resp = http.get("/me/github/my-view?owner=acme")
+    assert resp.status_code == 503
 
 
 def test_my_view_resolves_the_linked_account_login_by_id_when_user_endpoint_unresolvable(db, mock_user, http):

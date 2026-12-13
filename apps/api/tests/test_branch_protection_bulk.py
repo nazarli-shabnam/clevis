@@ -249,7 +249,7 @@ def test_apply_puts_the_merged_body_per_repo(db, acme):
     assert len(puts) == 2 and puts[0].kwargs["json"]["allow_force_pushes"] is False
 
 
-def test_apply_skips_a_repo_whose_dry_run_diff_is_empty(db, acme):
+def test_apply_skips_a_repo_whose_dry_run_diff_is_empty_but_still_saves_the_preset(db, acme):
     client = _client(db, acme["admin"].id)
     with patch("src.routers.branch_protection.GitHubClient") as mock:
         inst = _fake_github(mock, protection=_protection())
@@ -257,7 +257,9 @@ def test_apply_skips_a_repo_whose_dry_run_diff_is_empty(db, acme):
     result = resp.json()["results"][0]
     assert result["applied"] is False and result["unchanged"] is True and result["error"] is None
     assert not [c for c in inst.request.call_args_list if c[0][0] == "PUT"]
-    assert automation_settings_repo.list_for_feature(db, acme["org"].tenant_id, "branch_protection") == []
+    # Already compliant is still in scope: "Save preset" keeps the preset for it (#1587).
+    saved = automation_settings_repo.list_for_feature(db, acme["org"].tenant_id, "branch_protection")
+    assert [r.repo for r in saved] == ["acme/api"]
 
 
 def test_apply_reports_one_repo_403_while_the_others_succeed(db, acme):

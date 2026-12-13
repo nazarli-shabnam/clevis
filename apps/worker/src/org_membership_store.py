@@ -182,17 +182,21 @@ def _revoke_creator_tokens(cur: psycopg.Cursor, *, tenant_id: int, user_id: int)
     """Mirror of the API's ``api_token_repo.revoke_for_departed_creator``: if the org opted in, revoke the active
     tokens the removed member created, auditing each. Caller must have set app.tenant_id."""
     cur.execute(
-        "UPDATE api_tokens t SET revoked_at = NOW() "
-        "WHERE t.tenant_id = %(t)s AND t.created_by_user_id = %(u)s AND t.revoked_at IS NULL "
-        "AND EXISTS (SELECT 1 FROM orgs o WHERE o.tenant_id = t.tenant_id AND o.revoke_tokens_on_creator_leave) "
-        "RETURNING t.id, t.name",
+        "UPDATE api_tokens t SET revoked_at = NOW() FROM orgs o "
+        "WHERE o.tenant_id = t.tenant_id AND o.revoke_tokens_on_creator_leave "
+        "AND t.tenant_id = %(t)s AND t.created_by_user_id = %(u)s AND t.revoked_at IS NULL "
+        "RETURNING t.id, t.name, o.github_login",
         {"t": tenant_id, "u": user_id},
     )
-    for token_id, name in cur.fetchall():
+    for token_id, name, org_login in cur.fetchall():
         cur.execute(
             "INSERT INTO audit_logs (actor, action, target, payload, tenant_id, created_at) "
             "VALUES ('system', 'api_token.auto_revoked', %s, %s, %s, NOW())",
-            (name, json.dumps({"token_id": token_id, "reason": "creator_left_org", "creator_user_id": user_id}), tenant_id),
+            (
+                org_login,
+                json.dumps({"token_id": token_id, "token_name": name, "reason": "creator_left_org", "creator_user_id": user_id}),
+                tenant_id,
+            ),
         )
 
 
@@ -209,7 +213,7 @@ def upsert_repo_collaborator(
     """Upsert a repo_collaborators row keyed on (tenant_id, repo, login); source is 'direct'.
 
     `is_outside_collaborator` is only set on INSERT so a conflict doesn't clobber a value
-    the reconciliation poll filled in.
+    the reconciliation poll filled in. A permission of "unknown" never replaces a known stored one.
     """
     cur.execute(
         """
@@ -218,7 +222,10 @@ def upsert_repo_collaborator(
         VALUES (%(tenant_id)s, %(repo)s, %(login)s, %(permission)s, 'direct',
                 %(is_outside_collaborator)s, %(granted_at)s)
         ON CONFLICT (tenant_id, repo, login)
-        DO UPDATE SET permission = EXCLUDED.permission, granted_at = EXCLUDED.granted_at
+        DO UPDATE SET
+            -- An event that names no permission ("unknown") must not erase a known one (an outside admin).
+            permission = CASE WHEN EXCLUDED.permission = 'unknown' THEN repo_collaborators.permission ELSE EXCLUDED.permission END,
+            granted_at = EXCLUDED.granted_at
         WHERE EXCLUDED.granted_at >= repo_collaborators.granted_at
         """,
         {

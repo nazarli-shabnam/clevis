@@ -1019,6 +1019,20 @@ def test_patch_me_rejects_overlong_name(auth_client):
     assert auth_client.patch("/auth/me", json={"name": "A" * 100}, headers=headers).status_code == 200
 
 
+def test_patch_me_strips_and_can_clear_the_name_but_an_omitted_name_is_left_alone(auth_client):
+    token = _setup_owner(auth_client)["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    def patch(body):
+        return auth_client.patch("/auth/me", json=body, headers=headers).json()["name"]
+
+    assert patch({"name": "  Alice  "}) == "Alice"
+    assert patch({}) == "Alice"
+    assert patch({"name": "   "}) is None
+    assert patch({"name": "Bob"}) == "Bob"
+    assert patch({"name": None}) is None
+
+
 def test_setup_and_register_reject_overlong_name(auth_client):
     long_name = "A" * 101
     resp = auth_client.post(
@@ -1249,6 +1263,7 @@ def test_update_config_int_below_minimum(config_client_owner, value):
         ("pr_nudge_stale_days", "3651"),
         ("gap_heal_stale_hours", "87601"),
         ("retention_jobs_days", "3651"),
+        ("invitation_lifetime_days", "91"),
     ],
 )
 def test_update_config_day_and_hour_settings_have_an_upper_bound(config_client_owner, key, value):

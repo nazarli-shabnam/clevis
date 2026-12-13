@@ -73,10 +73,10 @@ def test_degrades_to_empty_when_login_unresolvable(http, path):
 
 
 @pytest.mark.parametrize("path", ["/me/github/my-prs", "/me/github/my-reviews", "/me/github/my-issues"])
-def test_propagates_unexpected_user_endpoint_error(http, path):
+def test_reports_unexpected_user_endpoint_error(http, path):
     """A non-403 failure calling GET /user (a real auth/server problem, not the expected
-    "installation token can't call /user" case) must propagate rather than being silently
-    swallowed as identity_unresolved."""
+    "installation token can't call /user" case) is answered as a GitHub error (400), not
+    silently swallowed as identity_unresolved and not escaping as a 500 (#1581)."""
     with (
         patch("src.routers.analytics.resolve_owner_token", return_value="ghp_test"),
         patch("src.routers.analytics.GitHubClient") as mock_client,
@@ -86,14 +86,15 @@ def test_propagates_unexpected_user_endpoint_error(http, path):
             request=httpx.Request("GET", "https://api.github.com/user"),
             response=httpx.Response(500, request=httpx.Request("GET", "https://api.github.com/user")),
         )
-        with pytest.raises(httpx.HTTPStatusError):
-            http.get(f"{path}?owner=acme")
+        resp = http.get(f"{path}?owner=acme")
+    assert resp.status_code == 400
+    assert "500" in resp.json()["detail"]
 
 
 @pytest.mark.parametrize("path", ["/me/github/my-prs", "/me/github/my-reviews", "/me/github/my-issues"])
-def test_propagates_network_error_from_user_endpoint(http, path):
-    """A network-level failure (timeout, DNS, connection reset) calling GET /user must
-    also propagate rather than being treated as the expected App-token case."""
+def test_reports_network_error_from_user_endpoint(http, path):
+    """A network-level failure (timeout, DNS, connection reset) calling GET /user is a 503,
+    not the expected App-token case (#1581)."""
     with (
         patch("src.routers.analytics.resolve_owner_token", return_value="ghp_test"),
         patch("src.routers.analytics.GitHubClient") as mock_client,
@@ -101,8 +102,8 @@ def test_propagates_network_error_from_user_endpoint(http, path):
         mock_client.return_value.request.side_effect = httpx.RequestError(
             "boom", request=httpx.Request("GET", "https://api.github.com/user")
         )
-        with pytest.raises(httpx.RequestError):
-            http.get(f"{path}?owner=acme")
+        resp = http.get(f"{path}?owner=acme")
+    assert resp.status_code == 503
 
 
 def _forbidden_user_endpoint(expected_login=None, items=None):
@@ -444,3 +445,41 @@ def test_a_failed_search_is_an_error_not_an_empty_list(http, path, failure, stat
 
     assert resp.status_code == status
     assert "items" not in resp.json()
+
+
+@pytest.mark.parametrize("path", ["/me/github/my-prs", "/me/github/my-reviews", "/me/github/my-issues", "/me/github/my-view"])
+@pytest.mark.parametrize(
+    "failure, status",
+    [
+        (httpx.HTTPStatusError("bad", request=httpx.Request("GET", "https://x/user"), response=httpx.Response(401, json={"message": "Bad credentials"})), 400),
+        (httpx.ConnectError("down"), 503),
+    ],
+)
+def test_a_github_failure_on_user_is_mapped_not_a_500(http, path, failure, status):
+    with (
+        patch("src.routers.analytics.resolve_owner_token", return_value="ghp_revoked"),
+        patch("src.routers.analytics.GitHubClient") as mock_client,
+    ):
+        mock_client.return_value.request.side_effect = failure
+        resp = http.get(f"{path}?owner=acme")
+    assert resp.status_code == status
+
+
+def test_the_last_partial_page_of_the_1000_window_is_fetched(http):
+    # 34 * 30 = 1020 > 1000, but the page starts at item 991, which GitHub still serves.
+    calls = []
+
+    def request(method, path, params=None):
+        if path == "/user":
+            return {"login": "octocat"}
+        calls.append(params)
+        return {"items": [], "total_count": 4321}
+
+    with (
+        patch("src.routers.analytics.resolve_owner_token", return_value="ghp_test"),
+        patch("src.routers.analytics.GitHubClient") as mock_client,
+    ):
+        mock_client.return_value.request.side_effect = request
+        assert http.get("/me/github/my-prs?owner=acme&page=34&per_page=30").status_code == 200
+        assert http.get("/me/github/my-prs?owner=acme&page=35&per_page=30").status_code == 200
+    assert [(c["page"], c["per_page"]) for c in calls] == [(34, 30), (1, 1)]

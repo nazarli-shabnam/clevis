@@ -64,7 +64,7 @@ def send_verification_email(to_email: str, verify_url: str) -> None:
     )
 
 
-def send_invitation_email(to_email: str, org_login: str, inviter: str, invite_link: str) -> None:
+def send_invitation_email(to_email: str, org_login: str, inviter: str, invite_link: str, expires_in_days: int = 7) -> None:
     send_email(
         to_email,
         f"{inviter} invited you to {org_login} on Clevis",
@@ -72,7 +72,7 @@ def send_invitation_email(to_email: str, org_login: str, inviter: str, invite_li
             f"{inviter} invited you to join {org_login} on Clevis.\n\n"
             "Accept the invitation (sign in with this email address):\n"
             f"{invite_link}\n\n"
-            "The link expires in 7 days. If you weren't expecting this, you can ignore this email."
+            f"The link expires in {expires_in_days} day{'s' if expires_in_days != 1 else ''}. If you weren't expecting this, you can ignore this email."
         ),
     )
 

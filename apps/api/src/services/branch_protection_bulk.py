@@ -24,6 +24,7 @@ from src.services.check_remediation import (
     _preserving_put_body,
 )
 from src.core.path_params import REPO_NAME_RE
+from src.services import api_job_runner
 from src.services.github_client import GitHubClient
 from src.services.github_paths import quote_branch
 
@@ -211,6 +212,7 @@ def apply_bulk(client: GitHubClient, owner: str, repos: list[str], preset: dict 
     knobs = normalize_preset(preset)
     results: list[RepoResult] = []
     for repo in repos:
+        api_job_runner.report_progress(len(results), len(repos))
         if not _REPO_NAME_RE.match(repo):
             results.append(RepoResult(repo, applied=False, error="invalid repository name"))
             continue

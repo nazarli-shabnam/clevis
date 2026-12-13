@@ -217,6 +217,11 @@ export default function AutomationPage() {
     },
   })
 
+  // A dry run: which active workflows have a workflow_dispatch trigger and would run. Dispatches nothing.
+  const previewAllMutation = useMutation({
+    mutationFn: () => api.automation.dispatchAll(owner.trim(), repo.trim(), { token, ref: ref.trim(), dry_run: true }),
+  })
+
   const loadMutation = useMutation({
     mutationFn: async () => {
       const [workflows, runs] = await Promise.all([
@@ -236,6 +241,7 @@ export default function AutomationPage() {
       // newly loaded workflow list.
       dispatchMutation.reset()
       dispatchAllMutation.reset()
+      previewAllMutation.reset()
     },
   })
 
@@ -259,6 +265,7 @@ export default function AutomationPage() {
     loadMutation.reset()
     dispatchMutation.reset()
     dispatchAllMutation.reset()
+    previewAllMutation.reset()
     setSelectedWorkflow(null)
     setDispatchArmed(false)
     setDispatchAllArmed(false)
@@ -283,6 +290,7 @@ export default function AutomationPage() {
     setRefEdited(true)
     setDispatchArmed(false)
     setDispatchAllArmed(false)
+    previewAllMutation.reset() // a preview answers for the ref it checked, not the one typed since
   }
 
   // Picking a repo prefills the ref with its default branch (still editable): a hardcoded
@@ -499,6 +507,14 @@ export default function AutomationPage() {
                       <Button
                         variant="outline"
                         className="h-6 px-2 text-[0.6875rem]"
+                        disabled={previewAllMutation.isPending || !ref.trim()}
+                        onClick={() => previewAllMutation.mutate()}
+                      >
+                        {previewAllMutation.isPending ? "Checking…" : "Preview"}
+                      </Button>
+                      <Button
+                        variant="outline"
+                        className="h-6 px-2 text-[0.6875rem]"
                         disabled={dispatchAllMutation.isPending || !ref.trim()}
                         onClick={() => {
                           if (dispatchAllArmed) {
@@ -575,6 +591,31 @@ export default function AutomationPage() {
                 </div>
               )}
 
+              {previewAllMutation.isError && (
+                <p role="alert" className="px-4 py-3 text-xs text-destructive flex items-center gap-1.5 border-t border-border">
+                  <Warning className="size-3 shrink-0" />
+                  {previewAllMutation.error.message}
+                </p>
+              )}
+              {previewAllMutation.data && (
+                <div className="px-4 py-3 border-t border-border flex flex-col gap-1.5 text-xs">
+                  <p>
+                    <span className="text-green-400">{previewAllMutation.data.would_dispatch_count} would run</span>
+                    <span className="text-muted-foreground"> · {previewAllMutation.data.skipped_count} have no workflow_dispatch trigger</span>
+                    <span className={previewAllMutation.data.failed_count > 0 ? "text-destructive" : "text-muted-foreground"}>
+                      {" · "}{previewAllMutation.data.failed_count} could not be checked
+                    </span>
+                    <span className="text-muted-foreground"> (nothing was dispatched)</span>
+                  </p>
+                  <ul className="list-disc pl-6 text-muted-foreground">
+                    {previewAllMutation.data.results.map((r) => (
+                      <li key={r.workflow_id}>
+                        {r.name}: {r.status === "would_dispatch" ? "would run" : r.message}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
               {dispatchAllMutation.isError && (
                 <p className="px-4 py-3 text-xs text-destructive flex items-center gap-1.5 border-t border-border">
                   <Warning className="size-3 shrink-0" />

@@ -145,6 +145,7 @@ def test_endpoint_reports_only_this_orgs_dependabot_alerts(db, acme):
     critical = next(s for s in body["severities"] if s["severity"] == "critical")
     assert critical["open"] == 1 and critical["breaches"] == 1 and critical["sla_days"] == 7
     assert [r["repo"] for r in body["repos"]] == ["acme/api"]
+    assert body["repos_total"] == 1
     assert len(body["trend"]) == 7
 
 
@@ -221,3 +222,11 @@ def test_endpoint_kind_filter_and_per_kind_sla(db, acme):
 
 def test_endpoint_rejects_an_unknown_kind(db, acme):
     assert _client(db).get("/orgs/acme/security/dependabot-burndown?kind=secret_scanning").status_code == 422
+
+
+def test_the_repo_table_is_capped_but_reports_how_many_repos_there_are():
+    rows = [_row(repo=f"acme/r{i:03d}", number=i) for i in range(bd._MAX_REPO_ROWS + 30)]
+    out = bd.compute(rows, NOW, 30, SLA)
+    assert len(out["repos"]) == bd._MAX_REPO_ROWS and out["repos_total"] == bd._MAX_REPO_ROWS + 30
+    # the severity counts still include every repo
+    assert next(s for s in out["severities"] if s["severity"] == "critical")["open"] == bd._MAX_REPO_ROWS + 30

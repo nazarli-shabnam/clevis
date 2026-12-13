@@ -31,6 +31,7 @@ const DATA: DependabotBurndown = {
   repos: [
     { repo: "acme/api", open: { critical: 3, high: 1, medium: 0, low: 0 }, breaches: 1, oldest_age_days: 10, oldest_alert_number: 42 },
   ],
+  repos_total: 1,
   trend: [
     { date: "2026-10-03", critical: 2, high: 1, medium: 0, low: 0 },
     { date: "2026-10-04", critical: 3, high: 1, medium: 0, low: 2 },
@@ -72,6 +73,12 @@ describe("DependabotBurndownPage", () => {
       expect.stringContaining("/acme/api/security/dependabot/42"),
     )
     expect(screen.getByText(/1 breaching SLA/)).toBeInTheDocument()
+  })
+
+  it("says how many repositories the table leaves out", async () => {
+    burndownMock.mockResolvedValue({ ...DATA, repos_total: 80 })
+    renderPage()
+    expect(await screen.findByText(/The 1 repositories with the most breaches were returned, of 80/)).toBeInTheDocument()
   })
 
   it("shows an empty state when there are no open alerts", async () => {

@@ -210,6 +210,28 @@ def mark_synced(cur, *, tenant_id: int, repo: str, kind: str) -> None:
     )
 
 
+def job_created_at(conn, job_id: int) -> datetime | None:
+    """When the job was enqueued; None for an id with no row. Everything this job recorded as synced is newer."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT created_at FROM jobs WHERE id = %s", (job_id,))
+        row = cur.fetchone()
+    conn.commit()
+    return row[0] if row else None
+
+
+def synced_since(conn, *, tenant_id: int, since: datetime | None) -> set[tuple[str, str]]:
+    """The (repo, kind) pairs recorded complete at or after ``since``: the checkpoints an earlier attempt of the
+    same job left, so a retry does not read them again. Empty when ``since`` is unknown."""
+    if since is None:
+        return set()
+    with conn.cursor() as cur:
+        cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
+        cur.execute("SELECT repo, kind FROM security_alert_syncs WHERE tenant_id = %s AND synced_at >= %s", (tenant_id, since))
+        rows = cur.fetchall()
+    conn.commit()
+    return {(repo, kind) for repo, kind in rows}
+
+
 def now() -> datetime:
     return datetime.now(timezone.utc)
 

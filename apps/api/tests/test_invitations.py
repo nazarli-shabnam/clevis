@@ -932,3 +932,14 @@ def test_mine_excludes_expired_revoked_and_accepted_invitations(db, acme_org):
     revoked = _invite(db, acme_org, "bob@acme.com")
     assert _client(db, acme_org["admin"]).post(f"/orgs/acme/invitations/{revoked['id']}/revoke").status_code == 200
     assert _client(db, acme_org["invitee"]).get("/invitations/mine").json() == []
+
+
+@pytest.mark.parametrize(("configured", "expected_days"), [("14", 14), ("0", 1), ("500", 90), ("abc", 7)])
+def test_invitation_lifetime_follows_the_instance_setting_clamped(db, acme_org, configured, expected_days):
+    with patch("src.repositories.invitation_repo.get_config", return_value=configured):
+        invitation = invitation_repo.create(db, acme_org["org"].id, "life@e.com", acme_org["admin"].id)
+        issued_for = invitation.expires_at - datetime.now(timezone.utc)
+        invitation_repo.reissue(db, invitation)
+        reissued_for = invitation.expires_at - datetime.now(timezone.utc)
+    for span in (issued_for, reissued_for):
+        assert timedelta(days=expected_days, minutes=-1) < span <= timedelta(days=expected_days)

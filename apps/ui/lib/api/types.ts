@@ -942,6 +942,7 @@ export interface DependabotBurndown {
     oldest_age_days: number
     oldest_alert_number: number
   }[]
+  repos_total: number
   trend: { date: string; critical: number; high: number; medium: number; low: number }[]
 }
 
@@ -985,7 +986,7 @@ export interface DispatchResponse {
 export interface DispatchAllResult {
   workflow_id: number
   name: string
-  status: "dispatched" | "skipped" | "failed"
+  status: "dispatched" | "would_dispatch" | "skipped" | "failed"
   message: string | null
 }
 
@@ -995,6 +996,8 @@ export interface DispatchAllResponse {
   dispatched_count: number
   skipped_count: number
   failed_count: number
+  dry_run?: boolean
+  would_dispatch_count?: number
 }
 
 // Bulk branch-protection apply

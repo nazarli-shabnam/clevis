@@ -1402,6 +1402,19 @@ def _my_login(client: GitHubClient, token: str, github_user_id: int | None) -> s
         return github_app.get_user_login_by_id(token, github_user_id)
 
 
+async def _resolve_my_login(db: Session, user: UserOut, client: GitHubClient, token: str) -> str | None:
+    """`_my_login` off the event loop, with a GitHub failure on /user answered like the search call that follows it
+    (400 for a rejected token, 503 for an unreachable GitHub) instead of escaping as a 500."""
+    def lookup() -> str | None:
+        github_user_id = db.query(User.github_user_id).filter(User.id == user.id).scalar()
+        return _my_login(client, token, github_user_id)
+
+    try:
+        return await anyio.to_thread.run_sync(lookup)
+    except (httpx.HTTPStatusError, httpx.RequestError) as exc:
+        raise _github_error(exc) from exc
+
+
 def _search_items(client: GitHubClient, query: str, per_page: int = 10, sort_oldest: bool = False) -> list[dict]:
     params: dict = {"q": query, "per_page": per_page}
     if sort_oldest:
@@ -1525,7 +1538,7 @@ async def my_view(
         raise HTTPException(status_code=400, detail=str(exc))
 
     client = GitHubClient(token)
-    login = await anyio.to_thread.run_sync(lambda: _my_login(client, token, db.query(User.github_user_id).filter(User.id == user.id).scalar()))
+    login = await _resolve_my_login(db, user, client, token)
     if login is None:
         return MyViewResponse(identity_unresolved=True)
 
@@ -1590,13 +1603,13 @@ async def _my_items_list(
         raise HTTPException(status_code=400, detail=str(exc))
 
     client = GitHubClient(token)
-    login = await anyio.to_thread.run_sync(lambda: _my_login(client, token, db.query(User.github_user_id).filter(User.id == user.id).scalar()))
+    login = await _resolve_my_login(db, user, client, token)
     if login is None:
         return response_cls(page=page, per_page=per_page, identity_unresolved=True)
     query = query_template.format(login=login)
     # Beyond the reachable window GitHub rejects the page, so ask for the first result only: its total_count
     # still tells us whether the 1000 cap truncated anything, and page math stays consistent.
-    in_window = page * per_page <= _MAX_SEARCH_RESULTS
+    in_window = (page - 1) * per_page < _MAX_SEARCH_RESULTS
     try:
         items_raw, total_count = await anyio.to_thread.run_sync(
             lambda: _search_items_page(client, query, page if in_window else 1, per_page if in_window else 1, sort_oldest)

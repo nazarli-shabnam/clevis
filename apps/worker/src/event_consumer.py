@@ -446,6 +446,18 @@ def _delivery_is_live(cur, delivery_row_id) -> bool:
     return row is not None and row[0] not in ("dropped", "processed")
 
 
+def _redelivery_of_processed(cur, tenant_id: int, delivery_id: str | None, delivery_row_id) -> bool:
+    """Whether another row of this tenant with the same GitHub delivery id was already processed (the key the
+    repo_events dedupe uses). A first delivery that failed or is still queued does not count."""
+    if not delivery_id:
+        return False
+    cur.execute(
+        "SELECT 1 FROM webhook_deliveries WHERE tenant_id = %s AND delivery_id = %s AND id <> %s AND status = 'processed' LIMIT 1",
+        (tenant_id, delivery_id, delivery_row_id),
+    )
+    return cur.fetchone() is not None
+
+
 def _skip_dropped(pg_conn: psycopg.Connection, redis_client: redis.Redis, entry_id: str, delivery_row_id) -> None:
     """Ack a delivery that is no longer to be processed: dropped after it was queued (the tenant uninstalled the
     App) or already processed (a redelivery after a failed XACK); writes nothing."""
@@ -519,6 +531,14 @@ def _process_entry(
                 cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
                 if not _delivery_is_live(cur, delivery_row_id):
                     return _skip_dropped(pg_conn, redis_client, entry_id, delivery_row_id)
+                if _redelivery_of_processed(cur, tenant_id, delivery_id, delivery_row_id):
+                    # GitHub reuses the delivery GUID on a redelivery, which arrives with a fresh received_at: an
+                    # old "removed" replayed after a re-add would pass the out-of-order guard and revoke the member.
+                    log.info("webhook_deliveries row %s redelivers an already processed %s event, skipping", delivery_row_id, event_type)
+                    cur.execute("UPDATE webhook_deliveries SET status = 'processed' WHERE id = %s", (delivery_row_id,))
+                    pg_conn.commit()
+                    redis_client.xack(_STREAM_KEY, _GROUP_NAME, entry_id)
+                    return
                 if event_type == "member":
                     member_normalized = _normalize_member_event(payload)
                     action = payload.get("action")

@@ -154,7 +154,8 @@ def bulk_branch_protection(
         if body.save_preset:
             preset = branch_protection_bulk.normalize_preset(body.preset)
             for r in results:
-                if r.applied:
+                # A repo that already matched the preset is in scope and compliant: it keeps the preset too.
+                if r.applied or r.unchanged:
                     automation_settings_repo.upsert(
                         session, tenant_id, f"{owner}/{r.repo}", _FEATURE,
                         enabled=True, extra=preset,

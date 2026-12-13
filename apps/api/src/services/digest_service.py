@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from src.core.db import ScanResult, SecurityAlert
 from src.repositories import scan_results_repo
 from src.services import dependabot_burndown
+from src.services.scan_service import classify_check_change, comparable_scans
 from src.services.sla_breach_sweep import breached_condition
 
 logger = logging.getLogger(__name__)
@@ -30,6 +31,9 @@ class DigestContent:
     previous_score: int | None
     scanned_at: datetime | None
     failing_checks: list[str] = field(default_factory=list)
+    # Checks that newly failed / recovered since the previous scan (empty when the two scans are not comparable).
+    newly_failing: list[str] = field(default_factory=list)
+    recovered: list[str] = field(default_factory=list)
     push_events_7d: int = 0
     # Open Dependabot alerts past their SLA: how many in all, and the oldest few as display lines.
     sla_breach_total: int = 0
@@ -80,6 +84,8 @@ def build_digest(db: Session, *, tenant_id: int, org_login: str, period_label: s
                 and c.get("scored", not c.get("informational"))
             ][:_MAX_RISK_ITEMS]
 
+    newly_failing, recovered = _check_changes(previous, latest)
+
     # Inclusive lower bound: the window is _ACTIVITY_WINDOW_DAYS days counting today --
     # subtracting the full 7 would span 8 daily buckets and overreport.
     since = (datetime.now(timezone.utc) - timedelta(days=_ACTIVITY_WINDOW_DAYS - 1)).date()
@@ -110,6 +116,8 @@ def build_digest(db: Session, *, tenant_id: int, org_login: str, period_label: s
         previous_score=previous.score if previous else None,
         scanned_at=latest.created_at if latest else None,
         failing_checks=failing,
+        newly_failing=newly_failing,
+        recovered=recovered,
         push_events_7d=int(push_count or 0),
         sla_breach_total=breach_total,
         sla_breaches=[
@@ -119,6 +127,25 @@ def build_digest(db: Session, *, tenant_id: int, org_login: str, period_label: s
             for r in breach_rows
         ],
     )
+
+
+def _check_changes(previous: ScanResult | None, latest: ScanResult | None) -> tuple[list[str], list[str]]:
+    """Titles of the checks that newly failed and that recovered between two scans. Like the score-drop alert it
+    says nothing when the scans are not comparable (an errored check, or a different set of scored checks), since
+    the movement would then be noise."""
+    if previous is None or latest is None:
+        return [], []
+    old = [c for c in scan_results_repo._parse_checks(previous.checks_json) if isinstance(c, dict)]
+    new = [c for c in scan_results_repo._parse_checks(latest.checks_json) if isinstance(c, dict)]
+    if not comparable_scans({"checks": old}, {"checks": new}):
+        return [], []
+    old_by_id = {c.get("id"): c for c in old}
+    out: dict[str, list[str]] = {"newly_failing": [], "newly_passing": []}
+    for check in new:
+        kind = classify_check_change(old_by_id.get(check.get("id")), check)
+        if kind in out:
+            out[kind].append(str(check.get("title") or check.get("id") or "unknown check"))
+    return out["newly_failing"][:_MAX_RISK_ITEMS], out["newly_passing"][:_MAX_RISK_ITEMS]
 
 
 def render_subject(content: DigestContent) -> str:
@@ -151,6 +178,11 @@ def render_text(content: DigestContent) -> str:
         lines.extend(f"  - {title}" for title in content.failing_checks)
     else:
         lines.append("Open risk items: none in the latest scan.")
+
+    if content.newly_failing or content.recovered:
+        lines += ["", "Changed since the previous scan:"]
+        lines.extend(f"  - newly failing: {title}" for title in content.newly_failing)
+        lines.extend(f"  - recovered: {title}" for title in content.recovered)
 
     if content.sla_breach_total:
         lines += ["", f"Security alerts past their SLA ({content.sla_breach_total}):"]

@@ -527,3 +527,22 @@ def test_the_cap_still_applies_to_unexpired_waivers(db, world):
     client = _client(db, world["users"]["admin"])
 
     assert client.post("/orgs/acme-w/waivers", json=_body()).status_code == 409
+
+
+def test_updating_a_waiver_revoked_after_the_load_is_a_404_and_a_missing_one_beats_a_bad_body(db, world):
+    from src.repositories import waiver_repo
+
+    admin = _client(db, world["users"]["admin"])
+    wid = admin.post("/orgs/acme-w/waivers", json=_body()).json()["id"]
+    real_get = waiver_repo.get
+
+    def get_then_revoke(*args, **kwargs):
+        row = real_get(*args, **kwargs)
+        db.execute(text("DELETE FROM check_waivers WHERE id = :i"), {"i": wid})  # the other admin's revoke
+        return row
+
+    with patch("src.routers.waivers.waiver_repo.get", side_effect=get_then_revoke):
+        resp = admin.put(f"/orgs/acme-w/waivers/{wid}", json=_body(days=10))
+    assert resp.status_code == 404 and resp.json()["detail"] == "Waiver not found"
+    # A bad body for an id that does not exist is a 404, not a 422.
+    assert admin.put("/orgs/acme-w/waivers/999999", json=_body(days=-1)).status_code == 404

@@ -155,16 +155,8 @@ def _run_dependabot_triage(
             continue
         if any(d.action in ("error", "merge_failed") for d in decisions):
             failed += 1
-        for d in decisions:
-            acted += d.action in ("approved", "merged")
-            if d.action == "skipped" and d.reason == dependabot_triage.NOT_DEPENDABOT_REASON:
-                # Every other open PR in the repo, on every scheduled run: thousands of rows that say nothing.
-                continue
-            # audit_repo.write commits per call, so a decision already acted on GitHub is never left unaudited.
-            audit_repo.write(
-                db, actor, f"dependabot_triage.{d.action}",
-                f"{setting.repo}#{d.number}" if d.number else setting.repo, {"reason": d.reason}, tenant_id=tenant_id,
-            )
+        acted += sum(d.action in ("approved", "merged") for d in decisions)
+        dependabot_triage.audit_decisions(db, actor, setting.repo, decisions, tenant_id)
     if failed:
         raise RuntimeError(f"{failed} of {len(repos)} repositories failed")
     return {"repos": len(repos), "acted": acted, "failed": failed, "stale": stale}

@@ -120,7 +120,7 @@ def by_repo(rows: list, now: datetime, sla_days: dict[str, int | None], by_kind=
         for repo, e in repos.items()
     ]
     result.sort(key=lambda r: (-r["breaches"], -r["oldest_age_days"], r["repo"]))
-    return result[:_MAX_REPO_ROWS]
+    return result
 
 
 def trend(rows: list, today: date, days: int) -> list[dict]:
@@ -151,9 +151,12 @@ def trend(rows: list, today: date, days: int) -> list[dict]:
 
 def compute(rows: list, now: datetime, days: int, sla_days: dict[str, int | None], by_kind=None) -> dict:
     days = max(1, min(days, TREND_MAX_DAYS))
+    repos = by_repo(rows, now, sla_days, by_kind)
     return {
         "window_days": days,
         "severities": summarize(rows, now, sla_days, by_kind),
-        "repos": by_repo(rows, now, sla_days, by_kind),
+        # The table lists the worst _MAX_REPO_ROWS; the totals above count every repo, so say how many there are.
+        "repos": repos[:_MAX_REPO_ROWS],
+        "repos_total": len(repos),
         "trend": trend(rows, now.date(), days),
     }

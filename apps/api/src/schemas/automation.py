@@ -63,6 +63,9 @@ class DispatchAllInput(BaseModel):
     # inputs dict can't sensibly apply across every workflow in the repo.
     token: SecretStr | None = None
     ref: str = Field(max_length=255)
+    # Report which active workflows would run (those whose file on `ref` has a workflow_dispatch trigger)
+    # without dispatching anything.
+    dry_run: bool = False
 
 
 class DispatchAllResult(BaseModel):
@@ -70,7 +73,8 @@ class DispatchAllResult(BaseModel):
     name: str
     # "skipped" = the workflow has no `workflow_dispatch` trigger (GitHub 422); this
     # is an expected outcome for a bulk fire, not a failure.
-    status: Literal["dispatched", "skipped", "failed"]
+    # "would_dispatch" only in a dry run.
+    status: Literal["dispatched", "would_dispatch", "skipped", "failed"]
     message: str | None = None
 
 
@@ -80,3 +84,5 @@ class DispatchAllResponse(BaseModel):
     dispatched_count: int
     skipped_count: int
     failed_count: int
+    dry_run: bool = False
+    would_dispatch_count: int = 0

@@ -213,6 +213,11 @@ export default function DependabotBurndownPage() {
                 </button>
               )}
             </div>
+            {data.repos_total > data.repos.length && (
+              <p className="px-4 py-2 text-xs text-muted-foreground border-b border-border">
+                The {data.repos.length} repositories with the most breaches were returned, of {data.repos_total}; filters apply to those. The totals above include all of them.
+              </p>
+            )}
             {data.repos.length === 0 ? (
               <p className="px-4 py-4 text-sm text-muted-foreground">No open {alertNoun} alerts.</p>
             ) : repos.length === 0 ? (

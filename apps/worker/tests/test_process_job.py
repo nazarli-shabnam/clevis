@@ -817,6 +817,7 @@ def test_an_alert_listing_that_is_not_json_is_retried_not_failed():
     with (
         patch("worker.httpx.Client"),
         patch("worker.security_alerts_backfill.db_now", return_value=datetime.now(timezone.utc)),
+        patch("worker.security_alerts_backfill.job_created_at", return_value=None),
         patch("worker.security_alerts_backfill.list_repos", side_effect=_not_json()),
     ):
         process_job(conn, 13, "github.backfill_security_alerts", _backfill_payload())

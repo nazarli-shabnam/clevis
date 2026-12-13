@@ -29,6 +29,9 @@ instead of scanning again, so `refresh: "true"` in a tight loop doesn't burn the
 
 ## First run and errors
 
+The action also sets `reused` (`true` when the evaluated scan was already stored rather than run for this request) and
+`scan-age-seconds` outputs, so a gate can tell a fresh scan from a reused one.
+
 A new org has no stored score yet: the first run needs `refresh: "true"` (or an existing scan), otherwise the API answers
 `404 No scan yet`. When the API rejects a request the action prints its reason after the status, for example
 `HTTP 401: Invalid or revoked API token` (an expired token reads the same), `HTTP 404: Organization not found`,

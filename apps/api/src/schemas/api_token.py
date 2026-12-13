@@ -59,4 +59,8 @@ class ScoreOut(BaseModel):
     total_checks: int
     failed_checks: int
     scanned_at: str | None = None
+    # Whether this is a stored scan (True) rather than one run for this request, and how old it is, so a CI gate
+    # can tell a fresh scan from a reused one. POST /scan reuses a scan under a minute old; GET /score always reads a stored one.
+    reused: bool = False
+    scan_age_seconds: int | None = None
     checks: list[ScoreCheck]

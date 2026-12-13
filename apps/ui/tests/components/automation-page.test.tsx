@@ -506,6 +506,70 @@ describe("AutomationPage", () => {
     await waitFor(() => expect(screen.queryByText("1 dispatched")).not.toBeInTheDocument());
   });
 
+  it("previews 'Dispatch all' as a dry run that shows what would run (#1522)", async () => {
+    workflowsMock.mockResolvedValue({
+      repository: "acme/demo",
+      workflows: [
+        { id: 1, name: "CI", path: "p", state: "active", last_run_status: null, last_run_conclusion: null, last_run_at: null },
+        { id: 2, name: "Release", path: "p", state: "active", last_run_status: null, last_run_conclusion: null, last_run_at: null },
+      ],
+    });
+    runsMock.mockResolvedValue({ repository: "acme/demo", runs: [] });
+    dispatchAllMock.mockResolvedValue({
+      ref: "main",
+      dry_run: true,
+      results: [
+        { workflow_id: 1, name: "CI", status: "would_dispatch", message: null },
+        { workflow_id: 2, name: "Release", status: "skipped", message: "No workflow_dispatch trigger" },
+      ],
+      dispatched_count: 0,
+      would_dispatch_count: 1,
+      skipped_count: 1,
+      failed_count: 0,
+    });
+
+    renderPage();
+    await enterOwnerAndSelectRepo("acme", "demo");
+    fireEvent.click(screen.getByText("Load workflows"));
+    await waitFor(() => expect(screen.getByText("CI")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+
+    await waitFor(() => expect(dispatchAllMock).toHaveBeenCalledWith("acme", "demo", { token: "", ref: "main", dry_run: true }));
+    expect(await screen.findByText("1 would run")).toBeInTheDocument();
+    expect(screen.getByText("Release: No workflow_dispatch trigger")).toBeInTheDocument();
+  });
+
+  it("shows a failed preview, and drops preview results once the ref changes (#1522)", async () => {
+    workflowsMock.mockResolvedValue({
+      repository: "acme/demo",
+      workflows: [
+        { id: 1, name: "CI", path: "p", state: "active", last_run_status: null, last_run_conclusion: null, last_run_at: null },
+        { id: 2, name: "Release", path: "p", state: "active", last_run_status: null, last_run_conclusion: null, last_run_at: null },
+      ],
+    });
+    runsMock.mockResolvedValue({ repository: "acme/demo", runs: [] });
+    dispatchAllMock.mockRejectedValueOnce(new Error("GitHub is down"));
+
+    renderPage();
+    await enterOwnerAndSelectRepo("acme", "demo");
+    fireEvent.click(screen.getByText("Load workflows"));
+    await waitFor(() => expect(screen.getByText("CI")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+    expect(await screen.findByText("GitHub is down")).toBeInTheDocument();
+
+    dispatchAllMock.mockResolvedValueOnce({
+      ref: "main", dry_run: true, results: [{ workflow_id: 1, name: "CI", status: "failed", message: "unreadable" }],
+      dispatched_count: 0, would_dispatch_count: 0, skipped_count: 0, failed_count: 1,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+    expect(await screen.findByText(/1 could not be checked/)).toBeInTheDocument();
+
+    fireEvent.change(screen.getAllByDisplayValue("main")[0], { target: { value: "release" } });
+    expect(screen.queryByText(/could not be checked/)).not.toBeInTheDocument();
+  });
+
   it("clears an armed 'Dispatch all' confirmation when the ref is edited", async () => {
     workflowsMock.mockResolvedValue({
       repository: "acme/demo",

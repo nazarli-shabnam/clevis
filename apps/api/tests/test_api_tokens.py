@@ -214,6 +214,7 @@ def test_scan_runs_overview_persists_and_returns_it(db, acme):
         resp = _client(db).post("/api/v1/orgs/acme/scan", headers=_bearer(token))
 
     assert resp.status_code == 200 and resp.json()["score"] == 70
+    assert resp.json()["reused"] is False and resp.json()["scan_age_seconds"] < 60  # run for this request
     assert scan_results_repo.latest_with_checks(db, "acme", acme["org"].tenant_id)["score"] == 70
 
 
@@ -227,6 +228,7 @@ def test_a_scan_that_just_finished_is_returned_instead_of_scanning_again(db, acm
         resp = _client(db).post("/api/v1/orgs/acme/scan", headers=_bearer(token))
 
     assert resp.status_code == 200 and resp.json()["score"] == 88
+    assert resp.json()["reused"] is True and 0 <= resp.json()["scan_age_seconds"] < 60
     overview.assert_not_called()
     resolve.assert_not_called()  # no GitHub token was even minted
 
@@ -243,6 +245,7 @@ def test_a_scan_older_than_the_reuse_window_is_rerun(db, acme):
         resp = _client(db).post("/api/v1/orgs/acme/scan", headers=_bearer(token))
 
     assert resp.status_code == 200 and resp.json()["score"] == 70
+    assert resp.json()["reused"] is False
     get_overview.assert_called_once()
 
 
@@ -398,6 +401,11 @@ def test_action_main_exit_codes(tmp_path):
         assert check.main(env) == 0
         fetch.assert_called_once_with("https://c.example", "acme", "clv_x", False)
     assert (tmp_path / "out").read_text() == "score=80\n"
+    (tmp_path / "out").write_text("")
+    reused = {"score": 80, "checks": [], "reused": True, "scan_age_seconds": 42}
+    with patch.object(check, "fetch_score", return_value=reused):
+        assert check.main(env) == 0
+    assert (tmp_path / "out").read_text() == "score=80\nreused=true\nscan-age-seconds=42\n"
     with patch.object(check, "fetch_score", return_value={"score": 60, "checks": []}):
         assert check.main(env) == 1
     with patch.object(check, "fetch_score", side_effect=RuntimeError("x")), pytest.raises(RuntimeError):
@@ -826,6 +834,7 @@ def test_policy_on_revokes_the_leavers_tokens_only_and_audits(db, acme):
     assert api_token_repo.resolve(db, boss_token) is not None
     log = db.query(AuditLog).filter(AuditLog.action == "api_token.auto_revoked").one()
     assert json.loads(log.payload)["reason"] == "creator_left_org"
+    assert log.target == "acme" and json.loads(log.payload)["token_name"]  # the org login, not the token name
 
 
 def test_turning_the_policy_on_revokes_tokens_whose_creator_already_left_and_audits_it(db, acme):
@@ -846,8 +855,10 @@ def test_turning_the_policy_on_revokes_tokens_whose_creator_already_left_and_aud
     assert api_token_repo.resolve(db, boss_token) is not None  # creator still a member
     assert api_token_repo.resolve(db, unknown_token) is not None  # unknown creator is not "departed"
     revoked = db.query(AuditLog).filter(AuditLog.action == "api_token.auto_revoked").one()
-    assert json.loads(revoked.payload) | {"token_id": None} == {
-        "token_id": None, "reason": "creator_left_org", "creator_user_id": acme["admin"].id, "when": "policy_enabled",
+    assert revoked.target == "acme"
+    assert json.loads(revoked.payload) | {"token_id": None, "token_name": None} == {
+        "token_id": None, "token_name": None, "reason": "creator_left_org", "creator_user_id": acme["admin"].id,
+        "when": "policy_enabled",
     }
     updated = db.query(AuditLog).filter(AuditLog.action == "api_token_policy.updated").one()
     assert json.loads(updated.payload) == {"revoke_on_creator_leave": True, "revoked_existing": 1}

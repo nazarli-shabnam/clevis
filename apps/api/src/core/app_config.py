@@ -38,6 +38,7 @@ _ACCEPTED_KEYS = {
     "retention_webhook_deliveries_days",
     "retention_jobs_days",
     "retention_repo_events_days",
+    "invitation_lifetime_days",
 }
 _TTL = 60.0
 _cache: dict[str, tuple[str, float]] = {}
