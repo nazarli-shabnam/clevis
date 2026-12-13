@@ -6,7 +6,7 @@ Thanks for helping improve clevis. This document describes how to work in the re
 
 | Path | Role |
 |------|------|
-| `apps/ui` | Next.js UI (Node 22, Bun) |
+| `apps/ui` | Next.js UI (Node 22+, Bun; the image runs Node 26) |
 | `apps/api` | Python API |
 | `apps/worker` | Python worker |
 | `packages/checks` | `clevis-checks` shared Python library |
