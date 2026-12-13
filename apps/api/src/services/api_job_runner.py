@@ -209,7 +209,7 @@ def _run(
                 _finish(db, job_id, "failed", "Internal error")
             finally:
                 stop.set()
-                # Plain SET survives commit on the pooled connection; clear it like get_db does.
+                # Belt and braces, like get_db: nothing scoped to this job may reach the pool.
                 db.rollback()
                 db.execute(text("RESET app.tenant_id"))
                 db.execute(text("RESET app.user_id"))
