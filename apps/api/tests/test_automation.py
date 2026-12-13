@@ -433,6 +433,37 @@ def test_personal_dispatch_all_mixed_results(automation_client, db):
     assert {log.target for log in logs} == {"acme/demo#1", "acme/demo#2"}
 
 
+def _file(text):
+    import base64
+
+    return {"content": base64.b64encode(text.encode()).decode(), "sha": "x"}
+
+
+def test_personal_dispatch_all_dry_run_dispatches_nothing_and_audits_once(automation_client, db):
+    db.add(User(id=_USER.id, email=_USER.email, name=None, password_hash=None, is_workspace_admin=False))
+    db.commit()
+    with patch("src.routers.automation.GitHubClient") as mock_client:
+        mock_client.return_value.request.side_effect = [
+            _WORKFLOWS_3,
+            _file("name: CI\non:\n  push:\n  workflow_dispatch:\n"),  # would run
+            _file("name: Release\non: [push]\n"),  # no workflow_dispatch trigger
+        ]
+        resp = automation_client.post(
+            "/me/repos/acme/demo/workflows/dispatch-all",
+            json={"token": "ghp_testtoken123456789012345678901234", "ref": "main", "dry_run": True},
+        )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["dry_run"] is True
+    assert [(r["workflow_id"], r["status"]) for r in body["results"]] == [(1, "would_dispatch"), (2, "skipped")]
+    assert (body["would_dispatch_count"], body["dispatched_count"], body["skipped_count"]) == (1, 0, 1)
+    methods = [c.args[0] for c in mock_client.return_value.request.call_args_list]
+    assert "POST" not in methods
+    assert db.query(AuditLog).filter(AuditLog.action == "automation.workflow.dispatch").count() == 0
+    dry = db.query(AuditLog).filter(AuditLog.action == "automation.workflow.dispatch_dryrun").all()
+    assert [d.target for d in dry] == ["acme/demo"]
+
+
 def test_personal_dispatch_all_reports_failure_row(automation_client, db):
     db.add(User(id=_USER.id, email=_USER.email, name=None, password_hash=None, is_workspace_admin=False))
     db.commit()

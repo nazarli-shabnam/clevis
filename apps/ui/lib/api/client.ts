@@ -671,7 +671,7 @@ export const api = {
         `/me/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/workflows/${workflowId}/dispatch`,
         { ...body, token: body.token || undefined },
       ),
-    dispatchAll: (owner: string, repo: string, body: { token: string; ref: string }) =>
+    dispatchAll: (owner: string, repo: string, body: { token: string; ref: string; dry_run?: boolean }) =>
       post<DispatchAllResponse>(
         `/me/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/workflows/dispatch-all`,
         { ...body, token: body.token || undefined },
