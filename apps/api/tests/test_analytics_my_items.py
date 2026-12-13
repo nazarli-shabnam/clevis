@@ -462,3 +462,23 @@ def test_a_github_failure_on_user_is_mapped_not_a_500(http, path, failure, statu
         mock_client.return_value.request.side_effect = failure
         resp = http.get(f"{path}?owner=acme")
     assert resp.status_code == status
+
+
+def test_the_last_partial_page_of_the_1000_window_is_fetched(http):
+    # 34 * 30 = 1020 > 1000, but the page starts at item 991, which GitHub still serves.
+    calls = []
+
+    def request(method, path, params=None):
+        if path == "/user":
+            return {"login": "octocat"}
+        calls.append(params)
+        return {"items": [], "total_count": 4321}
+
+    with (
+        patch("src.routers.analytics.resolve_owner_token", return_value="ghp_test"),
+        patch("src.routers.analytics.GitHubClient") as mock_client,
+    ):
+        mock_client.return_value.request.side_effect = request
+        assert http.get("/me/github/my-prs?owner=acme&page=34&per_page=30").status_code == 200
+        assert http.get("/me/github/my-prs?owner=acme&page=35&per_page=30").status_code == 200
+    assert [(c["page"], c["per_page"]) for c in calls] == [(34, 30), (1, 1)]

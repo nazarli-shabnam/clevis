@@ -1606,7 +1606,7 @@ async def _my_items_list(
     query = query_template.format(login=login)
     # Beyond the reachable window GitHub rejects the page, so ask for the first result only: its total_count
     # still tells us whether the 1000 cap truncated anything, and page math stays consistent.
-    in_window = page * per_page <= _MAX_SEARCH_RESULTS
+    in_window = (page - 1) * per_page < _MAX_SEARCH_RESULTS
     try:
         items_raw, total_count = await anyio.to_thread.run_sync(
             lambda: _search_items_page(client, query, page if in_window else 1, per_page if in_window else 1, sort_oldest)
