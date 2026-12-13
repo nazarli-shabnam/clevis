@@ -182,17 +182,21 @@ def _revoke_creator_tokens(cur: psycopg.Cursor, *, tenant_id: int, user_id: int)
     """Mirror of the API's ``api_token_repo.revoke_for_departed_creator``: if the org opted in, revoke the active
     tokens the removed member created, auditing each. Caller must have set app.tenant_id."""
     cur.execute(
-        "UPDATE api_tokens t SET revoked_at = NOW() "
-        "WHERE t.tenant_id = %(t)s AND t.created_by_user_id = %(u)s AND t.revoked_at IS NULL "
-        "AND EXISTS (SELECT 1 FROM orgs o WHERE o.tenant_id = t.tenant_id AND o.revoke_tokens_on_creator_leave) "
-        "RETURNING t.id, t.name",
+        "UPDATE api_tokens t SET revoked_at = NOW() FROM orgs o "
+        "WHERE o.tenant_id = t.tenant_id AND o.revoke_tokens_on_creator_leave "
+        "AND t.tenant_id = %(t)s AND t.created_by_user_id = %(u)s AND t.revoked_at IS NULL "
+        "RETURNING t.id, t.name, o.github_login",
         {"t": tenant_id, "u": user_id},
     )
-    for token_id, name in cur.fetchall():
+    for token_id, name, org_login in cur.fetchall():
         cur.execute(
             "INSERT INTO audit_logs (actor, action, target, payload, tenant_id, created_at) "
             "VALUES ('system', 'api_token.auto_revoked', %s, %s, %s, NOW())",
-            (name, json.dumps({"token_id": token_id, "reason": "creator_left_org", "creator_user_id": user_id}), tenant_id),
+            (
+                org_login,
+                json.dumps({"token_id": token_id, "token_name": name, "reason": "creator_left_org", "creator_user_id": user_id}),
+                tenant_id,
+            ),
         )
 
 
