@@ -163,6 +163,7 @@ def test_process_job_marks_failed_when_token_decryption_fails():
     assert "retry_count=%s" in sql
     assert params[1] == 3
     assert params[2] == 0
+    assert params[0] == worker.TOKEN_DECRYPT_FAILED_MESSAGE  # a non-empty reason the UI can show (#1390)
     assert conn.committed is True
 
 
