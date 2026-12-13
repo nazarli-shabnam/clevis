@@ -9,6 +9,7 @@ from pathlib import Path
 
 import httpx
 import psycopg
+from cryptography.fernet import InvalidToken
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 import backfill
@@ -65,6 +66,7 @@ QUOTA_AFTER_TOKEN_EXPIRY_MESSAGE = (
     "installation token expired before GitHub's rate limit resets, so the job cannot finish; "
     "start it again once the limit has reset"
 )
+TOKEN_DECRYPT_FAILED_MESSAGE = "could not decrypt the job token; JOB_SECRET_KEY may have changed since the job was queued"
 TOKEN_EXPIRED_MESSAGE = (
     "installation token expired before the job could run (it waited or was retried for too long); start it again"
 )
@@ -182,7 +184,11 @@ def _job_token(job_id: int, encrypted: str, payload_raw: str) -> str:
     queue wait, a long run or retry backoff. A PAT-backed job, a disabled endpoint or any error keeps the
     payload token, unless that token has itself expired: the job then fails with TOKEN_EXPIRED_MESSAGE rather
     than a GitHub 401."""
-    fallback = decrypt_job_token(encrypted, settings.job_secret_key.get_secret_value())
+    try:
+        fallback = decrypt_job_token(encrypted, settings.job_secret_key.get_secret_value())
+    except InvalidToken as error:
+        # InvalidToken has no message, so the job would fail with a blank reason in the UI.
+        raise RuntimeError(TOKEN_DECRYPT_FAILED_MESSAGE) from error
     if not _refresh_configured():
         return fallback
     api_token = settings.worker_api_token

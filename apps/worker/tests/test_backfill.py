@@ -340,6 +340,7 @@ def test_handler_marks_failed_on_undecryptable_token():
     worker._handle_backfill_repo_events(conn, 1, bad_payload, 0)
     sql, params = conn._cursor.calls[0]
     assert "status='failed'" in sql
+    assert params[0] == worker.TOKEN_DECRYPT_FAILED_MESSAGE
 
 
 def test_handler_marks_failed_on_4xx_from_github():
