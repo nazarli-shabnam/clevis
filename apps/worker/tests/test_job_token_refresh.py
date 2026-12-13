@@ -81,3 +81,36 @@ def test_an_expired_payload_token_with_no_refresh_available_fails_with_the_expir
             assert str(error) == worker.TOKEN_EXPIRED_MESSAGE
         else:
             raise AssertionError("expected the stale payload token to be refused")
+
+
+def test_an_expired_payload_token_during_a_refresh_outage_is_retryable_not_terminal():
+    expired = json.dumps({"token_expires_at": time.time() - 5})
+    for outcome in (_resp(502), _resp(429), httpx.ConnectError("down")):
+        kwargs = {"side_effect": outcome} if isinstance(outcome, Exception) else {"return_value": outcome}
+        with _settings(SecretStr("s")), patch.object(worker, "decrypt_job_token", return_value="payload"), patch.object(
+            worker.httpx, "post", **kwargs
+        ):
+            try:
+                worker._job_token(7, "enc", expired)
+            except worker.TokenRefreshUnavailable:
+                pass
+            else:
+                raise AssertionError("expected a retryable refresh outage")
+
+
+def test_attempt_token_requeues_on_an_outage_and_fails_when_the_api_has_no_token():
+    conn = MagicMock()
+    with patch.object(worker, "_job_token", side_effect=worker.TokenRefreshUnavailable("down")), patch.object(
+        worker, "_requeue_for_retry"
+    ) as requeue, patch.object(worker, "_mark_failed") as failed:
+        assert worker._attempt_token(conn, 7, "enc", "{}", 2) is None
+    requeue.assert_called_once()
+    assert requeue.call_args.args[:3] == (conn, 7, 2)
+    failed.assert_not_called()
+
+    with patch.object(worker, "_job_token", side_effect=RuntimeError(worker.TOKEN_EXPIRED_MESSAGE)), patch.object(
+        worker, "_requeue_for_retry"
+    ) as requeue, patch.object(worker, "_mark_failed") as failed:
+        assert worker._attempt_token(conn, 7, "enc", "{}", 2) is None
+    failed.assert_called_once()
+    requeue.assert_not_called()
