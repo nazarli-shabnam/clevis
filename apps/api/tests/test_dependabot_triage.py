@@ -4,6 +4,7 @@ Only patch-level dependabot[bot] bumps with green checks and no blocking review 
 every decision is audited.
 """
 
+import json
 from unittest.mock import patch
 
 import httpx
@@ -753,3 +754,18 @@ def test_run_refuses_an_oversized_repos_list(db, acme):
     repos = [f"acme/r{i}" for i in range(201)]
     resp = client.post("/orgs/acme/dependabot-triage", json={"token": "ghp_admin", "repos": repos})
     assert resp.status_code == 422
+
+
+def test_skips_are_audited_as_one_summary_row_per_repo(db, acme):
+    decisions = [
+        dependabot_triage.Decision(1, "a", "skipped", "draft PR"),
+        dependabot_triage.Decision(2, "b", "skipped", "draft PR"),
+        dependabot_triage.Decision(3, "c", "skipped", dependabot_triage.NOT_DEPENDABOT_REASON),
+        dependabot_triage.Decision(4, "d", "approved"),
+    ]
+    dependabot_triage.audit_decisions(db, "a@e.com", "acme/api", decisions, acme["org"].tenant_id)
+    rows = {(r.action, r.target): r.payload for r in db.query(AuditLog).filter(AuditLog.action.like("dependabot_triage.%")).all()}
+    assert set(rows) == {("dependabot_triage.approved", "acme/api#4"), ("dependabot_triage.skipped", "acme/api")}
+    summary = rows[("dependabot_triage.skipped", "acme/api")]
+    summary = json.loads(summary) if isinstance(summary, str) else summary
+    assert summary == {"count": 3, "reasons": {"draft PR": 2, dependabot_triage.NOT_DEPENDABOT_REASON: 1}}

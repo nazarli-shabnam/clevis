@@ -215,17 +215,11 @@ def run_triage(
             if not decisions and not (setting and setting.enabled):
                 decisions = [dependabot_triage.Decision(None, "", "skipped", "not enabled for this repo")]
 
-            for d in decisions:
-                out.append(
-                    DecisionOut(repo=full_repo, number=d.number, title=d.title, action=d.action, reason=d.reason)
-                )
-                # audit_repo.write commits per call, so a decision already acted on GitHub is
-                # never left unaudited by a later repo's failure.
-                audit_repo.write(
-                    session, user.email, f"dependabot_triage.{d.action}",
-                    f"{full_repo}#{d.number}" if d.number else full_repo,
-                    {"reason": d.reason}, tenant_id=tenant_id,
-                )
+            out.extend(
+                DecisionOut(repo=full_repo, number=d.number, title=d.title, action=d.action, reason=d.reason)
+                for d in decisions
+            )
+            dependabot_triage.audit_decisions(session, user.email, full_repo, decisions, tenant_id)
         if target and forbidden_repos == len(target):
             raise HTTPException(status_code=400, detail=_PERMISSION_HINT)
         return TriageResponse(decisions=out)

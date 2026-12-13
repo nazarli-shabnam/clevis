@@ -4,7 +4,8 @@ High-risk (approving/merging is hard to undo), so every safety rail is on by def
 per-repo opt-in (default disabled), ``mode`` defaults to ``approve_only``, and a PR is
 only acted on when all of: author is dependabot[bot], not draft, patch-level bump only,
 all checks green, and no pending/requested human review. Capped per-run (default 5);
-every decision is audit-logged by the router.
+every acted-on or failed decision is audit-logged individually, skips as one summary row
+per repo (``audit_decisions``).
 
 Requires ``pull_requests: write`` (approve) + ``contents: write`` (merge); a 403 becomes
 a 400 pointing at docs/self-hosting.md.
@@ -16,7 +17,9 @@ import re
 from dataclasses import dataclass
 
 import httpx
+from sqlalchemy.orm import Session
 
+from src.repositories import audit_repo
 from src.services.github_client import GitHubClient
 
 DEPENDABOT_LOGIN = "dependabot[bot]"
@@ -46,6 +49,31 @@ class Decision:
     title: str
     action: str  # approved | merged | merge_failed | would_approve | would_merge | skipped | error
     reason: str = ""
+
+
+_MAX_SKIP_REASONS = 10
+
+
+def audit_decisions(db: Session, actor: str, repo: str, decisions: list[Decision], tenant_id: int) -> None:
+    """Audit one repo's run: each acted-on or failed decision as its own row, every skip together as a single
+    ``dependabot_triage.skipped`` row (count plus the most common reasons). A repo with dozens of PRs this
+    does not touch would otherwise add dozens of rows per run to a table that is never purged."""
+    skips: dict[str, int] = {}
+    for d in decisions:
+        if d.action == "skipped":
+            skips[d.reason] = skips.get(d.reason, 0) + 1
+            continue
+        # audit_repo.write commits per call, so a decision already acted on GitHub is never left unaudited.
+        audit_repo.write(
+            db, actor, f"dependabot_triage.{d.action}", f"{repo}#{d.number}" if d.number else repo,
+            {"reason": d.reason}, tenant_id=tenant_id,
+        )
+    if skips:
+        top = sorted(skips.items(), key=lambda kv: -kv[1])[:_MAX_SKIP_REASONS]
+        audit_repo.write(
+            db, actor, "dependabot_triage.skipped", repo,
+            {"count": sum(skips.values()), "reasons": dict(top)}, tenant_id=tenant_id,
+        )
 
 
 def _bump_is_patch(body: str) -> bool | None:
