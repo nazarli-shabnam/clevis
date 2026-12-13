@@ -169,6 +169,29 @@ describe("CachesPage", () => {
     expect(screen.getByRole("button", { name: /clear selected \(0\)/i })).toBeDisabled();
   }, 15000);
 
+  it("shows a retry when polling the clear status fails, then finishes the clear once polling resumes", async () => {
+    seed({ api: [entry(10 * MB, 1)] });
+    cacheClearMock.mockResolvedValue({ queued: true, dry_run: false, job_id: 11 });
+    jobsGetMock.mockRejectedValue(new Error("status unavailable"));
+    renderPage();
+    await screen.findByText("api");
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select all repositories" }));
+    fireEvent.click(screen.getByRole("button", { name: /clear selected \(1\)/i }));
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+
+    expect(await screen.findByText(/couldn't check the status of the cache clear — status unavailable/i)).toBeInTheDocument();
+    expect(toastSuccess).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: /clearing/i })).toBeDisabled();  // the clear is still tracked, not forgotten
+
+    jobsGetMock.mockResolvedValue({ id: 11, status: "done", result: null });
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+    await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith("Cache cleared for 1 repo."));
+    expect(screen.queryByText(/couldn't check the status/i)).not.toBeInTheDocument();
+  });
+
   it("names the failed repos and their errors, keeps them selected, and points admins to the audit log", async () => {
     seed({ api: [entry(MB, 1)], web: [entry(MB, 1)] });
     cacheClearMock.mockImplementation((_o: string, r: string) =>
