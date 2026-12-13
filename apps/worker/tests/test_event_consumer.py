@@ -948,6 +948,20 @@ def test_member_edited_updates_permission(pg_conn, tenant_id):
     assert row == ("admin", "direct", None)
 
 
+def test_a_member_event_without_a_permission_keeps_the_known_one(pg_conn, tenant_id):
+    conn, state = pg_conn
+    base = {"repository": {"full_name": "acme/widgets"}, "member": {"login": "collab-keep"}}
+    events = [
+        ("d-keep-1", {**base, "action": "added", "changes": {"permission": {"to": "admin"}}}),
+        ("d-keep-2", {**base, "action": "edited"}),  # names no permission
+    ]
+    for n, (delivery_id, payload) in enumerate(events):
+        row_id = _make_delivery(conn, state, tenant_id=tenant_id, delivery_id=delivery_id, event_type="member", payload=payload)
+        event_consumer._process_entry(conn, _FakeRedis(), f"{n}-0", _entry_fields(row_id, "member", tenant_id))
+
+    assert _repo_collaborator(conn, tenant_id, "acme/widgets", "collab-keep")[0] == "admin"
+
+
 def test_member_removed_deletes_repo_collaborator(pg_conn, tenant_id):
     conn, state = pg_conn
     added_payload = {
