@@ -242,6 +242,7 @@ def test_a_branch_deleting_push_is_acked_without_an_event(pg_conn, tenant_id, de
         cur.execute("SELECT status FROM webhook_deliveries WHERE id = %s", (row_id,))
         assert cur.fetchone()[0] == "processed"
 
+
 def _consume_push_after_backfill(pg_conn, tenant_id, *, backfilled: int, webhooks: int):
     """Store `backfilled` backfill rows for one push at the delivery's receive time, then consume `webhooks`
     webhook deliveries of it. Returns (repo_events rows, daily count) for the repo."""
