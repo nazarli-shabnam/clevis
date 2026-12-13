@@ -32,6 +32,12 @@ outputs:
   score:
     description: The security score that was evaluated.
     value: ${{ steps.gate.outputs.score }}
+  reused:
+    description: '"true" when the evaluated scan was already stored (not run for this request); "false" for a fresh scan.'
+    value: ${{ steps.gate.outputs.reused }}
+  scan-age-seconds:
+    description: Age in seconds of the evaluated scan.
+    value: ${{ steps.gate.outputs.scan-age-seconds }}
 
 runs:
   using: composite

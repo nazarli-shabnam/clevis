@@ -214,6 +214,7 @@ def test_scan_runs_overview_persists_and_returns_it(db, acme):
         resp = _client(db).post("/api/v1/orgs/acme/scan", headers=_bearer(token))
 
     assert resp.status_code == 200 and resp.json()["score"] == 70
+    assert resp.json()["reused"] is False and resp.json()["scan_age_seconds"] < 60  # run for this request
     assert scan_results_repo.latest_with_checks(db, "acme", acme["org"].tenant_id)["score"] == 70
 
 
@@ -227,6 +228,7 @@ def test_a_scan_that_just_finished_is_returned_instead_of_scanning_again(db, acm
         resp = _client(db).post("/api/v1/orgs/acme/scan", headers=_bearer(token))
 
     assert resp.status_code == 200 and resp.json()["score"] == 88
+    assert resp.json()["reused"] is True and 0 <= resp.json()["scan_age_seconds"] < 60
     overview.assert_not_called()
     resolve.assert_not_called()  # no GitHub token was even minted
 
@@ -243,6 +245,7 @@ def test_a_scan_older_than_the_reuse_window_is_rerun(db, acme):
         resp = _client(db).post("/api/v1/orgs/acme/scan", headers=_bearer(token))
 
     assert resp.status_code == 200 and resp.json()["score"] == 70
+    assert resp.json()["reused"] is False
     get_overview.assert_called_once()
 
 
@@ -398,6 +401,11 @@ def test_action_main_exit_codes(tmp_path):
         assert check.main(env) == 0
         fetch.assert_called_once_with("https://c.example", "acme", "clv_x", False)
     assert (tmp_path / "out").read_text() == "score=80\n"
+    (tmp_path / "out").write_text("")
+    reused = {"score": 80, "checks": [], "reused": True, "scan_age_seconds": 42}
+    with patch.object(check, "fetch_score", return_value=reused):
+        assert check.main(env) == 0
+    assert (tmp_path / "out").read_text() == "score=80\nreused=true\nscan-age-seconds=42\n"
     with patch.object(check, "fetch_score", return_value={"score": 60, "checks": []}):
         assert check.main(env) == 1
     with patch.object(check, "fetch_score", side_effect=RuntimeError("x")), pytest.raises(RuntimeError):
