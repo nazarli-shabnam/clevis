@@ -234,7 +234,7 @@ def _run(
             finally:
                 stop.set()
                 _current_job_id.set(None)  # the pool thread is reused
-                # Plain SET survives commit on the pooled connection; clear it like get_db does.
+                # Belt and braces, like get_db: nothing scoped to this job may reach the pool.
                 db.rollback()
                 db.execute(text("RESET app.tenant_id"))
                 db.execute(text("RESET app.user_id"))

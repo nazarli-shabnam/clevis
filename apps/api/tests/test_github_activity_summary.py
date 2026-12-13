@@ -281,14 +281,14 @@ async def test_stream_opens_and_tears_down_a_fresh_session_per_poll(monkeypatch)
     for s in sessions:
         executed_sql = [c.args[0].text for c in s.execute.call_args_list]
         assert "SET LOCAL app.tenant_id = 42" in executed_sql
-        assert "SET app.user_id = 7" in executed_sql
+        assert "SET LOCAL app.user_id = 7" in executed_sql
         assert any(sql.startswith("SET LOCAL statement_timeout") for sql in executed_sql)
         assert "RESET app.tenant_id" in executed_sql
         s.close.assert_called_once()
 
 
 def test_teardown_stream_session_invalidates_connection_when_reset_fails():
-    """app.tenant_id/app.user_id are set with plain SET, so a teardown that fails partway
+    """app.tenant_id/app.user_id are session context, so a teardown that fails partway
     (RESET or commit raises) must discard the pooled connection rather than close() it back
     into the pool still tenant-scoped -- same contract as src.core.db.get_db's teardown."""
     from unittest.mock import MagicMock
