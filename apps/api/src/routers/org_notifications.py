@@ -47,6 +47,8 @@ MAX_LIMIT = 200
 _PER_SOURCE = 40
 # The stable ids the feed hands out: a kind plus the source row's integer id.
 _MAX_SCANS_IN_WINDOW = 1000
+# How many scans back the alert looks for a clean baseline (scan_results_repo.latest_without_errors).
+_BASELINE_LOOKBACK = 10
 _ITEM_ID = re.compile(r"^(critical_alert|score_drop|job_failed|permission_drift|waiver_expired|waiver_expiring|waiver_request|below_target|sla_breach|api_token_expiring|saved_token_health):[0-9]{1,18}$")
 
 
@@ -138,44 +140,50 @@ def _score_drop_items(
         q = q.filter(ScanResult.created_at <= cursor[0])
     ordered = q.order_by(ScanResult.created_at.desc(), ScanResult.id.desc())
     # Every scan in the window, so a drop is not hidden behind many non-dropping scans. One extra row past
-    # the cap is the predecessor of the last one; when the window is exhausted instead, the newest scan
-    # before it is.
+    # the cap is the predecessor of the last one; when the window is exhausted instead, the newest scans
+    # before it are (enough to find the baseline of the oldest scan in the window).
     # ponytail: capped so an org scanning every minute can't load a quarter of scans; drops older than the cap need the cursor.
     rows = ordered.filter(ScanResult.created_at >= since).limit(_MAX_SCANS_IN_WINDOW + 1).all()
     if len(rows) <= _MAX_SCANS_IN_WINDOW:
-        predecessor = ordered.filter(ScanResult.created_at < since).first()
-        if predecessor is not None:
-            rows.append(predecessor)
-    # rows are newest first: each scan is compared with the one before it in time.
-    dropped = [
-        (newer, older)
-        for newer, older in zip(rows, rows[1:])
+        rows += ordered.filter(ScanResult.created_at < since).limit(_BASELINE_LOOKBACK).all()
+    # rows are newest first. Like the alert (scan_service.persist_scan_and_alert), a scan is compared with the
+    # scan before it, or with the newest clean one among the last _BASELINE_LOOKBACK when that one errored.
+    # A drop needs a higher score somewhere in that lookback, so checks_json is only read for those scans.
+    suspects = [
+        (i, newer)
+        for i, newer in enumerate(rows)
         if _aware(newer.created_at) >= since
         and newer.score is not None
-        and older.score is not None
-        and newer.score < older.score
         and (cursor is None or (_aware(newer.created_at), "score_drop", newer.id) < cursor)
+        and any(o.score is not None and o.score > newer.score for o in rows[i + 1 : i + 1 + _BASELINE_LOOKBACK])
     ]
-    if not dropped:
+    if not suspects:
         return []
-    ids = {r.id for pair in dropped for r in pair}
+    ids = {r.id for i, newer in suspects for r in (newer, *rows[i + 1 : i + 1 + _BASELINE_LOOKBACK])}
     checks = dict(db.query(ScanResult.id, ScanResult.checks_json).filter(ScanResult.id.in_(ids)).all())
+
+    def stored(r) -> dict:
+        return {"score": r.score, "checks": scan_results_repo._parse_checks(checks[r.id]),
+                "checks_parseable": scan_results_repo._parse_checks_strict(checks[r.id]) is not None}
+
     items: list[dict] = []
-    for newer, older in dropped:
-        previous = {"checks": scan_results_repo._parse_checks(checks[older.id])}
-        current = {"checks": scan_results_repo._parse_checks(checks[newer.id])}
+    for i, newer in suspects:
+        older = rows[i + 1 : i + 1 + _BASELINE_LOOKBACK]
+        baseline = next((r for r in older if scan_results_repo.is_clean_baseline(stored(r))), None)
         # Same rule as the score-drop alert: an errored check or a different scored set is not a real drop.
-        if not comparable_scans(previous, current):
+        if baseline is None or baseline.score is None or newer.score >= baseline.score:
+            continue
+        if not comparable_scans(stored(baseline), stored(newer)):
             continue
         items.append(
             {
                 "id": f"score_drop:{newer.id}",
                 "kind": "score_drop",
                 "at": newer.created_at,
-                "title": f"Security score dropped from {older.score} to {newer.score}",
+                "title": f"Security score dropped from {baseline.score} to {newer.score}",
                 "detail": f"{newer.failed_checks} of {newer.total_checks} checks failing",
                 # The Security page opens a stored scan from ?scan, compared with ?compare; ?owner names the org.
-                "href": f"/security?scan={newer.id}&owner={quote(org_login, safe='')}&compare={older.id}",
+                "href": f"/security?scan={newer.id}&owner={quote(org_login, safe='')}&compare={baseline.id}",
             }
         )
         if len(items) == per_source:
