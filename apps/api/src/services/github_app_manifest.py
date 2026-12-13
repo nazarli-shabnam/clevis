@@ -18,7 +18,7 @@ import httpx
 import jwt
 
 from src.core.config import settings
-from src.routers.webhooks import _INGESTED_EVENT_TYPES
+from src.routers.webhooks import SUBSCRIBED_EVENT_TYPES
 from src.services import app_permissions
 
 STATE_PURPOSE = "github_app_manifest"
@@ -68,7 +68,7 @@ def build_manifest(*, ui_origin: str, api_base: str, name: str, read_only: bool)
         "public": False,
         "request_oauth_on_install": False,
         "default_permissions": app_permissions.manifest_permissions(read_only),
-        "default_events": sorted(_INGESTED_EVENT_TYPES),
+        "default_events": sorted(SUBSCRIBED_EVENT_TYPES),
     }
 
 

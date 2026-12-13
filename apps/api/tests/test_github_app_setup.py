@@ -14,7 +14,7 @@ from src.core.auth import UserOut, require_auth
 from src.core.config import settings
 from src.core.db import AuditLog, GitHubAppCredentials, User, get_db
 from src.routers.github_app_setup import router
-from src.routers.webhooks import _INGESTED_EVENT_TYPES
+from src.routers.webhooks import SUBSCRIBED_EVENT_TYPES
 from src.services import app_permissions, github_app, github_app_credentials, github_app_manifest
 from src.services.github_app_manifest import ManifestError
 
@@ -72,7 +72,9 @@ def _manifest(client, **over):
 def test_the_manifest_requests_everything_the_code_uses_and_every_url_comes_from_the_instance():
     m = github_app_manifest.build_manifest(ui_origin=UI, api_base="https://api.example.com/", name="Clevis", read_only=False)
     assert m["default_permissions"] == app_permissions.manifest_permissions(False)
-    assert set(m["default_events"]) == _INGESTED_EVENT_TYPES
+    assert set(m["default_events"]) == SUBSCRIBED_EVENT_TYPES
+    # the receiver acts on repository renames/transfers, and GitHub only sends events the App subscribes to
+    assert "repository" in m["default_events"]
     assert m["hook_attributes"] == {"url": "https://api.example.com/webhooks/github", "active": True}
     assert m["callback_urls"] == ["https://api.example.com/auth/github/callback"]
     assert m["setup_url"] == f"{UI}/settings/github-callback" and m["setup_on_update"] is True
@@ -150,7 +152,7 @@ def test_status_reports_the_requirements_and_where_the_app_comes_from(db):
     assert body["source"] == "none" and body["configured"] is False
     assert body["permissions"] == app_permissions.manifest_permissions(False)
     assert body["read_only_permissions"] == app_permissions.manifest_permissions(True)
-    assert body["events"] == sorted(_INGESTED_EVENT_TYPES)
+    assert body["events"] == sorted(SUBSCRIBED_EVENT_TYPES)
 
 
 def test_status_lists_what_the_registered_app_itself_lacks(db, monkeypatch):

@@ -61,6 +61,12 @@ _INGESTED_EVENT_TYPES = {
     "organization",
 }
 
+# Subscribed but handled inline instead of queued (see the `repository` branch in the receiver). The App
+# only receives events it subscribes to, so every registration path (the manifest flow, the Settings status
+# page) must use this full set, not just the queued one.
+_HANDLED_EVENT_TYPES = {"repository"}
+SUBSCRIBED_EVENT_TYPES = _INGESTED_EVENT_TYPES | _HANDLED_EVENT_TYPES
+
 # Redis Stream key the ingestion path XADDs onto; the worker's consumer group reads
 # from this same key.
 _WEBHOOK_STREAM_KEY = "webhook_events"

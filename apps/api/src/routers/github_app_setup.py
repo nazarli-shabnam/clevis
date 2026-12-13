@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from src.core.auth import UserOut, require_workspace_admin
 from src.core.db import GitHubAppCredentials, User, get_db
 from src.repositories import audit_repo, tenant_repo
-from src.routers.webhooks import _INGESTED_EVENT_TYPES
+from src.routers.webhooks import SUBSCRIBED_EVENT_TYPES
 from src.services import app_permissions, github_app, github_app_credentials, github_app_manifest
 from src.services.github_app_manifest import ManifestError
 
@@ -86,7 +86,7 @@ def app_status(_user: UserOut = Depends(require_workspace_admin)) -> AppStatus:
         slug=github_app_credentials.slug(),
         permissions=app_permissions.manifest_permissions(False),
         read_only_permissions=app_permissions.manifest_permissions(True),
-        events=sorted(_INGESTED_EVENT_TYPES),
+        events=sorted(SUBSCRIBED_EVENT_TYPES),
     )
     if status.configured:
         try:
