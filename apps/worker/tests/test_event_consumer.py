@@ -2,6 +2,7 @@
 
 import json
 import time
+import uuid
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -12,6 +13,7 @@ import redis
 
 import event_consumer
 import org_membership_store
+import repo_events_store
 import worker
 from _crypto import encrypt_job_token
 from config import settings
@@ -217,6 +219,45 @@ def test_release_actions_other_than_published_are_acked_without_an_event(pg_conn
         assert cur.fetchone()[0] == 0
         cur.execute("SELECT status FROM webhook_deliveries WHERE id = %s", (row_id,))
         assert cur.fetchone()[0] == "processed"
+
+
+def _consume_push_after_backfill(pg_conn, tenant_id, *, backfilled: int, webhooks: int):
+    """Store `backfilled` backfill rows for one push at the delivery's receive time, then consume `webhooks`
+    webhook deliveries of it. Returns (repo_events rows, daily count) for the repo."""
+    conn, state = pg_conn
+    repo = f"acme/twin-{uuid.uuid4().hex[:8]}"  # unique per run: rows persist
+    received = datetime(2026, 8, 21, 0, 30, tzinfo=timezone.utc)
+    payload = {"ref": "refs/heads/main", "commits": [{}], "repository": {"full_name": repo}, "sender": {"login": "octocat", "avatar_url": ""}}
+    with conn.cursor() as cur:
+        cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
+        for i in range(backfilled):
+            repo_events_store.insert_event_and_upsert_daily_count(
+                cur, tenant_id=tenant_id, delivery_id=f"backfill:{repo}:{i}", event_type="push", actor="octocat",
+                actor_avatar="", repo=repo, summary="pushed 1 commit to main", occurred_at=received,
+            )
+    conn.commit()
+    for i in range(webhooks):
+        row_id = _make_delivery(conn, state, tenant_id=tenant_id, delivery_id=f"d-twin-{repo}-{i}", event_type="push", payload=payload, received_at=received)
+        event_consumer._process_entry(conn, _FakeRedis(), f"{i + 1}-0", _entry_fields(row_id, "push", tenant_id))
+    with conn.cursor() as cur:
+        cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
+        cur.execute("SELECT count(*) FROM repo_events WHERE repo = %s", (repo,))
+        rows = cur.fetchone()[0]
+        cur.execute("SELECT coalesce(sum(count), 0) FROM repo_event_daily_counts WHERE repo = %s AND event_type = 'push'", (repo,))
+        return rows, cur.fetchone()[0]
+
+
+def test_a_webhook_consumed_after_its_backfilled_twin_is_not_counted_again(pg_conn, tenant_id):
+    # Deliveries adopted at install time are consumed after the install backfill already stored the event (#1388).
+    assert _consume_push_after_backfill(pg_conn, tenant_id, backfilled=1, webhooks=1) == (1, 1)
+
+
+def test_a_lone_backfilled_row_hides_only_one_of_two_webhook_events(pg_conn, tenant_id):
+    assert _consume_push_after_backfill(pg_conn, tenant_id, backfilled=1, webhooks=2) == (2, 2)
+
+
+def test_a_webhook_with_no_backfilled_twin_is_still_counted(pg_conn, tenant_id):
+    assert _consume_push_after_backfill(pg_conn, tenant_id, backfilled=0, webhooks=1) == (1, 1)
 
 
 def test_a_dropped_delivery_is_acked_without_writing_an_event(pg_conn, tenant_id):
