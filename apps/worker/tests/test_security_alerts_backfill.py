@@ -379,6 +379,28 @@ def test_nothing_is_recorded_when_a_rate_limit_interrupts_the_run(pg_conn, tenan
     assert alerts == [] and synced == []  # the job is requeued whole; no partial completeness claim
 
 
+def test_a_retry_resumes_after_the_repos_an_earlier_attempt_finished(pg_conn, tenant_id):
+    # The job row is not inserted by these tests, so its enqueue time is supplied: anything synced since counts.
+    from datetime import datetime, timezone
+
+    enqueued = datetime.now(timezone.utc) - timedelta(minutes=5)
+    rate_limited = _routes(**{"acme/locked/dependabot/alerts": _Resp({}, status_code=429)})
+    with patch.object(sab, "job_created_at", return_value=enqueued):
+        _run(pg_conn, _Client(rate_limited), tenant_id)
+
+    # The first repo was committed before the second one hit the limit.
+    _alerts, synced = _rows(pg_conn, tenant_id)
+    assert synced == [("acme/api", "code_scanning"), ("acme/api", "dependabot")]
+
+    retry = _Client(_routes())
+    with patch.object(sab, "job_created_at", return_value=enqueued):
+        _run(pg_conn, retry, tenant_id, retry_count=1)
+
+    assert not [u for u in retry.calls if "acme/api/" in u]  # acme/api is not read again
+    _alerts, synced = _rows(pg_conn, tenant_id)
+    assert ("acme/locked", "code_scanning") in synced
+
+
 # --- #1688 ---
 
 def test_a_404_alert_list_closes_nothing_and_is_not_recorded_complete(pg_conn, tenant_id):

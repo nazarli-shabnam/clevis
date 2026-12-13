@@ -710,85 +710,104 @@ def _handle_backfill_security_alerts(conn: psycopg.Connection, job_id: int, payl
         "X-GitHub-Api-Version": "2022-11-28",
     }
 
-    # (repo, kind) -> alerts, for every list that was read in full; anything unreadable is simply absent.
-    complete: dict[tuple[str, str], list[dict]] = {}
     # The database's clock, like the ingested_at it is compared with in close_missing / close_unlisted_repos.
     fetch_started = security_alerts_backfill.db_now(conn)
+    received_at = security_alerts_backfill.now()
+    sla_windows = security_alerts_backfill.sla_windows(_read_app_config)
+    stored = 0
+    lists_complete = 0
     try:
+        # Lists an earlier attempt of this job already read in full and committed: a retry (rate limit, 5xx,
+        # crash) carries on from the first repo it did not finish instead of restarting from zero.
+        done = security_alerts_backfill.synced_since(
+            conn, tenant_id=payload.tenant_id, since=security_alerts_backfill.job_created_at(conn, job_id)
+        )
         with httpx.Client(timeout=20, follow_redirects=True) as client:
             repos = security_alerts_backfill.list_repos(client, base, headers, payload.account_login, payload.account_type)
             for full_name in repos:
-                for kind in security_alerts_backfill._ALERT_PATHS:
+                kinds = [k for k in security_alerts_backfill._ALERT_PATHS if (full_name, k) not in done]
+                if not kinds:
+                    continue
+                repo_started = security_alerts_backfill.db_now(conn)
+                # kind -> alerts, for every list of this repo read in full; anything unreadable is simply absent.
+                complete: dict[str, list[dict]] = {}
+                for kind in kinds:
                     try:
-                        complete[(full_name, kind)] = security_alerts_backfill.fetch_open_alerts(
-                            client, base, headers, full_name, kind
-                        )
+                        complete[kind] = security_alerts_backfill.fetch_open_alerts(client, base, headers, full_name, kind)
                     except httpx.HTTPStatusError as error:
                         if not security_alerts_backfill.is_unreadable(error):
                             raise
                     except security_alerts_backfill.IncompleteListing as error:
                         log.warning("job %d: %s; not recording it as complete", job_id, error)
+                # One transaction per repo: its rows and its "complete" records land together, and survive a
+                # later failure of the job.
+                with conn.cursor() as cur:
+                    cur.execute(f"SET app.tenant_id = {int(payload.tenant_id)}")
+                    for kind, alerts in complete.items():
+                        for alert in alerts:
+                            normalized = security_alerts_backfill.normalize(kind, full_name, alert, received_at)
+                            if normalized is not None:
+                                inserted = security_alerts_store.upsert_security_alert(
+                                    cur, tenant_id=payload.tenant_id, **normalized
+                                )
+                                if inserted and security_alerts_backfill.is_old(normalized["created_at"], received_at):
+                                    security_alerts_backfill.mark_announced(
+                                        cur, tenant_id=payload.tenant_id, repo=full_name, kind=kind,
+                                        number=normalized["number"],
+                                        sla_days=sla_windows[kind].get(normalized["severity"]),
+                                    )
+                                stored += 1
+                        # A complete listing is the whole truth for open alerts: close the stored ones it lacks.
+                        security_alerts_backfill.close_missing(
+                            cur, tenant_id=payload.tenant_id, repo=full_name, kind=kind,
+                            open_numbers=[a["number"] for a in alerts if isinstance(a.get("number"), int)],
+                            fetched_before=repo_started,
+                        )
+                        # After the alerts, in the same transaction: a rollback never leaves a repo marked
+                        # complete without its rows.
+                        security_alerts_backfill.mark_synced(cur, tenant_id=payload.tenant_id, repo=full_name, kind=kind)
+                conn.commit()
+                lists_complete += len(complete)
+            # Repos that left the listing (renamed, deleted, removed from the installation) have no list to
+            # close their alerts from. Only trust a listing that was not cut off at the repo cap (and is not
+            # empty, which cannot be told apart from a failed read). And only for an installation token (ghs_):
+            # the job can carry a pasted PAT instead, whose view of the repos may be narrower than the install's.
+            if token.startswith("ghs_") and repos and len(repos) < security_alerts_backfill._MAX_REPOS:
+                with conn.cursor() as cur:
+                    cur.execute(f"SET app.tenant_id = {int(payload.tenant_id)}")
+                    security_alerts_backfill.close_unlisted_repos(
+                        cur, tenant_id=payload.tenant_id, account_login=payload.account_login,
+                        listed_repos=repos, fetched_before=fetch_started,
+                    )
+                conn.commit()
     except httpx.HTTPStatusError as error:
+        conn.rollback()
         _github_response_is_error(conn, job_id, retry_count, error.response, payload_raw)
         return
     except httpx.RequestError as error:
+        conn.rollback()
         log.warning("job %d hit a network error (attempt %d): %s", job_id, retry_count + 1, error)
         _requeue_for_retry(conn, job_id, retry_count, sanitize_error(error))
         return
     except security_alerts_backfill.IncompleteListing as error:
         # Only the repo listing raises this out here (a per-list one is handled above): without the full set of
         # repos nothing below can be trusted, so try again rather than store against a partial picture.
+        conn.rollback()
         log.warning("job %d could not read the repo listing (attempt %d): %s", job_id, retry_count + 1, error)
         _requeue_for_retry(conn, job_id, retry_count, sanitize_error(error))
         return
     except json.JSONDecodeError as error:
+        conn.rollback()
         _requeue_unreadable_body(conn, job_id, retry_count, error)
         return
-
-    received_at = security_alerts_backfill.now()
-    sla_windows = security_alerts_backfill.sla_windows(_read_app_config)
-    stored = 0
-    try:
-        with conn.cursor() as cur:
-            cur.execute(f"SET app.tenant_id = {int(payload.tenant_id)}")
-            for (full_name, kind), alerts in complete.items():
-                for alert in alerts:
-                    normalized = security_alerts_backfill.normalize(kind, full_name, alert, received_at)
-                    if normalized is not None:
-                        inserted = security_alerts_store.upsert_security_alert(cur, tenant_id=payload.tenant_id, **normalized)
-                        if inserted and security_alerts_backfill.is_old(normalized["created_at"], received_at):
-                            security_alerts_backfill.mark_announced(
-                                cur, tenant_id=payload.tenant_id, repo=full_name, kind=kind, number=normalized["number"],
-                                sla_days=sla_windows[kind].get(normalized["severity"]),
-                            )
-                        stored += 1
-                # A complete listing is the whole truth for open alerts: close the stored ones it lacks.
-                security_alerts_backfill.close_missing(
-                    cur, tenant_id=payload.tenant_id, repo=full_name, kind=kind,
-                    open_numbers=[a["number"] for a in alerts if isinstance(a.get("number"), int)],
-                    fetched_before=fetch_started,
-                )
-                # After the alerts, in the same transaction: a rollback never leaves a repo marked complete
-                # without its rows.
-                security_alerts_backfill.mark_synced(cur, tenant_id=payload.tenant_id, repo=full_name, kind=kind)
-            # Repos that left the listing (renamed, deleted, removed from the installation) have no list to
-            # close their alerts from. Only trust a listing that was not cut off at the repo cap (and is not
-            # empty, which cannot be told apart from a failed read). And only for an installation token (ghs_):
-            # the job can carry a pasted PAT instead, whose view of the repos may be narrower than the install's.
-            if token.startswith("ghs_") and repos and len(repos) < security_alerts_backfill._MAX_REPOS:
-                security_alerts_backfill.close_unlisted_repos(
-                    cur, tenant_id=payload.tenant_id, account_login=payload.account_login,
-                    listed_repos=repos, fetched_before=fetch_started,
-                )
-        conn.commit()
     except psycopg.Error as error:
         conn.rollback()
         log.warning("job %d failed to store backfilled alerts (attempt %d): %s", job_id, retry_count + 1, error)
         _requeue_for_retry(conn, job_id, retry_count, sanitize_error(error))
         return
 
-    if _mark_done(conn, job_id, {"ok": True, "alerts_stored": stored, "lists_complete": len(complete)}, retry_count):
-        log.info("job %d done: %d open alerts across %d lists for %s", job_id, stored, len(complete), payload.account_login)
+    if _mark_done(conn, job_id, {"ok": True, "alerts_stored": stored, "lists_complete": lists_complete}, retry_count):
+        log.info("job %d done: %d open alerts across %d lists for %s", job_id, stored, lists_complete, payload.account_login)
 
 
 def _handle_reconcile_org_membership(conn: psycopg.Connection, job_id: int, payload_raw: str, retry_count: int) -> None:
