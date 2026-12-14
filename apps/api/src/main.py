@@ -1,9 +1,10 @@
 import asyncio
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from src.core.config import settings
 from src.core.db import engine
@@ -63,6 +64,7 @@ from src.services.github_app import warn_if_private_key_invalid
 from src.services.membership_reconcile_loop import membership_reconcile_loop
 from src.services.scheduled_scan_loop import scheduled_scan_loop
 from src.services.retention_loop import retention_loop
+from src.services.scan_service import ScanAllErrored
 from src.services.security_alert_loop import security_alert_loop
 from src.services import retention_sweep
 from src.services.saved_token_health_loop import saved_token_health_loop
@@ -126,6 +128,20 @@ app = FastAPI(
 )
 app.add_exception_handler(RequestValidationError, validation_error_handler)
 app.add_exception_handler(CodedHTTPException, coded_http_exception_handler)
+
+
+async def _scan_all_errored_handler(_request: Request, _exc: ScanAllErrored) -> JSONResponse:
+    # Raised by scan_service.persist_scan for any scan route: nothing was assessed, so nothing was stored (#1384).
+    return JSONResponse(
+        status_code=502,
+        content={
+            "detail": "Every scored check errored (expired or revoked token, rate limit or a GitHub outage), so "
+            "the scan was not stored and the previous score stays. Check the GitHub token and try again later."
+        },
+    )
+
+
+app.add_exception_handler(ScanAllErrored, _scan_all_errored_handler)
 # Each add_middleware wraps the ones before it. The cookie-origin check goes in first so it sits inside all
 # the others: a refusal then still gets the request id and the security headers, and (being inside CORS) the
 # CORS headers the UI needs to read it.
