@@ -26,6 +26,7 @@ from src.core.rbac import OrgContext, require_org_role
 from src.repositories import api_token_repo, audit_repo, org_repo, scan_results_repo, tenant_repo
 from src.repositories.api_token_repo import ResolvedToken
 from src.routers.analytics import _run_overview
+from src.services import waivers
 from src.services.scan_service import persist_scan_and_alert
 from src.schemas.api_token import (
     ApiTokenCreate,
@@ -190,7 +191,10 @@ def _scan_age_seconds(scanned_at: str | None) -> int | None:
 
 
 def _score_out(org_login: str, scan: dict, *, reused: bool) -> ScoreOut:
+    lift = waivers.waiver_lift(scan) if any(isinstance(c, dict) and c.get("waived") for c in scan["checks"]) else None
     return ScoreOut(
+        score_without_waivers=None if lift is None else scan["score"] - lift,
+        waivers_add=lift,
         org=org_login,
         score=scan["score"],
         total_checks=scan["total_checks"],

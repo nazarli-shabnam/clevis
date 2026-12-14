@@ -927,3 +927,19 @@ def test_only_org_admins_can_read_or_change_the_policy(db, acme):
     member = _client(db, acme["member"])
     assert member.get("/orgs/acme/api-token-policy").status_code == 403
     assert member.put("/orgs/acme/api-token-policy", json={"revoke_on_creator_leave": True}).status_code == 403
+
+
+def test_score_api_reports_the_score_without_waivers_only_when_a_check_is_waived(db, acme):
+    token = _new_token(db, acme)
+    _scan(db, acme["org"], score=50)
+    plain = _client(db).get("/api/v1/orgs/acme/score", headers=_bearer(token)).json()
+    assert plain["score_without_waivers"] is None and plain["waivers_add"] is None
+
+    waived = [
+        {"id": "repository_secret_scanning_enabled", "title": "Secret scanning", "status": "fail", "value": {}, "scored": False,
+         "waived": {"waiver_ids": [1], "until": "2099-01-01T00:00:00+00:00", "reason": "r", "owner": "o", "repos": None}},
+        {"id": "organization_members_mfa_required", "title": "MFA", "status": "pass", "value": True, "scored": True},
+    ]
+    _scan(db, acme["org"], score=100, checks=waived)
+    body = _client(db).get("/api/v1/orgs/acme/score", headers=_bearer(token)).json()
+    assert body["score"] == 100 and body["score_without_waivers"] == 50 and body["waivers_add"] == 50
