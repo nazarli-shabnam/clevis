@@ -533,6 +533,8 @@ class Membership(Base):
     __tablename__ = "memberships"
     __table_args__ = (
         UniqueConstraint("tenant_id", "user_id", name="uq_memberships_tenant_user"),
+        # Created by 0047 and widened to include "pat" by 0101; `alembic check` does not compare CHECK constraints.
+        CheckConstraint("source IN ('github', 'invite', 'pat')", name="ck_memberships_source"),
         # The unique constraint leads with tenant_id, so "which tenants is this user in" needs its own index (0098).
         Index("ix_memberships_user_id", "user_id"),
     )
@@ -541,8 +543,9 @@ class Membership(Base):
     tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), nullable=False)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
     role: Mapped[str] = mapped_column(String, nullable=False)  # "admin" | "member"
-    # How access was granted: "github" (verified GitHub org status) or "invite" (accepted
-    # invitation). GitHub-driven reconciliation only ever demotes/deletes "github" rows.
+    # How access was granted: "github" (verified GitHub org status), "invite" (accepted
+    # invitation) or "pat" (org connected by pasting a PAT). GitHub-driven reconciliation only
+    # ever demotes/deletes "github" and "pat" rows.
     source: Mapped[str] = mapped_column(Text, nullable=False, default="github", server_default="github")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
