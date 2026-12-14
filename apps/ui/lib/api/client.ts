@@ -526,8 +526,11 @@ export const api = {
     },
     // The API answers 403 when the caller has no scans or installation for this owner -- the normal
     // never-scanned state, not a failure -- so that reads as an empty history.
-    history: (owner: string) =>
-      get<AnalyticsHistoryResponse>(`/me/analytics/history?owner=${encodeURIComponent(owner)}`).catch(
+    // `range` returns the last scan of each day in that window instead of the last 30 scans.
+    history: (owner: string, range?: "30d" | "90d" | "1y") =>
+      get<AnalyticsHistoryResponse>(
+        `/me/analytics/history?owner=${encodeURIComponent(owner)}${range ? `&range=${range}` : ""}`,
+      ).catch(
         (err: unknown) => {
           if (err instanceof ApiError && err.status === 403) return []
           throw err

@@ -591,13 +591,27 @@ async def personal_analytics_overview(
     return result
 
 
+_TREND_RANGE_DAYS = {"30d": 30, "90d": 90, "1y": 365}
+TrendRange = Literal["30d", "90d", "1y"]
+
+
+def _history_window(trend_range: TrendRange | None) -> dict:
+    """``list_recent`` arguments for the history endpoints. No range keeps the last 30 scans; a range returns the last
+    scan of each day in that window, so a quarter or a year stays bounded however many CI scans ran."""
+    if trend_range is None:
+        return {"limit": 30}
+    since = datetime.now(timezone.utc) - timedelta(days=_TREND_RANGE_DAYS[trend_range])
+    return {"limit": _TREND_RANGE_DAYS[trend_range] + 1, "since": since, "daily": True}
+
+
 @router.get("/orgs/{org_login}/analytics/history", response_model=list[ScanHistoryEntry])
 def org_analytics_history(
+    trend_range: TrendRange | None = Query(None, alias="range"),
     ctx: OrgContext = Depends(require_org_role(min_role="member")),
     db: Session = Depends(get_db),
 ):
     return scan_results_repo.list_recent(
-        db, owner=ctx.org.github_login, limit=30, org_tenant_id=ctx.org.tenant_id
+        db, owner=ctx.org.github_login, org_tenant_id=ctx.org.tenant_id, **_history_window(trend_range)
     )
 
 
@@ -699,13 +713,14 @@ def org_actions_usage(
 @router.get("/me/analytics/history", response_model=list[ScanHistoryEntry])
 def personal_analytics_history(
     owner: str,
+    trend_range: TrendRange | None = Query(None, alias="range"),
     user: UserOut = Depends(require_auth),
     db: Session = Depends(get_db),
 ):
     scope = _user_history_scope(db, user, owner)
     if scope is None:
         raise HTTPException(status_code=403, detail="You don't have access to this owner's scan history")
-    return scan_results_repo.list_recent(db, limit=30, **_scope_filters(scope, owner, user))
+    return scan_results_repo.list_recent(db, **_history_window(trend_range), **_scope_filters(scope, owner, user))
 
 
 # Compliance export: scan history with per-check breakdown over an optional [since, until] window.

@@ -44,6 +44,12 @@ const TABS = [
 
 type TabId = (typeof TABS)[number]["id"]
 
+const TREND_RANGES = [
+  { id: "30d", label: "30 days" },
+  { id: "90d", label: "90 days" },
+  { id: "1y", label: "1 year" },
+] as const
+
 function ScoreGauge({ score, failed, total, change, waivers }: { score: number | null; failed: number; total: number; change?: ScoreChange | null; waivers?: { without: number; adds: number } | null }) {
   const r = 38
   const circumference = 2 * Math.PI * r
@@ -118,6 +124,9 @@ export default function SecurityPage() {
 
   const tab = (searchParams.get("tab") ?? "all") as TabId
   const severityFilter = (searchParams.get("severity") ?? "all") as "all" | "high" | "medium" | "low"
+  // The score trend's window, kept in the URL (?trend=30d|90d|1y). Without it the chart shows the last 10 scans.
+  const trendParam = searchParams.get("trend")
+  const trendRange = trendParam === "30d" || trendParam === "90d" || trendParam === "1y" ? trendParam : null
   const statusFilter = tab === "fail" ? "fail" : "all"
 
   // Which stored scan is open (and the one it is compared with) lives in the URL, so "see the scan from
@@ -145,7 +154,7 @@ export default function SecurityPage() {
     document.getElementById("scan-history")?.scrollIntoView?.({ behavior: "smooth", block: "nearest" })
   }
 
-  function setFilter(key: "tab" | "severity", value: string) {
+  function setFilter(key: "tab" | "severity" | "trend", value: string) {
     const params = new URLSearchParams(searchParams.toString())
     if (value === "all") params.delete(key)
     else params.set(key, value)
@@ -267,6 +276,13 @@ export default function SecurityPage() {
     enabled: hasOrgLogin(lookupOwner),
   })
 
+  // A chosen window loads its own bucketed history (one point per day); the default keeps using the list above.
+  const trendQuery = useQuery({
+    queryKey: ["analytics.history", lookupOwner, trendRange],
+    queryFn: () => api.analytics.history(lookupOwner, trendRange ?? undefined),
+    enabled: hasOrgLogin(lookupOwner) && trendRange !== null,
+  })
+
   // The org's newest stored scan, shown until a fresh scan replaces it. A 403/404 (not a Clevis org of the
   // caller's, or never scanned) just means there is nothing stored to show.
   const storedScanQuery = useQuery({
@@ -369,8 +385,8 @@ export default function SecurityPage() {
     />
   ) : null
 
-  const trendData = (historyQuery.data ?? [])
-    .slice(0, 10)
+  const trendRows = trendRange === null ? (historyQuery.data ?? []).slice(0, 10) : (trendQuery.data ?? [])
+  const trendData = [...trendRows]
     .reverse()
     .flatMap((h) =>
       h.score === null
@@ -616,18 +632,43 @@ export default function SecurityPage() {
               </div>
             )}
 
-            {trendData.length > 1 && (
+            {(trendData.length > 1 || trendRange !== null) && (
               <div className="px-4 py-4 border-b border-border">
-                <span className="text-xs font-medium text-muted-foreground block mb-2">
-                  Score trend (last {trendData.length} scans) — click a point to see that scan
-                </span>
-                <AreaTimeChart
-                  data={trendData}
-                  label="score"
-                  height={140}
-                  onPointClick={(i) => selectScans(trendData[i].id, null)}
-                  target={target}
-                />
+                <div className="flex items-center justify-between gap-3 mb-2">
+                  <span className="text-xs font-medium text-muted-foreground">
+                    {trendRange === null
+                      ? `Score trend (last ${trendData.length} scans)`
+                      : `Score trend (${TREND_RANGES.find((r) => r.id === trendRange)?.label.toLowerCase()}, last scan of each day)`}{" "}
+                    — click a point to see that scan
+                  </span>
+                  <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                    Range
+                    <select
+                      aria-label="Score trend range"
+                      value={trendRange ?? "scans"}
+                      onChange={(e) => setFilter("trend", e.target.value === "scans" ? "all" : e.target.value)}
+                      className="h-7 rounded-md border border-input bg-transparent px-2 text-xs text-foreground"
+                    >
+                      <option value="scans">Last 10 scans</option>
+                      {TREND_RANGES.map((r) => (
+                        <option key={r.id} value={r.id}>{r.label}</option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+                {trendData.length > 1 ? (
+                  <AreaTimeChart
+                    data={trendData}
+                    label="score"
+                    height={140}
+                    onPointClick={(i) => selectScans(trendData[i].id, null)}
+                    target={target}
+                  />
+                ) : (
+                  <p className="text-xs text-muted-foreground">
+                    {trendQuery.isLoading ? "Loading…" : "Not enough scans in this range to draw a trend."}
+                  </p>
+                )}
               </div>
             )}
 
