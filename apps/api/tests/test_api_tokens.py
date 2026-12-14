@@ -168,9 +168,7 @@ def test_score_returns_latest_scan_without_check_values(db, acme):
 
 def test_score_marks_a_waived_check_as_waived_and_unscored(db, acme):
     token = _new_token(db, acme)
-    checks = [dict(c) for c in CHECKS]
-    checks[0].update(waived={"until": None}, scored=False)
-    _scan(db, acme["org"], score=100, checks=checks)
+    _waived_scan(db, acme["org"])  # a real, active waiver: a bare "waived" stamp with no waiver behind it counts as lapsed
 
     body = _client(db).get("/api/v1/orgs/acme/score", headers=_bearer(token)).json()
 
@@ -666,7 +664,7 @@ def test_an_in_flight_badge_lookup_cannot_repopulate_the_cache_after_an_opt_out(
     class _SlowDb:
         def execute(self, *_args, **_kwargs):
             api_tokens._badge_invalidate("Acme")  # the opt-out lands while this read is in flight
-            return SimpleNamespace(scalar=lambda: 80)
+            return SimpleNamespace(first=lambda: SimpleNamespace(score=80, checks_json="[]", tenant_id=1, org_id=1))
 
     request = SimpleNamespace(client=SimpleNamespace(host="203.0.113.9"))
 
@@ -685,7 +683,7 @@ def test_an_undisturbed_badge_lookup_is_still_cached(db):
     class _Db:
         def execute(self, *_args, **_kwargs):
             calls.append(1)
-            return SimpleNamespace(scalar=lambda: 91)
+            return SimpleNamespace(first=lambda: SimpleNamespace(score=91, checks_json="[]", tenant_id=1, org_id=1))
 
     request = SimpleNamespace(client=SimpleNamespace(host="203.0.113.10"))
 

@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 
 from src.core.auth import UserOut, require_auth
-from src.core.db import RepoOwner, User, get_db
+from src.core.db import RepoOwner, User, get_db, set_session_tenant
 from src.repositories import installation_repo, org_membership_repo, org_repo
 from src.routers.repos import router
 from src.services import repo_owner_sweep
@@ -71,6 +71,7 @@ def test_sweep_records_owners_and_an_empty_list_for_a_repo_without_codeowners(db
 def test_sweep_skips_archived_repos_drops_vanished_ones_and_ignores_orgs_without_the_app(db):
     org = _org(db, "owners-b")
     bare = _org(db, "owners-bare", installed=False)
+    set_session_tenant(db, org.tenant_id)  # _org() above left the session on the other org's tenant
     db.add(RepoOwner(tenant_id=org.tenant_id, repo="gone", owners=["@x"]))
     db.commit()
     _sweep(db, [{"name": "live"}, {"name": "old", "archived": True}], {"live:CODEOWNERS": "* @bob\n"})

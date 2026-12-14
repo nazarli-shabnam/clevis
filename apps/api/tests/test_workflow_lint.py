@@ -384,7 +384,7 @@ def test_repo_without_workflows_dir_returns_empty_findings(client, db, user):
             "/orgs/acme/repos/acme/api/workflow-lint", json={"token": "ghp_admin"}
         )
     assert resp.status_code == 200
-    assert resp.json() == {"findings": [], "fixable": False, "pr_url": None}
+    assert resp.json() == {"findings": [], "fixable": False, "fix_paths": [], "pr_url": None}
 
 
 def test_personal_route_scan_needs_only_membership_and_audits_under_personal_tenant(client, db, user):
