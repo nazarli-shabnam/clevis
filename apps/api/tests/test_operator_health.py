@@ -152,7 +152,7 @@ def test_redis_down_still_answers_with_the_database_numbers(http, token):
 
 def test_per_org_scan_age_and_failing_destinations(http, token, db):
     scanned = org_repo.get_or_create(db, github_login="scanned-org")
-    never = org_repo.get_or_create(db, github_login="never-org")
+    org_repo.get_or_create(db, github_login="never-org")
     scan_results_repo.insert(db, owner="scanned-org", score=90, total_checks=3, failed_checks=0, checks=[], tenant_id=scanned.tenant_id)
     for name, status in (("a", "failed"), ("b", "ok"), ("c", "failed")):
         db.add(NotificationDestination(
