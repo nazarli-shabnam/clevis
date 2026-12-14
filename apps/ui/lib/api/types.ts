@@ -1051,6 +1051,8 @@ export interface WorkflowLintFinding {
 export interface WorkflowLintResponse {
   findings: WorkflowLintFinding[]
   fixable: boolean
+  /** Workflow files the fix PR would rewrite. */
+  fix_paths?: string[]
   pr_url: string | null
 }
 
