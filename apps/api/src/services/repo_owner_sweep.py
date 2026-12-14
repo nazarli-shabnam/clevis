@@ -36,7 +36,9 @@ def _codeowners_text(client: GitHubClient, org: str, repo: str) -> str:
             if exc.response.status_code == 404:
                 continue
             raise
-        if isinstance(body, dict) and body.get("type") == "file" and body.get("encoding") == "base64":
+        if isinstance(body, dict) and body.get("type") == "file":
+            if body.get("encoding") != "base64":  # a 1-100 MB file comes back empty with encoding "none": unreadable, not ownerless
+                raise ValueError(f"{path} is not returned inline")
             return base64.b64decode(body.get("content") or "").decode("utf-8", errors="replace")
     return ""
 

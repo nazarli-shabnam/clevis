@@ -58,6 +58,9 @@ function EditForm({
   onDone: () => void
 }) {
   const isEmail = dest.kind === "email"
+  // What the form opened with: a filter is only sent once edited, so a refresh of `dest` (another admin's change)
+  // is not overwritten by an untouched draft.
+  const [initial] = useState(() => ({ severity: dest.min_severity ?? "", glob: dest.repo_glob ?? "" }))
   const [name, setName] = useState(dest.name)
   const [minDrop, setMinDrop] = useState(String(dest.min_score_drop))
   const [minSeverity, setMinSeverity] = useState(dest.min_severity ?? "")
@@ -74,8 +77,8 @@ function EditForm({
   const body: NotificationDestinationPatch = {}
   if (name.trim() !== dest.name) body.name = name.trim()
   if (Number(minDrop) !== dest.min_score_drop) body.min_score_drop = Number(minDrop)
-  if (minSeverity !== (dest.min_severity ?? "")) body.min_severity = (minSeverity || null) as NotificationDestinationPatch["min_severity"]
-  if (repoGlob.trim() !== (dest.repo_glob ?? "")) body.repo_glob = repoGlob.trim() || null
+  if (minSeverity !== initial.severity) body.min_severity = (minSeverity || null) as NotificationDestinationPatch["min_severity"]
+  if (repoGlob.trim() !== initial.glob) body.repo_glob = repoGlob.trim() || null
   if (isEmail) {
     if (recipientList.join(",") !== (dest.recipients ?? []).join(",")) body.recipients = recipientList
   } else {

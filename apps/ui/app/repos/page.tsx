@@ -395,7 +395,7 @@ function ReposView() {
     enabled: loadedOrg !== "",
     retry: false,
   })
-  const ownerMap = useMemo(() => ownersQuery.data ?? {}, [ownersQuery.data])
+  const ownerMap = useMemo(() => Object.assign(Object.create(null) as Record<string, string[]>, ownersQuery.data), [ownersQuery.data]) // no prototype: a repo named "constructor" must not find an inherited member
   const ownerNames = useMemo(() => [...new Set(Object.values(ownerMap).flat())].sort(), [ownerMap])
   const [ownerFilter, setOwnerFilter] = useState("")
   const activeOwner = ownerNames.includes(ownerFilter) ? ownerFilter : ""

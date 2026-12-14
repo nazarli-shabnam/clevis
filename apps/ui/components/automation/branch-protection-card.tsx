@@ -214,7 +214,7 @@ export function BranchProtectionCard({ org, token, repos, initialSelected = [] }
             </div>
 
             <ConfirmDialog
-              open={confirmApply}
+              open={confirmApply && canSubmit && !previewStale}
               onOpenChange={setConfirmApply}
               variant="default"
               title={`Apply branch protection to ${selected.size} repo${selected.size === 1 ? "" : "s"}?`}
@@ -225,7 +225,10 @@ export function BranchProtectionCard({ org, token, repos, initialSelected = [] }
               }. This writes to GitHub.`}
               confirmLabel="Apply protection"
               pending={apply.isPending}
-              onConfirm={() => apply.mutate(undefined, { onSettled: () => setConfirmApply(false) })}
+              onConfirm={() => {
+                if (!canSubmit || previewStale) return setConfirmApply(false) // the preset hydrated after the preview
+                apply.mutate(undefined, { onSettled: () => setConfirmApply(false) })
+              }}
             />
 
             {message && <p role={apply.isError || preview.isError ? "alert" : "status"} className="text-xs text-muted-foreground">{message}</p>}

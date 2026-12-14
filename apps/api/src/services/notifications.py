@@ -418,7 +418,9 @@ def passes_filter(dest: NotificationDestination, item: dict) -> bool:
         return False
     if dest.repo_glob:
         repo = str(item.get("repo") or "").lower()
-        if not any(fnmatch.fnmatchcase(repo, g.strip().lower()) for g in dest.repo_glob.split(",") if g.strip()):
+        short = repo.rsplit("/", 1)[-1]  # alerts carry "owner/name"; a pattern without "/" matches the bare name
+        globs = [g.strip().lower() for g in dest.repo_glob.split(",") if g.strip()]
+        if not any(fnmatch.fnmatchcase(repo if "/" in g else short, g) for g in globs):
             return False
     return True
 

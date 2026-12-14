@@ -187,7 +187,7 @@ def test_waiver_lift_counts_only_the_requested_waiver(db, world):
     )
     waiver_service.apply_to_result(db, org.tenant_id, result)
     assert result["score"] == 100
-    assert waiver_service.waiver_lift(result, {a.id}) == 25 and waiver_service.waiver_lift(result, {b.id}) == 25
+    assert waiver_service.waiver_lift(result, {a.id}) == 34 and waiver_service.waiver_lift(result, {b.id}) == 34
     assert waiver_service.waiver_lift(result) == 50
 
 

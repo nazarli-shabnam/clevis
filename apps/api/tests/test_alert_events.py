@@ -305,6 +305,16 @@ def test_a_repo_glob_filters_by_repository_and_a_destination_left_with_nothing_i
     assert db.query(AuditLog).filter(AuditLog.action == "notification.sent").count() == 2
 
 
+def test_an_unqualified_glob_matches_the_bare_name_of_an_owner_qualified_repo():
+    from src.core.db import NotificationDestination
+
+    item = {"repo": "acme/api-server"}
+    assert notifications.passes_filter(NotificationDestination(repo_glob="api-*"), item)
+    assert notifications.passes_filter(NotificationDestination(repo_glob="acme/api-*"), item)
+    assert not notifications.passes_filter(NotificationDestination(repo_glob="web-*"), item)
+    assert not notifications.passes_filter(NotificationDestination(repo_glob="other/api-*"), item)
+
+
 def test_sla_breaches_are_filtered_too(db, acme):
     org = acme["org"]
     dest = _dest(db, org, events=("sla_breach",), min_severity="critical")
