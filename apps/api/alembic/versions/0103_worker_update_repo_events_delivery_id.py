@@ -34,6 +34,18 @@ def upgrade() -> None:
         $$;
         """
     )
+    # The worker's tests run as clevis_api in CI (see docs/self-hosting.md), so it needs the same grant.
+    op.execute(
+        """
+        DO $$
+        BEGIN
+            IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'clevis_api') THEN
+                GRANT UPDATE (delivery_id) ON repo_events TO clevis_api;
+            END IF;
+        END
+        $$;
+        """
+    )
 
 
 def downgrade() -> None:
@@ -43,6 +55,17 @@ def downgrade() -> None:
         BEGIN
             IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'clevis_worker') THEN
                 REVOKE UPDATE (delivery_id) ON repo_events FROM clevis_worker;
+            END IF;
+        END
+        $$;
+        """
+    )
+    op.execute(
+        """
+        DO $$
+        BEGIN
+            IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'clevis_api') THEN
+                REVOKE UPDATE (delivery_id) ON repo_events FROM clevis_api;
             END IF;
         END
         $$;
