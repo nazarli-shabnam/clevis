@@ -55,6 +55,8 @@ class FindingOut(BaseModel):
 class LintResponse(BaseModel):
     findings: list[FindingOut]
     fixable: bool
+    # The workflow files the auto-fix PR would rewrite, so the UI can say what "Open fix PR" will change.
+    fix_paths: list[str] = []
     pr_url: str | None = None
 
 
@@ -85,6 +87,7 @@ def _run(
             for f in result.findings
         ],
         fixable=result.fixable,
+        fix_paths=sorted(result.fixes),
         pr_url=pr_url,
     )
 

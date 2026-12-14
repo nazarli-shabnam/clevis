@@ -1,7 +1,9 @@
 "use client"
 
+import { useState } from "react"
 import { useMutation } from "@tanstack/react-query"
 import { Button } from "@/components/ui/button"
+import { ConfirmDialog } from "@/components/ui/confirm-dialog"
 import { api } from "@/lib/api/client"
 import type { WorkflowLintResponse } from "@/lib/api/types"
 
@@ -28,6 +30,7 @@ export function WorkflowLintCard({ owner, repo, token, canOpenFixPr = true }: Pr
       api.workflowLint.scan(owner.trim(), repo.trim(), { open_pr: openPr }, token),
   })
 
+  const [confirmPr, setConfirmPr] = useState(false)
   const data = scan.data as WorkflowLintResponse | undefined
   const error = scan.error instanceof Error ? scan.error.message : null
   const ready = owner.trim().length > 0 && repo.trim().length > 0
@@ -48,13 +51,27 @@ export function WorkflowLintCard({ owner, repo, token, canOpenFixPr = true }: Pr
             {scan.isPending ? "Scanning…" : "Lint workflows"}
           </Button>
           {data?.fixable && canOpenFixPr && (
-            <Button size="sm" disabled={scan.isPending} onClick={() => scan.mutate(true)}>
+            <Button size="sm" disabled={scan.isPending} onClick={() => setConfirmPr(true)}>
               Open fix PR
             </Button>
           )}
           {data?.fixable && !canOpenFixPr && (
             <span className="text-xs text-muted-foreground">Opening a fix PR requires an organization admin.</span>
           )}
+          <ConfirmDialog
+            open={confirmPr}
+            onOpenChange={setConfirmPr}
+            variant="default"
+            title={`Open a fix PR in ${owner.trim()}/${repo.trim()}?`}
+            description={`Creates a branch and a pull request${
+              data?.fix_paths?.length
+                ? ` that rewrites ${data.fix_paths.length} workflow file${data.fix_paths.length === 1 ? "" : "s"}: ${data.fix_paths.join(", ")}`
+                : " with the automatic workflow fix"
+            }. The workflows are re-checked first, and nothing is merged.`}
+            confirmLabel="Open pull request"
+            pending={scan.isPending}
+            onConfirm={() => scan.mutate(true, { onSettled: () => setConfirmPr(false) })}
+          />
         </div>
 
         {error && <p className="text-xs text-red-500">{error}</p>}

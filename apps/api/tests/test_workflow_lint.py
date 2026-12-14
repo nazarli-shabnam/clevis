@@ -613,3 +613,18 @@ def test_workflow_files_with_url_characters_in_their_name_are_fetched_and_fixed_
     contents_calls = [(m, p) for m, p in paths if "/contents/.github/workflows/" in p]
     assert ("PUT", "/repos/acme/api/contents/.github/workflows/deploy%20%231.yml") in contents_calls
     assert all("#" not in p for _, p in contents_calls)
+
+
+def test_the_response_lists_the_files_the_fix_pr_would_rewrite():
+    from unittest.mock import patch
+
+    from src.routers.workflow_lint import _run
+    from src.services.workflow_lint import Finding, LintResult
+
+    result = LintResult(findings=[Finding("b.yml", "r", "high", "m")], fixes={"b.yml": "x", "a.yml": "y"})
+    with (
+        patch("src.routers.workflow_lint.audit_repo.write"),
+        patch("src.routers.workflow_lint.workflow_lint.lint_all", return_value=result),
+    ):
+        resp = _run(None, "admin@example.com", 1, None, "acme", "api", False)
+    assert resp.fixable and resp.fix_paths == ["a.yml", "b.yml"] and resp.pr_url is None
