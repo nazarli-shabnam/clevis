@@ -8,6 +8,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { PageHeader } from "@/components/page-header"
 import { ScanChangesCard, scanChangesKey } from "@/components/scan-changes-card"
 import { scoreChangeFrom, scoreChangeText, type ScoreChange } from "@/lib/score-change"
+import { scoreWithoutWaivers } from "@/lib/score-waivers"
 import { ScanExplorer } from "@/components/scan-explorer"
 import { EmptyStateNoAccount } from "@/components/empty-state"
 import { CheckCard } from "@/components/check-card"
@@ -43,7 +44,7 @@ const TABS = [
 
 type TabId = (typeof TABS)[number]["id"]
 
-function ScoreGauge({ score, failed, total, change }: { score: number | null; failed: number; total: number; change?: ScoreChange | null }) {
+function ScoreGauge({ score, failed, total, change, waivers }: { score: number | null; failed: number; total: number; change?: ScoreChange | null; waivers?: { without: number; adds: number } | null }) {
   const r = 38
   const circumference = 2 * Math.PI * r
   const progress = ((score ?? 0) / 100) * circumference
@@ -72,6 +73,11 @@ function ScoreGauge({ score, failed, total, change }: { score: number | null; fa
         {change && (
           <p className={`text-xs mt-0.5 ${"points" in change && change.points > 0 ? "text-accent" : "points" in change && change.points < 0 ? "text-destructive" : "text-muted-foreground"}`}>
             {"points" in change ? scoreChangeText(change) : change.note}
+          </p>
+        )}
+        {waivers && (
+          <p className="text-xs mt-0.5 text-muted-foreground">
+            Without waivers: {waivers.without} (waivers add +{waivers.adds})
           </p>
         )}
         <div className="flex items-center gap-2 mt-2">
@@ -600,6 +606,7 @@ export default function SecurityPage() {
                   failed={shown.failed_checks}
                   total={shown.total_checks}
                   change={scoreChange}
+                  waivers={scoreWithoutWaivers(shown.checks, shown.score)}
                 />
                 {statusBreakdown.length > 0 && (
                   <div className="px-4 py-4 sm:border-l border-border">

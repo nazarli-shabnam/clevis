@@ -471,10 +471,15 @@ def notify_waiver_expiring(
     # The waivers entered different windows, so only the earliest deadline is stated for a group.
     many = len(expiring) != 1
     deadline = f"within {soonest} day{'s' if soonest != 1 else ''}"
+    # Each waiver's own lift, summed: they cover different checks, so the drop if all lapse is about this much.
+    drop = sum(e.get("score_drop") or 0 for e in expiring)
+    cost = f" Together they add about {drop} point{'s' if drop != 1 else ''} to the score." if drop and many else (
+        f" It adds {drop} point{'s' if drop != 1 else ''} to the score." if drop else ""
+    )
     text = (
         f"Clevis: {len(expiring)} check waiver{'s' if many else ''} for {org_login} "
         f"{'expire soon, the earliest ' + deadline if many else 'expires ' + deadline} ({names}). "
-        f"After a waiver lapses its check counts toward the score again."
+        f"After a waiver lapses its check counts toward the score again.{cost}"
         + (f" Renew {'them' if many else 'it'}: {renew_url}" if renew_url else "")
     )
     _notify_event(
