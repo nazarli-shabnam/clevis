@@ -648,6 +648,11 @@ class NotificationDestination(Base):
     # `score_drop` fires when a scan's score falls by at least this many points.
     min_score_drop: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("10"))
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+    # Alert filters (migration 0103), applied to the item-list events (new_critical_alert, sla_breach): only alerts at
+    # or above `min_severity` (low|medium|high|critical; NULL = all) and in a repo matching `repo_glob` (comma-separated
+    # case-insensitive globs; NULL = all) are sent. An alert with no severity (secret scanning) always passes the floor.
+    min_severity: Mapped[str | None] = mapped_column(String, nullable=True)
+    repo_glob: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Last time an alert claimed this destination; drives the cooldown (see notifications.notify_score_drop).
     last_notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # Delivery health (migration 0088), set by notification_repo.record_delivery after every send attempt.

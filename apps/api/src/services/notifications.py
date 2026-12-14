@@ -8,6 +8,7 @@ reason that never includes the URL, since a Slack/Teams webhook URL is itself a 
 
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import hmac
 import ipaddress
@@ -17,6 +18,7 @@ import re
 import socket
 import threading
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote, urlsplit, urlunsplit
@@ -404,6 +406,23 @@ def _plain_safe(value: object, limit: int = 80) -> str:
 _CHAT_KINDS = ("slack", "teams")
 
 
+_SEVERITY_RANK = {"low": 0, "medium": 1, "high": 2, "critical": 3}
+
+
+def passes_filter(dest: NotificationDestination, item: dict) -> bool:
+    """Whether an alert item ``{"repo", "severity"?}`` clears the destination's severity floor and repo glob. An item
+    with no (or an unrecognised) severity, such as a secret-scanning alert, is never held back by the floor."""
+    floor = _SEVERITY_RANK.get(dest.min_severity or "")
+    rank = _SEVERITY_RANK.get(str(item.get("severity") or "").lower())
+    if floor is not None and rank is not None and rank < floor:
+        return False
+    if dest.repo_glob:
+        repo = str(item.get("repo") or "").lower()
+        if not any(fnmatch.fnmatchcase(repo, g.strip().lower()) for g in dest.repo_glob.split(",") if g.strip()):
+            return False
+    return True
+
+
 def _notify_event(
     db: Session,
     tenant_id: int,
@@ -414,6 +433,8 @@ def _notify_event(
     *,
     actor: str,
     plain_text: str | None = None,
+    items: list[dict] | None = None,
+    rebuild: Callable[[list[dict]], tuple[str, str, dict]] | None = None,
 ) -> None:
     """Message every enabled destination subscribed to ``event`` and audit each delivery. Best-effort,
     like notify_score_drop: a delivery problem is audit-logged and swallowed, never raised to the caller.
@@ -422,15 +443,31 @@ def _notify_event(
     ``text`` goes to Slack/Teams; ``plain_text`` (when given) to email and generic webhooks instead, so a
     message built with _chat_safe names doesn't reach them with chat escaping such as ``&amp;``."""
     targets = [d for d in notification_repo.list_for_tenant(db, tenant_id) if d.enabled and event in d.events]
+    # `items` (with `rebuild`) lets a destination's severity floor and repo glob drop alerts from its own copy of
+    # the message: (chat text, plain text, data) is rebuilt for the ones that remain, and a destination left with
+    # none is not messaged at all.
+    messages: dict[int, tuple[str, str | None, dict]] = {}
+    for d in list(targets):
+        if items is None or rebuild is None:
+            messages[d.id] = (text, plain_text, data)
+            continue
+        kept = [i for i in items if passes_filter(d, i)]
+        if not kept:
+            targets.remove(d)
+        elif len(kept) == len(items):
+            messages[d.id] = (text, plain_text, data)
+        else:
+            messages[d.id] = rebuild(kept)
     if not targets:
         return
     allowed = allowed_emails_for(db, tenant_id, targets)
 
     def text_for(d: NotificationDestination) -> str:
-        return text if plain_text is None or d.kind in _CHAT_KINDS else plain_text
+        chat, plain, _ = messages[d.id]
+        return chat if plain is None or d.kind in _CHAT_KINDS else plain
 
     with ThreadPoolExecutor(max_workers=_MAX_PARALLEL_SENDS) as pool:
-        results = list(pool.map(lambda d: send(d, event, text_for(d), data, email_allowed=allowed), targets))
+        results = list(pool.map(lambda d: send(d, event, text_for(d), messages[d.id][2], email_allowed=allowed), targets))
     for dest, (ok, detail) in zip(targets, results):
         notification_repo.record_delivery(db, dest.id, ok, detail)
         audit_repo.write(
@@ -438,7 +475,7 @@ def _notify_event(
             actor=actor,
             action="notification.sent",
             target=org_login,
-            payload=sent_payload(dest, event, ok, detail, text_for(dest), data),
+            payload=sent_payload(dest, event, ok, detail, text_for(dest), messages[dest.id][2]),
             tenant_id=tenant_id,
         )
 
@@ -490,14 +527,17 @@ def notify_new_critical_alerts(
     critical/high alerts (secret-scanning alerts carry no severity and always count)."""
     if not alerts:
         return
-    def render(safe) -> str:
+    def render(alerts: list[dict], safe) -> str:
         shown = "; ".join(f"{safe(a['repo'])} ({safe(a['kind'].replace('_', ' '))} #{int(a['number'])})" for a in alerts[:5])
         more = f" and {len(alerts) - 5} more" if len(alerts) > 5 else ""
         return f"Clevis: {len(alerts)} new critical/high security alert{'s' if len(alerts) != 1 else ''} in {org_login}: {shown}{more}."
 
+    def build(alerts: list[dict]) -> tuple[str, str, dict]:
+        return render(alerts, _chat_safe), render(alerts, _plain_safe), {"org": org_login, "alerts": alerts}
+
+    chat, plain, data = build(alerts)
     _notify_event(
-        db, tenant_id, org_login, EVENT_NEW_CRITICAL_ALERT, render(_chat_safe), {"org": org_login, "alerts": alerts},
-        actor=actor, plain_text=render(_plain_safe),
+        db, tenant_id, org_login, EVENT_NEW_CRITICAL_ALERT, chat, data, actor=actor, plain_text=plain, items=alerts, rebuild=build
     )
 
 
@@ -508,10 +548,9 @@ def notify_sla_breaches(
     ``dependabot`` when absent, or ``code_scanning``) for open alerts that have just passed their SLA window."""
     if not breaches:
         return
-    kinds = {b.get("kind", "dependabot") for b in breaches}
-    noun = "Dependabot" if kinds == {"dependabot"} else "code scanning" if kinds == {"code_scanning"} else "security"
-
-    def render(safe) -> str:
+    def render(breaches: list[dict], safe) -> str:
+        kinds = {b.get("kind", "dependabot") for b in breaches}
+        noun = "Dependabot" if kinds == {"dependabot"} else "code scanning" if kinds == {"code_scanning"} else "security"
         shown = "; ".join(
             f"{safe(b['repo'])} #{int(b['number'])} ({safe(str(b['severity']))}, SLA {b['sla_days']}d)" for b in breaches[:5]
         )
@@ -521,9 +560,12 @@ def notify_sla_breaches(
             f"{'have' if len(breaches) != 1 else 'has'} passed the remediation SLA: {shown}{more}."
         )
 
+    def build(breaches: list[dict]) -> tuple[str, str, dict]:
+        return render(breaches, _chat_safe), render(breaches, _plain_safe), {"org": org_login, "breaches": breaches}
+
+    chat, plain, data = build(breaches)
     _notify_event(
-        db, tenant_id, org_login, EVENT_SLA_BREACH, render(_chat_safe), {"org": org_login, "breaches": breaches},
-        actor=actor, plain_text=render(_plain_safe),
+        db, tenant_id, org_login, EVENT_SLA_BREACH, chat, data, actor=actor, plain_text=plain, items=breaches, rebuild=build
     )
 
 
