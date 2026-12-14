@@ -10,11 +10,11 @@ are replaced on the next sync.
 Data risk: none. A new empty table; nothing existing is touched. Downgrade drops it and the derived owners with it
 (they are rebuilt by the next sweep).
 
-Numbering: written while #1857, #1863 and #1875 each also claimed ``0103`` off ``0102``. Whichever lands first keeps
-its number; re-point ``down_revision`` at the new head (and renumber if needed) before merging this one.
+Numbering: follows ``0104`` (destination alert filters) in the combined issues PR. Open PR #1857 also claims ``0103``
+off ``0102``; whichever lands second must renumber and re-point ``down_revision`` before merging.
 
-Revision ID: 0103
-Revises: 0102
+Revision ID: 0105
+Revises: 0104
 Create Date: 2026-12-14
 """
 
@@ -22,8 +22,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision = "0103"
-down_revision = "0102"
+revision = "0105"
+down_revision = "0104"
 branch_labels = None
 depends_on = None
 

@@ -149,7 +149,7 @@ BEGIN
 END
 $do$;
 
--- repo_owners (migration 0103): repository owners read from CODEOWNERS. The API's repo-owner sweep upserts it and the
+-- repo_owners (migration 0105): repository owners read from CODEOWNERS. The API's repo-owner sweep upserts it and the
 -- Repositories page reads it; account deletion deletes by tenant. Composite primary key, so no sequence; the worker
 -- never touches it.
 DO $do$
