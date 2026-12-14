@@ -236,6 +236,16 @@ export interface CheckWaiverInput {
   expires_at: string
 }
 
+// Manual fix guidance for a check (packages/checks guidance.py); absent on scans stored before it was recorded.
+export interface CheckGuide {
+  steps: string[]
+  docs_url: string
+  role: string
+  scope: "org" | "repo"
+  // Relative to GitHub's web root, with {owner} and {repo} placeholders.
+  settings_path?: string | null
+}
+
 export interface CheckResult {
   id: string
   title: string
@@ -243,6 +253,7 @@ export interface CheckResult {
   // values stay for autocomplete but an unknown one is still a valid, renderable value.
   severity: "high" | "medium" | "low" | (string & {})
   remediation: string
+  guide?: CheckGuide | null
   // Hygiene checks: shown, but excluded from the score unless the instance opts in.
   informational?: boolean
   // Whether this scan counted the check toward the score; absent on scans stored before it was recorded.
