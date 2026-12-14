@@ -394,6 +394,7 @@ function ReposView() {
     queryFn: () => api.repos.owners(loadedOrg),
     enabled: loadedOrg !== "",
     retry: false,
+    structuralSharing: false, // sharing can put a "__proto__" repo's new owners on the prototype, which the null-prototype copy below drops
   })
   const ownerMap = useMemo(() => Object.assign(Object.create(null) as Record<string, string[]>, ownersQuery.data), [ownersQuery.data]) // no prototype: a repo named "constructor" must not find an inherited member
   const ownerNames = useMemo(() => [...new Set(Object.values(ownerMap).flat())].sort(), [ownerMap])

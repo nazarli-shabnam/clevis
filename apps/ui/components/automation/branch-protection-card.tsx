@@ -198,6 +198,7 @@ export function BranchProtectionCard({ org, token, repos, initialSelected = [] }
                 disabled={!canSubmit}
                 onClick={() => {
                   apply.reset()
+                  setConfirmApply(false) // a new diff must be inspected before Apply opens the dialog again
                   setPreviewedSig(previewSig)
                   preview.mutate()
                 }}
