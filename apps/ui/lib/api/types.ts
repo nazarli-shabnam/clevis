@@ -164,12 +164,17 @@ export interface MyInvitation {
   expires_at: string
 }
 
+export type AlertSeverity = "low" | "medium" | "high" | "critical"
+
 export interface NotificationDestination {
   id: number
   kind: DestinationKind
   name: string
   events: AlertEvent[]
   min_score_drop: number
+  /** Alert filters for new-critical-alert and SLA-breach messages; null = no filter. */
+  min_severity?: AlertSeverity | null
+  repo_glob?: string | null
   enabled: boolean
   created_at: string
   /** generic webhooks only: a signing secret is set. The URL and secret are never returned. */
@@ -198,7 +203,7 @@ export interface NotificationDestinationInput {
 
 export type NotificationDestinationPatch = Partial<
   Pick<NotificationDestinationInput, "name" | "events" | "min_score_drop" | "url" | "secret" | "recipients">
-> & { enabled?: boolean; add_events?: AlertEvent[]; remove_events?: AlertEvent[]; remove_secret?: boolean }
+> & { min_severity?: AlertSeverity | null; repo_glob?: string | null; enabled?: boolean; add_events?: AlertEvent[]; remove_events?: AlertEvent[]; remove_secret?: boolean }
 
 export interface ApiToken {
   id: number

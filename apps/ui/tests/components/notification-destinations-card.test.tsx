@@ -414,6 +414,30 @@ describe("NotificationDestinationsCard", () => {
       await waitFor(() => expect(screen.queryByRole("form", { name: /^Edit / })).not.toBeInTheDocument())
     })
 
+    it("sets and clears the alert filters, sending null to clear (#1350)", async () => {
+      updateMock.mockResolvedValue(dest())
+      const form = await openEdit({ events: ["new_critical_alert"] })
+      fireEvent.change(within(form).getByLabelText("Minimum alert severity"), { target: { value: "critical" } })
+      fireEvent.change(within(form).getByLabelText("Only these repositories"), { target: { value: " api-* " } })
+      fireEvent.click(within(form).getByRole("button", { name: "Save changes" }))
+      await waitFor(() => expect(updateMock).toHaveBeenCalledWith("acme", 1, { min_severity: "critical", repo_glob: "api-*" }))
+    })
+
+    it("clears a stored filter with null and explains an active one on the row (#1350)", async () => {
+      updateMock.mockResolvedValue(dest())
+      const form = await openEdit({ events: ["sla_breach"], min_severity: "high", repo_glob: "api-*" })
+      fireEvent.change(within(form).getByLabelText("Minimum alert severity"), { target: { value: "" } })
+      fireEvent.change(within(form).getByLabelText("Only these repositories"), { target: { value: "" } })
+      fireEvent.click(within(form).getByRole("button", { name: "Save changes" }))
+      await waitFor(() => expect(updateMock).toHaveBeenCalledWith("acme", 1, { min_severity: null, repo_glob: null }))
+    })
+
+    it("tells the admin what an active filter drops (#1350)", async () => {
+      listMock.mockResolvedValue([dest({ events: ["new_critical_alert"], min_severity: "high", repo_glob: "api-*" })])
+      renderCard()
+      expect(await screen.findByText(/limited to high and above in repositories matching api-\*/)).toBeInTheDocument()
+    })
+
     it("rotates the URL and the signing secret of a webhook, never prefilled", async () => {
       updateMock.mockResolvedValue(dest())
       const form = await openEdit({ kind: "generic", signed: true })

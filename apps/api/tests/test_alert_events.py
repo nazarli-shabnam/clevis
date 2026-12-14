@@ -54,9 +54,9 @@ def acme(db):
     return {"org": org, "admin": admin, "member": member}
 
 
-def _dest(db, org, *, events=("score_drop",), enabled=True):
+def _dest(db, org, *, events=("score_drop",), enabled=True, **filters):
     return notification_repo.create(
-        db, tenant_id=org.tenant_id, kind="slack", name="n", encrypted_url="v2:x", events=list(events), enabled=enabled
+        db, tenant_id=org.tenant_id, kind="slack", name="n", encrypted_url="v2:x", events=list(events), enabled=enabled, **filters
     )
 
 
@@ -266,3 +266,66 @@ def test_github_derived_names_cannot_inject_chat_markup(db, acme):
     assert send.call_args_list[0].args[3]["failures"][0]["workflow"] == nasty
     assert "secret scanning #1" in send.call_args_list[1].args[2]
 
+
+# --- per-destination filters (#1350) ---
+
+ALERTS = [
+    {"repo": "api", "kind": "dependabot", "number": 1, "severity": "critical"},
+    {"repo": "web", "kind": "dependabot", "number": 2, "severity": "high"},
+    {"repo": "api", "kind": "secret_scanning", "number": 3, "severity": None},
+]
+
+
+def _sent(db, org, alerts=ALERTS):
+    with patch("src.services.notifications.send", return_value=(True, "HTTP 200")) as send:
+        notifications.notify_new_critical_alerts(db, org.tenant_id, "acme", alerts)
+    return {c.args[0].id: c for c in send.call_args_list}
+
+
+def test_a_severity_floor_keeps_only_alerts_at_or_above_it(db, acme):
+    org = acme["org"]
+    paging = _dest(db, org, events=("new_critical_alert",), min_severity="critical")
+    everything = _dest(db, org, events=("new_critical_alert",))
+    sent = _sent(db, org)
+    # The paging channel hears the critical one and the severity-less secret alert, not the "high" one.
+    assert [a["number"] for a in sent[paging.id].args[3]["alerts"]] == [1, 3]
+    assert "api (dependabot #1)" in sent[paging.id].args[2] and "web" not in sent[paging.id].args[2]
+    assert [a["number"] for a in sent[everything.id].args[3]["alerts"]] == [1, 2, 3]
+
+
+def test_a_repo_glob_filters_by_repository_and_a_destination_left_with_nothing_is_not_messaged(db, acme):
+    org = acme["org"]
+    web_only = _dest(db, org, events=("new_critical_alert",), repo_glob="we?")
+    either = _dest(db, org, events=("new_critical_alert",), repo_glob="nope-*, API")
+    nothing = _dest(db, org, events=("new_critical_alert",), repo_glob="nope-*")
+    sent = _sent(db, org)
+    assert [a["number"] for a in sent[web_only.id].args[3]["alerts"]] == [2]
+    assert [a["number"] for a in sent[either.id].args[3]["alerts"]] == [1, 3]  # globs are comma-separated and case-insensitive
+    assert nothing.id not in sent
+    assert db.query(AuditLog).filter(AuditLog.action == "notification.sent").count() == 2
+
+
+def test_sla_breaches_are_filtered_too(db, acme):
+    org = acme["org"]
+    dest = _dest(db, org, events=("sla_breach",), min_severity="critical")
+    breaches = [
+        {"repo": "api", "number": 1, "severity": "critical", "sla_days": 7},
+        {"repo": "web", "number": 2, "severity": "high", "sla_days": 30},
+    ]
+    with patch("src.services.notifications.send", return_value=(True, "HTTP 200")) as send:
+        notifications.notify_sla_breaches(db, org.tenant_id, "acme", breaches)
+    assert [b["number"] for b in send.call_args.args[3]["breaches"]] == [1]
+    assert dest.id == send.call_args.args[0].id
+
+
+def test_filters_can_be_set_and_cleared_through_the_api(db, acme):
+    client = _client(db, acme["admin"])
+    created = _create(client, events=["new_critical_alert"], min_severity="high", repo_glob="api-*").json()
+    assert (created["min_severity"], created["repo_glob"]) == ("high", "api-*")
+    url = f"/orgs/acme/notification-destinations/{created['id']}"
+
+    # Fields not sent are left alone; an explicit null (or an empty glob) clears.
+    assert client.patch(url, json={"name": "renamed"}).json()["min_severity"] == "high"
+    cleared = client.patch(url, json={"min_severity": None, "repo_glob": "  "}).json()
+    assert (cleared["min_severity"], cleared["repo_glob"]) == (None, None)
+    assert client.patch(url, json={"min_severity": "urgent"}).status_code == 422

@@ -60,6 +60,8 @@ function EditForm({
   const isEmail = dest.kind === "email"
   const [name, setName] = useState(dest.name)
   const [minDrop, setMinDrop] = useState(String(dest.min_score_drop))
+  const [minSeverity, setMinSeverity] = useState(dest.min_severity ?? "")
+  const [repoGlob, setRepoGlob] = useState(dest.repo_glob ?? "")
   const [recipients, setRecipients] = useState((dest.recipients ?? []).join(", "))
   const [url, setUrl] = useState("")
   const [secret, setSecret] = useState("")
@@ -72,6 +74,8 @@ function EditForm({
   const body: NotificationDestinationPatch = {}
   if (name.trim() !== dest.name) body.name = name.trim()
   if (Number(minDrop) !== dest.min_score_drop) body.min_score_drop = Number(minDrop)
+  if (minSeverity !== (dest.min_severity ?? "")) body.min_severity = (minSeverity || null) as NotificationDestinationPatch["min_severity"]
+  if (repoGlob.trim() !== (dest.repo_glob ?? "")) body.repo_glob = repoGlob.trim() || null
   if (isEmail) {
     if (recipientList.join(",") !== (dest.recipients ?? []).join(",")) body.recipients = recipientList
   } else {
@@ -107,6 +111,24 @@ function EditForm({
       <div>
         <label htmlFor={id("drop")} className="font-medium block mb-1.5">Score-drop threshold (points)</label>
         <Input id={id("drop")} type="number" min={1} max={100} value={minDrop} onChange={(e) => setMinDrop(e.target.value)} />
+      </div>
+      <div>
+        <label htmlFor={id("severity")} className="font-medium block mb-1.5">Minimum alert severity</label>
+        <select
+          id={id("severity")}
+          value={minSeverity}
+          onChange={(e) => setMinSeverity(e.target.value as typeof minSeverity)}
+          className="h-9 w-full rounded-md border border-input bg-transparent px-2 text-sm"
+        >
+          <option value="">All severities</option>
+          <option value="critical">Critical only</option>
+          <option value="high">High and above</option>
+          <option value="medium">Medium and above</option>
+        </select>
+      </div>
+      <div>
+        <label htmlFor={id("repos")} className="font-medium block mb-1.5">Only these repositories</label>
+        <Input id={id("repos")} maxLength={300} placeholder="e.g. api-*, payments (blank = all)" value={repoGlob} onChange={(e) => setRepoGlob(e.target.value)} />
       </div>
       {isEmail ? (
         <div className="sm:col-span-2">
@@ -243,6 +265,12 @@ function DestinationRow({ orgLogin, dest, selected, onToggle }: { orgLogin: stri
           )}
           {dest.recipients && dest.recipients.length > 0 && (
             <p className="text-muted-foreground break-all">{dest.recipients.join(", ")}</p>
+          )}
+          {(dest.min_severity || dest.repo_glob) && (dest.events.includes("new_critical_alert") || dest.events.includes("sla_breach")) && (
+            <p className="text-muted-foreground">
+              Security alerts here are limited to{dest.min_severity ? ` ${dest.min_severity === "critical" ? "critical" : `${dest.min_severity} and above`}` : " any severity"}
+              {dest.repo_glob ? ` in repositories matching ${dest.repo_glob}` : ""}; anything else is not sent to this destination.
+            </p>
           )}
           {dest.events.includes("score_drop") && (
             <p className="text-muted-foreground">Score-drop alerts fire at {dest.min_score_drop}+ points.</p>
