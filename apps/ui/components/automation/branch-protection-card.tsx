@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Button } from "@/components/ui/button"
+import { ConfirmDialog } from "@/components/ui/confirm-dialog"
 import { Input } from "@/components/ui/input"
 import { api } from "@/lib/api/client"
 import type {
@@ -12,7 +13,7 @@ import type {
 } from "@/lib/api/types"
 
 // Bulk branch-protection apply. Org-admin only; needs `Administration: write`. Apply is
-// two-step and always preceded by a dry-run diff.
+// always preceded by a dry-run diff and asks for confirmation in a dialog that names the repos.
 
 interface Props {
   org: string
@@ -20,6 +21,12 @@ interface Props {
   repos: RepoSummary[]
   /** Repo names to start selected (e.g. handed over from the Repositories page). */
   initialSelected?: readonly string[]
+}
+
+/** "a, b, c and 4 more" so a dialog names the targets without growing with a large selection. */
+function repoSummary(names: string[]): string {
+  const shown = names.slice(0, 5).join(", ")
+  return names.length > 5 ? `${shown} and ${names.length - 5} more` : shown
 }
 
 export function BranchProtectionCard({ org, token, repos, initialSelected = [] }: Props) {
@@ -48,7 +55,7 @@ export function BranchProtectionCard({ org, token, repos, initialSelected = [] }
     if (typeof p.allow_force_pushes === "boolean") setBlockForcePush(!p.allow_force_pushes)
     if (typeof p.allow_deletions === "boolean") setBlockDeletion(!p.allow_deletions)
   }, [saved.data, org, hydratedOrg])
-  const [applyArmed, setApplyArmed] = useState(false)
+  const [confirmApply, setConfirmApply] = useState(false)
 
   // Selected repos that no longer exist in the list (owner switched) shouldn't linger.
   useEffect(() => {
@@ -57,12 +64,6 @@ export function BranchProtectionCard({ org, token, repos, initialSelected = [] }
     const names = new Set(repos.map((r) => r.name))
     setSelected((prev) => new Set([...prev].filter((n) => names.has(n))))
   }, [repos])
-
-  useEffect(() => {
-    if (!applyArmed) return
-    const t = setTimeout(() => setApplyArmed(false), 4000)
-    return () => clearTimeout(t)
-  }, [applyArmed])
 
   const preset = (): BranchProtectionPreset => ({
     required_pull_request_reviews: { required_approving_review_count: reviewCount },
@@ -196,7 +197,6 @@ export function BranchProtectionCard({ org, token, repos, initialSelected = [] }
                 variant="outline"
                 disabled={!canSubmit}
                 onClick={() => {
-                  setApplyArmed(false)
                   apply.reset()
                   setPreviewedSig(previewSig)
                   preview.mutate()
@@ -207,24 +207,28 @@ export function BranchProtectionCard({ org, token, repos, initialSelected = [] }
               <Button
                 size="sm"
                 disabled={!canSubmit || previewStale}
-                onClick={() => {
-                  if (applyArmed) {
-                    setApplyArmed(false)
-                    apply.mutate()
-                  } else {
-                    setApplyArmed(true)
-                  }
-                }}
+                onClick={() => setConfirmApply(true)}
               >
-                {apply.isPending
-                  ? "Applying…"
-                  : applyArmed
-                    ? "Click again to confirm"
-                    : `Apply to ${selected.size} repo${selected.size === 1 ? "" : "s"}`}
+                {apply.isPending ? "Applying…" : `Apply to ${selected.size} repo${selected.size === 1 ? "" : "s"}`}
               </Button>
             </div>
 
-            {message && <p className="text-xs text-muted-foreground">{message}</p>}
+            <ConfirmDialog
+              open={confirmApply}
+              onOpenChange={setConfirmApply}
+              variant="default"
+              title={`Apply branch protection to ${selected.size} repo${selected.size === 1 ? "" : "s"}?`}
+              description={`Rewrites the default-branch protection of ${repoSummary([...selected])}: ${reviewCount} required approval${
+                reviewCount === 1 ? "" : "s"
+              }, force-pushes ${blockForcePush ? "blocked" : "allowed"}, deletion ${blockDeletion ? "blocked" : "allowed"}, ${
+                enforceAdmins ? "enforced on admins" : "not enforced on admins"
+              }. This writes to GitHub.`}
+              confirmLabel="Apply protection"
+              pending={apply.isPending}
+              onConfirm={() => apply.mutate(undefined, { onSettled: () => setConfirmApply(false) })}
+            />
+
+            {message && <p role={apply.isError || preview.isError ? "alert" : "status"} className="text-xs text-muted-foreground">{message}</p>}
 
             {diffs.length > 0 && (
               <div className="overflow-x-auto border border-border rounded-md">
