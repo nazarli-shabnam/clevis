@@ -7,6 +7,7 @@ nothing is written. Scans are single-flight per org and reused for a short windo
 """
 
 import asyncio
+import json
 import logging
 import threading
 import time
@@ -26,6 +27,7 @@ from src.core.rbac import OrgContext, require_org_role
 from src.repositories import api_token_repo, audit_repo, org_repo, scan_results_repo, tenant_repo
 from src.repositories.api_token_repo import ResolvedToken
 from src.routers.analytics import _run_overview
+from src.services import waivers
 from src.services.scan_service import persist_scan_and_alert
 from src.schemas.api_token import (
     ApiTokenCreate,
@@ -54,12 +56,18 @@ _SCAN_REUSE_SECONDS = 60
 _scan_locks: dict[str, asyncio.Lock] = {}
 
 
+def _with_current_waivers(db: Session, token: ResolvedToken, scan: dict) -> dict:
+    """The stored scan with waivers that have expired or been revoked since it ran no longer lifting the score."""
+    org = org_repo.get_by_id(db, token.org_id)
+    return waivers.refresh_lapsed(db, token.tenant_id, scan, score_hygiene=org_scores_hygiene(org))
+
+
 def _recent_scan(db: Session, token: ResolvedToken) -> dict | None:
     scan = scan_results_repo.latest_with_checks(db, token.org_login, token.tenant_id)
     if scan is None or not scan["scanned_at"]:
         return None
     age = datetime.now(timezone.utc) - datetime.fromisoformat(scan["scanned_at"])
-    return scan if age.total_seconds() < _SCAN_REUSE_SECONDS else None
+    return _with_current_waivers(db, token, scan) if age.total_seconds() < _SCAN_REUSE_SECONDS else None
 
 
 # --- token management (org admins, session auth) ---
@@ -224,7 +232,7 @@ def latest_score(org_login: str, token: ResolvedToken = Depends(require_scope("r
     scan = scan_results_repo.latest_with_checks(db, token.org_login, token.tenant_id)
     if scan is None:
         raise HTTPException(status_code=404, detail="No scan yet; run one with POST /api/v1/orgs/{org}/scan")
-    return _score_out(token.org_login, scan, reused=True)
+    return _score_out(token.org_login, _with_current_waivers(db, token, scan), reused=True)
 
 
 _RELEASE_LIMITER = anyio.CapacityLimiter(8)
@@ -377,6 +385,23 @@ def _badge_invalidate(org_login: str) -> None:
         _badge_cache.pop(org_login.lower(), None)
 
 
+def _current_badge_score(db: Session, row) -> int | None:
+    """The newest scan's score, minus the lift from waivers that have since expired or been revoked (#1385). The
+    waiver table is tenant-scoped, so it is only read (under that tenant) when the scan carries a waived stamp."""
+    if row is None:
+        return None
+    try:
+        checks = json.loads(row.checks_json or "[]")
+    except ValueError:
+        return row.score
+    if not isinstance(checks, list) or not any(isinstance(c, dict) and c.get("waived") for c in checks):
+        return row.score
+    set_session_tenant(db, row.tenant_id)
+    org = org_repo.get_by_id(db, row.org_id)
+    scan = {"score": row.score, "total_checks": 0, "failed_checks": 0, "checks": checks}
+    return waivers.refresh_lapsed(db, row.tenant_id, scan, score_hygiene=org_scores_hygiene(org))["score"]
+
+
 def _badge_score(db: Session, request: Request, org_login: str) -> int | None:
     key = org_login.lower()
     with _badge_lock:
@@ -388,7 +413,10 @@ def _badge_score(db: Session, request: Request, org_login: str) -> int | None:
     # cycling through org names.
     ip = request.client.host if request.client else "unknown"
     check_account_rate_limit(f"badge:{ip}", max_requests=_BADGE_MISS_LIMIT_PER_MINUTE)
-    score = db.execute(text("SELECT public_badge_score(:login)"), {"login": org_login}).scalar()
+    row = db.execute(
+        text("SELECT org_id, tenant_id, score, checks_json FROM public_badge_scan(:login)"), {"login": org_login}
+    ).first()
+    score = _current_badge_score(db, row)
     with _badge_lock:
         if epoch == _badge_epoch:
             if len(_badge_cache) >= _BADGE_CACHE_MAX_ENTRIES:
