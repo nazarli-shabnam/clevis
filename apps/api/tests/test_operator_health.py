@@ -11,7 +11,8 @@ from pydantic import SecretStr
 
 from src.core.auth import create_access_token
 from src.core.config import settings
-from src.core.db import Job, User, WebhookDelivery, get_db
+from src.core.db import Job, NotificationDestination, User, WebhookDelivery, get_db
+from src.repositories import org_repo, scan_results_repo
 from src.routers import operator_health
 
 SECRET = "w" * 40
@@ -147,3 +148,20 @@ def test_redis_down_still_answers_with_the_database_numbers(http, token):
     assert resp.status_code == 200
     assert _value(resp.text, "clevis_redis_up") == 0
     assert "clevis_jobs{" in resp.text
+
+
+def test_per_org_scan_age_and_failing_destinations(http, token, db):
+    scanned = org_repo.get_or_create(db, github_login="scanned-org")
+    never = org_repo.get_or_create(db, github_login="never-org")
+    scan_results_repo.insert(db, owner="scanned-org", score=90, total_checks=3, failed_checks=0, checks=[], tenant_id=scanned.tenant_id)
+    for name, status in (("a", "failed"), ("b", "ok"), ("c", "failed")):
+        db.add(NotificationDestination(
+            tenant_id=scanned.tenant_id, kind="generic", name=name, events=[], encrypted_url="x", last_status=status,
+        ))
+    db.commit()
+
+    body = _metrics(http, token, _fake_redis()).text
+    assert _value(body, 'clevis_last_scan_age_seconds{org="scanned-org"}') < 60
+    assert 'clevis_last_scan_age_seconds{org="never-org"}' not in body  # never scanned: absent, so an alert can use absent()
+    assert _value(body, 'clevis_destination_failures{org="scanned-org"}') == 2
+    assert _value(body, 'clevis_destination_failures{org="never-org"}') == 0
