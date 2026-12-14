@@ -149,6 +149,17 @@ BEGIN
 END
 $do$;
 
+-- repo_owners (migration 0103): repository owners read from CODEOWNERS. The API's repo-owner sweep upserts it and the
+-- Repositories page reads it; account deletion deletes by tenant. Composite primary key, so no sequence; the worker
+-- never touches it.
+DO $do$
+BEGIN
+  IF EXISTS (SELECT FROM pg_tables WHERE schemaname = 'public' AND tablename = 'repo_owners') THEN
+    GRANT SELECT, INSERT, UPDATE, DELETE ON repo_owners TO clevis_api;
+  END IF;
+END
+$do$;
+
 -- github_app_credentials (migration 0087): the GitHub App's encrypted credentials when it was created from
 -- Settings. The API reads them to mint tokens and verify webhooks and writes them once at creation; the primary key
 -- is the constant 1 (no sequence) and the worker role deliberately gets nothing, so it can never read the App key.

@@ -650,6 +650,8 @@ export const api = {
     // Clevis org row for /orgs/{org}/repos to resolve.
     list: (owner: string, token: string) =>
       post<RepoListResponse>(`/me/repos/${encodeURIComponent(owner)}`, { token: token || undefined }),
+    // repo name -> owners read from its CODEOWNERS (org members only; a repo not yet looked at is absent).
+    owners: (org: string) => get<Record<string, string[]>>(`/orgs/${encodeURIComponent(org)}/repo-owners`),
     // The per-repo routes are /me too, for the same reason: the org-scoped ones 404 for a personal account.
     stats: (owner: string, repo: string, token: string) =>
       post<RepoStatsResponse>(`/me/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/stats`, { token: token || undefined }),
