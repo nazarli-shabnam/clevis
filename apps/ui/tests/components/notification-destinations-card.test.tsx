@@ -65,6 +65,16 @@ describe("NotificationDestinationsCard", () => {
     expect(screen.getAllByText(/fire at 10\+ points/)).toHaveLength(2)
   })
 
+  it("says which security alerts a filtered destination is limited to", async () => {
+    listMock.mockResolvedValue([dest({ events: ["new_critical_alert"], min_severity: "high", repo_glob: "api-*" })])
+    renderCard()
+    expect(await screen.findByText(/limited to high and above/)).toHaveTextContent("in repositories matching api-*")
+    cleanup()
+    listMock.mockResolvedValue([dest({ events: ["sla_breach"], min_severity: "critical" })])
+    renderCard()
+    expect(await screen.findByText(/limited to critical/)).toBeInTheDocument()
+  })
+
   it("flags a destination whose last delivery failed, with the reason", async () => {
     listMock.mockResolvedValue([
       dest({ last_status: "failed", last_error: "HTTP 404", consecutive_failures: 3 }),
