@@ -67,6 +67,7 @@ from src.services.retention_loop import retention_loop
 from src.services.scan_service import ScanAllErrored
 from src.services.security_alert_loop import security_alert_loop
 from src.services import retention_sweep
+from src.services.repo_owner_loop import repo_owner_loop
 from src.services.saved_token_health_loop import saved_token_health_loop
 from src.services.waiver_expiry_loop import waiver_expiry_loop
 from src.services.webhook_requeue_loop import webhook_requeue_loop
@@ -101,6 +102,8 @@ async def lifespan(_: FastAPI):
         asyncio.create_task(retention_loop()),
         # Re-checks each saved GitHub PAT against GitHub so an expiring or revoked one is flagged early.
         asyncio.create_task(saved_token_health_loop()),
+        # Keeps repo_owners (from each repo's CODEOWNERS) fresh for the Owner column.
+        asyncio.create_task(repo_owner_loop()),
         # Announces newly ingested critical/high security alerts once to alert destinations.
         asyncio.create_task(security_alert_loop()),
     ]

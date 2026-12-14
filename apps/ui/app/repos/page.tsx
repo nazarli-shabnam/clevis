@@ -152,6 +152,7 @@ function RepoRow({
   selected,
   onToggle,
   protection,
+  owners,
 }: {
   org: string
   repo: RepoSummary
@@ -159,6 +160,7 @@ function RepoRow({
   selected: boolean
   onToggle: () => void
   protection?: RepoSecurityResponse["branch_protection"]
+  owners?: string[]
 }) {
   return (
     <tr className="hover:bg-muted/40 transition-colors">
@@ -191,6 +193,9 @@ function RepoRow({
         )}
       </td>
       <td className="hidden xl:table-cell px-4 py-2.5 text-muted-foreground">{repo.language ?? "—"}</td>
+      <td className="hidden lg:table-cell px-4 py-2.5 text-muted-foreground max-w-[12rem] truncate" title={owners?.join(", ")}>
+        {owners && owners.length > 0 ? owners.join(", ") : "—"}
+      </td>
       <td className="px-4 py-2.5 text-right text-muted-foreground tabular-nums">
         <span className="inline-flex items-center gap-1">
           <Star className="size-3.5" />
@@ -383,9 +388,23 @@ function ReposView() {
       setFilters((f) => ({ ...f, language: "" }))
     }
   }, [languages, filters.language, listMutation.data])
+  // Owners come from each repo's CODEOWNERS (org members only, so a failure just leaves the column empty).
+  const ownersQuery = useQuery({
+    queryKey: ["repo-owners", loadedOrg],
+    queryFn: () => api.repos.owners(loadedOrg),
+    enabled: loadedOrg !== "",
+    retry: false,
+  })
+  const ownerMap = useMemo(() => ownersQuery.data ?? {}, [ownersQuery.data])
+  const ownerNames = useMemo(() => [...new Set(Object.values(ownerMap).flat())].sort(), [ownerMap])
+  const [ownerFilter, setOwnerFilter] = useState("")
+  const activeOwner = ownerNames.includes(ownerFilter) ? ownerFilter : ""
   const repos = sortRepos(
     filterRepos(
-      allRepos.filter((r) => r.name.toLowerCase().includes(search.toLowerCase())),
+      allRepos.filter(
+        (r) =>
+          r.name.toLowerCase().includes(search.toLowerCase()) && (!activeOwner || (ownerMap[r.name] ?? []).includes(activeOwner)),
+      ),
       effectiveFilters,
       Date.now(),
       protection,
@@ -581,6 +600,19 @@ function ReposView() {
                     <option key={l} value={l}>{l}</option>
                   ))}
                 </select>
+                {ownerNames.length > 0 && (
+                  <select
+                    aria-label="Filter by owner"
+                    value={activeOwner}
+                    onChange={(e) => setOwnerFilter(e.target.value)}
+                    className="card text-muted-foreground px-2 py-1 focus:outline-none focus:ring-1 focus:ring-ring"
+                  >
+                    <option value="">Any owner</option>
+                    {ownerNames.map((o) => (
+                      <option key={o} value={o}>{o}</option>
+                    ))}
+                  </select>
+                )}
                 <select
                   aria-label="Filter by visibility"
                   value={effectiveFilters.visibility}
@@ -692,6 +724,7 @@ function ReposView() {
                       </th>
                       <th className="text-left text-muted-foreground font-medium px-4 py-2">Repository</th>
                       <th className="hidden xl:table-cell text-left text-muted-foreground font-medium px-4 py-2">Language</th>
+                      <th className="hidden lg:table-cell text-left text-muted-foreground font-medium px-4 py-2">Owner</th>
                       <th className="text-right text-muted-foreground font-medium px-4 py-2">Stars</th>
                       <th className="text-right text-muted-foreground font-medium px-4 py-2">Open PRs</th>
                       <th className="text-left text-muted-foreground font-medium px-4 py-2">Activity (8w)</th>
@@ -710,6 +743,7 @@ function ReposView() {
                         selected={selected.has(r.name)}
                         onToggle={() => toggleRepo(r.name)}
                         protection={protection.get(r.name)}
+                        owners={ownerMap[r.name]}
                       />
                     ))}
                   </tbody>

@@ -666,6 +666,19 @@ class NotificationDestination(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
+class RepoOwner(Base):
+    """Who owns a repository, derived from its CODEOWNERS file by services/repo_owner_sweep.py (migration 0103).
+    A row with no owners means "looked, found none"; ``synced_at`` drives the re-check."""
+
+    __tablename__ = "repo_owners"
+
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), primary_key=True)
+    repo: Mapped[str] = mapped_column(String, primary_key=True)
+    owners: Mapped[list] = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+    source: Mapped[str] = mapped_column(String, nullable=False, server_default=text("'codeowners'"))
+    synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
 class CheckWaiver(Base):
     """An accepted-risk exception for a security check (see migration 0067). While unexpired, a failing
     check it covers is left out of the score; it stays visible, stamped as waived, in the scan."""
