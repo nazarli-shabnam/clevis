@@ -927,3 +927,65 @@ def test_only_org_admins_can_read_or_change_the_policy(db, acme):
     member = _client(db, acme["member"])
     assert member.get("/orgs/acme/api-token-policy").status_code == 403
     assert member.put("/orgs/acme/api-token-policy", json={"revoke_on_creator_leave": True}).status_code == 403
+
+
+# --- a waiver that has lapsed since the scan stops lifting the published score (#1385) ---
+
+def _waived_scan(db, org):
+    """A stored scan whose failing check is waived (score 100), as persist_scan stores it, plus that waiver."""
+    from datetime import datetime, timedelta, timezone
+
+    from src.core.db import CheckWaiver
+    from src.services import scan_service
+
+    w = CheckWaiver(
+        tenant_id=org.tenant_id, check_id="repository_secret_scanning_enabled", repos=None, reason="r", owner="o",
+        created_by="t@e.com", expires_at=datetime.now(timezone.utc) + timedelta(days=5),
+    )
+    db.add(w)
+    db.commit()
+    result = {
+        "owner": "acme", "score": None, "total_checks": 0, "failed_checks": 0,
+        "checks": [
+            {"id": "repository_secret_scanning_enabled", "title": "Secret scanning", "status": "fail", "value": {}, "scored": True},
+            {"id": "organization_members_mfa_required", "title": "MFA", "status": "pass", "value": True, "scored": True},
+        ],
+    }
+    scan_service.persist_scan(db, result, tenant_id=org.tenant_id)
+    assert result["score"] == 100
+    return w
+
+
+def test_score_api_stops_counting_a_waiver_that_expired_after_the_scan(db, acme):
+    from datetime import datetime, timedelta, timezone
+
+    token = _new_token(db, acme)
+    waiver = _waived_scan(db, acme["org"])
+    assert _client(db).get("/api/v1/orgs/acme/score", headers=_bearer(token)).json()["score"] == 100
+
+    waiver.expires_at = datetime.now(timezone.utc) - timedelta(hours=1)
+    db.commit()
+    body = _client(db).get("/api/v1/orgs/acme/score", headers=_bearer(token)).json()
+    assert body["score"] == 50 and body["failed_checks"] == 1 and body["total_checks"] == 2
+    assert not any(c["waived"] for c in body["checks"]) and all(c["scored"] for c in body["checks"])
+
+
+def test_score_api_stops_counting_a_revoked_waiver_and_badge_follows(db, acme):
+    token = _new_token(db, acme)
+    waiver = _waived_scan(db, acme["org"])
+    _client(db, acme["admin"]).put("/orgs/acme/badge", json={"enabled": True})
+    assert "100" in _client(db).get("/badges/acme/score.svg").text
+
+    db.delete(waiver)
+    db.commit()
+    from src.routers import api_tokens
+
+    api_tokens._badge_cache.clear()
+    assert _client(db).get("/api/v1/orgs/acme/score", headers=_bearer(token)).json()["score"] == 50
+    assert "50" in _client(db).get("/badges/acme/score.svg").text
+
+
+def test_an_active_waiver_keeps_lifting_the_score(db, acme):
+    token = _new_token(db, acme)
+    _waived_scan(db, acme["org"])
+    assert _client(db).get("/api/v1/orgs/acme/score", headers=_bearer(token)).json()["score"] == 100
