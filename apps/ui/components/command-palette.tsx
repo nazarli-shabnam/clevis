@@ -13,6 +13,7 @@ import { useActiveScope } from "@/lib/active-scope"
 import { useAuth } from "@/lib/auth-context"
 import { membersHref } from "@/lib/members-href"
 import { NAV_GROUPS } from "@/lib/nav-items"
+import { chordFor } from "@/lib/shortcuts"
 import { rankCommands, type Command } from "@/lib/command-palette"
 import type { InstallationMeta, MyOrgMembership } from "@/lib/api/types"
 
@@ -91,7 +92,7 @@ export function CommandPalette() {
         id: `page:${item.href}`,
         kind: "page" as const,
         label: item.title,
-        hint: "",
+        hint: chordFor(item.href) ?? "",
         href: item.href === "/collaborators" ? membersHref(memberships, scope) : item.href,
       }))
     pages.push({ id: "page:/settings", kind: "page", label: "Settings", hint: "", href: "/settings" })
