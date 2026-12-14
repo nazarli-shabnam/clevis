@@ -57,7 +57,7 @@ export function WorkflowLintCard({ owner, repo, token, canOpenFixPr = true }: Pr
           )}
         </div>
 
-        {error && <p className="text-xs text-red-500">{error}</p>}
+        {error && <p role="alert" className="text-xs text-red-500">{error}</p>}
 
         {data?.pr_url && (
           <p className="text-xs">

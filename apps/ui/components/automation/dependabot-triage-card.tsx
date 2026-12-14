@@ -4,12 +4,13 @@ import { useEffect, useRef, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { CircleNotch } from "@phosphor-icons/react"
 import { Button } from "@/components/ui/button"
+import { ConfirmDialog } from "@/components/ui/confirm-dialog"
 import { SectionError } from "@/components/section-error"
 import { api } from "@/lib/api/client"
 import type { DependabotTriageResponse } from "@/lib/api/types"
 
 // Dependabot auto-triage: highest-risk automation. Per-repo opt-in; only approve_and_merge
-// merges, "Run for real" is two-step, and only green patch-level dependabot[bot] bumps with
+// merges, "Run for real" asks for confirmation in a dialog that names the repo and the mode, and only green patch-level dependabot[bot] bumps with
 // no pending human review are acted on.
 
 type Mode = "approve_only" | "approve_and_merge"
@@ -25,7 +26,7 @@ export function DependabotTriageCard({ org, owner, repo, token }: Props) {
   const [enabled, setEnabled] = useState(false)
   const [mode, setMode] = useState<Mode>("approve_only")
   const [mergeMethod, setMergeMethod] = useState("squash")
-  const [runArmed, setRunArmed] = useState(false)
+  const [confirmRun, setConfirmRun] = useState(false)
 
   const ready = org.trim().length > 0 && owner.trim().length > 0 && repo.trim().length > 0
   const queryClient = useQueryClient()
@@ -50,7 +51,7 @@ export function DependabotTriageCard({ org, owner, repo, token }: Props) {
   }, [current.data, repo])
 
   useEffect(() => {
-    setRunArmed(false)
+    setConfirmRun(false)
   }, [enabled, mode, mergeMethod, repo])
 
   const save = useMutation({
@@ -88,6 +89,7 @@ export function DependabotTriageCard({ org, owner, repo, token }: Props) {
       api.dependabotTriage.run(org.trim(), { repos: [`${owner.trim()}/${repo.trim()}`], dry_run: dryRun }, token),
   })
 
+  const merges = saved?.mode === "approve_and_merge"
   const saveErr = save.error instanceof Error ? save.error.message : null
   const runErr = run.error instanceof Error ? run.error.message : null
   const decisions = (run.data as DependabotTriageResponse | undefined)?.decisions ?? []
@@ -153,43 +155,44 @@ export function DependabotTriageCard({ org, owner, repo, token }: Props) {
         </div>
 
         {save.isSuccess && <p className="text-xs text-muted-foreground">Settings saved.</p>}
-        {saveErr && <p className="text-xs text-red-500">{saveErr}</p>}
+        {saveErr && <p role="alert" className="text-xs text-red-500">{saveErr}</p>}
 
         <div className="flex items-center gap-2">
           <Button
             size="sm"
             variant="outline"
             disabled={!ready || run.isPending}
-            onClick={() => {
-              setRunArmed(false)
-              run.mutate(true)
-            }}
+            onClick={() => run.mutate(true)}
           >
             {run.isPending ? "Running…" : "Dry run"}
           </Button>
           <Button
             size="sm"
             disabled={!ready || run.isPending || !saved?.enabled || dirty}
-            onClick={() => {
-              if (runArmed) {
-                setRunArmed(false)
-                run.mutate(false)
-              } else {
-                setRunArmed(true)
-              }
-            }}
+            onClick={() => setConfirmRun(true)}
           >
             {dirty
               ? "Save settings first"
-              : runArmed
-              ? "Click again to confirm"
               : saved?.mode === "approve_and_merge"
                 ? "Approve & merge eligible PRs"
                 : "Approve eligible PRs"}
           </Button>
         </div>
 
-        {runErr && <p className="text-xs text-red-500">{runErr}</p>}
+        <ConfirmDialog
+          open={confirmRun}
+          onOpenChange={setConfirmRun}
+          variant="default"
+          title={`${merges ? "Approve and merge" : "Approve"} eligible Dependabot PRs in ${owner.trim()}/${repo.trim()}?`}
+          description={`Open patch-level dependabot[bot] PRs with every check green and no pending human review will be approved${
+            merges ? ` and merged (${saved?.merge_method || "squash"})` : ""
+          }. This writes to GitHub; a dry run shows which PRs qualify first.`}
+          confirmLabel={merges ? "Approve & merge" : "Approve"}
+          pending={run.isPending}
+          onConfirm={() => run.mutate(false, { onSettled: () => setConfirmRun(false) })}
+        />
+
+        {runErr && <p role="alert" className="text-xs text-red-500">{runErr}</p>}
 
         {run.data && !runErr && (
           <div className="overflow-x-auto border border-border rounded-md">
