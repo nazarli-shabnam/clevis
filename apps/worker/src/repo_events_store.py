@@ -30,6 +30,15 @@ def webhook_events_between(cur: psycopg.Cursor, *, tenant_id: int, start: dateti
     return index
 
 
+def stored_delivery_ids(cur: psycopg.Cursor, *, tenant_id: int, delivery_ids: list[str]) -> set[str]:
+    """The given delivery ids that are already stored. A replayed backfill id must be skipped before it can
+    consume a webhook twin that belongs to an event whose backfill row was re-keyed."""
+    cur.execute(
+        "SELECT delivery_id FROM repo_events WHERE tenant_id = %s AND delivery_id = ANY(%s)", (tenant_id, delivery_ids)
+    )
+    return {row[0] for row in cur.fetchall()}
+
+
 def consume_webhook_twin(index: dict[TwinKey, list[datetime]], *, repo: str, event_type: str, actor: str, occurred_at: datetime) -> bool:
     """True if a webhook row for the same repo/type/actor is within the window; that row is used up,
     so two backfilled events only match two webhook rows (a lone webhook row can't hide both)."""
@@ -39,6 +48,38 @@ def consume_webhook_twin(index: dict[TwinKey, list[datetime]], *, repo: str, eve
             del times[i]
             return True
     return False
+
+
+def adopt_backfilled_twin(
+    cur: psycopg.Cursor, *, tenant_id: int, delivery_id: str, repo: str, event_type: str, actor: str, occurred_at: datetime
+) -> bool:
+    """If a backfilled row for the same repo/type/actor is within the window, re-key the closest one to this
+    webhook's delivery id and return True: the webhook is that row's twin, so it must not be inserted as well.
+
+    This is the reverse order of consume_webhook_twin (the backfill ran before the webhook was consumed, e.g.
+    deliveries adopted at install time, or a consumer/Redis outage). Re-keying uses the twin up, so a lone
+    backfilled row accounts for exactly one webhook event, and the daily rollup is untouched (the event was
+    already counted once). A delivery that is already stored is left alone (a replay).
+    ponytail: matches on repo/type/actor/time only, since the two sources share no id; two distinct
+    identical-looking events inside the window can be mistaken for one pair."""
+    cur.execute(
+        """
+        UPDATE repo_events SET delivery_id = %(delivery_id)s
+        WHERE id = (
+            SELECT id FROM repo_events
+            WHERE tenant_id = %(tenant_id)s AND delivery_id LIKE 'backfill:%%' AND repo = %(repo)s
+              AND event_type = %(event_type)s AND actor = %(actor)s AND occurred_at BETWEEN %(lo)s AND %(hi)s
+            ORDER BY abs(extract(epoch FROM occurred_at - %(at)s)) LIMIT 1 FOR UPDATE
+        )
+        AND NOT EXISTS (SELECT 1 FROM repo_events WHERE tenant_id = %(tenant_id)s AND delivery_id = %(delivery_id)s)
+        RETURNING id
+        """,
+        {
+            "tenant_id": tenant_id, "delivery_id": delivery_id, "repo": repo, "event_type": event_type, "actor": actor,
+            "at": occurred_at, "lo": occurred_at - WEBHOOK_TWIN_WINDOW, "hi": occurred_at + WEBHOOK_TWIN_WINDOW,
+        },
+    )
+    return cur.fetchone() is not None
 
 
 def insert_event_and_upsert_daily_count(

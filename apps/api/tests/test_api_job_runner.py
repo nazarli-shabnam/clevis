@@ -232,6 +232,25 @@ def test_a_long_running_job_with_a_recent_heartbeat_is_not_reaped(db):
     assert db.get(Job, dead).status == "failed"
 
 
+def test_a_shorter_cutoff_spares_a_job_still_waiting_for_a_thread(db):
+    # No first heartbeat yet: it was accepted but is queued behind busy executor threads.
+    waiting = _running_job(db, age=timedelta(minutes=30))
+    assert api_job_runner.reap_orphans(db, timedelta(minutes=5)) == 0
+    assert db.get(Job, waiting).status == "running"
+
+
+def test_a_shorter_cutoff_reaps_a_job_whose_heartbeat_stopped_minutes_ago(db):
+    # What the startup reap relies on: a restarted API's job went quiet, a live one on another replica beats each minute.
+    dead = _running_job(db, age=timedelta(minutes=30), heartbeat_age=timedelta(minutes=10))
+    alive = _running_job(db, age=timedelta(minutes=30), heartbeat_age=timedelta(seconds=30))
+
+    assert api_job_runner.reap_orphans(db) == 0  # the 2 h backstop leaves both
+    assert api_job_runner.reap_orphans(db, api_job_runner.STARTUP_ORPHAN_AFTER) == 1
+    db.expire_all()
+    assert db.get(Job, dead).status == "failed"
+    assert db.get(Job, alive).status == "running"
+
+
 def test_a_beat_records_the_heartbeat_of_a_running_job_only(db):
     job_id = _running_job(db)
     api_job_runner._beat(db, job_id)

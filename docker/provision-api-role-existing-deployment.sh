@@ -66,6 +66,7 @@ DO $do$
 BEGIN
   IF EXISTS (SELECT FROM pg_tables WHERE schemaname = 'public' AND tablename = 'repo_events') THEN
     GRANT SELECT, INSERT, DELETE ON repo_events TO clevis_api;
+    GRANT UPDATE (delivery_id) ON repo_events TO clevis_api;
     GRANT USAGE, SELECT ON repo_events_id_seq TO clevis_api;
   END IF;
 END
