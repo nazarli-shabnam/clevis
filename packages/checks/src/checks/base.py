@@ -1,5 +1,7 @@
 from dataclasses import dataclass
 
+from checks.guidance import GUIDANCE, Guidance
+
 
 @dataclass
 class CheckMetadata:
@@ -9,6 +11,12 @@ class CheckMetadata:
     remediation: str
     # Shown with the results but excluded from the score unless the instance opts in.
     informational: bool = False
+    # Manual fix steps; defaults to the entry for this check id in guidance.GUIDANCE.
+    guidance: Guidance | None = None
+
+    def __post_init__(self):
+        if self.guidance is None:
+            self.guidance = GUIDANCE.get(self.check_id)
 
 
 class Check:

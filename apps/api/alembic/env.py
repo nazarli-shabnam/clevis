@@ -46,7 +46,15 @@ def run_migrations_online() -> None:
             # that commits the migrations. The session-level lock outlives it.
             connection.commit()
         try:
-            context.configure(connection=connection, target_metadata=target_metadata, compare_server_default=True)
+            # One transaction per migration, not one for the whole upgrade: 0074 runs `SET LOCAL lock_timeout = '5s'`, which
+            # in a shared transaction stayed in force for every later migration of the same `upgrade` (#1394). Each
+            # migration still commits atomically; a failure now leaves the earlier ones applied, and the next run resumes.
+            context.configure(
+                connection=connection,
+                target_metadata=target_metadata,
+                compare_server_default=True,
+                transaction_per_migration=True,
+            )
             with context.begin_transaction():
                 context.run_migrations()
         finally:

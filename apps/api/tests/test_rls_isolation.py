@@ -113,6 +113,7 @@ def test_rls_blocks_cross_tenant_audit_log_access():
 # Every table with FORCE RLS. Plain pg_catalog metadata, so this check never skips.
 _EXPECTED_FORCE_RLS_TABLES = {
     "memberships",
+    "repo_owners",
     "github_installations",
     "scan_results",
     "repo_events",

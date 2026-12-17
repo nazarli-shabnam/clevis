@@ -1,0 +1,49 @@
+"""#1384: a scan whose scored checks all errored is never stored, whichever route ran it."""
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from src.core.db import ScanResult
+from src.main import _scan_all_errored_handler
+from src.repositories import org_repo
+from src.services.scan_service import ScanAllErrored, persist_scan, persist_scan_and_alert
+
+
+def _result(statuses):
+    checks = [{"id": f"c{i}", "title": "C", "status": s, "value": {}, "scored": True} for i, s in enumerate(statuses)]
+    failed = sum(s in ("fail", "error") for s in statuses)
+    return {"owner": "acme", "score": 0, "total_checks": len(checks), "failed_checks": failed, "checks": checks}
+
+
+def test_persist_scan_and_alert_refuses_an_all_errored_scan(db):
+    org = org_repo.get_or_create(db, github_login="acme-errored")
+    before = db.query(ScanResult).count()
+    with pytest.raises(ScanAllErrored):
+        persist_scan_and_alert(db, org, _result(["error", "error"]), org.tenant_id)
+    assert db.query(ScanResult).count() == before
+
+
+def test_persist_scan_refuses_an_all_errored_scan_for_a_personal_owner(db):
+    before = db.query(ScanResult).count()
+    with pytest.raises(ScanAllErrored):
+        persist_scan(db, _result(["error"]), tenant_id=None)
+    assert db.query(ScanResult).count() == before
+
+
+def test_a_scan_with_one_real_result_is_still_stored(db):
+    org = org_repo.get_or_create(db, github_login="acme-mixed")
+    persist_scan_and_alert(db, org, _result(["error", "fail"]), org.tenant_id)
+    assert db.query(ScanResult).filter(ScanResult.tenant_id == org.tenant_id).count() == 1
+
+
+def test_the_app_answers_502_with_a_reason_for_an_all_errored_scan():
+    app = FastAPI()
+    app.add_exception_handler(ScanAllErrored, _scan_all_errored_handler)
+
+    @app.post("/scan")
+    def scan():
+        raise ScanAllErrored("all 2 scored checks errored")
+
+    resp = TestClient(app).post("/scan")
+    assert resp.status_code == 502 and "not stored" in resp.json()["detail"]

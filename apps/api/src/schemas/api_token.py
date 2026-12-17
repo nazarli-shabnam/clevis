@@ -63,4 +63,8 @@ class ScoreOut(BaseModel):
     # can tell a fresh scan from a reused one. POST /scan reuses a scan under a minute old; GET /score always reads a stored one.
     reused: bool = False
     scan_age_seconds: int | None = None
+    # What the score would be with no waivers applied, and the points they add. Both None when no check is waived,
+    # so a CI gate or reviewer can see how much of the published score rests on accepted risk.
+    score_without_waivers: int | None = None
+    waivers_add: int | None = None
     checks: list[ScoreCheck]
