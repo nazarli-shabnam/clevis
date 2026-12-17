@@ -96,3 +96,25 @@ def rename_repo(db: Session, tenant_id: int, old_repo: str, new_repo: str) -> in
         {"tenant_id": tenant_id, "old": old_repo.lower(), "new": new_repo.lower()},
     )
     return result.rowcount
+
+
+def rename_owner(db: Session, tenant_id: int, old_owner: str, new_owner: str) -> int:
+    """Move every opt-in keyed ``old_owner/<name>`` to ``new_owner/<name>`` after the org was renamed. A feature
+    that already has a row under the new key keeps it (the old row stays, stale). Returns rows moved. Does not
+    commit."""
+    result = db.execute(
+        text(
+            """
+            UPDATE automation_repo_settings AS a SET repo = :new || substring(a.repo from position('/' in a.repo))
+            WHERE a.tenant_id = :tenant_id AND a.repo LIKE :old_prefix
+              AND NOT EXISTS (
+                SELECT 1 FROM automation_repo_settings b
+                WHERE b.tenant_id = a.tenant_id AND b.feature = a.feature
+                  AND b.repo = :new || substring(a.repo from position('/' in a.repo))
+              )
+            """
+        ),
+        # Repo keys are stored lowercased; escape LIKE wildcards ("_" is legal in a login).
+        {"tenant_id": tenant_id, "new": new_owner.lower(), "old_prefix": old_owner.lower().replace("_", r"\_") + "/%"},
+    )
+    return result.rowcount

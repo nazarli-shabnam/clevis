@@ -14,7 +14,8 @@ _REDACT_PATTERNS = [
 
 
 def sanitize_error(error: Exception) -> str:
-    text = str(error)
+    # Some exceptions carry no message (cryptography's InvalidToken); a blank reason tells the user nothing.
+    text = str(error) or type(error).__name__
     for pattern in _REDACT_PATTERNS:
         text = pattern.sub("[redacted]", text)
     if len(text) > _MAX_ERROR_LENGTH:

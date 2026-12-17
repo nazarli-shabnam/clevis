@@ -167,7 +167,8 @@ export default function CachesPage() {
   })
   const jobs = jobsQuery.data ?? []
   const settled = jobIds.length > 0 && jobs.length === jobIds.length && jobs.every(isTerminal)
-  const clearing = jobIds.length > 0 && !settled && !jobsQuery.isError
+  // Stays true while the status poll is failing: the clears may still be running, and Retry below resumes it.
+  const clearing = jobIds.length > 0 && !settled
 
   useEffect(() => {
     if (!settled) return
@@ -224,6 +225,15 @@ export default function CachesPage() {
             )}
           </div>
         </div>
+        {jobsQuery.isError && !settled && (
+          <p role="alert" className="px-4 py-2 text-xs text-destructive border-b border-border">
+            Couldn&apos;t check the status of the cache clear — {jobsQuery.error.message}. It may
+            still be running.{" "}
+            <button type="button" className="underline underline-offset-2" onClick={() => jobsQuery.refetch()} disabled={jobsQuery.isFetching}>
+              Retry
+            </button>
+          </p>
+        )}
         {failedRepos.length > 0 && !cachesQuery.isError && (
           <p role="alert" className="px-4 py-2 text-xs text-destructive border-b border-border">
             {failedRepos.length} repositor{failedRepos.length === 1 ? "y" : "ies"} could not be loaded

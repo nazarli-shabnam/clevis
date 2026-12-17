@@ -32,7 +32,7 @@ from typing import Any
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
-from sqlalchemy import func, text
+from sqlalchemy import and_, func, or_, text
 from sqlalchemy.orm import Session
 
 from src.core._sanitize import sanitize_error
@@ -51,6 +51,9 @@ API_JOB_TYPES = frozenset(
 
 # A running job whose last sign of life (heartbeat, else its last update) is older than this is dead.
 ORPHAN_AFTER = timedelta(hours=2)
+# At API startup the cutoff is far shorter: a job a restarted API left `running` stops beating at once, and a
+# live job on another replica beats every HEARTBEAT_INTERVAL, so a few minutes of silence already means dead.
+STARTUP_ORPHAN_AFTER = timedelta(minutes=5)
 # How often a running job records that it is alive; far below ORPHAN_AFTER.
 HEARTBEAT_INTERVAL = timedelta(seconds=60)
 
@@ -216,6 +219,7 @@ def _run(
                 if not _still_running(db, job_id):
                     log.warning("api job %s was reaped before it started; not running it", job_id)
                     return
+                _beat(db, job_id)
                 threading.Thread(target=_heartbeat_loop, args=(job_id, stop), daemon=True).start()
                 if tenant_id is not None:
                     set_session_tenant(db, tenant_id)
@@ -245,16 +249,21 @@ def _run(
         finish()
 
 
-def reap_orphans(db: Session) -> int:
-    """Fail `running` API jobs with no sign of life for ORPHAN_AFTER (the API restarted under them). A live
+def reap_orphans(db: Session, older_than: timedelta = ORPHAN_AFTER) -> int:
+    """Fail `running` API jobs with no sign of life for `older_than` (the API restarted under them). A live
     job's heartbeat keeps it out, however long it runs."""
-    cutoff = datetime.now(timezone.utc) - ORPHAN_AFTER
+    cutoff = datetime.now(timezone.utc) - older_than
     reaped = (
         db.query(Job)
         .filter(
             Job.status == "running",
             Job.job_type.in_(API_JOB_TYPES),
-            func.coalesce(Job.heartbeat_at, Job.updated_at) < cutoff,
+            # A job with no heartbeat yet may just be waiting for an executor thread, so it keeps the
+            # long grace period; only one that was beating and stopped is reaped on the short cutoff.
+            or_(
+                Job.heartbeat_at < cutoff,
+                and_(Job.heartbeat_at.is_(None), Job.updated_at < datetime.now(timezone.utc) - ORPHAN_AFTER),
+            ),
         )
         .update(
             {"status": "failed", "result": "Interrupted by an API restart; run it again."},
@@ -263,3 +272,18 @@ def reap_orphans(db: Session) -> int:
     )
     db.commit()
     return reaped
+
+
+def reap_orphans_at_startup() -> int:
+    """Fail the jobs a previous API process left `running`, right away rather than at the next retention tick
+    (up to ORPHAN_AFTER + 6 h later). The retention sweep stays as the backstop. Never raises: it must not
+    stop the API from starting."""
+    try:
+        with _open_session() as db:
+            reaped = reap_orphans(db, STARTUP_ORPHAN_AFTER)
+        if reaped:
+            log.info("failed %d API job(s) orphaned by a restart", reaped)
+        return reaped
+    except Exception:
+        log.warning("startup reap of orphaned API jobs failed", exc_info=True)
+        return 0

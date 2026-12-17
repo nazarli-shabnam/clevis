@@ -10,6 +10,7 @@ import psycopg
 import pytest
 
 import backfill
+import repo_events_store
 import worker
 from _crypto import encrypt_job_token
 from config import settings
@@ -340,6 +341,7 @@ def test_handler_marks_failed_on_undecryptable_token():
     worker._handle_backfill_repo_events(conn, 1, bad_payload, 0)
     sql, params = conn._cursor.calls[0]
     assert "status='failed'" in sql
+    assert params[0] == worker.TOKEN_DECRYPT_FAILED_MESSAGE
 
 
 def test_handler_marks_failed_on_4xx_from_github():
@@ -580,6 +582,26 @@ def _insert_webhook_event(conn, tenant_id, repo, event_type, actor, occurred_at)
             actor_avatar="", repo=repo, summary="from webhook", occurred_at=occurred_at,
         )
     conn.commit()
+
+
+def test_a_replayed_backfill_in_another_order_does_not_double_count_after_a_twin_was_adopted(pg_conn, tenant_id):
+    repo = f"acme/replay-{uuid.uuid4().hex[:8]}"
+    e1 = _raw_event(id=f"r1-{repo}", repo={"name": repo}, created_at="2026-08-21T00:30:00Z")
+    e2 = _raw_event(id=f"r2-{repo}", repo={"name": repo}, created_at="2026-08-21T00:30:30Z")
+    with patch("worker.httpx.Client", return_value=_mock_github_client([e1, e2])):
+        worker._handle_backfill_repo_events(pg_conn, 101, _payload_for(tenant_id), 0)
+    # E1's webhook arrives after the backfill and adopts its row.
+    with pg_conn.cursor() as cur:
+        cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
+        assert repo_events_store.adopt_backfilled_twin(
+            cur, tenant_id=tenant_id, delivery_id=str(uuid.uuid4()), repo=repo, event_type="push",
+            actor="octocat", occurred_at=datetime(2026, 8, 21, 0, 30, 1, tzinfo=timezone.utc),
+        )
+    pg_conn.commit()
+    with patch("worker.httpx.Client", return_value=_mock_github_client([e2, e1])):
+        worker._handle_backfill_repo_events(pg_conn, 102, _payload_for(tenant_id), 0)
+    assert _repo_events_count(pg_conn, tenant_id, repo) == 2
+    assert _daily_count(pg_conn, tenant_id, repo, "push", date(2026, 8, 21)) == 2
 
 
 @pytest.fixture()

@@ -213,3 +213,32 @@ def test_org_rename_keeps_a_token_already_saved_under_the_new_login(db):
     org_repo.get_or_create(db, github_login="new-name", github_org_id=96)
 
     assert {t.org: t.encrypted_token for t in db.query(SavedToken)} == {"old-name": "old", "new-name": "new"}
+
+
+def test_org_rename_moves_automation_opt_ins_to_the_new_login(db):
+    from src.repositories import automation_settings_repo as settings_repo
+
+    org = org_repo.get_or_create(db, github_login="old_name", github_org_id=95)
+    settings_repo.upsert(db, org.tenant_id, "old_name/api", "pr_nudge", enabled=True)
+    settings_repo.upsert(db, org.tenant_id, "old_name/api", "dependabot_triage", enabled=True)
+    settings_repo.upsert(db, org.tenant_id, "oldXname/api", "pr_nudge", enabled=True)  # "_" is not a LIKE wildcard here
+    db.commit()
+
+    org_repo.get_or_create(db, github_login="new-name", github_org_id=95)
+
+    assert {r.repo for r in settings_repo.list_for_feature(db, org.tenant_id, "pr_nudge")} == {"new-name/api", "oldxname/api"}
+    assert {r.repo for r in settings_repo.list_for_feature(db, org.tenant_id, "dependabot_triage")} == {"new-name/api"}
+
+
+def test_org_rename_keeps_an_opt_in_already_stored_under_the_new_login(db):
+    from src.repositories import automation_settings_repo as settings_repo
+
+    org = org_repo.get_or_create(db, github_login="old-name", github_org_id=94)
+    settings_repo.upsert(db, org.tenant_id, "old-name/api", "pr_nudge", enabled=False)
+    settings_repo.upsert(db, org.tenant_id, "new-name/api", "pr_nudge", enabled=True)
+    db.commit()
+
+    org_repo.get_or_create(db, github_login="new-name", github_org_id=94)
+
+    rows = {r.repo: r.enabled for r in settings_repo.list_for_feature(db, org.tenant_id, "pr_nudge")}
+    assert rows == {"old-name/api": False, "new-name/api": True}
