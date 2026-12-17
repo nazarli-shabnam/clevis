@@ -29,10 +29,10 @@ class DigestContent:
     period_label: str
     latest_score: int | None
     previous_score: int | None
+    scanned_at: datetime | None
     # False when the previous scan had an errored check or scored a different set of checks: the two scores are
     # not on the same basis, so no delta is shown (same rule as the score-drop alert).
     scores_comparable: bool = True
-    scanned_at: datetime | None
     failing_checks: list[str] = field(default_factory=list)
     # Checks that newly failed / recovered since the previous scan (empty when the two scans are not comparable).
     newly_failing: list[str] = field(default_factory=list)
