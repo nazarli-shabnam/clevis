@@ -1,4 +1,6 @@
 """Org admins manage invite-sourced Clevis members; GitHub-sourced ones are read-only; the last admin stays."""
+from datetime import datetime, timedelta, timezone
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -170,3 +172,32 @@ def test_a_membership_in_another_org_is_not_reachable_through_this_one(db, org, 
 
     assert _client(db, admin).delete(f"/orgs/acme/members/{stranger.id}").status_code == 404
     assert _role(db, other_org, stranger) == "member"
+
+
+def test_org_admin_exports_the_access_review_csv_and_it_is_audited(db, org, admin, contractor):
+    import csv
+    import io
+
+    from src.core.db import OrgMember, UserSession
+
+    set_session_tenant(db, org.tenant_id)
+    db.add(OrgMember(tenant_id=org.tenant_id, login="the-admin", avatar_url="", role="admin", added_at=datetime.now(timezone.utc), two_factor_enabled=True))
+    db.add(UserSession(jti="j1", user_id=contractor.id, expires_at=datetime.now(timezone.utc) + timedelta(days=1)))
+    db.commit()
+
+    resp = _client(db, admin).get("/orgs/acme/members/export.csv")
+
+    assert resp.status_code == 200 and resp.headers["content-type"].startswith("text/csv")
+    assert resp.headers["cache-control"] == "no-store" and "clevis-members-acme-" in resp.headers["content-disposition"]
+    rows = {r["email"]: r for r in csv.DictReader(io.StringIO(resp.text))}
+    assert rows["admin@example.com"]["role"] == "admin" and rows["admin@example.com"]["source"] == "github"
+    assert rows["admin@example.com"]["two_factor"] == "true" and rows["admin@example.com"]["last_sign_in"] == ""
+    assert rows["contractor@example.com"]["source"] == "invite" and rows["contractor@example.com"]["two_factor"] == ""
+    assert rows["contractor@example.com"]["last_sign_in"] != ""
+    (entry,) = _audit(db, "members.export")
+    assert entry.actor == "admin@example.com" and '"rows": 2' in entry.payload
+
+
+def test_a_plain_member_cannot_export_the_access_review(db, org, admin, contractor):
+    assert _client(db, contractor).get("/orgs/acme/members/export.csv").status_code == 403
+    assert _audit(db, "members.export") == []
