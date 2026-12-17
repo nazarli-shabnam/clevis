@@ -194,6 +194,6 @@ def render_text(content: DigestContent) -> str:
         "",
         f"Team activity: {content.push_events_7d} push events in the last {_ACTIVITY_WINDOW_DAYS} days.",
         "",
-        "— Clevis. Adjust or disable this digest under Settings → Instance Configuration.",
+        "— Clevis. Org admins can adjust or disable this digest under Settings → Organization settings.",
     ]
     return "\n".join(lines)
