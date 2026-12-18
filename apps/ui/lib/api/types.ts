@@ -1308,6 +1308,14 @@ export interface GithubAppStatus {
   app_check_error?: string | null
 }
 
+export interface GithubInstallationHealth {
+  installation_id: number
+  account_login: string
+  account_type: string | null
+  state: "ok" | "suspended" | "not_connected" | "gone_on_github"
+  suspended_at: string | null
+}
+
 /** POST /github-app/manifest: the manifest GitHub shows the admin and the URL the browser posts it to. */
 export interface GithubAppManifest {
   post_url: string
