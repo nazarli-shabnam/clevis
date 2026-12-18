@@ -1,0 +1,153 @@
+"""Per-tick work for the membership-change alert loop (#1516).
+
+Membership removals, demotions, GitHub-driven revocations and refused last-admin revocations are audited by
+three different writers (the API's member routes, the OAuth-login reconcile, and the worker process, which cannot
+send notifications), so this reads the audit rows themselves: every ``membership.*`` row of a tenant newer than
+its last processed id is announced once to destinations subscribed to ``membership_changed``.
+
+The watermark is the ``through_id`` payload of the tenant's newest ``membership_alerts.cursor`` audit row (the
+digest sweep keeps its own marker the same way), so no table is needed. A tenant with no cursor starts from the
+newest row it has: history is not replayed. Rows younger than ``_SETTLE_SECONDS`` wait for the next tick, so a
+row whose transaction committed late is not passed over. Shape follows waiver_expiry_sweep.py.
+"""
+
+import json
+import logging
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from src.core.db import AuditLog, User, set_session_tenant
+from src.repositories import audit_repo
+from src.services import notifications
+from src.services.sweep_lock import try_acquire_sweep_slot
+
+logger = logging.getLogger(__name__)
+
+_SWEEP_KEY = "membership_alerts"
+ACTOR = "system:membership_alerts"
+CURSOR_ACTION = "membership_alerts.cursor"  # deliberately outside the membership. prefix it scans
+_SETTLE_SECONDS = 60
+_MAX_PER_TICK = 200
+
+# What each announced action means, as a sentence fragment after the subject.
+_PHRASES = {
+    "membership.update": "had their role changed",
+    "membership.remove": "was removed from the organization",
+    "membership.left": "left the organization",
+    "membership.github_revoked": "lost access because GitHub no longer shows them in the organization",
+    "membership.github_demoted": "was demoted to member because GitHub no longer shows them as an admin",
+    "membership.github_revoke_refused": "should lose access (GitHub no longer shows them) but is the last admin, so it was refused",
+    "membership.github_demote_refused": "should be demoted (GitHub no longer shows them as an admin) but is the last admin, so it was refused",
+}
+
+
+def _payload(row: AuditLog) -> dict:
+    try:
+        value = json.loads(row.payload) if row.payload else {}
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _subject(db: Session, row: AuditLog, org_login: str, payload: dict) -> str:
+    """Who the change is about. The API routes name the member by ``user_id`` and the actor is the admin; the
+    OAuth reconcile acts as the member itself; the worker targets the member's GitHub login."""
+    user_id = payload.get("user_id")
+    if isinstance(user_id, int):
+        member = db.get(User, user_id)
+        return member.email if member is not None else f"user #{user_id}"
+    if row.target and row.target != org_login:
+        return row.target
+    return row.actor
+
+
+def _describe(db: Session, row: AuditLog, org_login: str) -> dict | None:
+    phrase = _PHRASES.get(row.action)
+    if phrase is None:
+        return None
+    payload = _payload(row)
+    out: dict = {
+        "action": row.action,
+        "subject": _subject(db, row, org_login, payload),
+        "by": row.actor,
+        "detail": phrase,
+        "at": row.created_at.isoformat() if row.created_at else None,
+    }
+    for key in ("previous_role", "role", "source", "via", "reason"):
+        if payload.get(key) is not None:
+            out[key] = payload[key]
+    return out
+
+
+def _cursor(db: Session, tenant_id: int) -> int | None:
+    row = (
+        db.query(AuditLog)
+        .filter(AuditLog.tenant_id == tenant_id, AuditLog.action == CURSOR_ACTION)
+        .order_by(AuditLog.id.desc())
+        .first()
+    )
+    through = _payload(row).get("through_id") if row is not None else None
+    return through if isinstance(through, int) else None
+
+
+def _newest_membership_id(db: Session, tenant_id: int) -> int:
+    row = (
+        db.query(AuditLog.id)
+        .filter(AuditLog.tenant_id == tenant_id, AuditLog.action.like("membership.%"))
+        .order_by(AuditLog.id.desc())
+        .first()
+    )
+    return row[0] if row else 0
+
+
+def run_membership_alert_sweep(db: Session) -> None:
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=_SETTLE_SECONDS)
+    tenants = db.execute(
+        text("SELECT t.id, o.github_login FROM tenants t JOIN orgs o ON o.id = t.org_id WHERE t.kind = 'org'")
+    ).fetchall()
+
+    for tenant_id, org_login in tenants:
+        try:
+            set_session_tenant(db, tenant_id)
+            if not try_acquire_sweep_slot(db, _SWEEP_KEY, tenant_id):
+                continue
+            last = _cursor(db, tenant_id)
+            if last is None:
+                # First look at this tenant: remember where its history ends instead of announcing all of it.
+                audit_repo.write(
+                    db, actor=ACTOR, action=CURSOR_ACTION, target=org_login,
+                    payload={"through_id": _newest_membership_id(db, tenant_id)}, tenant_id=tenant_id,
+                )
+                continue
+            rows = (
+                db.query(AuditLog)
+                .filter(
+                    AuditLog.tenant_id == tenant_id,
+                    AuditLog.id > last,
+                    AuditLog.action.like("membership.%"),
+                    AuditLog.created_at <= cutoff,
+                )
+                .order_by(AuditLog.id)
+                .limit(_MAX_PER_TICK)
+                .all()
+            )
+            if not rows:
+                db.commit()  # release the advisory slot
+                continue
+            changes = [c for c in (_describe(db, r, org_login) for r in rows) if c is not None]
+            # The cursor moves first, in its own commit: a delivery problem must not re-announce on the next tick.
+            audit_repo.write(
+                db, actor=ACTOR, action=CURSOR_ACTION, target=org_login,
+                payload={"through_id": rows[-1].id, "announced": len(changes)}, tenant_id=tenant_id,
+            )
+            if changes:
+                try:
+                    notifications.notify_membership_changes(db, tenant_id, org_login, changes, actor=ACTOR)
+                except Exception:
+                    db.rollback()
+                    logger.exception("notify_membership_changes failed for tenant %d", tenant_id)
+        except Exception:
+            db.rollback()
+            logger.exception("membership alert sweep: iteration failed for tenant %d", tenant_id)

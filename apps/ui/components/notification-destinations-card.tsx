@@ -27,6 +27,7 @@ export const EVENT_LABELS: Record<AlertEvent, string> = {
   waiver_expired: "Waiver expired",
   waiver_expiring: "Waiver about to expire",
   sla_breach: "Dependabot SLA breached",
+  membership_changed: "Membership removed or demoted",
 }
 const ALL_EVENTS = Object.keys(EVENT_LABELS) as AlertEvent[]
 
