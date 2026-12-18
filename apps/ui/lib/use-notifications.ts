@@ -9,6 +9,10 @@ export const notificationsKey = (org: string) => ["notifications", org] as const
 export const notificationPrefsKey = (org: string) => ["notification-preferences", org] as const
 
 const REFRESH_MS = 60_000
+/** The full feed is an infinite query, and a refetch interval re-requests every loaded page one after another. So it
+ * polls only while a single page is loaded; once the reader has paged back through older items it stops, rather than
+ * costing one request per page per minute (the Audit page does the same, #1117). */
+export const fullFeedRefetchInterval = (pageCount: number) => (pageCount > 1 ? false : REFRESH_MS)
 // What the /notifications page asks for: the API's widest window, one page at a time. Older pages are
 // fetched with the `before` cursor (the `at` of the last item already loaded).
 export const FULL_FEED_PAGE = 50
@@ -47,7 +51,7 @@ export function useNotifications({ full = false }: { full?: boolean } = {}) {
     },
     enabled: feedReady && full,
     retry: false,
-    refetchInterval: REFRESH_MS,
+    refetchInterval: (query) => fullFeedRefetchInterval(query.state.data?.pages.length ?? 0),
   })
   const pages = long.data?.pages
   // Only the first page carries the unread count (later pages are older items).

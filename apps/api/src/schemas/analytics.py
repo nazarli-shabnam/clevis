@@ -14,6 +14,16 @@ class AnalyticsInput(BaseModel):
     token: SecretStr | None = None
 
 
+class CheckGuide(BaseModel):
+    """Manual fix guidance from ``checks.guidance`` (what to click, the docs page, the role, where to go)."""
+
+    steps: list[str]
+    docs_url: str
+    role: str
+    scope: Literal["org", "repo"]
+    settings_path: str | None = None
+
+
 class CheckResult(BaseModel):
     """One security-check result as produced by ``checks.runner.run_all_checks``.
 
@@ -30,6 +40,8 @@ class CheckResult(BaseModel):
     title: str
     severity: str
     remediation: str
+    # How to fix it by hand; absent on scans stored before this was recorded.
+    guide: CheckGuide | None = None
     # Hygiene checks: shown, but only scored when the instance opts in.
     informational: bool = False
     # Whether this scan counted the check toward the score (informational checks only do when hygiene
