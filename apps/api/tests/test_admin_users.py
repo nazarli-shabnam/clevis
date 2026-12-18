@@ -1,0 +1,108 @@
+"""Workspace-admin user management (#1510): list, force sign-out, disable/enable, delete an unverified account."""
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from src.core.db import AuditLog, User, get_db
+from src.core.rate_limit import _account_buckets, _buckets
+from src.routers.admin_users import router as admin_users_router
+from src.routers.auth import router as auth_router
+
+PASSWORD = "supersecret1234"
+
+
+@pytest.fixture(autouse=True)
+def _reset_rate_limiter():
+    _buckets.clear()
+    _account_buckets.clear()
+    yield
+    _buckets.clear()
+    _account_buckets.clear()
+
+
+@pytest.fixture()
+def client(db):
+    app = FastAPI()
+    app.include_router(auth_router, prefix="/auth")
+    app.include_router(admin_users_router, prefix="/auth/admin/users")
+    app.dependency_overrides[get_db] = lambda: db
+    return TestClient(app)
+
+
+def _h(token):
+    return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture()
+def admin(client):
+    resp = client.post("/auth/setup", json={"email": "root@example.com", "password": PASSWORD})
+    assert resp.status_code == 201
+    return resp.json()["access_token"]
+
+
+@pytest.fixture()
+def victim(client, admin):
+    resp = client.post("/auth/register", json={"email": "squat@example.com", "password": PASSWORD})
+    assert resp.status_code == 201, resp.text
+    return {"token": resp.json()["access_token"], "id": resp.json()["user"]["id"]}
+
+
+def _users(client, admin, **params):
+    resp = client.get("/auth/admin/users", headers=_h(admin), params=params)
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+def test_the_list_shows_state_and_is_for_workspace_admins_only(client, admin, victim):
+    rows = {u["email"]: u for u in _users(client, admin)}
+
+    assert rows["squat@example.com"]["email_verified"] is False and rows["squat@example.com"]["disabled"] is False
+    assert rows["root@example.com"]["is_workspace_admin"] is True and rows["squat@example.com"]["last_seen_at"] is not None
+    assert [u["email"] for u in _users(client, admin, q="SQUAT")] == ["squat@example.com"]
+    assert client.get("/auth/admin/users", headers=_h(victim["token"])).status_code == 403
+    assert client.get("/auth/admin/users").status_code == 401
+
+
+def test_disabling_ends_sessions_refuses_sign_in_and_enabling_restores_it(client, db, admin, victim):
+    assert client.post(f"/auth/admin/users/{victim['id']}/disable", headers=_h(admin)).json() == {"ok": True}
+
+    assert client.get("/auth/me", headers=_h(victim["token"])).status_code == 401
+    login = client.post("/auth/login", json={"email": "squat@example.com", "password": PASSWORD})
+    assert login.status_code == 403 and "disabled" in login.json()["detail"]
+    assert next(u for u in _users(client, admin) if u["id"] == victim["id"])["disabled"] is True
+
+    client.post(f"/auth/admin/users/{victim['id']}/enable", headers=_h(admin))
+
+    assert client.post("/auth/login", json={"email": "squat@example.com", "password": PASSWORD}).status_code == 200
+    actions = [r.action for r in db.query(AuditLog).filter(AuditLog.action.like("user.%")).order_by(AuditLog.id)]
+    assert actions == ["user.disabled", "user.enabled"]
+
+
+def test_an_admin_account_cannot_be_disabled_or_deleted(client, admin):
+    root_id = next(u["id"] for u in _users(client, admin) if u["email"] == "root@example.com")
+
+    assert client.post(f"/auth/admin/users/{root_id}/disable", headers=_h(admin)).status_code == 409
+    assert client.delete(f"/auth/admin/users/{root_id}", headers=_h(admin)).status_code == 409
+
+
+def test_revoke_sessions_signs_the_account_out_without_disabling_it(client, admin, victim):
+    assert client.post(f"/auth/admin/users/{victim['id']}/revoke-sessions", headers=_h(admin)).status_code == 200
+
+    assert client.get("/auth/me", headers=_h(victim["token"])).status_code == 401
+    assert client.post("/auth/login", json={"email": "squat@example.com", "password": PASSWORD}).status_code == 200
+
+
+def test_only_an_unverified_account_can_be_deleted(client, db, admin, victim):
+    db.query(User).filter(User.id == victim["id"]).update({"email_verified": True})
+    db.commit()
+    assert client.delete(f"/auth/admin/users/{victim['id']}", headers=_h(admin)).status_code == 409
+
+    db.query(User).filter(User.id == victim["id"]).update({"email_verified": False})
+    db.commit()
+    assert client.delete(f"/auth/admin/users/{victim['id']}", headers=_h(admin)).status_code == 204
+
+    assert db.query(User).filter(User.id == victim["id"]).count() == 0
+    row = db.query(AuditLog).filter(AuditLog.action == "user.deleted_unverified").one()
+    assert row.target == "squat@example.com"
+    assert client.delete("/auth/admin/users/999999", headers=_h(admin)).status_code == 404

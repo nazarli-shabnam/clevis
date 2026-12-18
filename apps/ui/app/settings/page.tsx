@@ -13,6 +13,7 @@ import { EmptyStatePage } from "@/components/empty-state"
 import { PermissionDriftNotice } from "@/components/permission-drift-notice"
 import { PendingInstallationsCard } from "@/components/pending-installations-card"
 import { GithubAppSetupCard } from "@/components/github-app-setup-card"
+import { AdminUsersCard } from "@/components/admin-users-card"
 import { GithubLinkField, githubLinkErrorMessage } from "@/components/github-link-field"
 import { SessionsCard } from "@/components/sessions-card"
 import { ChangePasswordCard } from "@/components/change-password-card"
@@ -939,6 +940,7 @@ const SECTIONS = [
   { id: "appearance", label: "Appearance" },
   { id: "organizations", label: "Organizations" },
   { id: "github-app", label: "GitHub App", adminOnly: true },
+  { id: "users", label: "Users", adminOnly: true },
   { id: "connected", label: "Connected accounts" },
   { id: "tokens", label: "Saved tokens", adminOnly: true },
   { id: "instance", label: "Instance configuration", adminOnly: true },
@@ -1029,6 +1031,11 @@ export default function SettingsPage() {
         {admin && (
           <SectionAnchor id="github-app">
             <GithubAppSetupCard />
+          </SectionAnchor>
+        )}
+        {admin && (
+          <SectionAnchor id="users">
+            <AdminUsersCard />
           </SectionAnchor>
         )}
         <SectionAnchor id="connected">

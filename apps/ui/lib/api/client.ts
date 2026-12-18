@@ -88,6 +88,7 @@ import type {
   RepoSecurityRow,
   SecurityMatrixResponse,
   UserSessionOut,
+  AdminUserOut,
   SyncInstallationsResponse,
   WorkflowLintResponse,
   WorkflowsResponse,
@@ -1066,6 +1067,16 @@ export const api = {
     resolve: (org: string) =>
       post<{ token: string }>("/tokens/resolve", { org }),
     delete: (org: string) => del(`/tokens/${encodeURIComponent(org)}`),
+  },
+  adminUsers: {
+    list: (q: string, beforeId?: number) =>
+      get<AdminUserOut[]>(
+        `/auth/admin/users?limit=50${q ? `&q=${encodeURIComponent(q)}` : ""}${beforeId !== undefined ? `&before_id=${beforeId}` : ""}`,
+      ),
+    revokeSessions: (id: number) => post<{ ok: boolean }>(`/auth/admin/users/${id}/revoke-sessions`, {}),
+    disable: (id: number) => post<{ ok: boolean }>(`/auth/admin/users/${id}/disable`, {}),
+    enable: (id: number) => post<{ ok: boolean }>(`/auth/admin/users/${id}/enable`, {}),
+    remove: (id: number) => del(`/auth/admin/users/${id}`),
   },
   githubApp: {
     status: () => get<GithubAppStatus>("/github-app"),
