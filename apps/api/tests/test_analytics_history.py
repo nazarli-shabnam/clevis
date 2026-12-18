@@ -243,3 +243,37 @@ def test_overview_error_does_not_persist_a_history_row(http):
     # has no other relationship to "acme" -- history access is correctly denied.
     history = http.get("/me/analytics/history?owner=acme")
     assert history.status_code == 403
+
+
+def _seed_days_ago(db, user, scans):
+    """One stored scan per (score, days_back, hour): created at that UTC hour, that many days before today, in the
+    user's personal tenant. Fixed hours keep two scans of one day on the same day whatever time the test runs."""
+    from datetime import datetime, timedelta, timezone
+
+    from sqlalchemy import text
+
+    tenant_id = tenant_repo.ensure_personal_tenant(db, user.id).id
+    midnight = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    for score, days_back, hour in scans:
+        scan_results_repo.insert(
+            db, owner="acme", score=score, total_checks=3, failed_checks=0, checks=[],
+            tenant_id=tenant_id, scanned_by_user_id=user.id,
+        )
+        db.execute(
+            text("UPDATE scan_results SET created_at = :at WHERE id = (SELECT max(id) FROM scan_results)"),
+            {"at": midnight - timedelta(days=days_back) + timedelta(hours=hour)},
+        )
+    db.commit()
+
+
+def test_history_range_returns_the_last_scan_of_each_day_within_the_window(http, db, mock_user):
+    # 40 days back; two scans on one day 3 days back (the later one wins); one scan yesterday.
+    _seed_days_ago(db, mock_user, [(50, 40, 12), (60, 3, 9), (70, 3, 15), (90, 1, 12)])
+
+    assert [r["score"] for r in http.get("/me/analytics/history?owner=acme").json()] == [90, 70, 60, 50]  # unchanged
+    assert [r["score"] for r in http.get("/me/analytics/history?owner=acme&range=30d").json()] == [90, 70]
+    assert [r["score"] for r in http.get("/me/analytics/history?owner=acme&range=90d").json()] == [90, 70, 50]
+
+
+def test_history_range_rejects_an_unknown_range(http):
+    assert http.get("/me/analytics/history?owner=acme&range=7d").status_code == 422

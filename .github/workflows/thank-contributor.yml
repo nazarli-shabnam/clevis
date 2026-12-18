@@ -1,0 +1,59 @@
+name: Thank outside contributors
+
+on:
+  # Not pull_request_target: GitHub blocks that event by default in public repos (since 2026-12-02),
+  # which makes every run fail at startup (see delete-merged-branch.yml). Under pull_request a
+  # same-repo PR gets a write token; a fork PR gets a read-only one, so the comment is best effort
+  # and a refused write is logged as a notice, not a failed run. No PR code is checked out or run.
+  pull_request:
+    types: [closed]
+
+permissions: {}
+
+jobs:
+  thank:
+    if: >-
+      github.event.pull_request.merged == true &&
+      github.event.pull_request.user.type != 'Bot' &&
+      contains(fromJSON('["NONE","FIRST_TIME_CONTRIBUTOR","FIRST_TIMER","CONTRIBUTOR"]'), github.event.pull_request.author_association) &&
+      !contains(github.event.pull_request.labels.*.name, 'skip-thanks') &&
+      !contains(github.event.pull_request.labels.*.name, '[skip thanks]')
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write # post the comment on this PR only
+    steps:
+      - name: Post thank-you comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          ASSOCIATION: ${{ github.event.pull_request.author_association }}
+        run: |
+          marker='<!-- clevis-thanks -->'
+          if gh api --paginate "repos/$REPO/issues/$PR/comments" --jq '.[].body' | grep -qF "$marker"; then
+            echo "Already thanked #$PR."
+            exit 0
+          fi
+
+          # Deterministic by PR number, so it varies but never flakes.
+          case $((PR % 6)) in
+            0) msg="Merged! Thank you @$AUTHOR, this just made clevis a little bit better. Your change is going to be quietly doing its job in the next release." ;;
+            1) msg="@$AUTHOR your PR is in. If this repo had a fridge, it would be going on it. Thank you!" ;;
+            2) msg="Shipped. Somewhere, a failing check just turned green and a security lead exhaled. Thanks @$AUTHOR." ;;
+            3) msg="One more commit for the history books, and it has your name on it. Thank you, @$AUTHOR." ;;
+            4) msg="@$AUTHOR merged and delighted. Reviewing a PR this clean was a good part of our day." ;;
+            5) msg="Thank you @$AUTHOR. We would offer you a coffee, but all we can send from here is this comment and a lot of gratitude." ;;
+          esac
+
+          case "$ASSOCIATION" in
+            NONE|FIRST_TIME_CONTRIBUTOR|FIRST_TIMER)
+              msg="$msg
+
+          Welcome to the contributors list! If you want another, there are issues labelled [\`good first issue\`](https://github.com/$REPO/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) waiting." ;;
+          esac
+
+          if ! gh pr comment "$PR" --repo "$REPO" --body "$msg
+          $marker"; then
+            echo "::notice::Could not comment on #$PR (a fork PR's token is read-only under pull_request)."
+          fi

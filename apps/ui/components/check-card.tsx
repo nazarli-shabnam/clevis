@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { WaiverForm } from "@/components/waiver-form"
 import { useWaivableChecks } from "@/lib/use-waivable-checks"
+import { githubWebUrl } from "@/lib/github-web"
 import type { CheckResult, CheckValue } from "@/lib/api/types"
 
 // check_ids the API can auto-fix. Keep in sync with check_remediation.supported_check_ids().
@@ -124,6 +125,42 @@ function CheckValueDisplay({ value }: { value: CheckValue }) {
 }
 
 /** Collapsed list of the repos behind a failure, each linking to its detail page. */
+/** The numbered manual steps for a check, with its docs page, the role it needs and a deep link to the GitHub settings
+ * page: the organization's, or the first affected repository's for a repo-level check. */
+function HowToFix({ check, owner }: { check: CheckResult; owner?: string }) {
+  const guide = check.guide
+  if (!guide) return null
+  const repo = affectedRepos(check)[0]
+  const path = guide.settings_path
+  const settingsUrl =
+    path && owner && (guide.scope === "org" || repo)
+      ? githubWebUrl(path.replace("{owner}", encodeURIComponent(owner)).replace("{repo}", encodeURIComponent(repo ?? "")))
+      : null
+  return (
+    <details className="mt-2 text-xs">
+      <summary className="cursor-pointer text-muted-foreground hover:text-foreground">How to fix</summary>
+      <ol className="mt-1.5 list-decimal pl-5 space-y-0.5 text-muted-foreground">
+        {guide.steps.map((s) => (
+          <li key={s}>{s}</li>
+        ))}
+      </ol>
+      <p className="mt-1.5 text-muted-foreground">
+        Needs: {guide.role} ({guide.scope === "org" ? "organization setting" : "done per repository"})
+      </p>
+      <p className="mt-1 flex flex-wrap gap-3">
+        {settingsUrl && (
+          <a href={settingsUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-accent hover:underline">
+            Open in GitHub{guide.scope === "repo" && repo ? ` (${repo})` : ""} <ArrowSquareOut className="size-3" />
+          </a>
+        )}
+        <a href={guide.docs_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-accent hover:underline">
+          GitHub docs <ArrowSquareOut className="size-3" />
+        </a>
+      </p>
+    </details>
+  )
+}
+
 function AffectedRepos({ check, owner }: { check: CheckResult; owner?: string }) {
   const repos = affectedRepos(check)
   if (repos.length === 0) return null
@@ -429,6 +466,7 @@ export function CheckCard({ check, owner, token, onRemediated, waiveOrg, request
           <CheckValueDisplay value={check.value} />
         )}
         {(fail || errored) && <AffectedRepos check={check} owner={owner ?? waiveOrg} />}
+        {fail && <HowToFix check={check} owner={owner ?? waiveOrg} />}
         {fail && owner && REMEDIABLE_CHECK_IDS.has(check.id) && (
           <FixThisButton check={check} owner={owner} token={token} onRemediated={onRemediated} />
         )}

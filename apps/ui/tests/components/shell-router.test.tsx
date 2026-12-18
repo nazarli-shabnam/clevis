@@ -13,6 +13,8 @@ vi.mock("@/components/app-sidebar", () => ({ AppSidebar: () => <nav data-testid=
 vi.mock("@/components/breadcrumb", () => ({ Breadcrumb: () => <span data-testid="breadcrumb" /> }))
 // The bell needs the query client and scope; its own test covers it.
 vi.mock("@/components/notification-bell", () => ({ NotificationBell: () => <button data-testid="bell" /> }))
+// It binds shortcuts through the router; its own test covers it.
+vi.mock("@/components/keyboard-shortcuts", () => ({ KeyboardShortcuts: () => null }))
 // The palette needs the router, auth and query client; its own test covers it.
 vi.mock("@/components/command-palette", () => ({ CommandPalette: () => <button data-testid="palette" /> }))
 // The banner needs the query client and auth; its own test covers it.

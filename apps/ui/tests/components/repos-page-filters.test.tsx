@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const tokensResolveMock = vi.fn();
 const reposListMock = vi.fn();
+const reposOwnersMock = vi.fn();
 const installationsListMock = vi.fn();
 const installationsListForOrgMock = vi.fn();
 const securityMock = vi.fn();
@@ -29,6 +30,7 @@ vi.mock("@/lib/api/client", () => ({
     tokens: { resolve: (...args: unknown[]) => tokensResolveMock(...args), upsert: vi.fn() },
     repos: {
       list: (...args: unknown[]) => reposListMock(...args),
+      owners: (...args: unknown[]) => reposOwnersMock(...args),
       stats: vi.fn().mockResolvedValue({ commit_activity: [], latest_release: null }),
       pulls: vi.fn().mockResolvedValue({ total: 0, pulls: [] }),
       security: (...args: unknown[]) => securityMock(...args),
@@ -93,6 +95,8 @@ describe("ReposPage filters", () => {
     tokensResolveMock.mockReset();
     tokensResolveMock.mockRejectedValue(new Error("no saved token"));
     reposListMock.mockReset();
+    reposOwnersMock.mockReset();
+    reposOwnersMock.mockResolvedValue({});
     reposListMock.mockResolvedValue({ org: "acme", total: 3, repos: REPOS });
     installationsListMock.mockReset();
     installationsListMock.mockResolvedValue([]);
@@ -115,6 +119,29 @@ describe("ReposPage filters", () => {
 
     fireEvent.change(language, { target: { value: "TypeScript" } });
     await waitFor(() => expect(visibleNames()).toEqual(["web"]));
+  });
+
+  it("shows each repo's CODEOWNERS owners and filters by one (#1351)", async () => {
+    reposOwnersMock.mockResolvedValue({ api: ["@acme/platform"], web: ["@acme/web", "@carol"] });
+    renderPage();
+    await loadReposByHand();
+
+    expect(await screen.findByText("@acme/web, @carol")).toBeInTheDocument();
+    const owner = screen.getByLabelText("Filter by owner");
+    expect(Array.from(owner.querySelectorAll("option")).map((o) => o.textContent)).toEqual([
+      "Any owner",
+      "@acme/platform",
+      "@acme/web",
+      "@carol",
+    ]);
+    fireEvent.change(owner, { target: { value: "@carol" } });
+    await waitFor(() => expect(visibleNames()).toEqual(["web"]));
+  });
+
+  it("offers no owner filter when nothing is known about owners yet (#1351)", async () => {
+    renderPage();
+    await loadReposByHand();
+    expect(screen.queryByLabelText("Filter by owner")).toBeNull();
   });
 
   it("filters by visibility, status and recent activity, and clears them again", async () => {
