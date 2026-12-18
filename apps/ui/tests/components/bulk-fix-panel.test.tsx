@@ -145,8 +145,8 @@ describe("BulkFixPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Preview changes (2)" }));
 
     fireEvent.click(await screen.findByRole("button", { name: "Apply to 1 repo" }));
-    expect(bulkMock).toHaveBeenCalledTimes(1); // armed, not applied yet
-    fireEvent.click(screen.getByRole("button", { name: "Confirm — change 1 repo" }));
+    expect(bulkMock).toHaveBeenCalledTimes(1); // dialog open, not applied yet
+    fireEvent.click(screen.getByRole("button", { name: "Change 1 repo" }));
 
     expect(await screen.findByText("applied")).toBeInTheDocument();
     expect(bulkMock).toHaveBeenLastCalledWith("acme", { check_id: SS, repos: ["api"], dry_run: false, token: "ghp_t" });
@@ -163,7 +163,7 @@ describe("BulkFixPanel", () => {
     fireEvent.click(screen.getByLabelText("Select all (2)"));
     fireEvent.click(screen.getByRole("button", { name: "Preview changes (2)" }));
     fireEvent.click(await screen.findByRole("button", { name: "Apply to 1 repo" }));
-    fireEvent.click(screen.getByRole("button", { name: "Confirm — change 1 repo" }));
+    fireEvent.click(screen.getByRole("button", { name: "Change 1 repo" }));
 
     expect(await screen.findByText("Re-run the scan to confirm the results.")).toBeInTheDocument();
   });
@@ -283,8 +283,8 @@ describe("BulkFixPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Preview changes (2)" }));
 
     fireEvent.click(await screen.findByRole("button", { name: "Apply to 2 repos" }));
-    fireEvent.click(screen.getByRole("button", { name: "Confirm — change 2 repos" }));
-    expect(await screen.findByRole("button", { name: "Applying…" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Change 2 repos" }));
+    expect(await screen.findByRole("button", { name: "Working…" })).toBeDisabled(); // the dialog's confirm button
 
     rejectApply("nope"); // not an Error instance
     expect(await screen.findByText("The fix could not be applied.")).toBeInTheDocument();
@@ -298,7 +298,7 @@ describe("BulkFixPanel", () => {
     fireEvent.click(checkbox("api"));
     fireEvent.click(screen.getByRole("button", { name: "Preview changes (1)" }));
     fireEvent.click(await screen.findByRole("button", { name: "Apply to 1 repo" }));
-    fireEvent.click(screen.getByRole("button", { name: "Confirm — change 1 repo" }));
+    fireEvent.click(screen.getByRole("button", { name: "Change 1 repo" }));
 
     expect(await screen.findByText("GitHub API unreachable")).toBeInTheDocument();
   });
@@ -309,11 +309,16 @@ describe("BulkFixPanel", () => {
     fireEvent.click(checkbox("api"));
     fireEvent.click(screen.getByRole("button", { name: "Preview changes (1)" }));
     fireEvent.click(await screen.findByRole("button", { name: "Apply to 1 repo" }));
-    expect(screen.getByRole("button", { name: "Confirm — change 1 repo" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Change 1 repo" })).toBeInTheDocument();
 
-    // changing the selection must not leave an armed button that would apply a different set
+    // Cancel closes the dialog without writing; the modal keeps the selection out of reach while it is open.
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Change 1 repo" })).toBeNull());
+    expect(bulkMock).toHaveBeenCalledTimes(1);
+
+    // changing the selection must not leave a preview that would apply a different set
     fireEvent.click(checkbox("web"));
-    await waitFor(() => expect(screen.queryByRole("button", { name: /confirm — change/i })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("button", { name: /apply to 1 repo/i })).toBeNull());
     expect(screen.queryByText("d")).toBeNull();
     expect(bulkMock).toHaveBeenCalledTimes(1);
   });
@@ -326,7 +331,7 @@ describe("BulkFixPanel", () => {
     fireEvent.click(checkbox("api"));
     fireEvent.click(screen.getByRole("button", { name: "Preview changes (1)" }));
     fireEvent.click(await screen.findByRole("button", { name: "Apply to 1 repo" }));
-    fireEvent.click(screen.getByRole("button", { name: "Confirm — change 1 repo" }));
+    fireEvent.click(screen.getByRole("button", { name: "Change 1 repo" }));
     expect(await screen.findByText("applied")).toBeInTheDocument();
 
     // the re-scan finished: api passes now, so it is no longer a candidate

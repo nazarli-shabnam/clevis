@@ -110,6 +110,8 @@ def create_destination(
         encrypted_secret=encrypt_job_token(secret, key) if secret else None,
         events=list(body.events),
         min_score_drop=body.min_score_drop,
+        min_severity=body.min_severity,
+        repo_glob=(body.repo_glob or "").strip() or None,
     )
     audit_repo.write(
         db,
@@ -205,6 +207,13 @@ def update_destination(
         if field in sent and getattr(body, field) is not None:
             setattr(dest, field, getattr(body, field))
             changed.append(field)
+    # The filters differ from the fields above: an explicit `null` (or an empty glob) clears them.
+    if "min_severity" in sent:
+        dest.min_severity = body.min_severity
+        changed.append("min_severity")
+    if "repo_glob" in sent:
+        dest.repo_glob = (body.repo_glob or "").strip() or None
+        changed.append("repo_glob")
     if "events" in sent and body.events is not None:
         dest.events = list(body.events)
         changed.append("events")

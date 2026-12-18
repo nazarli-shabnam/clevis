@@ -6,7 +6,7 @@ Thanks for helping improve clevis. This document describes how to work in the re
 
 | Path | Role |
 |------|------|
-| `apps/ui` | Next.js UI (Node 22, Bun) |
+| `apps/ui` | Next.js UI (Node 22+, Bun; the image runs Node 26) |
 | `apps/api` | Python API |
 | `apps/worker` | Python worker |
 | `packages/checks` | `clevis-checks` shared Python library |
@@ -220,6 +220,10 @@ Tear down afterward with `docker compose -f docker-compose.yml -f docker-compose
 
 - Do not commit secrets. Use `.env` locally (see `.env.example` and the main README for self-host setup).
 - If you change ignore rules, remember that a bare `lib/` entry in `.gitignore` ignores **every** `lib` directory in the tree; root-only patterns like `/lib/` avoid accidentally excluding app code (for example under `apps/ui/lib`).
+
+## Thank-you comment
+
+When a PR from a non-maintainer is merged, `github-actions[bot]` may post a short thank-you comment (`.github/workflows/thank-contributor.yml`). Add the `skip-thanks` label to a PR to opt out. GitHub gives fork PRs a read-only token here, so the comment appears for same-repo PRs only.
 
 ## Questions
 
