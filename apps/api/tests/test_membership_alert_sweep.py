@@ -1,0 +1,141 @@
+"""Membership-change alerts (#1516): the sweep reads membership.* audit rows once, from a cursor kept in the audit log."""
+
+import json
+from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
+
+import pytest
+
+from src.core.db import AuditLog, User
+from src.repositories import notification_repo, org_repo
+from src.services import notifications
+from src.services.membership_alert_sweep import CURSOR_ACTION, run_membership_alert_sweep
+
+OLD = datetime.now(timezone.utc) - timedelta(minutes=10)
+
+
+@pytest.fixture()
+def org(db):
+    return org_repo.get_or_create(db, github_login="acme-m")
+
+
+def _row(db, org, action, *, payload=None, actor="admin@m.com", target=None, created_at=OLD) -> AuditLog:
+    row = AuditLog(
+        actor=actor, action=action, target=target or org.github_login, payload=json.dumps(payload or {}),
+        tenant_id=org.tenant_id, created_at=created_at,
+    )
+    db.add(row)
+    db.commit()
+    return row
+
+
+def _sweep(db):
+    with patch("src.services.membership_alert_sweep.notifications.notify_membership_changes") as notify:
+        run_membership_alert_sweep(db)
+    return notify
+
+
+def _cursor_rows(db, org):
+    return db.query(AuditLog).filter(AuditLog.tenant_id == org.tenant_id, AuditLog.action == CURSOR_ACTION).all()
+
+
+def test_first_tick_remembers_where_history_ends_and_announces_none_of_it(db, org):
+    _row(db, org, "membership.remove", payload={"user_id": 1, "previous_role": "member", "source": "invite"})
+
+    assert not _sweep(db).called
+    assert len(_cursor_rows(db, org)) == 1
+
+
+def test_a_removal_after_the_cursor_is_announced_once_with_who_and_by_whom(db, org):
+    member = User(email="gone@m.com", name=None, password_hash=None, is_workspace_admin=False)
+    db.add(member)
+    db.commit()
+    _sweep(db)  # first look: sets the cursor
+    _row(db, org, "membership.remove", payload={"user_id": member.id, "previous_role": "member", "source": "invite"})
+
+    notify = _sweep(db)
+
+    assert notify.call_count == 1
+    (_, tenant_id, org_login, changes), kwargs = notify.call_args.args, notify.call_args.kwargs
+    assert (tenant_id, org_login) == (org.tenant_id, "acme-m") and kwargs["actor"] == "system:membership_alerts"
+    assert changes[0]["subject"] == "gone@m.com" and changes[0]["by"] == "admin@m.com"
+    assert changes[0]["previous_role"] == "member" and changes[0]["source"] == "invite"
+    assert not _sweep(db).called  # the cursor moved: nothing is announced twice
+
+
+def test_worker_and_oauth_rows_name_the_member_and_a_refused_last_admin_revoke_is_included(db, org):
+    _sweep(db)
+    _row(db, org, "membership.github_revoked", actor="github-reconcile", target="octocat", payload={"previous_role": "admin", "reason": "member_removed"})
+    _row(db, org, "membership.github_revoke_refused", actor="boss@m.com", payload={"reason": "sign_in", "refused": "last_admin"})
+
+    changes = _sweep(db).call_args.args[3]
+
+    assert [(c["subject"], c["action"]) for c in changes] == [
+        ("octocat", "membership.github_revoked"),
+        ("boss@m.com", "membership.github_revoke_refused"),
+    ]
+    assert "last admin" in changes[1]["detail"]
+
+
+def test_a_grant_advances_the_cursor_without_an_alert_and_a_fresh_row_waits_for_the_next_tick(db, org):
+    _sweep(db)
+    _row(db, org, "membership.github_granted", payload={"role": "admin"})
+    _row(db, org, "membership.remove", payload={"user_id": 99999}, created_at=datetime.now(timezone.utc))
+
+    assert not _sweep(db).called  # the grant is not an alert, and the new removal is still settling
+
+    # The cursor stops at the grant, before the unsettled removal.
+    through = max(json.loads(r.payload)["through_id"] for r in _cursor_rows(db, org))
+    assert db.query(AuditLog).filter(AuditLog.action == "membership.remove", AuditLog.id > through).count() == 1
+
+
+def test_subscribed_destinations_get_the_message_and_others_do_not(db, org):
+    notification_repo.create(
+        db, tenant_id=org.tenant_id, kind="slack", name="on", encrypted_url="v2:x", events=["membership_changed"],
+        min_score_drop=10, enabled=True,
+    )
+    notification_repo.create(
+        db, tenant_id=org.tenant_id, kind="slack", name="off", encrypted_url="v2:y", events=["score_drop"],
+        min_score_drop=10, enabled=True,
+    )
+    with patch("src.services.notifications.send", return_value=(True, "ok")) as send, patch(
+        "src.services.notifications.allowed_emails_for", return_value=set()
+    ):
+        notifications.notify_membership_changes(
+            db, org.tenant_id, "acme-m",
+            [{"subject": "a@m.com", "by": "b@m.com", "detail": "was removed from the organization", "action": "membership.remove"}],
+        )
+
+    assert send.call_count == 1
+    assert "a@m.com was removed from the organization (by b@m.com)" in str(send.call_args)
+
+
+def test_payload_tolerates_rows_that_are_not_a_json_object():
+    from src.services.membership_alert_sweep import _payload
+
+    assert _payload(AuditLog(payload="not json{")) == {}
+    assert _payload(AuditLog(payload="[1, 2]")) == {}
+
+
+def test_a_tenant_whose_sweep_slot_is_held_elsewhere_is_skipped(db, org):
+    with patch("src.services.membership_alert_sweep.try_acquire_sweep_slot", return_value=False):
+        run_membership_alert_sweep(db)
+    assert not _cursor_rows(db, org)
+
+
+def test_a_failing_notification_does_not_stop_the_sweep(db, org):
+    _sweep(db)
+    _row(db, org, "membership.remove", payload={"user_id": 99999, "previous_role": "member", "source": "invite"})
+    with patch(
+        "src.services.membership_alert_sweep.notifications.notify_membership_changes", side_effect=RuntimeError("boom")
+    ):
+        run_membership_alert_sweep(db)  # must not raise
+
+
+def test_a_failing_tenant_iteration_is_logged_and_does_not_raise(db, org):
+    with patch("src.services.membership_alert_sweep._cursor", side_effect=RuntimeError("boom")):
+        run_membership_alert_sweep(db)
+
+
+def test_notify_membership_changes_with_no_changes_sends_nothing(db, org):
+    assert notifications.notify_membership_changes(db, org.tenant_id, "acme-m", []) is None
