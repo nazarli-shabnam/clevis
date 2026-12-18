@@ -15,6 +15,9 @@ EventName = Literal[
 ]
 
 
+Severity = Literal["low", "medium", "high", "critical"]
+
+
 class DestinationCreate(BaseModel):
     kind: Literal["slack", "teams", "generic", "email"]
     name: str = Field(min_length=1, max_length=100)
@@ -27,6 +30,8 @@ class DestinationCreate(BaseModel):
     # At least one: a destination with no events is "Active" yet never fires.
     events: list[EventName] = Field(default=["score_drop"], min_length=1)
     min_score_drop: int = Field(default=10, ge=1, le=100)
+    min_severity: Severity | None = None
+    repo_glob: str | None = Field(default=None, max_length=300)
 
     @model_validator(mode="after")
     def _shape_matches_kind(self):
@@ -51,6 +56,9 @@ class DestinationUpdate(BaseModel):
     add_events: list[EventName] | None = None
     remove_events: list[EventName] | None = None
     min_score_drop: int | None = Field(default=None, ge=1, le=100)
+    # Unlike the NOT NULL fields above, `null` here clears the filter (when the key is sent).
+    min_severity: Severity | None = None
+    repo_glob: str | None = Field(default=None, max_length=300)
     url: SecretStr | None = None
     recipients: list[EmailStr] | None = Field(default=None, min_length=1, max_length=10)
     secret: SecretStr | None = None
@@ -69,6 +77,8 @@ class DestinationOut(BaseModel):
     name: str
     events: list[str]
     min_score_drop: int
+    min_severity: Severity | None = None
+    repo_glob: str | None = None
     enabled: bool
     created_at: datetime
     signed: bool = False
