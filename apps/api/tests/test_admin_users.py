@@ -79,6 +79,29 @@ def test_disabling_ends_sessions_refuses_sign_in_and_enabling_restores_it(client
     assert actions == ["user.disabled", "user.enabled"]
 
 
+def test_disabling_revokes_the_tokens_it_created_only_in_orgs_that_opted_in(client, db, admin, victim):
+    from src.repositories import api_token_repo, org_membership_repo, org_repo
+
+    tokens = {}
+    for login, opted_in in (("opted-in", True), ("not-opted", False)):
+        org = org_repo.get_or_create(db, github_login=login)
+        org.revoke_tokens_on_creator_leave = opted_in
+        org_membership_repo.get_or_create(db, org_id=org.id, user_id=victim["id"], role="admin")
+        tokens[login], _ = api_token_repo.create(
+            db, tenant_id=org.tenant_id, name="ci", created_by="squat@example.com", created_by_user_id=victim["id"]
+        )
+    db.commit()
+
+    assert client.post(f"/auth/admin/users/{victim['id']}/disable", headers=_h(admin)).status_code == 200
+
+    db.refresh(tokens["opted-in"])
+    db.refresh(tokens["not-opted"])
+    assert tokens["opted-in"].revoked_at is not None
+    assert tokens["not-opted"].revoked_at is None  # an org that did not opt in keeps its tokens: its call
+    row = db.query(AuditLog).filter(AuditLog.action == "api_token.auto_revoked").one()
+    assert row.payload and "creator_disabled" in row.payload
+
+
 def test_an_admin_account_cannot_be_disabled_or_deleted(client, admin):
     root_id = next(u["id"] for u in _users(client, admin) if u["email"] == "root@example.com")
 

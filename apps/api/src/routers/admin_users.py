@@ -16,13 +16,13 @@ from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel
-from sqlalchemy import func
+from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 
 from src.core.auth import UserOut, require_workspace_admin
 from src.core.db import User, UserSession, get_db
 from src.core.rate_limit import rate_limit
-from src.repositories import audit_repo, session_repo, tenant_repo
+from src.repositories import api_token_repo, audit_repo, session_repo, tenant_repo
 from src.services import account_deletion, auth_audit
 
 router = APIRouter(dependencies=[Depends(rate_limit())])
@@ -110,6 +110,11 @@ def disable_user(
         # Existing sessions end now; sign-in is refused until the account is enabled again.
         user.token_version += 1
         session_repo.forget_all(db, user.id)
+        # The org API tokens the account created follow each org's own policy (revoke_tokens_on_creator_leave), the
+        # same one a removed member or a deleted account triggers. Each org is read under its tenant context.
+        for org, _membership in tenant_repo.list_org_memberships_for_user(db, user.id):
+            db.execute(text(f"SET LOCAL app.tenant_id = {int(org.tenant_id)}"))
+            api_token_repo.revoke_for_departed_creator(db, org.tenant_id, user.id, reason="creator_disabled")
         _audit(db, admin, "user.disabled", user)
     db.commit()
     return {"ok": True}
