@@ -27,7 +27,7 @@ def test_build_digest_is_empty_without_any_scan(db):
 
 def test_build_digest_reports_score_delta_and_failing_checks(db):
     org = org_repo.get_or_create(db, github_login="digest-org")
-    scan_results_repo.insert(db, owner="digest-org", score=60, total_checks=3, failed_checks=2, checks=[], tenant_id=org.tenant_id)
+    scan_results_repo.insert(db, owner="digest-org", score=60, total_checks=3, failed_checks=2, checks=CHECKS, tenant_id=org.tenant_id)
     scan_results_repo.insert(db, owner="digest-org", score=75, total_checks=3, failed_checks=2, checks=CHECKS, tenant_id=org.tenant_id)
     _set_tenant(db, org.tenant_id)
     db.execute(
