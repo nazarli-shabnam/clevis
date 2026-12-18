@@ -226,3 +226,37 @@ def test_revoking_the_same_session_twice_is_a_404_not_a_server_error(client, own
 
     assert client.delete(url, headers=_bearer(owner)).status_code == 204
     assert client.delete(url, headers=_bearer(owner)).status_code == 404
+
+
+# --- the caller's own sign-in activity (#1511) ------------------------------------------------------------
+
+def test_activity_lists_the_callers_own_sign_in_events_with_ip_and_device(client, owner):
+    other = client.post("/auth/register", json={"email": "other@example.com", "password": PASSWORD}, headers={"User-Agent": SAFARI})
+    assert other.status_code == 201
+    client.post("/auth/login", json={"email": "owner@example.com", "password": "wrong-password-1"}, headers={"User-Agent": SAFARI})
+    token = _login(client)
+
+    resp = client.get("/auth/me/activity", headers=_bearer(token))
+
+    assert resp.status_code == 200
+    rows = resp.json()
+    events = [r["event"] for r in rows]
+    assert "auth.login" in events and "auth.login_failed" in events
+    failed = next(r for r in rows if r["event"] == "auth.login_failed")
+    assert failed["user_agent"] == SAFARI and failed["ip"]
+    assert set(failed) == {"id", "created_at", "event", "ip", "user_agent"}  # nothing else leaks from the payload
+    assert [r["id"] for r in rows] == sorted((r["id"] for r in rows), reverse=True)  # newest first
+    # Another account's events never appear.
+    other_token = client.post("/auth/login", json={"email": "other@example.com", "password": PASSWORD}).json()["access_token"]
+    assert all(r["user_agent"] != SAFARI or r["event"] != "auth.login_failed" for r in client.get("/auth/me/activity", headers=_bearer(other_token)).json())
+
+
+def test_activity_pages_back_with_before_id_and_needs_a_session(client, owner):
+    for _ in range(3):
+        _login(client)
+    first = client.get("/auth/me/activity?limit=2", headers=_bearer(owner)).json()
+    assert len(first) == 2
+    rest = client.get(f"/auth/me/activity?limit=50&before_id={first[-1]['id']}", headers=_bearer(owner)).json()
+    assert rest and all(r["id"] < first[-1]["id"] for r in rest)
+    assert client.get("/auth/me/activity").status_code == 401
+    assert client.get("/auth/me/activity?limit=0", headers=_bearer(owner)).status_code == 422
