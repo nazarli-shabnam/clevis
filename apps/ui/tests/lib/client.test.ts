@@ -1571,6 +1571,10 @@ describe("waivers, notification preferences and evidence endpoints", () => {
     await api.githubApp.convert({ code: "c", state: "s" })
     expect(convert()[0]).toMatch(/\/github-app\/manifest\/convert$/)
     expect(JSON.parse(String(convert()[1].body))).toEqual({ code: "c", state: "s" })
+
+    const installations = stub([])
+    await api.githubApp.installations()
+    expect(installations()[0]).toMatch(/\/github-app\/installations$/)
   })
 
   it("the api-token revoke-on-leave policy is read and written per org", async () => {

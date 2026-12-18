@@ -265,6 +265,16 @@ describe("GithubAppCallbackPage", () => {
     expect(screen.getByText("Connected")).toBeInTheDocument()
   })
 
+  it("names an installation by its id when GitHub gave no account login", async () => {
+    statusMock.mockResolvedValue(status({ source: "database", configured: true, slug: "clevis-acme", app_missing_permissions: {} }))
+    installationsMock.mockResolvedValue([
+      { installation_id: 9, account_login: "", account_type: "Organization", state: "ok", suspended_at: null },
+    ])
+    renderCard()
+
+    expect(await screen.findByText("#9")).toBeInTheDocument()
+  })
+
   it("does not ask GitHub for installations before an App is configured", async () => {
     statusMock.mockResolvedValue(status())
     renderCard()
