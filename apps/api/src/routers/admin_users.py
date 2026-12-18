@@ -20,7 +20,7 @@ from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 
 from src.core.auth import UserOut, require_workspace_admin
-from src.core.db import User, UserSession, get_db
+from src.core.db import User, UserSession, get_db, set_session_user
 from src.core.rate_limit import rate_limit
 from src.repositories import api_token_repo, audit_repo, session_repo, tenant_repo
 from src.services import account_deletion
@@ -143,13 +143,13 @@ def delete_unverified_user(user_id: int, admin: UserOut = Depends(require_worksp
     if user.email_verified:
         raise HTTPException(status_code=409, detail="Only an unverified account can be deleted here")
     email = user.email
+    # Resolved while the session is still the admin's; the audit row lands in this tenant, which outlives the account.
+    admin_tenant_id = tenant_repo.ensure_personal_tenant(db, admin.id, commit=False).id
     try:
+        # The deletion reads and removes the account's own rows, which RLS shows to that account's session only.
+        set_session_user(db, user.id)
         account_deletion.delete_account(db, user)
-        # The audit row names the deleted address; it lands in the admin's tenant, which outlives the account.
-        audit_repo.write(
-            db, admin.email, "user.deleted_unverified", email, {"user_id": user_id},
-            tenant_id=tenant_repo.ensure_personal_tenant(db, admin.id, commit=False).id, commit=False,
-        )
+        audit_repo.write(db, admin.email, "user.deleted_unverified", email, {"user_id": user_id}, tenant_id=admin_tenant_id, commit=False)
         db.commit()
     except account_deletion.AccountDeletionRefused as exc:
         db.rollback()

@@ -4,7 +4,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from src.core.db import AuditLog, User, get_db
+from src.core.db import AuditLog, User, get_db, set_session_tenant
+from src.repositories import tenant_repo
 from src.core.rate_limit import _account_buckets, _buckets
 from src.routers.admin_users import router as admin_users_router
 from src.routers.auth import router as auth_router
@@ -75,6 +76,8 @@ def test_disabling_ends_sessions_refuses_sign_in_and_enabling_restores_it(client
     client.post(f"/auth/admin/users/{victim['id']}/enable", headers=_h(admin))
 
     assert client.post("/auth/login", json={"email": "squat@example.com", "password": PASSWORD}).status_code == 200
+    admin_id = db.query(User).filter(User.email == "root@example.com").one().id
+    set_session_tenant(db, tenant_repo.ensure_personal_tenant(db, admin_id).id)  # audit_logs is tenant-scoped
     actions = [r.action for r in db.query(AuditLog).filter(AuditLog.action.like("user.%")).order_by(AuditLog.id)]
     assert actions == ["user.disabled", "user.enabled"]
 
@@ -82,10 +85,11 @@ def test_disabling_ends_sessions_refuses_sign_in_and_enabling_restores_it(client
 def test_disabling_revokes_the_tokens_it_created_only_in_orgs_that_opted_in(client, db, admin, victim):
     from src.repositories import api_token_repo, org_membership_repo, org_repo
 
-    tokens = {}
+    tokens, org_tenants = {}, {}
     for login, opted_in in (("opted-in", True), ("not-opted", False)):
         org = org_repo.get_or_create(db, github_login=login)
         org.revoke_tokens_on_creator_leave = opted_in
+        org_tenants[login] = org.tenant_id
         org_membership_repo.get_or_create(db, org_id=org.id, user_id=victim["id"], role="admin")
         tokens[login], _ = api_token_repo.create(
             db, tenant_id=org.tenant_id, name="ci", created_by="squat@example.com", created_by_user_id=victim["id"]
@@ -94,10 +98,12 @@ def test_disabling_revokes_the_tokens_it_created_only_in_orgs_that_opted_in(clie
 
     assert client.post(f"/auth/admin/users/{victim['id']}/disable", headers=_h(admin)).status_code == 200
 
-    db.refresh(tokens["opted-in"])
-    db.refresh(tokens["not-opted"])
+    for login in tokens:  # api_tokens is tenant-scoped: read each under its own org's tenant
+        set_session_tenant(db, org_tenants[login])
+        db.refresh(tokens[login])
     assert tokens["opted-in"].revoked_at is not None
     assert tokens["not-opted"].revoked_at is None  # an org that did not opt in keeps its tokens: its call
+    set_session_tenant(db, org_tenants["opted-in"])
     row = db.query(AuditLog).filter(AuditLog.action == "api_token.auto_revoked").one()
     assert row.payload and "creator_disabled" in row.payload
 
@@ -126,6 +132,7 @@ def test_only_an_unverified_account_can_be_deleted(client, db, admin, victim):
     assert client.delete(f"/auth/admin/users/{victim['id']}", headers=_h(admin)).status_code == 204
 
     assert db.query(User).filter(User.id == victim["id"]).count() == 0
+    set_session_tenant(db, tenant_repo.ensure_personal_tenant(db, db.query(User).filter(User.email == "root@example.com").one().id).id)
     row = db.query(AuditLog).filter(AuditLog.action == "user.deleted_unverified").one()
     assert row.target == "squat@example.com"
     assert client.delete("/auth/admin/users/999999", headers=_h(admin)).status_code == 404
