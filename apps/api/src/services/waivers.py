@@ -151,3 +151,74 @@ def apply_to_result(db: Session, tenant_id: int, result: dict, now: datetime | N
             changed = True
     if changed:
         result["total_checks"], result["failed_checks"], result["score"] = tally(result["checks"])
+
+
+def _lapsed(stamp: dict, active_ids: set[int], now: datetime) -> bool:
+    """Whether the waiver(s) behind a stored ``waived`` stamp no longer apply: revoked or expired. Stamps carry the
+    ids of the waivers that produced them; older ones without ids fall back to their ``until`` time."""
+    ids = stamp.get("waiver_ids")
+    if ids:
+        return not set(ids) <= active_ids
+    until = stamp.get("until")
+    try:
+        return until is None or _aware(datetime.fromisoformat(until)) <= now
+    except (TypeError, ValueError):
+        return True
+
+
+def refresh_lapsed(
+    db: Session, tenant_id: int, scan: dict, *, score_hygiene: bool, now: datetime | None = None
+) -> dict:
+    """`scan` (a stored scan with its checks) as it stands now: a check whose waiver has expired or been revoked since
+    the scan counts again, and the score is recomputed with ``tally``. Waivers are only applied at scan time, so a
+    stored score keeps the lift after the waiver is gone until the next scan (#1385). Returns `scan` itself when
+    nothing lapsed. A check another active waiver still covers is re-stamped from that waiver."""
+    checks = scan.get("checks") or []
+    if not any(isinstance(c, dict) and isinstance(c.get("waived"), dict) for c in checks):
+        return scan
+    now = now or datetime.now(timezone.utc)
+    db.execute(text(f"SET LOCAL app.tenant_id = {int(tenant_id)}"))  # check_waivers is RLS-scoped; see apply_to_result
+    active = waiver_repo.active_for_tenant(db, tenant_id, now)
+    active_ids = {w.id for w in active}
+    out, changed = [], False
+    for check in checks:
+        stamp = check.get("waived") if isinstance(check, dict) else None
+        if isinstance(stamp, dict) and _lapsed(stamp, active_ids, now):
+            check = {k: v for k, v in check.items() if k != "waived"}
+            check["scored"] = check.get("status") != "not_applicable" and (score_hygiene or not check.get("informational"))
+            fresh = _waiver_for(check, active)
+            if fresh is not None:
+                check["waived"], check["scored"] = fresh, False
+            changed = True
+        out.append(check)
+    if not changed:
+        return scan
+    normalized = [{**c, "scored": c.get("scored", not c.get("informational"))} for c in out]
+    total, failed, score = tally(normalized)
+    return {**scan, "checks": out, "total_checks": total, "failed_checks": failed, "score": score}
+
+
+def score_without_waivers(checks: list[dict], waiver_ids: set[int] | None = None) -> int | None:
+    """The score of a stored scan's `checks` if waivers did not apply: every check carrying a ``waived`` stamp (or,
+    with `waiver_ids`, only those whose stamp involves one of these waivers) counts again, via the same ``tally``
+    the scan uses. A waived check was failing, so it comes back scored unless it is informational and hygiene
+    scoring was off at the scan: that is read from the other informational checks (they are all scored, or none is)."""
+    informational = [c for c in checks if c.get("informational") and not c.get("waived") and c.get("status") != "not_applicable"]
+    hygiene_scored = any(c.get("scored") for c in informational)
+    restored = []
+    for check in checks:
+        stamp = check.get("waived")
+        if isinstance(stamp, dict) and (waiver_ids is None or waiver_ids & set(stamp.get("waiver_ids") or [])):
+            check = {k: v for k, v in check.items() if k != "waived"}
+            check["scored"] = check.get("status") != "not_applicable" and (hygiene_scored or not check.get("informational"))
+        restored.append({**check, "scored": check.get("scored", not check.get("informational"))})
+    return tally(restored)[2]
+
+
+def waiver_lift(scan: dict, waiver_ids: set[int] | None = None) -> int | None:
+    """Points the waivers (all, or just `waiver_ids`) add to a stored scan's score; None when there is no score, 0
+    when none applies. Negative-safe: a waiver never lowers a score, so a tiny rounding difference reads as 0."""
+    if scan.get("score") is None:
+        return None
+    without = score_without_waivers(scan.get("checks") or [], waiver_ids)
+    return 0 if without is None else max(0, scan["score"] - without)

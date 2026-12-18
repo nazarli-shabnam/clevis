@@ -718,6 +718,26 @@ describe("SecurityPage", () => {
     await waitFor(() => expect(screen.getByText(/Score trend \(last 2 scans\)/)).toBeInTheDocument());
   });
 
+  it("loads a day-bucketed trend for the range picked in the trend selector", async () => {
+    const history = [
+      { id: 2, owner: "acme", score: 90, total_checks: 3, failed_checks: 0, created_at: "2026-07-17T00:00:00Z" },
+      { id: 1, owner: "acme", score: 70, total_checks: 3, failed_checks: 1, created_at: "2026-07-10T00:00:00Z" },
+    ];
+    analyticsHistoryMock.mockResolvedValue(history);
+    analyticsOverviewMock.mockResolvedValue({ owner: "acme", score: 90, total_checks: 0, failed_checks: 0, repo_count: 0, checks: [] });
+
+    renderPage();
+    fireEvent.change(screen.getByPlaceholderText("e.g. octocat"), { target: { value: "acme" } });
+    const scanButton = screen.getByRole("button", { name: /run scan/i });
+    await waitFor(() => expect(scanButton).not.toBeDisabled());
+    fireEvent.click(scanButton);
+
+    fireEvent.change(await screen.findByLabelText("Score trend range"), { target: { value: "90d" } });
+
+    await waitFor(() => expect(analyticsHistoryMock).toHaveBeenCalledWith("acme", "90d"));
+    expect(await screen.findByText(/Score trend \(90 days, last scan of each day\)/)).toBeInTheDocument();
+  });
+
   it("opens a stored scan from the history list and from a score-trend point, keeping it in the URL", async () => {
     const history = [
       { id: 2, owner: "acme", score: 90, total_checks: 3, failed_checks: 0, created_at: "2026-07-17T00:00:00Z" },

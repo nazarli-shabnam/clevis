@@ -87,8 +87,8 @@ describe("DependabotTriageCard", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Approve eligible PRs" })).toBeEnabled())
 
     fireEvent.click(screen.getByRole("button", { name: "Approve eligible PRs" }))
-    expect(mockRun).not.toHaveBeenCalled() // two-step
-    fireEvent.click(screen.getByRole("button", { name: "Click again to confirm" }))
+    expect(mockRun).not.toHaveBeenCalled() // asks first
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }))
     await waitFor(() => expect(mockRun).toHaveBeenCalledWith("acme", { repos: ["acme/api"], dry_run: false }, ""))
   })
 
