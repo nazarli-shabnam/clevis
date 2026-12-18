@@ -111,10 +111,11 @@ def disable_user(
         user.token_version += 1
         session_repo.forget_all(db, user.id)
         # The org API tokens the account created follow each org's own policy (revoke_tokens_on_creator_leave), the
-        # same one a removed member or a deleted account triggers. Each org is read under its tenant context.
-        for org, _membership in tenant_repo.list_org_memberships_for_user(db, user.id):
-            db.execute(text(f"SET LOCAL app.tenant_id = {int(org.tenant_id)}"))
-            api_token_repo.revoke_for_departed_creator(db, org.tenant_id, user.id, reason="creator_disabled")
+        # same one a removed member or a deleted account triggers. Every org tenant is visited under its own context
+        # (tenants has no RLS): this session belongs to the admin, so the target's memberships are not visible to it.
+        for (tenant_id,) in db.execute(text("SELECT id FROM tenants WHERE kind = 'org'")).all():
+            db.execute(text(f"SET LOCAL app.tenant_id = {int(tenant_id)}"))
+            api_token_repo.revoke_for_departed_creator(db, tenant_id, user.id, reason="creator_disabled")
         _audit(db, admin, "user.disabled", user)
     db.commit()
     return {"ok": True}
