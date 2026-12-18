@@ -54,4 +54,23 @@ describe("SignInActivityCard (#1511)", () => {
     expect(await screen.findByText("No activity is recorded.")).toBeInTheDocument()
     expect(eventLabel("auth.something_new")).toBe("something new")
   })
+
+  it("offers a retry when the history cannot be read, and shows unknowns for sparse rows", async () => {
+    activityMock.mockRejectedValueOnce(new Error("boom")).mockResolvedValueOnce([row(1, "auth.login", { created_at: null, ip: null, user_agent: null })])
+    renderCard()
+
+    fireEvent.click(await screen.findByRole("button", { name: /retry/i }))
+
+    expect(await screen.findByText(/Unknown time · Unknown IP/)).toBeInTheDocument()
+  })
+
+  it("shows Loading while the next page is fetched", async () => {
+    const full = Array.from({ length: 20 }, (_, i) => row(100 - i, "auth.login"))
+    activityMock.mockResolvedValueOnce(full).mockReturnValueOnce(new Promise(() => {}))
+    renderCard()
+
+    fireEvent.click(await screen.findByRole("button", { name: "Show older" }))
+
+    expect(await screen.findByRole("button", { name: "Loading…" })).toBeDisabled()
+  })
 })
