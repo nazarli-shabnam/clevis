@@ -88,6 +88,7 @@ import type {
   RepoSecurityRow,
   SecurityMatrixResponse,
   UserSessionOut,
+  AdminUserOut,
   SyncInstallationsResponse,
   WorkflowLintResponse,
   WorkflowsResponse,
@@ -1067,6 +1068,16 @@ export const api = {
       post<{ token: string }>("/tokens/resolve", { org }),
     delete: (org: string) => del(`/tokens/${encodeURIComponent(org)}`),
   },
+  adminUsers: {
+    list: (q: string, beforeId?: number) =>
+      get<AdminUserOut[]>(
+        `/auth/admin/users?limit=50${q ? `&q=${encodeURIComponent(q)}` : ""}${beforeId !== undefined ? `&before_id=${beforeId}` : ""}`,
+      ),
+    revokeSessions: (id: number) => post<{ ok: boolean }>(`/auth/admin/users/${id}/revoke-sessions`, {}),
+    disable: (id: number) => post<{ ok: boolean }>(`/auth/admin/users/${id}/disable`, {}),
+    enable: (id: number) => post<{ ok: boolean }>(`/auth/admin/users/${id}/enable`, {}),
+    remove: (id: number) => del(`/auth/admin/users/${id}`),
+  },
   githubApp: {
     status: () => get<GithubAppStatus>("/github-app"),
     manifest: (body: { ui_origin: string; organization?: string; read_only?: boolean; name?: string; replace?: boolean }) =>
@@ -1122,6 +1133,11 @@ export const api = {
     sessions: () => get<UserSessionOut[]>("/auth/me/sessions"),
     // Ends one other session; 204. The current session is refused (use logout).
     revokeSession: (id: string) => del(`/auth/me/sessions/${encodeURIComponent(id)}`),
+    mfaStatus: () => get<{ enabled: boolean; recovery_codes_remaining: number }>("/auth/me/mfa"),
+    mfaSetup: (password: string) => post<{ secret: string; otpauth_uri: string }>("/auth/me/mfa/setup", { password }),
+    mfaEnable: (code: string) =>
+      post<{ recovery_codes: string[]; access_token: string; user: { id: number; email: string; name: string | null; is_workspace_admin: boolean } }>("/auth/me/mfa/enable", { code }),
+    mfaDisable: (password: string, code: string) => post<{ ok: boolean }>("/auth/me/mfa/disable", { password, code }),
     /** Also sets the account password and ends every earlier session, so a squatter's password stops working. */
     verifyEmail: (token: string, password: string) => post<{ ok: boolean }>("/auth/verify-email", { token, password }),
     /** Workspace admin only: mark an account's email verified without the emailed link (for no-SMTP deployments). */

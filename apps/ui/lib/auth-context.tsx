@@ -30,7 +30,8 @@ interface AuthContextValue {
    *  session may still be valid, so the guard should not treat the visitor as signed out. */
   sessionCheckFailed: boolean
   pendingInvitations: PendingInvitationSummary[]
-  login(email: string, password: string): Promise<void>
+  /** `code`: an authenticator or recovery code, for an account with two-factor on (the server answers "mfa_required" without it). */
+  login(email: string, password: string, code?: string): Promise<void>
   logout(): void
   /** Forget this browser's identity without calling the server: for when the server has already ended the session
    *  (verifying an email revokes every session), so a logout request would only come back 401 and warn. */
@@ -298,13 +299,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener("storage", onStorage)
   }, [bumpSessionEpoch])
 
-  const login = useCallback(async (email: string, password: string) => {
+  const login = useCallback(async (email: string, password: string, code?: string) => {
     // Bounded like every other API call, and tolerant of a non-JSON body (a proxy's 502 HTML page):
     // either would otherwise leave the button on "Signing in…" or surface a SyntaxError.
     const res = await fetchWithTimeout(`${BASE}/auth/login`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email, password }),
+      body: JSON.stringify(code ? { email, password, code } : { email, password }),
     })
     const data = await res.json().catch(() => null)
     if (!res.ok) throw new Error(errorDetail(data, "Login failed"))

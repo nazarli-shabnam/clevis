@@ -13,7 +13,7 @@ Rotation, in order:
 3. Once nothing is left to re-encrypt, and the jobs table has no queued or processing row (their tokens are
    short-lived and stay under the key they were queued with), drop JOB_SECRET_KEY_PREVIOUS.
 
-It covers the saved tokens, the notification destinations and the stored GitHub App credentials. A value no
+It covers the saved tokens, the notification destinations, the stored GitHub App credentials and the users' two-factor secrets. A value no
 configured key opens is reported and left untouched. Running it needs shell access to the container, which
 already implies the database credentials.
 """
@@ -34,7 +34,7 @@ def main(argv: list[str]) -> int:
 
     from checks.crypto import decrypt_job_token, encrypt_job_token, previous_keys
     from src.core.config import settings
-    from src.core.db import GitHubAppCredentials, NotificationDestination, SavedToken, SessionLocal, Tenant
+    from src.core.db import GitHubAppCredentials, NotificationDestination, SavedToken, SessionLocal, Tenant, User
     from src.core.db import set_session_tenant
 
     key = settings.job_secret_key.get_secret_value()
@@ -68,6 +68,9 @@ def main(argv: list[str]) -> int:
         # Saved tokens with no tenant first, before any tenant context is set on the session.
         for saved in db.query(SavedToken).filter(SavedToken.tenant_id.is_(None)).with_for_update():
             rewrite(saved, ("encrypted_token",), f"saved_tokens[{saved.id}]")
+        db.commit()
+        for member in db.query(User).filter(User.totp_secret_enc.is_not(None)).with_for_update():
+            rewrite(member, ("totp_secret_enc",), f"users[{member.id}]")
         db.commit()
         for creds in db.query(GitHubAppCredentials).with_for_update():
             rewrite(creds, ("private_key_enc", "client_secret_enc", "webhook_secret_enc"), "github_app_credentials")
