@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 const statusMock = vi.fn()
 const manifestMock = vi.fn()
 const convertMock = vi.fn()
+const installationsMock = vi.fn()
 const replaceMock = vi.fn()
 let search = new URLSearchParams()
 
@@ -14,6 +15,7 @@ vi.mock("@/lib/api/client", () => ({
       status: (...a: unknown[]) => statusMock(...a),
       manifest: (...a: unknown[]) => manifestMock(...a),
       convert: (...a: unknown[]) => convertMock(...a),
+      installations: (...a: unknown[]) => installationsMock(...a),
     },
   },
 }))
@@ -49,7 +51,8 @@ function renderCard() {
 let submitted: { action: string; manifest: string } | null = null
 
 beforeEach(() => {
-  ;[statusMock, manifestMock, convertMock, replaceMock].forEach((m) => m.mockReset())
+  ;[statusMock, manifestMock, convertMock, replaceMock, installationsMock].forEach((m) => m.mockReset())
+  installationsMock.mockResolvedValue([])
   search = new URLSearchParams()
   submitted = null
   vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(function (this: HTMLFormElement) {
@@ -245,5 +248,27 @@ describe("GithubAppCallbackPage", () => {
     convertMock.mockRejectedValue("boom")
     render(<GithubAppCallbackPage />)
     expect(await screen.findByText("Couldn't finish creating the GitHub App.")).toBeInTheDocument()
+  })
+
+  it("lists the App's installations and says what is wrong with each one that is not healthy (#1512)", async () => {
+    statusMock.mockResolvedValue(status({ source: "database", configured: true, slug: "clevis-acme", app_missing_permissions: {} }))
+    installationsMock.mockResolvedValue([
+      { installation_id: 2, account_login: "paused-org", account_type: "Organization", state: "suspended", suspended_at: "2026-12-01T00:00:00Z" },
+      { installation_id: 4, account_login: "deleted-org", account_type: "Organization", state: "gone_on_github", suspended_at: null },
+      { installation_id: 1, account_login: "ok-org", account_type: "Organization", state: "ok", suspended_at: null },
+    ])
+    renderCard()
+
+    expect(await screen.findByText("paused-org")).toBeInTheDocument()
+    expect(screen.getByText(/Suspended by GitHub/)).toBeInTheDocument()
+    expect(screen.getByText(/no longer on GitHub/)).toBeInTheDocument()
+    expect(screen.getByText("Connected")).toBeInTheDocument()
+  })
+
+  it("does not ask GitHub for installations before an App is configured", async () => {
+    statusMock.mockResolvedValue(status())
+    renderCard()
+    await screen.findByText("No GitHub App is set up yet.")
+    expect(installationsMock).not.toHaveBeenCalled()
   })
 })
