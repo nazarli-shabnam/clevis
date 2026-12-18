@@ -25,7 +25,8 @@ from src.core.rate_limit import rate_limit
 from src.repositories import api_token_repo, audit_repo, session_repo, tenant_repo
 from src.services import account_deletion, auth_audit
 
-router = APIRouter(dependencies=[Depends(rate_limit())])
+router = APIRouter()
+_limited = [Depends(rate_limit())]  # on the changes only: the list is read (and searched) freely
 
 
 class AdminUserOut(BaseModel):
@@ -87,7 +88,7 @@ def list_users(
     return [_out(u, s) for u, s in query.order_by(User.id.desc()).limit(limit).all()]
 
 
-@router.post("/{user_id}/revoke-sessions")
+@router.post("/{user_id}/revoke-sessions", dependencies=_limited)
 def revoke_sessions(
     user_id: int, request: Request, admin: UserOut = Depends(require_workspace_admin), db: Session = Depends(get_db)
 ):
@@ -99,7 +100,7 @@ def revoke_sessions(
     return {"ok": True}
 
 
-@router.post("/{user_id}/disable")
+@router.post("/{user_id}/disable", dependencies=_limited)
 def disable_user(
     user_id: int, request: Request, admin: UserOut = Depends(require_workspace_admin), db: Session = Depends(get_db)
 ):
@@ -121,7 +122,7 @@ def disable_user(
     return {"ok": True}
 
 
-@router.post("/{user_id}/enable")
+@router.post("/{user_id}/enable", dependencies=_limited)
 def enable_user(
     user_id: int, request: Request, admin: UserOut = Depends(require_workspace_admin), db: Session = Depends(get_db)
 ):
@@ -133,7 +134,7 @@ def enable_user(
     return {"ok": True}
 
 
-@router.delete("/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/{user_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=_limited)
 def delete_unverified_user(user_id: int, admin: UserOut = Depends(require_workspace_admin), db: Session = Depends(get_db)):
     """Only an account whose email was never verified: a verified account is a person's, and removing it is theirs
     to do (Settings -> Delete account). Clears the row a squatter's self-registration left behind."""
