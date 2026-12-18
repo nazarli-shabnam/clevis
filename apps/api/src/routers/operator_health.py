@@ -19,7 +19,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from src.core.auth import require_auth, require_workspace_admin
-from src.core.db import get_db
+from src.core.db import get_db, set_session_tenant
 from src.core.redis_client import get_redis_client
 from src.core.config import settings
 from src.routers.internal_jobs import bearer_matches
@@ -86,6 +86,34 @@ def _db_lines(db: Session) -> list[str]:
     return lines
 
 
+def _org_lines(db: Session) -> list[str]:
+    """Per connected org: age of its newest stored scan, and how many notification destinations failed their last send.
+    Destinations are tenant-isolated (RLS), so each org is read under its own tenant, the way the sweeps do."""
+    now = time.time()
+    scan_age: list[str] = []
+    failing: list[str] = []
+    orgs = db.execute(text("SELECT t.id, o.github_login FROM tenants t JOIN orgs o ON o.id = t.org_id WHERE t.kind = 'org' ORDER BY o.github_login")).all()
+    for tenant_id, login in orgs:
+        set_session_tenant(db, tenant_id)
+        label = login.replace("\\", "\\\\").replace('"', '\\"')
+        newest = db.execute(
+            text("SELECT extract(epoch FROM max(created_at)) FROM scan_results WHERE owner = :o AND tenant_id = :t"),
+            {"o": login, "t": tenant_id},
+        ).scalar()
+        if newest:
+            scan_age.append(f'clevis_last_scan_age_seconds{{org="{label}"}} {max(0.0, now - float(newest)):.0f}')
+        count = db.execute(text("SELECT count(*) FROM notification_destinations WHERE last_status = 'failed'")).scalar()
+        failing.append(f'clevis_destination_failures{{org="{label}"}} {int(count or 0)}')
+    return [
+        "# HELP clevis_last_scan_age_seconds Seconds since the org's newest stored scan (absent for an org never scanned).",
+        "# TYPE clevis_last_scan_age_seconds gauge",
+        *scan_age,
+        "# HELP clevis_destination_failures Notification destinations whose last send failed, per org.",
+        "# TYPE clevis_destination_failures gauge",
+        *failing,
+    ]
+
+
 def _redis_lines() -> list[str]:
     try:
         client = get_redis_client()
@@ -139,5 +167,5 @@ def _redis_lines() -> list[str]:
 @router.get("/metrics", response_class=Response)
 def metrics(authorization: str | None = Header(default=None), db: Session = Depends(get_db)) -> Response:
     _authorize(authorization, db)
-    body = "\n".join(_db_lines(db) + _redis_lines()) + "\n"
+    body = "\n".join(_db_lines(db) + _org_lines(db) + _redis_lines()) + "\n"
     return Response(content=body, media_type="text/plain; version=0.0.4; charset=utf-8")

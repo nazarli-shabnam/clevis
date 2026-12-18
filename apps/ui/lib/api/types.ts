@@ -164,12 +164,17 @@ export interface MyInvitation {
   expires_at: string
 }
 
+export type AlertSeverity = "low" | "medium" | "high" | "critical"
+
 export interface NotificationDestination {
   id: number
   kind: DestinationKind
   name: string
   events: AlertEvent[]
   min_score_drop: number
+  /** Alert filters for new-critical-alert and SLA-breach messages; null = no filter. */
+  min_severity?: AlertSeverity | null
+  repo_glob?: string | null
   enabled: boolean
   created_at: string
   /** generic webhooks only: a signing secret is set. The URL and secret are never returned. */
@@ -198,7 +203,7 @@ export interface NotificationDestinationInput {
 
 export type NotificationDestinationPatch = Partial<
   Pick<NotificationDestinationInput, "name" | "events" | "min_score_drop" | "url" | "secret" | "recipients">
-> & { enabled?: boolean; add_events?: AlertEvent[]; remove_events?: AlertEvent[]; remove_secret?: boolean }
+> & { min_severity?: AlertSeverity | null; repo_glob?: string | null; enabled?: boolean; add_events?: AlertEvent[]; remove_events?: AlertEvent[]; remove_secret?: boolean }
 
 export interface ApiToken {
   id: number
@@ -236,6 +241,16 @@ export interface CheckWaiverInput {
   expires_at: string
 }
 
+// Manual fix guidance for a check (packages/checks guidance.py); absent on scans stored before it was recorded.
+export interface CheckGuide {
+  steps: string[]
+  docs_url: string
+  role: string
+  scope: "org" | "repo"
+  // Relative to GitHub's web root, with {owner} and {repo} placeholders.
+  settings_path?: string | null
+}
+
 export interface CheckResult {
   id: string
   title: string
@@ -243,6 +258,7 @@ export interface CheckResult {
   // values stay for autocomplete but an unknown one is still a valid, renderable value.
   severity: "high" | "medium" | "low" | (string & {})
   remediation: string
+  guide?: CheckGuide | null
   // Hygiene checks: shown, but excluded from the score unless the instance opts in.
   informational?: boolean
   // Whether this scan counted the check toward the score; absent on scans stored before it was recorded.
@@ -1051,6 +1067,8 @@ export interface WorkflowLintFinding {
 export interface WorkflowLintResponse {
   findings: WorkflowLintFinding[]
   fixable: boolean
+  /** Workflow files the fix PR would rewrite. */
+  fix_paths?: string[]
   pr_url: string | null
 }
 
