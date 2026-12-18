@@ -88,6 +88,7 @@ import type {
   RepoSecurityRow,
   SecurityMatrixResponse,
   UserSessionOut,
+  SignInActivityOut,
   SyncInstallationsResponse,
   WorkflowLintResponse,
   WorkflowsResponse,
@@ -1120,6 +1121,9 @@ export const api = {
     revokeSessions: () => post<{ ok: boolean }>("/auth/me/revoke-sessions", {}),
     // Sessions Clevis has a record of, most recently used first.
     sessions: () => get<UserSessionOut[]>("/auth/me/sessions"),
+    // The caller's own auth.* events, newest first; `beforeId` pages back from the oldest id seen.
+    activity: (limit = 20, beforeId?: number) =>
+      get<SignInActivityOut[]>(`/auth/me/activity?limit=${limit}${beforeId !== undefined ? `&before_id=${beforeId}` : ""}`),
     // Ends one other session; 204. The current session is refused (use logout).
     revokeSession: (id: string) => del(`/auth/me/sessions/${encodeURIComponent(id)}`),
     /** Also sets the account password and ends every earlier session, so a squatter's password stops working. */

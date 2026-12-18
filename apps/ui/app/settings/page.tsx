@@ -15,6 +15,7 @@ import { PendingInstallationsCard } from "@/components/pending-installations-car
 import { GithubAppSetupCard } from "@/components/github-app-setup-card"
 import { GithubLinkField, githubLinkErrorMessage } from "@/components/github-link-field"
 import { SessionsCard } from "@/components/sessions-card"
+import { SignInActivityCard } from "@/components/signin-activity-card"
 import { ChangePasswordCard } from "@/components/change-password-card"
 import { ChangeEmailCard, DeleteAccountCard } from "@/components/account-cards"
 import { ConfirmDialog } from "@/components/ui/confirm-dialog"
@@ -1018,6 +1019,9 @@ export default function SettingsPage() {
         </SectionAnchor>
         <SectionAnchor id="sessions">
           <SessionsCard />
+          <div className="mt-4">
+            <SignInActivityCard />
+          </div>
         </SectionAnchor>
         <SectionAnchor id="appearance">
           <AppearanceSection />
