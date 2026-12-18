@@ -16,7 +16,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from src.core.db import set_session_tenant
-from src.repositories import audit_repo, waiver_repo
+from src.repositories import audit_repo, scan_results_repo, waiver_repo
 from src.services import notifications, waivers as waiver_service
 from src.services.sweep_lock import try_acquire_sweep_slot
 
@@ -74,6 +74,7 @@ def run_waiver_expiry_sweep(db: Session) -> None:
                 )
                 announced.append(payload)
             expiring = []
+            scan = scan_results_repo.latest_for_org(db, org_login, tenant_id) if warnings else None
             for waiver, stage in warnings:
                 waiver.expiry_warning_stage = stage
                 payload = {
@@ -83,6 +84,8 @@ def run_waiver_expiry_sweep(db: Session) -> None:
                     "owner": waiver.owner,
                     "expires_at": waiver.expires_at.isoformat(),
                     "days_left": waiver_service.WARNING_DAYS[stage - 1],
+                    # Points the score loses when this waiver lapses, from the newest scan (None: no scan).
+                    "score_drop": waiver_service.waiver_lift(scan, {waiver.id}) if scan else None,
                 }
                 audit_repo.write(
                     db, actor=ACTOR, action="waiver.expiring", target=org_login,

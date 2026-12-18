@@ -15,8 +15,10 @@ const toastManager = ToastPrimitive.createToastManager()
 export const toast = {
   success: (description: string, title?: string) =>
     toastManager.add({ type: "success", title, description }),
+  // An error toast is often the only place the failure reason appears, so it stays until dismissed (timeout 0)
+  // instead of closing after Base UI's 5 s default. The timer of success/info toasts is unchanged.
   error: (description: string, title?: string) =>
-    toastManager.add({ type: "error", title, description }),
+    toastManager.add({ type: "error", title, description, timeout: 0 }),
   info: (description: string, title?: string) =>
     toastManager.add({ type: "info", title, description }),
 }

@@ -378,6 +378,21 @@ def github_callback(
         _clear_state_cookie(error_response)
         return error_response
     org_provisioning.sync_org_admin_memberships(db, user, user_token)
+    # Lock the row and confirm the identity is still linked before the token is minted (and keep the lock until
+    # start_session commits): an email verification or password reset that removed it in the meantime has
+    # already committed (this finds nothing), or waits and then bumps token_version past the token issued here.
+    locked = (
+        db.query(User)
+        .filter(User.id == user.id, User.github_user_id == identity.github_user_id)
+        .populate_existing()
+        .with_for_update()
+        .first()
+    )
+    if locked is None:
+        error_response = _ui_login_error_redirect("github_oauth_failed")
+        _clear_state_cookie(error_response)
+        return error_response
+    user = locked
     token = start_session(db, request, user)
     auth_audit.record(db, user, "auth.login", request=request, extra={"method": "github"})
     redirect_target = f"{_ui_redirect_target()}{next_path}" if next_path else _ui_redirect_target()

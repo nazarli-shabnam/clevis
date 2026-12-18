@@ -425,11 +425,12 @@ def verify_email(body: VerifyEmailRequest, request: Request, db: Session = Depen
     user.password_hash = _hash_password(body.password)
     user.token_version += 1
     session_repo.forget_all(db, user.id)
+    unlinked = _drop_unproven_github_link(user)
     user.email_verified = True
     user.email_verify_token = None
     user.email_verify_token_expires_at = None
     # Verification gates accepting org invitations, so when an address became verified belongs in the audit view.
-    auth_audit.record(db, user, "auth.email_verified", request=request, commit=False)
+    auth_audit.record(db, user, "auth.email_verified", request=request, extra=unlinked, commit=False)
     db.commit()
     return {"ok": True}
 
@@ -468,6 +469,20 @@ def admin_verify_email(
         db.rollback()
         raise
     return {"ok": True}
+
+
+def _drop_unproven_github_link(user: User) -> dict | None:
+    """Call before an account that was unverified becomes verified through its mailbox (verification link, password
+    reset, email change). Anyone can register someone else's address and link their own GitHub identity to that
+    row (#1383); once the mailbox owner takes the account over, that identity must not keep signing in to it.
+    Returns an audit payload when a link was removed, else None. A verified account keeps its link."""
+    if user.email_verified or user.github_user_id is None:
+        return None
+    dropped = {"github_unlinked": user.github_login}
+    user.github_user_id = None
+    user.github_login = None
+    user.avatar_url = None
+    return dropped
 
 
 def _check_new_password(password: str) -> None:
@@ -518,12 +533,13 @@ def reset_password(body: ResetPasswordRequest, request: Request, db: Session = D
     _check_new_password(body.password)
     user.password_hash = _hash_password(body.password)
     user.token_version += 1
+    unlinked = _drop_unproven_github_link(user)
     user.email_verified = True
     user.email_verify_token = None
     user.email_verify_token_expires_at = None
     session_repo.forget_all(db, user.id)
     # Committed with the change: a reset is never applied without its audit row.
-    auth_audit.record(db, user, "auth.password_reset", request=request, commit=False)
+    auth_audit.record(db, user, "auth.password_reset", request=request, extra=unlinked, commit=False)
     db.commit()
     return {"ok": True}
 
