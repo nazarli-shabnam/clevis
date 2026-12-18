@@ -39,13 +39,17 @@ def accept_code(user: User, code: str) -> bool:
     return False
 
 
+def throttle(user_id: int) -> None:
+    """Cap second-factor guesses per account, across all IPs and every route that takes a code: six digits are
+    guessable, so a short window plus a slow, long one (in-process like the login limiter, so per worker)."""
+    check_account_rate_limit(f"mfa:{user_id}", max_requests=10)
+    check_account_rate_limit(f"mfa-hour:{user_id}", max_requests=20, window_seconds=3600)
+
+
 def check_second_factor(db: Session, request: Request, user: User, code: str | None) -> None:
     if not code:
         raise HTTPException(status_code=403, detail=MFA_REQUIRED)
-    # Tighter than the password limiter: six digits are guessable, so cap attempts per account across all IPs.
-    check_account_rate_limit(f"mfa:{user.id}", max_requests=10)
-    # And a slow, long window so sustained guessing stays impractical (in-process like the limiter above).
-    check_account_rate_limit(f"mfa-hour:{user.id}", max_requests=20, window_seconds=3600)
+    throttle(user.id)
     locked = db.query(User).filter(User.id == user.id).with_for_update().populate_existing().first()
     if locked is None or not accept_code(locked, code):
         auth_audit.record(db, user, "auth.mfa_failed", request=request, throttle=auth_audit.FAILED_LOGIN_WINDOW)

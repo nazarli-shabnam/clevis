@@ -103,7 +103,7 @@ def enable(
     current: UserOut = Depends(require_auth),
     db: Session = Depends(get_db),
 ):
-    check_account_rate_limit(f"mfa:{current.id}", max_requests=10)
+    mfa.throttle(current.id)
     user = _locked(db, current)
     if user.mfa_enabled:
         raise HTTPException(status_code=409, detail="Two-factor is already on")
@@ -136,13 +136,14 @@ def enable(
 def disable(
     body: DisableRequest, request: Request, current: UserOut = Depends(require_auth), db: Session = Depends(get_db)
 ):
-    check_account_rate_limit(f"mfa:{current.id}", max_requests=10)
+    mfa.throttle(current.id)
     user = _locked(db, current)
     if not user.mfa_enabled:
         raise HTTPException(status_code=409, detail="Two-factor is not on")
     _check_password(user, body.password)
     if not mfa.accept_code(user, body.code):
         db.rollback()
+        auth_audit.record(db, user, "auth.mfa_failed", request=request, throttle=auth_audit.FAILED_LOGIN_WINDOW)
         raise HTTPException(status_code=400, detail="That code is not right")
     mfa.clear(user)
     auth_audit.record(db, user, "auth.mfa_disabled", request=request, commit=False)

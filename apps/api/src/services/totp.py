@@ -1,8 +1,8 @@
 """RFC 6238 time-based one-time passwords (SHA-1, 6 digits, 30 s) and single-use recovery codes (#1509).
 
 Standard library only: the algorithm is a dozen lines and every authenticator app speaks it. The secret is stored
-Fernet-encrypted (``JOB_SECRET_KEY``); recovery codes are stored only as SHA-256 hashes (they are random, so no
-slow hash is needed)."""
+Fernet-encrypted (``JOB_SECRET_KEY``); recovery codes are stored only as SHA-256 hashes: each is 80 random bits, far past
+what an offline guess of an unsalted fast hash can reach, so no slow KDF is needed."""
 
 import base64
 import hashlib
@@ -66,11 +66,11 @@ def otpauth_uri(secret: str, account: str) -> str:
 
 
 def new_recovery_codes() -> list[str]:
-    """Ten codes shown once, as ``xxxxx-xxxxx`` (50 random bits each)."""
+    """Ten codes shown once, as ``xxxxx-xxxxx-xxxxx-xxxxx`` (80 random bits each)."""
     out = []
     for _ in range(RECOVERY_CODE_COUNT):
-        raw = secrets.token_hex(5)
-        out.append(f"{raw[:5]}-{raw[5:]}")
+        raw = secrets.token_hex(10)
+        out.append("-".join(raw[i : i + 5] for i in range(0, 20, 5)))
     return out
 
 
