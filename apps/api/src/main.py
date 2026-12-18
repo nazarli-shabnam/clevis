@@ -18,6 +18,7 @@ from src.core.version import VERSION
 from src.routers import (
     actions_cache,
     admin_users,
+    auth_mfa,
     analytics,
     api_tokens,
     audit,
@@ -168,6 +169,7 @@ app.add_middleware(
 
 app.include_router(health.router)
 app.include_router(auth.router, prefix="/auth", tags=["auth"])
+app.include_router(auth_mfa.router, prefix="/auth", tags=["auth"])
 app.include_router(admin_users.router, prefix="/auth/admin/users", tags=["admin-users"])
 app.include_router(github_auth.router, prefix="/auth/github", tags=["github-auth"])
 app.include_router(installations.router, tags=["installations"])

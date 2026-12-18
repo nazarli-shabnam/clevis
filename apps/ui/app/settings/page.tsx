@@ -17,6 +17,7 @@ import { AdminUsersCard } from "@/components/admin-users-card"
 import { GithubLinkField, githubLinkErrorMessage } from "@/components/github-link-field"
 import { SessionsCard } from "@/components/sessions-card"
 import { ChangePasswordCard } from "@/components/change-password-card"
+import { MfaCard } from "@/components/mfa-card"
 import { ChangeEmailCard, DeleteAccountCard } from "@/components/account-cards"
 import { ConfirmDialog } from "@/components/ui/confirm-dialog"
 import { toast } from "@/components/ui/toast"
@@ -1015,6 +1016,7 @@ export default function SettingsPage() {
             <>
               <ChangePasswordCard />
               <ChangeEmailCard />
+              <MfaCard />
             </>
           )}
         </SectionAnchor>

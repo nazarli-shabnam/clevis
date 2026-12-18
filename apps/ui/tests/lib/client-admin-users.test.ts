@@ -35,3 +35,16 @@ describe("api.adminUsers (#1510)", () => {
     expect(call(m)).toEqual({ url, method });
   });
 });
+
+describe("api.auth two-factor (#1509)", () => {
+  it.each([
+    ["mfaStatus", [], "GET", "/auth/me/mfa"],
+    ["mfaSetup", ["pw"], "POST", "/auth/me/mfa/setup"],
+    ["mfaEnable", ["123456"], "POST", "/auth/me/mfa/enable"],
+    ["mfaDisable", ["pw", "123456"], "POST", "/auth/me/mfa/disable"],
+  ] as const)("%s sends %s %s", async (name, args, method, url) => {
+    const m = stubFetch();
+    await (api.auth[name] as (...a: string[]) => Promise<unknown>)(...args);
+    expect(call(m)).toEqual({ url, method });
+  });
+});

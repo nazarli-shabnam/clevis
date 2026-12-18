@@ -408,6 +408,16 @@ class User(Base):
     email_verify_token_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # Set by a workspace admin (migration 0106): the account cannot sign in or use a session until it is cleared.
     disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # TOTP two-factor (migration 0107). The secret is Fernet-encrypted; totp_enabled_at is NULL until the user
+    # confirmed a code; totp_last_step blocks replaying an accepted code; recovery codes are stored as hashes.
+    totp_secret_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
+    totp_enabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    totp_last_step: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    totp_recovery_hashes: Mapped[list | None] = mapped_column(JSONB, nullable=True)
+
+    @property
+    def mfa_enabled(self) -> bool:
+        return self.totp_enabled_at is not None
 
     @property
     def has_password(self) -> bool:

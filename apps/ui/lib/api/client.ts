@@ -1133,6 +1133,11 @@ export const api = {
     sessions: () => get<UserSessionOut[]>("/auth/me/sessions"),
     // Ends one other session; 204. The current session is refused (use logout).
     revokeSession: (id: string) => del(`/auth/me/sessions/${encodeURIComponent(id)}`),
+    mfaStatus: () => get<{ enabled: boolean; recovery_codes_remaining: number }>("/auth/me/mfa"),
+    mfaSetup: (password: string) => post<{ secret: string; otpauth_uri: string }>("/auth/me/mfa/setup", { password }),
+    mfaEnable: (code: string) =>
+      post<{ recovery_codes: string[]; access_token: string; user: { id: number; email: string; name: string | null; is_workspace_admin: boolean } }>("/auth/me/mfa/enable", { code }),
+    mfaDisable: (password: string, code: string) => post<{ ok: boolean }>("/auth/me/mfa/disable", { password, code }),
     /** Also sets the account password and ends every earlier session, so a squatter's password stops working. */
     verifyEmail: (token: string, password: string) => post<{ ok: boolean }>("/auth/verify-email", { token, password }),
     /** Workspace admin only: mark an account's email verified without the emailed link (for no-SMTP deployments). */
