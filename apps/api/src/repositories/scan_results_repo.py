@@ -95,8 +95,13 @@ def list_recent(
     tenant_id: int | None = None,
     org_tenant_id: int | None = None,
     personal_tenant_id: int | None = None,
+    since: datetime | None = None,
+    daily: bool = False,
 ) -> list[dict]:
     """Newest-first scan summaries for ``owner``.
+
+    ``since`` keeps scans created at or after it; ``daily`` keeps only the last scan of each UTC day, so a long
+    window stays bounded (a year is at most 366 rows) however many CI scans ran.
 
     ``org_tenant_id`` returns the org's scans (see ``org_scope_filter``); ``scanned_by_user_id``
     restricts to that user's own scans (personal endpoint BYO-PAT history); ``tenant_id`` requires an
@@ -116,11 +121,15 @@ def list_recent(
         # superuser deployment) another tenant's scan of the same owner login would otherwise count
         # as "the previous scan".
         query = query.filter(ScanResult.tenant_id == tenant_id)
-    rows = (
-        query.order_by(ScanResult.created_at.desc(), ScanResult.id.desc())
-        .limit(limit)
-        .all()
-    )
+    if since is not None:
+        query = query.filter(ScanResult.created_at >= since)
+    if daily:
+        day = func.date_trunc("day", func.timezone("UTC", ScanResult.created_at))
+        # DISTINCT ON keeps the first row per day under this ordering: the day's newest scan.
+        query = query.distinct(day).order_by(day.desc(), ScanResult.created_at.desc(), ScanResult.id.desc())
+    else:
+        query = query.order_by(ScanResult.created_at.desc(), ScanResult.id.desc())
+    rows = query.limit(limit).all()
     return [
         {
             "id": r.id,

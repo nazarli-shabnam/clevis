@@ -155,6 +155,42 @@ def test_a_scan_with_a_waiver_is_not_compared_with_one_without(db, world):
     assert not scan_service.comparable_scans({"checks": first["checks"]}, {"checks": second["checks"]})
 
 
+def _stored_with_waiver(db, org, extra=()):
+    w = _waiver(db, org, BP)
+    result = _result({"id": BP, "status": "fail", "title": "bp"}, {"id": MFA, "status": "pass", "title": "m"}, *extra)
+    waiver_service.apply_to_result(db, org.tenant_id, result)
+    return w, result
+
+
+def test_waiver_lift_is_the_points_the_waivers_add_to_the_score(db, world):
+    w, scan = _stored_with_waiver(db, world["org"])
+    assert scan["score"] == 100
+    assert waiver_service.score_without_waivers(scan["checks"]) == 50
+    assert waiver_service.waiver_lift(scan) == 50
+    assert waiver_service.waiver_lift(scan, {w.id}) == 50
+    assert waiver_service.waiver_lift(scan, {w.id + 999}) == 0  # a different waiver's lapse changes nothing
+
+
+def test_waiver_lift_is_zero_without_waivers_and_none_without_a_score(db, world):
+    plain = _result({"id": BP, "status": "fail"}, {"id": MFA, "status": "pass"})
+    plain["score"] = 50
+    assert waiver_service.waiver_lift(plain) == 0
+    assert waiver_service.waiver_lift({"score": None, "checks": []}) is None
+
+
+def test_waiver_lift_counts_only_the_requested_waiver(db, world):
+    org = world["org"]
+    a = _waiver(db, org, BP)
+    b = _waiver(db, org, SECRETS)
+    result = _result(
+        {"id": BP, "status": "fail"}, {"id": SECRETS, "status": "fail"}, {"id": MFA, "status": "pass"}, {"id": "x", "status": "pass"}
+    )
+    waiver_service.apply_to_result(db, org.tenant_id, result)
+    assert result["score"] == 100
+    assert waiver_service.waiver_lift(result, {a.id}) == 34 and waiver_service.waiver_lift(result, {b.id}) == 34
+    assert waiver_service.waiver_lift(result) == 50
+
+
 # --- API ----------------------------------------------------------------------------------------
 
 def test_admin_creates_edits_and_revokes_a_waiver_with_audit_rows(db, world):

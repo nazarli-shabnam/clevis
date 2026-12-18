@@ -91,12 +91,26 @@ describe("BranchProtectionCard", () => {
     expect(mockBulk).toHaveBeenCalledWith("acme", expect.objectContaining({ repos: ["api"], dry_run: true }))
 
     fireEvent.click(screen.getByRole("button", { name: "Apply to 1 repo" }))
-    fireEvent.click(await screen.findByRole("button", { name: "Click again to confirm" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Apply protection" }))
 
     await waitFor(() =>
       expect(screen.getByText(/Applied branch protection to 1 repository\./)).toBeInTheDocument(),
     )
     expect(mockBulk).toHaveBeenLastCalledWith("acme", expect.objectContaining({ dry_run: false }))
+  })
+
+  it("names the repos in the confirmation and writes nothing when it is cancelled", async () => {
+    mockBulk.mockResolvedValueOnce(DRY_RUN_RESP)
+    renderCard()
+    fireEvent.click(screen.getByLabelText("api"))
+    fireEvent.click(screen.getByRole("button", { name: /Preview changes \(1\)/ }))
+    fireEvent.click(await screen.findByRole("button", { name: "Apply to 1 repo" }))
+
+    expect(await screen.findByText(/Rewrites the default-branch protection of api:/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Apply protection" })).toBeNull())
+    expect(mockBulk).toHaveBeenCalledTimes(1) // the dry run only
   })
 
   it("disables Apply once it succeeded, so the same preview can't repeat the bulk write", async () => {
@@ -108,7 +122,7 @@ describe("BranchProtectionCard", () => {
     fireEvent.click(screen.getByLabelText("api"))
     fireEvent.click(screen.getByRole("button", { name: /Preview changes \(1\)/ }))
     fireEvent.click(await screen.findByRole("button", { name: "Apply to 1 repo" }))
-    fireEvent.click(await screen.findByRole("button", { name: "Click again to confirm" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Apply protection" }))
     await screen.findByText(/Applied branch protection to 1 repository\./)
 
     expect(screen.getByRole("button", { name: "Apply to 1 repo" })).toBeDisabled()
@@ -188,7 +202,7 @@ describe("BranchProtectionCard", () => {
     fireEvent.click(screen.getByRole("button", { name: /Preview changes/ }))
     await screen.findByRole("button", { name: "Apply to 2 repos" })
     fireEvent.click(screen.getByRole("button", { name: "Apply to 2 repos" }))
-    fireEvent.click(await screen.findByRole("button", { name: "Click again to confirm" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Apply protection" }))
     await waitFor(() => expect(screen.getByText(/1 failed: web \(GitHub API error: 403\)\./)).toBeInTheDocument())
   })
   it("prefills the knobs from the last saved preset and sends block-deletion", async () => {
@@ -218,7 +232,7 @@ describe("BranchProtectionCard", () => {
     mockBulk.mockResolvedValue({ dry_run: false, results: [{ repo: "api", applied: true, error: null }] })
     fireEvent.click(screen.getByLabelText(/Save preset/))
     fireEvent.click(screen.getByRole("button", { name: "Apply to 1 repo" }))
-    fireEvent.click(await screen.findByRole("button", { name: "Click again to confirm" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Apply protection" }))
 
     await waitFor(() => expect(mockSavedPreset).toHaveBeenCalledTimes(2))
   })

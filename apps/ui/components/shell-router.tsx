@@ -7,6 +7,7 @@ import { AppSidebar } from "@/components/app-sidebar"
 import { Breadcrumb } from "@/components/breadcrumb"
 import { NotificationBell } from "@/components/notification-bell"
 import { CommandPalette } from "@/components/command-palette"
+import { KeyboardShortcuts } from "@/components/keyboard-shortcuts"
 import { EmailVerificationBanner } from "@/components/email-verification-banner"
 import { RunningJobsBanner } from "@/components/running-jobs-banner"
 import { NonMemberNotice } from "@/components/non-member-notice"
@@ -32,6 +33,7 @@ export function ShellRouter({ children }: { children: React.ReactNode }) {
           <div className="flex items-center gap-1">
             <NotificationBell />
             <CommandPalette />
+            <KeyboardShortcuts />
           </div>
         </header>
         {/* SidebarInset already renders the page's <main>; a second one would nest landmarks. */}
