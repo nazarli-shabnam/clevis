@@ -1931,3 +1931,18 @@ describe("orgs.scoringPreview", () => {
     expect(JSON.parse(init.body as string)).toEqual({ hygiene: "off" });
   });
 });
+
+describe("api.orgMemberships.exportCsv (#1515)", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("requests the org's CSV and falls back to a name when the server sends none", async () => {
+    const fetchMock = vi.fn(() => Promise.resolve(new Response("a,b", { status: 200 })));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const out = await api.orgMemberships.exportCsv("acme");
+
+    expect((fetchMock.mock.calls[0] as unknown as [string])[0]).toMatch(/\/orgs\/acme\/members\/export\.csv$/);
+    expect(out.filename).toBe("clevis-members-acme.csv");
+    expect(out.truncated).toBe(false);
+  });
+});
