@@ -94,4 +94,43 @@ describe("AdminUsersCard (#1510)", () => {
     fireEvent.change(screen.getByLabelText("Search users by email"), { target: { value: "u5" } })
     await waitFor(() => expect(listMock).toHaveBeenLastCalledWith("u5", undefined))
   })
+
+  it("signs a user out and enables a disabled one after confirming, and Cancel closes the confirmation", async () => {
+    listMock.mockResolvedValue([user(2), user(3, { disabled: true })])
+    renderCard()
+
+    fireEvent.click(await screen.findByRole("button", { name: "Sign out u2@x.com everywhere" }))
+    expect(screen.getByRole("alertdialog")).toHaveTextContent("Sign u2@x.com out of every device?")
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+    expect(screen.queryByRole("alertdialog")).toBeNull()
+
+    fireEvent.click(screen.getByRole("button", { name: "Sign out u2@x.com everywhere" }))
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }))
+    await waitFor(() => expect(revokeMock).toHaveBeenCalledWith(2))
+
+    fireEvent.click(await screen.findByRole("button", { name: "Enable u3@x.com" }))
+    expect(screen.getByRole("alertdialog")).toHaveTextContent("Enable u3@x.com?")
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }))
+    await waitFor(() => expect(enableMock).toHaveBeenCalledWith(3))
+  })
+
+  it("says so when no account matches, and offers a retry when the list fails", async () => {
+    listMock.mockResolvedValueOnce([])
+    renderCard()
+    expect(await screen.findByText("No accounts match.")).toBeInTheDocument()
+    cleanup()
+
+    listMock.mockReset()
+    listMock.mockRejectedValueOnce(new Error("boom")).mockResolvedValueOnce([user(9)])
+    renderCard()
+    fireEvent.click(await screen.findByRole("button", { name: /retry/i }))
+    expect(await screen.findByText("u9@x.com")).toBeInTheDocument()
+  })
+
+  it("describes the disable confirmation", async () => {
+    listMock.mockResolvedValue([user(2)])
+    renderCard()
+    fireEvent.click(await screen.findByRole("button", { name: "Disable u2@x.com" }))
+    expect(screen.getByRole("alertdialog")).toHaveTextContent("cannot sign in until you enable the account again")
+  })
 })

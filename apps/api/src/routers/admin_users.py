@@ -23,7 +23,7 @@ from src.core.auth import UserOut, require_workspace_admin
 from src.core.db import User, UserSession, get_db
 from src.core.rate_limit import rate_limit
 from src.repositories import api_token_repo, audit_repo, session_repo, tenant_repo
-from src.services import account_deletion, auth_audit
+from src.services import account_deletion
 
 router = APIRouter()
 _limited = [Depends(rate_limit())]  # on the changes only: the list is read (and searched) freely
