@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from src.core.auth import UserOut, require_auth
 from src.core.path_params import Owner, Repo
-from src.core.db import Org, RepoEventDailyCount, get_db
+from src.core.db import Org, RepoEventDailyCount, RepoOwner, get_db
 from src.core.rbac import OrgContext, assert_owner_matches_org, require_org_role, set_tenant_session_context
 from src.repositories import installation_repo, org_repo, tenant_repo
 from src.schemas.repos import (
@@ -274,6 +274,17 @@ def org_list_repos(
     except NoGitHubTokenAvailable as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return _list_repos(org_login, token)
+
+
+@router.get("/orgs/{org_login}/repo-owners", response_model=dict[str, list[str]])
+def org_repo_owners(
+    ctx: OrgContext = Depends(require_org_role(min_role="member")),
+    db: Session = Depends(get_db),
+):
+    """repo name -> owners read from its CODEOWNERS (empty list: looked, none found). A repo not in the map has not
+    been looked at yet; the sweep fills in a bounded batch per hour, so a large org completes over a day."""
+    rows = db.query(RepoOwner.repo, RepoOwner.owners).filter(RepoOwner.tenant_id == ctx.org.tenant_id).all()
+    return {repo: owners for repo, owners in rows}
 
 
 @router.post("/me/repos/{owner}", response_model=RepoListResponse)

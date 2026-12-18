@@ -1,8 +1,10 @@
 "use client"
 
+import { useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Time } from "@/components/time"
 import { Button } from "@/components/ui/button"
+import { ConfirmDialog } from "@/components/ui/confirm-dialog"
 import { Skeleton } from "@/components/ui/skeleton"
 import { SectionError } from "@/components/section-error"
 import { api } from "@/lib/api/client"
@@ -20,6 +22,7 @@ export function SessionsCard() {
     onSettled: () => queryClient.invalidateQueries({ queryKey: SESSIONS_KEY }),
   })
   const sessions = query.data ?? []
+  const [confirming, setConfirming] = useState<(typeof sessions)[number] | null>(null)
   const failed = sessions.find((s) => s.id === revoke.variables)
 
   return (
@@ -63,7 +66,7 @@ export function SessionsCard() {
                   variant="outline"
                   aria-label={`Revoke the ${describeDevice(s.user_agent)} session from ${s.ip ?? "an unknown IP"}`}
                   disabled={revoke.isPending}
-                  onClick={() => revoke.mutate(s.id)}
+                  onClick={() => setConfirming(s)}
                 >
                   Revoke
                 </Button>
@@ -72,6 +75,19 @@ export function SessionsCard() {
           ))}
         </ul>
       )}
+      <ConfirmDialog
+        open={confirming !== null}
+        onOpenChange={(open) => !open && setConfirming(null)}
+        title="Revoke this session?"
+        description={
+          confirming
+            ? `The ${describeDevice(confirming.user_agent)} session from ${confirming.ip ?? "an unknown IP"} is signed out right away.`
+            : ""
+        }
+        confirmLabel="Revoke session"
+        pending={revoke.isPending}
+        onConfirm={() => confirming && revoke.mutate(confirming.id, { onSettled: () => setConfirming(null) })}
+      />
       {revoke.isError && (
         <p role="alert" className="px-4 pb-3 text-xs text-destructive">
           {failed ? `The ${describeDevice(failed.user_agent)} session from ${failed.ip ?? "an unknown IP"} was not revoked.` : "The revoke request failed."}{" "}
