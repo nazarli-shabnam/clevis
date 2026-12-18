@@ -406,6 +406,8 @@ class User(Base):
     )
     email_verify_token: Mapped[str | None] = mapped_column(Text, nullable=True, unique=True)
     email_verify_token_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Set by a workspace admin (migration 0106): the account cannot sign in or use a session until it is cleared.
+    disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     @property
     def has_password(self) -> bool:

@@ -17,6 +17,7 @@ from src.core.validation_errors import validation_error_handler
 from src.core.version import VERSION
 from src.routers import (
     actions_cache,
+    admin_users,
     analytics,
     api_tokens,
     audit,
@@ -167,6 +168,7 @@ app.add_middleware(
 
 app.include_router(health.router)
 app.include_router(auth.router, prefix="/auth", tags=["auth"])
+app.include_router(admin_users.router, prefix="/auth/admin/users", tags=["admin-users"])
 app.include_router(github_auth.router, prefix="/auth/github", tags=["github-auth"])
 app.include_router(installations.router, tags=["installations"])
 app.include_router(ingestion_health.router, tags=["orgs"])

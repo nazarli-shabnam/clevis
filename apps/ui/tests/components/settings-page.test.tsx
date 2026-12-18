@@ -45,6 +45,7 @@ vi.mock("@/lib/api/client", () => ({
       delete: (...args: unknown[]) => tokensDeleteMock(...args),
     },
     githubApp: { status: (...args: unknown[]) => githubAppStatusMock(...args) },
+    adminUsers: { list: () => Promise.resolve([]) },
     config: {
       getAll: (...args: unknown[]) => configGetAllMock(...args),
       update: (...args: unknown[]) => configUpdateMock(...args),
@@ -503,6 +504,7 @@ describe("SettingsPage", () => {
         ["Appearance", "#appearance"],
         ["Organizations", "#organizations"],
         ["GitHub App", "#github-app"],
+        ["Users", "#users"],
         ["Connected accounts", "#connected"],
         ["Saved tokens", "#tokens"],
         ["Instance configuration", "#instance"],

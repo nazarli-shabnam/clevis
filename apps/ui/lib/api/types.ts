@@ -1,4 +1,16 @@
 /** One of the caller's signed-in sessions (`GET /auth/me/sessions`). */
+export interface AdminUserOut {
+  id: number
+  email: string
+  name: string | null
+  created_at: string | null
+  email_verified: boolean
+  github_login: string | null
+  is_workspace_admin: boolean
+  disabled: boolean
+  last_seen_at: string | null
+}
+
 export interface UserSessionOut {
   id: string
   created_at: string

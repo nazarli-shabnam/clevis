@@ -97,10 +97,11 @@ def get(db: Session, tenant_id: int, token_id: int) -> ApiToken | None:
     ).scalar_one_or_none()
 
 
-def revoke_for_departed_creator(db: Session, tenant_id: int, user_id: int) -> int:
+def revoke_for_departed_creator(db: Session, tenant_id: int, user_id: int, *, reason: str = "creator_left_org") -> int:
     """Revoke the active tokens ``user_id`` created in this org, if the org opted in
     (``orgs.revoke_tokens_on_creator_leave``). Called wherever a membership is removed; a no-op otherwise.
-    The worker's ``revoke_github_membership`` does the same in raw SQL. Audited per token; does not commit."""
+    The worker's ``revoke_github_membership`` does the same in raw SQL. ``reason`` is what the audit row records
+    (a workspace admin disabling the account passes ``creator_disabled``). Audited per token; does not commit."""
     revoked = db.execute(
         text(
             """
@@ -116,7 +117,7 @@ def revoke_for_departed_creator(db: Session, tenant_id: int, user_id: int) -> in
     for token_id, name, org_login in revoked:
         audit_repo.write(
             db, "system", "api_token.auto_revoked", org_login,
-            {"token_id": token_id, "token_name": name, "reason": "creator_left_org", "creator_user_id": user_id},
+            {"token_id": token_id, "token_name": name, "reason": reason, "creator_user_id": user_id},
             tenant_id=tenant_id, commit=False,
         )
     return len(revoked)
