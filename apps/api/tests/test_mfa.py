@@ -73,8 +73,9 @@ def test_enrolment_needs_the_password_and_a_right_code_then_gives_ten_recovery_c
     enable = client.post("/auth/me/mfa/enable", headers=_h(owner), json={"code": _code(setup["secret"])})
 
     assert enable.status_code == 200 and len(set(enable.json()["recovery_codes"])) == 10
-    assert client.get("/auth/me/mfa", headers=_h(owner)).json() == {"enabled": True, "recovery_codes_remaining": 10}
-    assert client.get("/auth/me", headers=_h(owner)).json()["mfa_enabled"] is True
+    fresh = enable.json()["access_token"]  # enabling ends every earlier session, including this one's old token
+    assert client.get("/auth/me/mfa", headers=_h(fresh)).json() == {"enabled": True, "recovery_codes_remaining": 10}
+    assert client.get("/auth/me", headers=_h(fresh)).json()["mfa_enabled"] is True
 
 
 def test_enabling_signs_out_every_session_and_hands_the_caller_a_fresh_one(client, owner):
@@ -125,7 +126,7 @@ def test_disabling_needs_the_password_and_a_code_and_restores_plain_sign_in(clie
     user = db.query(User).filter(User.email == EMAIL).one()
     assert user.totp_secret_enc is None and user.totp_recovery_hashes is None
     assert [r.action for r in db.query(AuditLog).filter(AuditLog.action.like("auth.mfa_%")).order_by(AuditLog.id)] == [
-        "auth.mfa_enabled", "auth.mfa_disabled",
+        "auth.mfa_enabled", "auth.mfa_failed", "auth.mfa_disabled",
     ]
 
 
