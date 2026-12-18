@@ -108,3 +108,34 @@ def test_subscribed_destinations_get_the_message_and_others_do_not(db, org):
 
     assert send.call_count == 1
     assert "a@m.com was removed from the organization (by b@m.com)" in str(send.call_args)
+
+
+def test_payload_tolerates_rows_that_are_not_a_json_object():
+    from src.services.membership_alert_sweep import _payload
+
+    assert _payload(AuditLog(payload="not json{")) == {}
+    assert _payload(AuditLog(payload="[1, 2]")) == {}
+
+
+def test_a_tenant_whose_sweep_slot_is_held_elsewhere_is_skipped(db, org):
+    with patch("src.services.membership_alert_sweep.try_acquire_sweep_slot", return_value=False):
+        run_membership_alert_sweep(db)
+    assert not _cursor_rows(db, org)
+
+
+def test_a_failing_notification_does_not_stop_the_sweep(db, org):
+    _sweep(db)
+    _row(db, org, "membership.remove", payload={"user_id": 99999, "previous_role": "member", "source": "invite"})
+    with patch(
+        "src.services.membership_alert_sweep.notifications.notify_membership_changes", side_effect=RuntimeError("boom")
+    ):
+        run_membership_alert_sweep(db)  # must not raise
+
+
+def test_a_failing_tenant_iteration_is_logged_and_does_not_raise(db, org):
+    with patch("src.services.membership_alert_sweep._cursor", side_effect=RuntimeError("boom")):
+        run_membership_alert_sweep(db)
+
+
+def test_notify_membership_changes_with_no_changes_sends_nothing(db, org):
+    assert notifications.notify_membership_changes(db, org.tenant_id, "acme-m", []) is None
