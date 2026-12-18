@@ -81,6 +81,21 @@ describe("ClevisMembersCard", () => {
     expect(downloadMock).not.toHaveBeenCalled()
   })
 
+  it("disables the button while preparing, and names an unknown failure", async () => {
+    listMock.mockResolvedValue([member()])
+    exportMock.mockReturnValueOnce(new Promise(() => {}))
+    renderCard()
+    fireEvent.click(await screen.findByRole("button", { name: /Export CSV/ }))
+    expect(await screen.findByRole("button", { name: /Preparing/ })).toBeDisabled()
+    cleanup()
+
+    exportMock.mockReset()
+    exportMock.mockRejectedValue("nope")
+    renderCard()
+    fireEvent.click(await screen.findByRole("button", { name: /Export CSV/ }))
+    expect(await screen.findByRole("alert")).toHaveTextContent("unknown error")
+  })
+
   it("shows GitHub-managed members read-only and invited ones with a role picker and Remove", async () => {
     listMock.mockResolvedValue([member(), contractor()])
     renderCard()
