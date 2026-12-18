@@ -260,3 +260,33 @@ def test_activity_pages_back_with_before_id_and_needs_a_session(client, owner):
     assert rest and all(r["id"] < first[-1]["id"] for r in rest)
     assert client.get("/auth/me/activity").status_code == 401
     assert client.get("/auth/me/activity?limit=0", headers=_bearer(owner)).status_code == 422
+
+
+def test_activity_is_empty_for_an_account_with_no_personal_tenant(client, db):
+    from src.core.db import User
+
+    user = User(email="no-tenant@example.com", password_hash="x", email_verified=True)
+    db.add(user)
+    db.commit()
+    token = create_access_token(user.id, user.email, False)
+    assert client.get("/auth/me/activity", headers=_bearer(token)).json() == []
+
+
+def test_activity_survives_audit_payloads_that_are_not_the_expected_json(client, db, owner):
+    from src.core.db import AuditLog, Tenant, set_session_tenant
+
+    _login(client)
+    _login(client)
+    tenant = db.query(Tenant).filter(Tenant.kind == "personal").one()
+    set_session_tenant(db, tenant.id)
+    rows = db.query(AuditLog).filter(AuditLog.tenant_id == tenant.id, AuditLog.action.like("auth.%")).order_by(AuditLog.id).all()
+    assert len(rows) >= 2
+    rows[0].payload = "not json{"
+    rows[1].payload = '["a list, not an object"]'
+    db.commit()
+    set_session_tenant(db, tenant.id)
+
+    body = client.get("/auth/me/activity", headers=_bearer(owner)).json()
+
+    bad = [r for r in body if r["id"] in {rows[0].id, rows[1].id}]
+    assert len(bad) == 2 and all(r["ip"] is None and r["user_agent"] is None for r in bad)
