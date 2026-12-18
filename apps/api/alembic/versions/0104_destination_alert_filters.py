@@ -11,7 +11,7 @@ Numbering: follows ``0103`` (public_badge_scan, #1385) in the combined issues PR
 ``0102``; whichever lands second must renumber and re-point ``down_revision`` before merging.
 
 Revision ID: 0104
-Revises: 0103
+Revises: 0103a
 Create Date: 2026-12-14
 """
 
@@ -19,7 +19,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "0104"
-down_revision = "0103"
+down_revision = "0103a"
 branch_labels = None
 depends_on = None
 
