@@ -60,6 +60,7 @@ import type {
   InvitationOut,
   InvitationPreview,
   JobOut,
+  MyJobOut,
   HygieneScoringSettings,
   TargetScore,
   ControlMapping,
@@ -677,6 +678,8 @@ export const api = {
       return get<JobOut[]>(`/orgs/${encodeURIComponent(org)}/jobs${suffix ? `?${suffix}` : ""}`)
     },
     get: (jobId: number) => get<JobOut>(`/jobs/${jobId}`),
+    // The caller's own scans, bulk fixes and cache clears in this org over the last 7 days (any org member).
+    mine: (org: string) => get<MyJobOut[]>(`/orgs/${encodeURIComponent(org)}/jobs/mine`),
   },
   automation: {
     // token is optional (App-or-PAT fallback), sent via header since these are GETs.

@@ -10,6 +10,7 @@ import { ActivityByRepoCard, DEFAULT_ACTIVITY_DAYS } from "@/components/activity
 import { ActivityList } from "@/components/activity-list"
 import { EventFeed } from "@/components/event-feed"
 import { HeatmapCalendar } from "@/components/charts/heatmap-calendar"
+import { MyRecentJobsCard } from "@/components/my-recent-jobs-card"
 import { SectionError } from "@/components/section-error"
 import { EmptyStateNoAccount } from "@/components/empty-state"
 import { ArrowRight } from "@phosphor-icons/react"
@@ -203,6 +204,7 @@ function ActivityView() {
           </div>
 
           {isOrg && (<>
+          <MyRecentJobsCard org={org} />
           <div className="lg:col-span-2">
             <div className="flex items-center justify-end gap-1.5 mb-2" role="group" aria-label="Activity window">
               {WINDOW_OPTIONS.map((o) => (
