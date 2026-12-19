@@ -14,6 +14,16 @@ from src.services.sweep_lock import INSTALLATION_REMOVED_MESSAGE
 _TENANT_INSTALL_LOCK_NS = 727101
 
 
+# webhook_deliveries.drop_reason of a row the uninstall purge dropped: never reprocessable (that would re-create
+# events, alerts and collaborators for a disconnected tenant, #1324) and not listed as a loss.
+INSTALLATION_REMOVED_DROP_REASON = "installation_removed"
+
+
+def lock_tenant_installs(db: Session, tenant_id: int) -> None:
+    """Serialise with the uninstall purge and install upserts for this tenant until the transaction ends."""
+    _lock_tenant_installs(db, tenant_id)
+
+
 def _lock_tenant_installs(db: Session, tenant_id: int) -> None:
     db.execute(
         text("SELECT pg_advisory_xact_lock(:ns, :t)"), {"ns": _TENANT_INSTALL_LOCK_NS, "t": int(tenant_id)}
@@ -253,10 +263,14 @@ def purge_tenant_github_data_if_disconnected(db: Session, tenant_id: int) -> Non
         # flight commits before the purge deletes it, and a later one sees 'dropped'.
         db.execute(
             text(
-                "UPDATE webhook_deliveries SET status = 'dropped' "
+                "UPDATE webhook_deliveries SET status = 'dropped', drop_reason = :reason, drop_error = :error "
                 "WHERE tenant_id = :t AND status IN ('queued', 'queue_failed')"
             ),
-            {"t": tenant_id},
+            {
+                "t": tenant_id,
+                "reason": INSTALLATION_REMOVED_DROP_REASON,
+                "error": "The GitHub App was uninstalled, so the delivery was not processed",
+            },
         )
         # Queued jobs (including ones waiting out a retry backoff) would otherwise still be claimed and fail
         # against a connection that no longer exists. Fail them with a clear reason and drop the encrypted

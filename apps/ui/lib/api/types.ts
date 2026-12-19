@@ -367,6 +367,8 @@ export interface DroppedDelivery {
   received_at: string
   drop_reason: "malformed_payload" | "missing_fields" | "too_many_failures" | "delivery_attempts_exceeded" | null
   drop_error: string | null
+  /** False for a delivery dropped before the reason was recorded: it may have been dropped by an uninstall. */
+  reprocessable: boolean
 }
 
 export interface ScanHistoryEntry {

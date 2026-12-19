@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from src.core.auth import UserOut, require_auth
 from src.core.db import ActivitySyncCursor, AuditLog, OrgMembershipSyncCursor, RepoEventDailyCount, User, WebhookDelivery, get_db, set_session_user
-from src.repositories import org_membership_repo, org_repo
+from src.repositories import installation_repo, org_membership_repo, org_repo
 from src.routers.ingestion_health import router
 
 _ids = count(1)
@@ -175,6 +175,12 @@ def test_a_complete_backfill_has_no_incomplete_reason(db, org, admin):
 # --- why a delivery was dropped, and reprocessing it (#1415) ---------------------------------------------------------
 
 
+@pytest.fixture()
+def connected(db, org):
+    """The org has its GitHub App installed (reprocessing needs somewhere to process into)."""
+    return installation_repo.upsert(db, "acme", "Organization", "app", installation_id=4242, org_id=org.id)
+
+
 def _dropped(db, tenant_id, reason="missing_fields", error="No repository.full_name", age=timedelta(hours=2)):
     row = WebhookDelivery(
         tenant_id=tenant_id, delivery_id=f"d{next(_ids)}", event_type="push", payload=b"{}", status="dropped",
@@ -197,13 +203,13 @@ def test_lists_the_orgs_dropped_deliveries_with_the_reason_newest_first(db, org,
 
     assert [d["id"] for d in body] == [new, old]
     assert (body[0]["event_type"], body[0]["drop_reason"], body[0]["drop_error"]) == ("push", "missing_fields", "No repository.full_name")
-    assert body[1]["drop_reason"] == "malformed_payload"
+    assert body[1]["drop_reason"] == "malformed_payload" and body[0]["reprocessable"] and body[1]["reprocessable"]
 
 
 def test_a_delivery_dropped_before_the_reason_was_recorded_lists_with_no_reason(db, org, admin):
     _dropped(db, org.tenant_id, reason=None, error=None)
     (row,) = _client(db, admin).get("/orgs/acme/webhook-deliveries/dropped").json()
-    assert (row["drop_reason"], row["drop_error"]) == (None, None)
+    assert (row["drop_reason"], row["drop_error"], row["reprocessable"]) == (None, None, False)
 
 
 def test_only_an_org_admin_can_list_or_reprocess(db, org, admin):
@@ -215,7 +221,7 @@ def test_only_an_org_admin_can_list_or_reprocess(db, org, admin):
     assert c.post(f"/orgs/acme/webhook-deliveries/{row_id}/reprocess").status_code == 403
 
 
-def test_reprocess_requeues_the_row_clears_the_reason_and_is_audited(db, org, admin):
+def test_reprocess_requeues_the_row_clears_the_reason_and_is_audited(db, org, admin, connected):
     row_id = _dropped(db, org.tenant_id)
     redis = MagicMock()
     with patch("src.routers.ingestion_health.get_redis_client", return_value=redis):
@@ -234,7 +240,7 @@ def test_reprocess_requeues_the_row_clears_the_reason_and_is_audited(db, org, ad
     assert _client(db, admin).get("/orgs/acme/webhook-deliveries/dropped").json() == []
 
 
-def test_reprocess_leaves_the_row_dropped_when_the_queue_is_down(db, org, admin):
+def test_reprocess_leaves_the_row_dropped_when_the_queue_is_down(db, org, admin, connected):
     row_id = _dropped(db, org.tenant_id)
     redis = MagicMock()
     redis.xadd.side_effect = ConnectionError("redis down")
@@ -261,3 +267,34 @@ def test_reprocess_only_accepts_this_orgs_dropped_rows(db, org, admin):
         assert c.post("/orgs/acme/webhook-deliveries/999999/reprocess").status_code == 404
     redis.xadd.assert_not_called()
 
+
+def test_rows_the_uninstall_purge_dropped_are_neither_listed_nor_reprocessable(db, org, admin, connected):
+    purged = _dropped(db, org.tenant_id, "installation_removed", "The GitHub App was uninstalled, so the delivery was not processed")
+    redis = MagicMock()
+    with patch("src.routers.ingestion_health.get_redis_client", return_value=redis):
+        c = _client(db, admin)
+        assert c.get("/orgs/acme/webhook-deliveries/dropped").json() == []
+        assert c.post(f"/orgs/acme/webhook-deliveries/{purged}/reprocess").status_code == 409
+    redis.xadd.assert_not_called()
+    db.expire_all()
+    assert db.get(WebhookDelivery, purged).status == "dropped"
+
+
+def test_a_row_dropped_before_the_reason_was_recorded_cannot_be_reprocessed(db, org, admin, connected):
+    legacy = _dropped(db, org.tenant_id, reason=None, error=None)
+    redis = MagicMock()
+    with patch("src.routers.ingestion_health.get_redis_client", return_value=redis):
+        resp = _client(db, admin).post(f"/orgs/acme/webhook-deliveries/{legacy}/reprocess")
+    assert resp.status_code == 409
+    redis.xadd.assert_not_called()
+
+
+def test_nothing_is_reprocessed_while_the_org_has_no_installation(db, org, admin):
+    row_id = _dropped(db, org.tenant_id)  # no `connected` fixture: the App was uninstalled
+    redis = MagicMock()
+    with patch("src.routers.ingestion_health.get_redis_client", return_value=redis):
+        resp = _client(db, admin).post(f"/orgs/acme/webhook-deliveries/{row_id}/reprocess")
+    assert resp.status_code == 409 and "not installed" in resp.json()["detail"]
+    redis.xadd.assert_not_called()
+    db.expire_all()
+    assert db.get(WebhookDelivery, row_id).status == "dropped"

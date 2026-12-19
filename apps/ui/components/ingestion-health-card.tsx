@@ -53,15 +53,17 @@ function DroppedDeliveries({ orgLogin }: { orgLogin: string }) {
                 {d.drop_error ? `: ${d.drop_error}` : ""}
               </p>
             </div>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={reprocess.isPending}
-              onClick={() => reprocess.mutate(d.id)}
-              aria-label={`Reprocess ${d.event_type} delivery ${d.id}`}
-            >
-              {reprocess.isPending && reprocess.variables === d.id ? "Queuing…" : "Reprocess"}
-            </Button>
+            {d.reprocessable && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={reprocess.isPending}
+                onClick={() => reprocess.mutate(d.id)}
+                aria-label={`Reprocess ${d.event_type} delivery ${d.id}`}
+              >
+                {reprocess.isPending && reprocess.variables === d.id ? "Queuing…" : "Reprocess"}
+              </Button>
+            )}
           </li>
         ))}
       </ul>

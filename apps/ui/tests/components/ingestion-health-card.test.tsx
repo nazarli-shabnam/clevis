@@ -149,8 +149,8 @@ describe("IngestionHealthCard", () => {
   it("lists why each delivery was dropped and reprocesses one on request (#1415)", async () => {
     healthMock.mockResolvedValue(health({ dropped: 2, lost_recent: 2 }))
     droppedMock.mockResolvedValue([
-      { id: 7, event_type: "push", received_at: ago(3_600_000), drop_reason: "missing_fields", drop_error: "No repository.full_name" },
-      { id: 6, event_type: "member", received_at: ago(7_200_000), drop_reason: null, drop_error: null },
+      { id: 7, event_type: "push", received_at: ago(3_600_000), drop_reason: "missing_fields", drop_error: "No repository.full_name", reprocessable: true },
+      { id: 6, event_type: "member", received_at: ago(7_200_000), drop_reason: null, drop_error: null, reprocessable: false },
     ])
     reprocessMock.mockResolvedValue({})
     renderCard()
@@ -159,6 +159,7 @@ describe("IngestionHealthCard", () => {
     expect(screen.getByText("Reason not recorded")).toBeInTheDocument()
     expect(droppedMock).toHaveBeenCalledWith("acme")
 
+    expect(screen.queryByRole("button", { name: "Reprocess member delivery 6" })).toBeNull() // no reason recorded: not offered
     fireEvent.click(screen.getByRole("button", { name: "Reprocess push delivery 7" }))
     await vi.waitFor(() => expect(reprocessMock).toHaveBeenCalledWith("acme", 7))
   })
@@ -173,7 +174,7 @@ describe("IngestionHealthCard", () => {
 
   it("shows why a reprocess failed", async () => {
     healthMock.mockResolvedValue(health({ dropped: 1, lost_recent: 1 }))
-    droppedMock.mockResolvedValue([{ id: 7, event_type: "push", received_at: ago(60_000), drop_reason: "too_many_failures", drop_error: "boom" }])
+    droppedMock.mockResolvedValue([{ id: 7, event_type: "push", received_at: ago(60_000), drop_reason: "too_many_failures", drop_error: "boom", reprocessable: true }])
     reprocessMock.mockRejectedValueOnce(new Error("The queue is unavailable; try again shortly"))
     renderCard()
 
