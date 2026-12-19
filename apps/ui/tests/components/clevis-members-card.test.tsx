@@ -5,6 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 const listMock = vi.fn()
 const setRoleMock = vi.fn()
 const removeMock = vi.fn()
+const exportMock = vi.fn()
+const downloadMock = vi.fn()
+
+vi.mock("@/lib/download", () => ({ downloadBlob: (...a: unknown[]) => downloadMock(...a) }))
 
 vi.mock("@/lib/api/client", () => ({
   api: {
@@ -12,6 +16,7 @@ vi.mock("@/lib/api/client", () => ({
       list: (...a: unknown[]) => listMock(...a),
       setRole: (...a: unknown[]) => setRoleMock(...a),
       remove: (...a: unknown[]) => removeMock(...a),
+      exportCsv: (...a: unknown[]) => exportMock(...a),
     },
   },
 }))
@@ -47,10 +52,50 @@ beforeEach(() => {
   listMock.mockReset()
   setRoleMock.mockReset()
   removeMock.mockReset()
+  exportMock.mockReset()
+  downloadMock.mockReset()
 })
 afterEach(cleanup)
 
 describe("ClevisMembersCard", () => {
+  it("exports the access review CSV and saves it under the server's file name", async () => {
+    listMock.mockResolvedValue([member()])
+    const blob = new Blob(["a,b"])
+    exportMock.mockResolvedValue({ blob, filename: "clevis-members-acme.csv", truncated: false })
+    renderCard()
+
+    fireEvent.click(await screen.findByRole("button", { name: /Export CSV/ }))
+
+    await waitFor(() => expect(downloadMock).toHaveBeenCalledWith("clevis-members-acme.csv", blob))
+    expect(exportMock).toHaveBeenCalledWith("acme")
+  })
+
+  it("says so when the export fails", async () => {
+    listMock.mockResolvedValue([member()])
+    exportMock.mockRejectedValue(new Error("Too many requests"))
+    renderCard()
+
+    fireEvent.click(await screen.findByRole("button", { name: /Export CSV/ }))
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Too many requests")
+    expect(downloadMock).not.toHaveBeenCalled()
+  })
+
+  it("disables the button while preparing, and names an unknown failure", async () => {
+    listMock.mockResolvedValue([member()])
+    exportMock.mockReturnValueOnce(new Promise(() => {}))
+    renderCard()
+    fireEvent.click(await screen.findByRole("button", { name: /Export CSV/ }))
+    expect(await screen.findByRole("button", { name: /Preparing/ })).toBeDisabled()
+    cleanup()
+
+    exportMock.mockReset()
+    exportMock.mockRejectedValue("nope")
+    renderCard()
+    fireEvent.click(await screen.findByRole("button", { name: /Export CSV/ }))
+    expect(await screen.findByRole("alert")).toHaveTextContent("unknown error")
+  })
+
   it("shows GitHub-managed members read-only and invited ones with a role picker and Remove", async () => {
     listMock.mockResolvedValue([member(), contractor()])
     renderCard()

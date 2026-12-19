@@ -994,6 +994,13 @@ export const api = {
     setRole: (orgLogin: string, userId: number, role: "member" | "admin") =>
       put<OrgMembership>(`/orgs/${encodeURIComponent(orgLogin)}/members/${userId}`, { role }),
     remove: (orgLogin: string, userId: number) => del(`/orgs/${encodeURIComponent(orgLogin)}/members/${userId}`),
+    /** Access-review CSV of everyone with access (role, source, joined, last sign-in, 2FA). Org-admin only. */
+    exportCsv: (orgLogin: string) =>
+      downloadFile(`/orgs/${encodeURIComponent(orgLogin)}/members/export.csv`, new URLSearchParams(), {
+        fallbackName: `clevis-members-${orgLogin}.csv`,
+        truncatedHeader: "X-Members-Truncated",
+        timeoutMessage: "The members export timed out — try again.",
+      }),
     /** Leave an organization yourself (invite-sourced memberships only). */
     leave: (orgLogin: string) => del(`/orgs/${encodeURIComponent(orgLogin)}/members/me`),
   },
