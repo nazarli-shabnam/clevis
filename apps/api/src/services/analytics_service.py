@@ -70,6 +70,7 @@ def get_overview(
     score_hygiene: bool | None = None,
     stored_identity: dict | None = None,
     exclude_repos: list[str] | None = None,
+    on_progress=None,
 ) -> dict:
     """`score_hygiene` None = the instance-wide setting; callers scanning a Clevis org pass the org's.
 
@@ -87,6 +88,7 @@ def get_overview(
         include_hygiene=score_hygiene,
         stored_identity=stored_identity,
         exclude_repos=exclude_repos,
+        on_progress=on_progress,
     )
     checks = report["checks"]
     # Stamp the policy onto each check: it is persisted with the scan, so later readers (the digest)

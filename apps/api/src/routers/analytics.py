@@ -112,13 +112,16 @@ def _overview_blocking(
     score_hygiene: bool | None = None,
     stored_identity: dict | None = None,
     exclude_repos: list[str] | None = None,
+    on_progress=None,
 ) -> AnalyticsResponse:
     """The scan itself (hundreds of GitHub calls), with GitHub failures mapped to HTTP errors. Blocking:
-    callers run it on a worker thread, either the request's or an async job's."""
+    callers run it on a worker thread, either the request's or an async job's (which passes ``on_progress`` so
+    the running job records how many checks are done)."""
+    extra = {"on_progress": on_progress} if on_progress is not None else {}
     try:
         return get_overview(
             owner=owner, token=token, account_type=account_type, score_hygiene=score_hygiene,
-            stored_identity=stored_identity, exclude_repos=exclude_repos,
+            stored_identity=stored_identity, exclude_repos=exclude_repos, **extra,
         )
     except httpx.HTTPStatusError as exc:
         raise HTTPException(status_code=400, detail=f"GitHub API error: {exc.response.status_code}")
@@ -496,7 +499,8 @@ async def org_analytics_overview(
 
         def work(session: Session) -> dict:
             result = _overview_blocking(
-                owner, token, score_hygiene=score_hygiene, stored_identity=stored_identity, exclude_repos=exclude_repos
+                owner, token, score_hygiene=score_hygiene, stored_identity=stored_identity, exclude_repos=exclude_repos,
+                on_progress=api_job_runner.report_check_progress,
             )
             org = org_repo.get_by_id(session, org_id)
             scan_service.persist_scan_and_alert(session, org, result, tenant_id)
@@ -565,6 +569,7 @@ async def personal_analytics_overview(
             result = _overview_blocking(
                 owner, token, account_type=account_type, score_hygiene=score_hygiene,
                 stored_identity=stored_identity, exclude_repos=exclude_repos,
+                on_progress=api_job_runner.report_check_progress,
             )
             _persist_personal_scan(session, user, result)
             return result

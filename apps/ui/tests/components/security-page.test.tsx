@@ -51,6 +51,7 @@ vi.mock("@/lib/auth-context", () => ({
 }))
 
 vi.mock("@/lib/api/client", () => ({
+  describeProgress: (p: { done: number; total: number; unit?: string }) => `${p.done} of ${p.total} ${p.unit ?? "repos"}`,
   api: {
     tokens: {
       resolve: (...args: unknown[]) => tokensResolveMock(...args),
@@ -181,6 +182,27 @@ describe("SecurityPage", () => {
     renderPage();
     await waitFor(() => expect(screen.getByText("Changed since the last scan")).toBeInTheDocument());
     expect(analyticsChangesMock).toHaveBeenCalledWith("acme");
+  });
+
+  it("shows how many checks are done on the Scan button while the scan runs (#1414)", async () => {
+    localStorage.setItem("active_scope", JSON.stringify({ kind: "org", login: "acme" }));
+    let finish: (v: unknown) => void = () => {};
+    analyticsOverviewMock.mockImplementation(
+      (_owner: string, _token: string, onProgress?: (p: { done: number; total: number; unit: string }) => void) => {
+        onProgress?.({ done: 4, total: 13, unit: "checks" });
+        return new Promise((resolve) => {
+          finish = resolve;
+        });
+      },
+    );
+    renderPage();
+    const scanButton = screen.getByRole("button", { name: /run scan/i });
+    await waitFor(() => expect(scanButton).not.toBeDisabled());
+    fireEvent.click(scanButton);
+
+    expect(await screen.findByRole("button", { name: "Scanning, 4 of 13 checks…" })).toBeDisabled();
+    finish({ owner: "acme", score: 90, total_checks: 0, failed_checks: 0, repo_count: 0, checks: [] });
+    expect(await screen.findByRole("button", { name: /run scan|rescan/i })).not.toBeDisabled();
   });
 
   it("shows the score's change since the previous scan under the gauge (#1285)", async () => {
@@ -378,7 +400,7 @@ describe("SecurityPage", () => {
 
     fireEvent.click(scanButton);
 
-    await waitFor(() => expect(analyticsOverviewMock).toHaveBeenCalledWith("acme", ""));
+    await waitFor(() => expect(analyticsOverviewMock).toHaveBeenCalledWith("acme", "", expect.any(Function)));
   });
 
   it("counts errored checks in the donut so its total matches the gauge's check count (#666)", async () => {
@@ -637,7 +659,7 @@ describe("SecurityPage", () => {
     fireEvent.click(scanButton);
 
     await waitFor(() => expect(screen.getByRole("button", { name: /scanning/i })).toBeInTheDocument());
-    expect(analyticsOverviewMock).toHaveBeenCalledWith("acme", "");
+    expect(analyticsOverviewMock).toHaveBeenCalledWith("acme", "", expect.any(Function));
   });
 
   it("runs a scan on Enter in the organization field with no token entered", async () => {
@@ -657,7 +679,7 @@ describe("SecurityPage", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: /run scan/i })).not.toBeDisabled());
 
     fireEvent.keyDown(orgInput, { key: "Enter" });
-    await waitFor(() => expect(analyticsOverviewMock).toHaveBeenCalledWith("acme", ""));
+    await waitFor(() => expect(analyticsOverviewMock).toHaveBeenCalledWith("acme", "", expect.any(Function)));
   });
 
   it("runs a scan on Enter in the token field", async () => {
@@ -677,7 +699,7 @@ describe("SecurityPage", () => {
     fireEvent.change(tokenInput, { target: { value: "ghp_test" } });
 
     fireEvent.keyDown(tokenInput, { key: "Enter" });
-    await waitFor(() => expect(analyticsOverviewMock).toHaveBeenCalledWith("acme", "ghp_test"));
+    await waitFor(() => expect(analyticsOverviewMock).toHaveBeenCalledWith("acme", "ghp_test", expect.any(Function)));
   });
 
   it("shows an error when saving the token fails", async () => {

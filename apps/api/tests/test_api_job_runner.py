@@ -482,3 +482,41 @@ def test_a_bulk_job_reports_per_repo_progress_and_the_final_result_replaces_it(d
 
 def test_report_progress_is_a_no_op_outside_a_job():
     api_job_runner.report_progress(1, 2)  # no job on this thread: nothing to write, nothing raised
+
+
+def test_an_async_scan_reports_how_many_checks_are_done_and_the_result_replaces_it(db, acme, inline_jobs):
+    overview = {
+        "owner": "acme", "score": 100, "total_checks": 1, "failed_checks": 0, "repo_count": 1,
+        "checks": [{"id": "c", "title": "C", "status": "pass", "value": {}, "severity": "low", "scored": True}],
+    }
+    seen = []
+
+    def fake_overview(**kwargs):
+        # What run_all_checks does: report as it goes, here through the job runner's own callback.
+        kwargs["on_progress"](0, 2, "Repositories listed")
+        job = db.query(Job).order_by(Job.id.desc()).first()
+        seen.append(json.loads(job.result)["progress"])
+        kwargs["on_progress"](1, 2, "Org MFA required")
+        db.expire_all()
+        seen.append(json.loads(db.query(Job).order_by(Job.id.desc()).first().result)["progress"])
+        return overview
+
+    client = _client(db, acme["admin"])
+    with patch("src.routers.analytics.get_overview", side_effect=fake_overview), patch(
+        "src.routers.analytics.resolve_org_token", return_value="tok"
+    ):
+        resp = client.post("/orgs/acme/analytics/overview?async=1", json={"owner": "acme"})
+        job = client.get(f"/jobs/{resp.json()['job_id']}").json()
+
+    assert seen == [
+        {"done": 0, "total": 2, "unit": "checks", "label": "Repositories listed"},
+        {"done": 1, "total": 2, "unit": "checks", "label": "Org MFA required"},
+    ]
+    assert job["status"] == "done" and "progress" not in json.loads(job["result"])
+
+
+def test_a_synchronous_scan_passes_no_progress_callback(db, acme):
+    overview = {"owner": "acme", "score": 100, "total_checks": 0, "failed_checks": 0, "repo_count": 0, "checks": []}
+    with patch("src.routers.analytics.get_overview", return_value=overview) as get_overview:
+        analytics._overview_blocking("acme", "tok")
+    assert "on_progress" not in get_overview.call_args.kwargs

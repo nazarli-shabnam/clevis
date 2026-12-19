@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { api, errorDetail, openActivityStream, parseJobProgress } from "@/lib/api/client";
+import { api, describeProgress, errorDetail, openActivityStream, parseJobProgress } from "@/lib/api/client";
 
 const TOKEN_KEY = "clevis:token";
 
@@ -491,6 +491,18 @@ describe("parseJobProgress", () => {
     expect(parseJobProgress("GitHub returned 403")).toBeNull()
     expect(parseJobProgress("{}")).toBeNull()
     expect(parseJobProgress(null)).toBeNull()
+  })
+
+  it("keeps a scan's unit and label, and drops anything it does not know", () => {
+    expect(parseJobProgress('{"progress":{"done":1,"total":9,"unit":"checks","label":"Org MFA"}}')).toEqual({
+      done: 1, total: 9, unit: "checks", label: "Org MFA",
+    })
+    expect(parseJobProgress('{"progress":{"done":1,"total":9,"unit":"bananas","label":7}}')).toEqual({ done: 1, total: 9 })
+  })
+
+  it("describes progress in the unit the job counts, repos by default", () => {
+    expect(describeProgress({ done: 120, total: 340 })).toBe("120 of 340 repos")
+    expect(describeProgress({ done: 3, total: 12, unit: "checks" })).toBe("3 of 12 checks")
   })
 })
 
