@@ -6,7 +6,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from src.core.app_config import get_config
-from src.core.db import Invitation, set_session_tenant
+from src.core.db import Invitation, Membership, User, set_session_tenant
 from src.repositories import tenant_repo
 
 DEFAULT_LIFETIME_DAYS = 7
@@ -55,8 +55,30 @@ def _expire_lapsed(db: Session, org_id: int, email: str, exclude_id: int | None 
     query.update({Invitation.status: "expired"}, synchronize_session=False)
 
 
+_ACCESS_VIA = {"github": "access via GitHub", "invite": "access via invitation", "pat": "access via a GitHub token"}
+
+
+def existing_member_note(db: Session, tenant_id: int, email: str) -> str | None:
+    """"already a member, role admin, access via GitHub" when ``email`` belongs to a verified user who already has
+    access to the org, else None. An unverified account does not count: its address is unproven, and accepting an
+    invitation requires a verified one anyway."""
+    row = (
+        db.query(Membership)
+        .join(User, User.id == Membership.user_id)
+        .filter(
+            Membership.tenant_id == tenant_id,
+            func.lower(User.email) == email.lower(),
+            User.email_verified.is_(True),
+        )
+        .first()
+    )
+    if row is None:
+        return None
+    return f"already a member, role {row.role}, {_ACCESS_VIA.get(row.source, 'access via ' + row.source)}"
+
+
 def create(
-    db: Session, org_id: int, email: str, invited_by_user_id: int, *, commit: bool = True
+    db: Session, org_id: int, email: str, invited_by_user_id: int, *, role: str = "member", commit: bool = True
 ) -> Invitation:
     """commit=False flushes into the caller's transaction, so the invitation and its audit row
     commit (or roll back) together."""
@@ -68,6 +90,7 @@ def create(
         token=secrets.token_urlsafe(32),
         status="pending",
         invited_by_user_id=invited_by_user_id,
+        role=role,
         expires_at=_expiry(),
         tenant_id=tenant.id,
     )
