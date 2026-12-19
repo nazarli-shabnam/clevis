@@ -1248,6 +1248,14 @@ export interface DigestSettings {
   resolved_recipients: string[]
   available_recipients: string[]
   smtp_configured: boolean
+  last_sent_at?: string | null
+  last_sent_recipients?: number | null
+  /** A scheduled send failed for every recipient since the last one went out. */
+  last_failed_at?: string | null
+  /** UTC midnight of the day the next send is due; null when off or already due. */
+  next_due_at?: string | null
+  due_now?: boolean
+  skipped_recipients?: { email: string; reason: string }[]
 }
 
 export interface DigestPreview {

@@ -984,6 +984,8 @@ export const api = {
     setDigest: (orgLogin: string, body: { enabled?: boolean | null; recipients?: string[] | null }) =>
       put<DigestSettings>(`/orgs/${encodeURIComponent(orgLogin)}/digest`, body),
     digestPreview: (orgLogin: string) => get<DigestPreview>(`/orgs/${encodeURIComponent(orgLogin)}/digest/preview`),
+    sendDigestNow: (orgLogin: string) =>
+      post<{ sent_to: string[]; failed: string[] }>(`/orgs/${encodeURIComponent(orgLogin)}/digest/send`, {}),
     sendTestDigest: (orgLogin: string) => post<{ sent_to: string }>(`/orgs/${encodeURIComponent(orgLogin)}/digest/test`, {}),
     badge: (orgLogin: string) => get<{ enabled: boolean }>(`/orgs/${encodeURIComponent(orgLogin)}/badge`),
     setBadge: (orgLogin: string, enabled: boolean) =>

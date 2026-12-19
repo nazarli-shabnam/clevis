@@ -162,3 +162,109 @@ def test_default_recipients_use_the_same_casing_as_the_available_ones(db, acme):
     with _instance("off"):
         body = _client(db, acme["admin"]).get("/orgs/acme/digest").json()
     assert set(body["resolved_recipients"]) <= set(body["available_recipients"])
+
+
+# --- health on the settings card and "Send now" (#1409) -------------------------------------------------------------
+
+
+def _audit(db, org, action, payload, days_ago=0):
+    import json
+
+    db.execute(text(f"SET app.tenant_id = {int(org.tenant_id)}"))
+    db.execute(
+        text(
+            "INSERT INTO audit_logs (tenant_id, actor, action, target, payload, created_at) "
+            "VALUES (:t, 'system:digest', :a, 'acme', :p, now() - make_interval(days => :d))"
+        ),
+        {"t": org.tenant_id, "a": action, "p": json.dumps(payload), "d": days_ago},
+    )
+    db.commit()
+
+
+def test_settings_report_when_the_digest_last_went_out_and_when_it_is_next_due(db, acme):
+    with _instance("weekly"):
+        fresh = _client(db, acme["admin"]).get("/orgs/acme/digest").json()
+        assert (fresh["last_sent_at"], fresh["next_due_at"], fresh["due_now"]) == (None, None, True)  # never sent
+
+        _audit(db, acme["org"], "digest.sent", {"cadence": "weekly", "recipients": 2}, days_ago=2)
+        body = _client(db, acme["admin"]).get("/orgs/acme/digest").json()
+
+    assert body["last_sent_at"] and body["last_sent_recipients"] == 2
+    assert body["due_now"] is False and body["next_due_at"].replace("Z", "").endswith("T00:00:00")
+
+
+def test_settings_say_nothing_is_due_when_the_digest_is_off(db, acme):
+    with _instance("off"):
+        body = _client(db, acme["admin"]).get("/orgs/acme/digest").json()
+    assert (body["next_due_at"], body["due_now"]) == (None, False)
+
+
+def test_settings_surface_a_failed_round_only_until_the_next_successful_send(db, acme):
+    _audit(db, acme["org"], "digest.failed", {"cadence": "weekly", "recipients": 0, "attempted": 2}, days_ago=1)
+    with _instance("weekly"):
+        assert _client(db, acme["admin"]).get("/orgs/acme/digest").json()["last_failed_at"]
+        _audit(db, acme["org"], "digest.sent", {"cadence": "weekly", "recipients": 2})
+        assert _client(db, acme["admin"]).get("/orgs/acme/digest").json()["last_failed_at"] is None
+
+
+def test_settings_list_chosen_recipients_that_are_left_out_and_why(db, acme):
+    acme["org"].digest_recipients = ["digest-member@e.com", "Gone@Example.com"]
+    db.commit()
+    with _instance("weekly"):
+        body = _client(db, acme["admin"]).get("/orgs/acme/digest").json()
+    assert body["skipped_recipients"] == [
+        {"email": "gone@example.com", "reason": "No longer a verified member of this organization"}
+    ]
+    assert body["resolved_recipients"] == ["digest-member@e.com"]
+
+
+def test_next_due_is_the_utc_midnight_of_the_due_day():
+    from datetime import datetime, timezone
+
+    now = datetime(2026, 12, 20, 12, tzinfo=timezone.utc)
+    last = datetime(2026, 12, 18, 23, 30, tzinfo=timezone.utc)
+    assert digest_sweep.next_due_at(last, 7, now) == datetime(2026, 12, 25, tzinfo=timezone.utc)
+    assert digest_sweep.next_due_at(datetime(2026, 12, 13, 9, tzinfo=timezone.utc), 7, now) is None  # due since the 20th
+    assert digest_sweep.next_due_at(None, 7, now) is None
+
+
+def test_send_now_emails_every_resolved_recipient_and_is_audited(db, acme):
+    with (
+        _instance("off"),
+        patch("src.routers.digest.email.is_configured", return_value=True),
+        patch("src.routers.digest.email.send_email") as send,
+    ):
+        resp = _client(db, acme["admin"]).post("/orgs/acme/digest/send")
+    assert resp.status_code == 200
+    assert sorted(resp.json()["sent_to"]) == ["digest-admin2@e.com", "digest-admin@e.com"] and resp.json()["failed"] == []
+    assert sorted(c.args[0] for c in send.call_args_list) == ["digest-admin2@e.com", "digest-admin@e.com"]
+    assert not send.call_args.args[1].startswith("[Test]")
+    db.execute(text(f"SET app.tenant_id = {int(acme['org'].tenant_id)}"))
+    actions = db.execute(text("SELECT action FROM audit_logs WHERE tenant_id = :t"), {"t": acme["org"].tenant_id}).scalars().all()
+    assert "digest.manual_sent" in actions and "digest.sent" not in actions  # the scheduled cadence is untouched
+
+
+def test_send_now_reports_the_addresses_that_failed(db, acme):
+    def flaky(address, *_):
+        if address == "digest-admin2@e.com":
+            raise RuntimeError("smtp down")
+
+    with (
+        patch("src.routers.digest.email.is_configured", return_value=True),
+        patch("src.routers.digest.email.send_email", side_effect=flaky),
+    ):
+        body = _client(db, acme["admin"]).post("/orgs/acme/digest/send").json()
+    assert (body["sent_to"], body["failed"]) == (["digest-admin@e.com"], ["digest-admin2@e.com"])
+
+
+def test_send_now_needs_smtp_a_recipient_and_an_admin(db, acme):
+    admin = _client(db, acme["admin"])
+    with patch("src.routers.digest.email.is_configured", return_value=False):
+        assert admin.post("/orgs/acme/digest/send").status_code == 409
+    acme["org"].digest_recipients = ["gone@example.com"]
+    db.commit()
+    with patch("src.routers.digest.email.is_configured", return_value=True):
+        resp = admin.post("/orgs/acme/digest/send")
+        assert resp.status_code == 409 and "nobody" in resp.json()["detail"]
+        assert _client(db, acme["member"]).post("/orgs/acme/digest/send").status_code == 403
+
