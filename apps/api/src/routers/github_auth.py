@@ -308,7 +308,7 @@ def _complete_link(
     if session_jti and db.get(RevokedToken, session_jti) is not None:
         return _ui_settings_redirect("github_link_error=session")
     if user.github_user_id is not None and user.github_user_id != identity.github_user_id:
-        # Unlinking is not offered, so a different GitHub identity cannot replace the linked one.
+        # A different GitHub identity cannot replace the linked one: unlink first (POST /auth/github/unlink).
         return _ui_settings_redirect("github_link_error=other_account")
     taken = db.query(User).filter(User.github_user_id == identity.github_user_id, User.id != uid).first()
     if taken is not None:

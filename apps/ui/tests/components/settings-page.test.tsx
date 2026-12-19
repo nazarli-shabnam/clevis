@@ -232,7 +232,8 @@ describe("SettingsPage", () => {
 
     fetchMock.mockResolvedValue(me({ has_password: false }));
     renderPage();
-    expect(await screen.findByText(/You sign in with GitHub; your email and password are managed there/)).toBeInTheDocument();
+    expect(await screen.findByText(/You sign in with GitHub\. Add a password/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Email me a link to set a password" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Change password" })).not.toBeInTheDocument();
   });
 

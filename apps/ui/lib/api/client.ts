@@ -1123,9 +1123,20 @@ export const api = {
         email_verified: boolean
         /** The linked GitHub account, once there is one. */
         github_login?: string | null
+        /** False for a GitHub-only account: it can't unlink GitHub until it has set a password. */
+        has_password?: boolean
       }>("/auth/me"),
     /** Start linking a GitHub account to the signed-in user; resolves with the GitHub authorize URL to open. */
     linkGithub: () => post<{ url: string }>("/auth/github/link", {}),
+    /** Remove the linked GitHub identity (needs the password). Other sessions end; the response carries a fresh token. */
+    unlinkGithub: (password: string) =>
+      post<{
+        access_token: string
+        user: { id: number; email: string; name: string | null; is_workspace_admin: boolean }
+        pending_invitations: PendingInvitationSummary[]
+      }>("/auth/github/unlink", { password }),
+    /** Email the signed-in GitHub-only account a link to set its first password. */
+    requestPasswordSetup: () => post<{ ok: boolean }>("/auth/me/password-setup", {}),
     patchMe: (name: string) =>
       patch<{ id: number; email: string; name: string | null; is_workspace_admin: boolean }>("/auth/me", { name }),
     revokeSessions: () => post<{ ok: boolean }>("/auth/me/revoke-sessions", {}),
