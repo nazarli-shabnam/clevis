@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from src.core._sanitize import sanitize_error
 from src.core.auth import UserOut, require_auth
-from src.core.db import ApiToken, CheckWaiver, Job, SavedToken, ScanResult, SecurityAlert, WaiverRequest, get_db
+from src.core.db import ApiToken, NotificationDestination, CheckWaiver, Job, SavedToken, ScanResult, SecurityAlert, WaiverRequest, get_db
 from src.core.rbac import OrgContext, require_org_role
 from src.repositories import (
     api_token_repo,
@@ -49,7 +49,7 @@ _PER_SOURCE = 40
 _MAX_SCANS_IN_WINDOW = 1000
 # How many scans back the alert looks for a clean baseline (scan_results_repo.latest_without_errors).
 _BASELINE_LOOKBACK = 10
-_ITEM_ID = re.compile(r"^(critical_alert|score_drop|job_failed|permission_drift|waiver_expired|waiver_expiring|waiver_request|below_target|sla_breach|api_token_expiring|saved_token_health):[0-9]{1,18}$")
+_ITEM_ID = re.compile(r"^(critical_alert|score_drop|job_failed|permission_drift|waiver_expired|waiver_expiring|waiver_request|below_target|sla_breach|api_token_expiring|saved_token_health|destination_paused):[0-9]{1,18}$")
 
 
 def _aware(value: datetime) -> datetime:
@@ -378,6 +378,32 @@ def _api_token_expiring_items(db: Session, org_login: str, tenant_id: int) -> li
     return items
 
 
+def _destination_paused_items(db: Session, org_login: str, tenant_id: int) -> list[dict]:
+    """Destinations switched off after repeated failed sends. Standing items dated at the last attempt (the one that
+    paused it), which clear when an admin re-enables or deletes the destination."""
+    rows = (
+        db.query(NotificationDestination)
+        .filter(
+            NotificationDestination.tenant_id == tenant_id,
+            NotificationDestination.enabled.is_(False),
+            NotificationDestination.last_status == "paused",
+        )
+        .order_by(NotificationDestination.id)
+        .all()
+    )
+    return [
+        {
+            "id": f"destination_paused:{d.id}",
+            "kind": "destination_paused",
+            "at": _aware(d.last_attempt_at or d.created_at),
+            "title": f"{d.name} ({d.kind}) failed {d.consecutive_failures} times and was paused",
+            "detail": (d.last_error or "Alerts to it are not being delivered.")[:200],
+            "href": f"/settings/org/{quote(org_login, safe='')}/settings#notifications",
+        }
+        for d in rows
+    ]
+
+
 def _saved_token_health_items(db: Session, tenant_id: int) -> list[dict]:
     """Saved PATs linked to this org that GitHub rejected, or that expire within the warning window (or already
     have). Standing warnings, so not cut by the feed's ``days``: an invalid token is dated when it turned invalid
@@ -588,6 +614,8 @@ def get_notifications(
         raw += _api_token_expiring_items(db, org_login, tenant_id)
     if is_admin and "saved_token_health" not in muted:
         raw += _saved_token_health_items(db, tenant_id)
+    if is_admin and "destination_paused" not in muted:
+        raw += _destination_paused_items(db, org_login, tenant_id)
     if "below_target" not in muted:
         raw += _below_target_items(db, org_login, ctx.org, tenant_id)
     if "sla_breach" not in muted:
@@ -683,6 +711,8 @@ def _item_exists(db: Session, ctx: OrgContext, org_login: str, kind: str, row_id
         model = ApiToken
     elif kind == "saved_token_health":
         model = SavedToken
+    elif kind == "destination_paused":
+        model = NotificationDestination
     elif kind == "waiver_request":
         return db.query(WaiverRequest.id).filter(
             WaiverRequest.id == row_id, WaiverRequest.tenant_id == tenant_id, WaiverRequest.status == "pending"

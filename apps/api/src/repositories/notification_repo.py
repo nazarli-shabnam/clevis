@@ -76,6 +76,28 @@ def release_alert_claim(db: Session, destination_id: int) -> None:
     db.commit()
 
 
+# Status written by pause_if_failing: the destination is switched off (``enabled`` false) and says why.
+PAUSED_STATUS = "paused"
+
+
+def pause_if_failing(db: Session, destination_id: int, threshold: int) -> bool:
+    """Switch an enabled destination off once ``consecutive_failures`` has reached ``threshold`` and mark it
+    ``last_status = 'paused'`` (the failure count and last error stay, so the admin sees why). One conditional
+    UPDATE, so of several concurrent failing sends exactly one gets True and announces it. Re-enabling it (PATCH
+    ``enabled``) clears the health fields like any re-enable."""
+    paused = db.execute(
+        update(NotificationDestination)
+        .where(
+            NotificationDestination.id == destination_id,
+            NotificationDestination.enabled.is_(True),
+            NotificationDestination.consecutive_failures >= threshold,
+        )
+        .values(enabled=False, last_status=PAUSED_STATUS)
+    ).rowcount
+    db.commit()
+    return paused == 1
+
+
 def record_delivery(db: Session, destination_id: int, ok: bool, detail: str) -> None:
     """Record one send attempt on the destination: status, short reason, time and the consecutive-failure
     count (reset by a success). One atomic UPDATE so concurrent sends cannot lose an increment."""
