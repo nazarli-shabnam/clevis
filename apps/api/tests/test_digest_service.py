@@ -5,6 +5,7 @@ from sqlalchemy import text
 
 from src.repositories import org_repo, scan_results_repo
 from src.services import digest_service
+from src.services.notifications import notifications_url
 
 CHECKS = [
     {"id": "organization_members_mfa_required", "title": "Org requires 2FA", "severity": "high", "status": "fail"},
@@ -194,3 +195,28 @@ def test_digest_leaves_out_changes_between_scans_that_are_not_comparable(db):
 
     assert content.newly_failing == [] and content.recovered == []
     assert "Changed since" not in digest_service.render_text(content)
+
+
+def test_notifications_url_filters_by_kind_and_scopes_the_org():
+    from unittest.mock import patch as _patch
+
+    with _patch("src.services.notifications.settings.cors_origins", ["https://clevis.example"]):
+        assert notifications_url("acme") == "https://clevis.example/notifications?org=acme"
+        assert notifications_url("a b", kind="sla_breach", unread=True) == (
+            "https://clevis.example/notifications?org=a%20b&kind=sla_breach&unread=1"
+        )
+    with _patch("src.services.notifications.settings.cors_origins", []):
+        assert notifications_url("acme") == ""
+
+
+def test_the_digest_links_its_sla_section_to_the_filtered_notifications(db):
+    from unittest.mock import patch as _patch
+
+    content = digest_service.DigestContent(
+        org_login="acme", period_label="weekly", latest_score=80, previous_score=None, scanned_at=None,
+        sla_breach_total=1, sla_breaches=["api #1 (critical)"],
+    )
+    with _patch("src.services.notifications.settings.cors_origins", ["https://clevis.example"]):
+        assert "Review them: https://clevis.example/notifications?org=acme&kind=sla_breach" in digest_service.render_text(content)
+    with _patch("src.services.notifications.settings.cors_origins", []):
+        assert "Review them" not in digest_service.render_text(content)

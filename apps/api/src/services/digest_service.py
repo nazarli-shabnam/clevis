@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from src.core.db import ScanResult, SecurityAlert
 from src.repositories import scan_results_repo
 from src.services import dependabot_burndown
+from src.services.notifications import notifications_url
 from src.services.scan_service import classify_check_change, comparable_scans
 from src.services.sla_breach_sweep import breached_condition
 
@@ -189,6 +190,9 @@ def render_text(content: DigestContent) -> str:
         lines.extend(f"  - {item}" for item in content.sla_breaches)
         if content.sla_breach_total > len(content.sla_breaches):
             lines.append(f"  … and {content.sla_breach_total - len(content.sla_breaches)} more")
+        sla_link = notifications_url(content.org_login, kind="sla_breach")
+        if sla_link:
+            lines.append(f"Review them: {sla_link}")
 
     lines += [
         "",

@@ -86,6 +86,8 @@ The API uses `postgresql+psycopg://` (SQLAlchemy dialect). The worker strips the
 
 ### UI routing
 
+The Notifications page keeps its filters in the URL (`notificationsViewCodec` in `lib/list-views.ts`, through `useUrlView`): `?kind=sla_breach,critical_alert` shows only those kinds (`kind=none` none, unknown kinds ignored), `?unread=1` only unread items, and `?org=` (ScopeDeepLink) still picks the scope. The bell's "View all notifications" opens `?unread=1` while something is unread, and the digest's SLA section and the `new_critical_alert` / `sla_breach` messages end with a `notifications_url(...)` link (`services/notifications.py`, built from `CORS_ORIGINS[0]`, omitted when that is empty).
+
 Keyboard shortcuts (`components/keyboard-shortcuts.tsx`, mounted in the shell): `g` then `o`/`s`/`r`/`p`/`n` jumps to Overview/Security/Repositories/Pull Requests/Notifications, `/` focuses the page's search input, `?` lists them and holds the off switch (`localStorage` key `clevis.shortcuts.disabled`; `?` and Ctrl/Cmd+K always work). They ignore typing in fields, held modifiers and open dialogs. The chords come from `lib/shortcuts.ts`, which the command palette also shows as hints.
 
 Owner and repo are joined with `~` in URL dynamic segments (e.g., `/repos/octocat~hello-world/cache`). The API client lives in `apps/ui/lib/api/client.ts`; it centralises JSON serialisation, error parsing, and Bearer JWT injection from the session token.

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { auditViewCodec, DEFAULT_MEMBERS_VIEW, DEFAULT_PULL_VIEW, membersViewCodec, pullViewCodec } from "@/lib/list-views";
+import { auditViewCodec, DEFAULT_MEMBERS_VIEW, DEFAULT_NOTIFICATIONS_VIEW, DEFAULT_PULL_VIEW, membersViewCodec, notificationsViewCodec, pullViewCodec } from "@/lib/list-views";
 import { EMPTY_FORM } from "@/lib/audit-filters";
 
 describe("list view URL codecs (#1128)", () => {
@@ -33,3 +33,36 @@ describe("list view URL codecs (#1128)", () => {
     expect(membersViewCodec.fromParams(new URLSearchParams("role=owner&no2fa=yes"))).toEqual(DEFAULT_MEMBERS_VIEW);
   });
 });
+
+describe("notifications URL codec (#1419)", () => {
+  it("keeps the unfiltered view out of the URL", () => {
+    expect(notificationsViewCodec.toParams(DEFAULT_NOTIFICATIONS_VIEW).toString()).toBe("");
+  });
+
+  it("reads ?kind=sla_breach&unread=1 as one kind, unread only", () => {
+    expect(notificationsViewCodec.fromParams(new URLSearchParams("kind=sla_breach&unread=1"))).toEqual({
+      kinds: ["sla_breach"],
+      unreadOnly: true,
+    });
+  });
+
+  it("round-trips a subset, no kind at all, and unread", () => {
+    for (const view of [
+      { kinds: ["critical_alert", "sla_breach"], unreadOnly: false },
+      { kinds: [], unreadOnly: true },
+    ] as const) {
+      expect(notificationsViewCodec.fromParams(notificationsViewCodec.toParams({ kinds: [...view.kinds], unreadOnly: view.unreadOnly }))).toEqual(view);
+    }
+  });
+
+  it("ignores unknown kinds and shows every kind when none is left", () => {
+    expect(notificationsViewCodec.fromParams(new URLSearchParams("kind=bogus,sla_breach")).kinds).toEqual(["sla_breach"]);
+    expect(notificationsViewCodec.fromParams(new URLSearchParams("kind=bogus")).kinds).toEqual(DEFAULT_NOTIFICATIONS_VIEW.kinds);
+    expect(notificationsViewCodec.fromParams(new URLSearchParams("unread=yes")).unreadOnly).toBe(false);
+  });
+
+  it("owns only kind and unread, so ?org= from a deep link survives", () => {
+    expect(notificationsViewCodec.keys).toEqual(["kind", "unread"]);
+  });
+});
+

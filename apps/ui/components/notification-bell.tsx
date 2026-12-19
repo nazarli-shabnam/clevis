@@ -151,7 +151,7 @@ export function NotificationBell() {
               </p>
             )}
             <div className="border-t border-border px-3 py-2 text-right">
-              <Link href="/notifications" onClick={() => setOpen(false)} className="text-xs text-primary hover:underline">
+              <Link href={unread > 0 ? "/notifications?unread=1" : "/notifications"} onClick={() => setOpen(false)} className="text-xs text-primary hover:underline">
                 View all notifications
               </Link>
             </div>
