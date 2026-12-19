@@ -155,6 +155,11 @@ class WebhookDelivery(Base):
     # attempts; never re-queued).
     status: Mapped[str] = mapped_column(String, nullable=False, default="queued", server_default=text("'queued'"))
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # Set by the consumer when it drops a delivery (migration 0109): a short code (malformed_payload,
+    # missing_fields, too_many_failures, delivery_attempts_exceeded) and a short redacted detail. NULL on rows
+    # dropped before the columns existed and on every row that was not dropped; a reprocess clears both.
+    drop_reason: Mapped[str | None] = mapped_column(String, nullable=True)
+    drop_error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class RepoEvent(Base):

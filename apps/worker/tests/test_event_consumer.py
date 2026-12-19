@@ -110,6 +110,12 @@ def _make_delivery(conn, state, *, tenant_id, delivery_id, event_type, payload: 
     return row_id
 
 
+def _drop_info(conn, row_id):
+    with conn.cursor() as cur:
+        cur.execute("SELECT status, drop_reason, drop_error FROM webhook_deliveries WHERE id = %s", (row_id,))
+        return cur.fetchone()
+
+
 def _entry_fields(row_id: int, event_type: str, tenant_id: int) -> dict:
     return {"delivery_row_id": str(row_id), "event_type": event_type, "tenant_id": str(tenant_id)}
 
@@ -686,6 +692,7 @@ def test_security_alert_with_missing_alert_number_is_dropped_not_crashed(pg_conn
     with conn.cursor() as cur:
         cur.execute("SELECT status FROM webhook_deliveries WHERE id = %s", (row_id,))
         assert cur.fetchone()[0] == "dropped"
+        assert _drop_info(conn, row_id) == ("dropped", "missing_fields", "No repository.full_name or alert.number")
 
 
 def test_unknown_stream_entry_missing_delivery_row_id_is_dropped_not_crashed(pg_conn):
@@ -1073,6 +1080,7 @@ def test_member_event_with_missing_login_is_dropped_not_crashed(pg_conn, tenant_
     with conn.cursor() as cur:
         cur.execute("SELECT status FROM webhook_deliveries WHERE id = %s", (row_id,))
         assert cur.fetchone()[0] == "dropped"
+    assert _drop_info(conn, row_id) == ("dropped", "missing_fields", "No repository.full_name or member.login")
 
 
 def test_organization_member_added_with_missing_login_is_dropped_not_crashed(pg_conn, tenant_id):
@@ -1222,6 +1230,7 @@ def test_process_entry_drops_malformed_json_payload(pg_conn, tenant_id, initial_
     with conn.cursor() as cur:
         cur.execute("SELECT status FROM webhook_deliveries WHERE id = %s", (row_id,))
         assert cur.fetchone()[0] == "dropped"
+    assert _drop_info(conn, row_id) == ("dropped", "malformed_payload", "The stored body is not valid JSON")
 
 
 def test_process_entry_drops_payload_missing_repository(pg_conn, tenant_id):
@@ -1309,6 +1318,7 @@ def test_sweep_pending_drops_entries_past_max_delivery_attempts(pg_conn, tenant_
     with conn.cursor() as cur:
         cur.execute("SELECT status FROM webhook_deliveries WHERE id = %s", (row_id,))
         assert cur.fetchone()[0] == "dropped"
+    assert _drop_info(conn, row_id)[1] == "delivery_attempts_exceeded"
 
 
 def test_sweep_pending_logs_and_continues_when_claimed_entry_processing_raises(pg_conn, tenant_id, redis_client, monkeypatch):
@@ -1847,6 +1857,8 @@ def test_a_poison_deferred_head_is_dropped_after_the_attempt_limit_and_the_next_
     with conn.cursor() as cur:
         cur.execute("SELECT status FROM webhook_deliveries WHERE id = %s", (head_row,))
         assert cur.fetchone() == ("dropped",)
+    status, reason, error = _drop_info(conn, head_row)
+    assert (status, reason) == ("dropped", "too_many_failures") and "poison" in error
 
 
 def test_a_webhook_received_during_the_roster_fetch_is_stamped_after_the_snapshot_time(pg_conn, tenant_id):

@@ -3,7 +3,15 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 const healthMock = vi.fn()
-vi.mock("@/lib/api/client", () => ({ api: { ingestionHealth: (...a: unknown[]) => healthMock(...a) } }))
+const droppedMock = vi.fn()
+const reprocessMock = vi.fn()
+vi.mock("@/lib/api/client", () => ({
+  api: {
+    ingestionHealth: (...a: unknown[]) => healthMock(...a),
+    droppedDeliveries: (...a: unknown[]) => droppedMock(...a),
+    reprocessDelivery: (...a: unknown[]) => reprocessMock(...a),
+  },
+}))
 
 import { IngestionHealthCard } from "@/components/ingestion-health-card"
 
@@ -37,7 +45,11 @@ function renderCard() {
   )
 }
 
-beforeEach(() => healthMock.mockReset())
+beforeEach(() => {
+  healthMock.mockReset()
+  droppedMock.mockReset().mockResolvedValue([])
+  reprocessMock.mockReset()
+})
 afterEach(cleanup)
 
 describe("IngestionHealthCard", () => {
@@ -132,5 +144,40 @@ describe("IngestionHealthCard", () => {
     expect(await screen.findByText(/Couldn't load ingestion health: nope/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole("button", { name: /retry/i }))
     expect(await screen.findByText("Webhook deliveries are arriving and being processed.")).toBeInTheDocument()
+  })
+
+  it("lists why each delivery was dropped and reprocesses one on request (#1415)", async () => {
+    healthMock.mockResolvedValue(health({ dropped: 2, lost_recent: 2 }))
+    droppedMock.mockResolvedValue([
+      { id: 7, event_type: "push", received_at: ago(3_600_000), drop_reason: "missing_fields", drop_error: "No repository.full_name" },
+      { id: 6, event_type: "member", received_at: ago(7_200_000), drop_reason: null, drop_error: null },
+    ])
+    reprocessMock.mockResolvedValue({})
+    renderCard()
+
+    expect(await screen.findByText("Missing required fields: No repository.full_name")).toBeInTheDocument()
+    expect(screen.getByText("Reason not recorded")).toBeInTheDocument()
+    expect(droppedMock).toHaveBeenCalledWith("acme")
+
+    fireEvent.click(screen.getByRole("button", { name: "Reprocess push delivery 7" }))
+    await vi.waitFor(() => expect(reprocessMock).toHaveBeenCalledWith("acme", 7))
+  })
+
+  it("does not ask for dropped deliveries when none were lost", async () => {
+    healthMock.mockResolvedValue(health())
+    renderCard()
+    await screen.findByText("Webhook deliveries are arriving and being processed.")
+    expect(droppedMock).not.toHaveBeenCalled()
+    expect(screen.queryByText("Dropped deliveries")).toBeNull()
+  })
+
+  it("shows why a reprocess failed", async () => {
+    healthMock.mockResolvedValue(health({ dropped: 1, lost_recent: 1 }))
+    droppedMock.mockResolvedValue([{ id: 7, event_type: "push", received_at: ago(60_000), drop_reason: "too_many_failures", drop_error: "boom" }])
+    reprocessMock.mockRejectedValueOnce(new Error("The queue is unavailable; try again shortly"))
+    renderCard()
+
+    fireEvent.click(await screen.findByRole("button", { name: "Reprocess push delivery 7" }))
+    expect(await screen.findByRole("alert")).toHaveTextContent("The queue is unavailable; try again shortly")
   })
 })

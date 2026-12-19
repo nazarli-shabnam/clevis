@@ -1,16 +1,78 @@
 "use client"
 
-import { useQuery } from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Time } from "@/components/time"
 import { CircleNotch } from "@phosphor-icons/react"
 import { api } from "@/lib/api/client"
 import { relativeTime } from "@/lib/format"
 import { SectionError } from "@/components/section-error"
-import type { IngestionHealth } from "@/lib/api/types"
+import { Button } from "@/components/ui/button"
+import type { DroppedDelivery, IngestionHealth } from "@/lib/api/types"
 
 const BACKLOG_STALE_MS = 15 * 60_000
 
 const when = (iso: string | null) => (iso ? <Time iso={iso} /> : "never")
+
+const DROP_REASONS: Record<string, string> = {
+  malformed_payload: "Malformed payload",
+  missing_fields: "Missing required fields",
+  too_many_failures: "Failed too many times",
+  delivery_attempts_exceeded: "Not acknowledged after repeated deliveries",
+}
+
+/** Which deliveries the consumer gave up on and why, each with a Reprocess action for an org admin (the
+ * ones dropped by a since-fixed bug or a transient failure). */
+function DroppedDeliveries({ orgLogin }: { orgLogin: string }) {
+  const queryClient = useQueryClient()
+  const queryKey = ["dropped-deliveries", orgLogin]
+  const query = useQuery<DroppedDelivery[]>({ queryKey, queryFn: () => api.droppedDeliveries(orgLogin), retry: false })
+  const reprocess = useMutation({
+    mutationFn: (id: number) => api.reprocessDelivery(orgLogin, id),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey })
+      void queryClient.invalidateQueries({ queryKey: ["ingestion-health", orgLogin] })
+    },
+  })
+  if (query.isError) {
+    return <p className="text-destructive">Couldn&rsquo;t load the dropped deliveries: {query.error.message}</p>
+  }
+  const rows = query.data ?? []
+  if (rows.length === 0) return null
+  return (
+    <div className="flex flex-col gap-1.5">
+      <p className="font-medium text-foreground">Dropped deliveries</p>
+      <ul className="flex flex-col gap-2">
+        {rows.map((d) => (
+          <li key={d.id} className="flex items-start justify-between gap-3 border border-border rounded-md p-2">
+            <div className="min-w-0">
+              <p>
+                <span className="font-medium">{d.event_type}</span> · <Time iso={d.received_at} />
+              </p>
+              <p className="text-muted-foreground">
+                {d.drop_reason ? (DROP_REASONS[d.drop_reason] ?? d.drop_reason) : "Reason not recorded"}
+                {d.drop_error ? `: ${d.drop_error}` : ""}
+              </p>
+            </div>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={reprocess.isPending}
+              onClick={() => reprocess.mutate(d.id)}
+              aria-label={`Reprocess ${d.event_type} delivery ${d.id}`}
+            >
+              {reprocess.isPending && reprocess.variables === d.id ? "Queuing…" : "Reprocess"}
+            </Button>
+          </li>
+        ))}
+      </ul>
+      {reprocess.isError && (
+        <p role="alert" className="text-destructive">
+          {reprocess.error.message}
+        </p>
+      )}
+    </div>
+  )
+}
 
 /** What is wrong with ingestion, if anything, in one sentence; null when it looks healthy. */
 export function ingestionProblem(h: IngestionHealth): string | null {
@@ -96,6 +158,7 @@ export function IngestionHealthCard({ orgLogin }: { orgLogin: string }) {
             <dt className="text-muted-foreground">Last membership reconcile</dt>
             <dd>{when(h.last_membership_reconcile_at)}</dd>
           </dl>
+          {h.lost_recent > 0 && <DroppedDeliveries orgLogin={orgLogin} />}
         </div>
       )}
     </div>

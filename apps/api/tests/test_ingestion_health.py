@@ -1,13 +1,15 @@
 """GET /orgs/{org}/ingestion-health: is GitHub data reaching Clevis? (#813)"""
+import json
 from datetime import datetime, timedelta, timezone
 from itertools import count
+from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from src.core.auth import UserOut, require_auth
-from src.core.db import ActivitySyncCursor, OrgMembershipSyncCursor, RepoEventDailyCount, User, WebhookDelivery, get_db, set_session_user
+from src.core.db import ActivitySyncCursor, AuditLog, OrgMembershipSyncCursor, RepoEventDailyCount, User, WebhookDelivery, get_db, set_session_user
 from src.repositories import org_membership_repo, org_repo
 from src.routers.ingestion_health import router
 
@@ -168,3 +170,94 @@ def test_a_complete_backfill_has_no_incomplete_reason(db, org, admin):
     db.commit()
 
     assert _client(db, admin).get("/orgs/acme/ingestion-health").json()["backfill_incomplete_reason"] is None
+
+
+# --- why a delivery was dropped, and reprocessing it (#1415) ---------------------------------------------------------
+
+
+def _dropped(db, tenant_id, reason="missing_fields", error="No repository.full_name", age=timedelta(hours=2)):
+    row = WebhookDelivery(
+        tenant_id=tenant_id, delivery_id=f"d{next(_ids)}", event_type="push", payload=b"{}", status="dropped",
+        drop_reason=reason, drop_error=error, received_at=datetime.now(timezone.utc) - age,
+    )
+    db.add(row)
+    db.commit()
+    return row.id
+
+
+def test_lists_the_orgs_dropped_deliveries_with_the_reason_newest_first(db, org, admin):
+    old = _dropped(db, org.tenant_id, "malformed_payload", "The stored body is not valid JSON", age=timedelta(days=2))
+    new = _dropped(db, org.tenant_id)
+    _dropped(db, org.tenant_id, age=timedelta(days=40))  # past the 30-day lookback
+    _delivery(db, org.tenant_id, "processed", timedelta(hours=1))  # not dropped
+    other = org_repo.get_or_create(db, github_login="globex")
+    _dropped(db, other.tenant_id)  # another org's
+
+    body = _client(db, admin).get("/orgs/acme/webhook-deliveries/dropped").json()
+
+    assert [d["id"] for d in body] == [new, old]
+    assert (body[0]["event_type"], body[0]["drop_reason"], body[0]["drop_error"]) == ("push", "missing_fields", "No repository.full_name")
+    assert body[1]["drop_reason"] == "malformed_payload"
+
+
+def test_a_delivery_dropped_before_the_reason_was_recorded_lists_with_no_reason(db, org, admin):
+    _dropped(db, org.tenant_id, reason=None, error=None)
+    (row,) = _client(db, admin).get("/orgs/acme/webhook-deliveries/dropped").json()
+    assert (row["drop_reason"], row["drop_error"]) == (None, None)
+
+
+def test_only_an_org_admin_can_list_or_reprocess(db, org, admin):
+    member = _user(db, "member@example.com")
+    org_membership_repo.get_or_create(db, org_id=org.id, user_id=member.id, role="member")
+    row_id = _dropped(db, org.tenant_id)
+    c = _client(db, member)
+    assert c.get("/orgs/acme/webhook-deliveries/dropped").status_code == 403
+    assert c.post(f"/orgs/acme/webhook-deliveries/{row_id}/reprocess").status_code == 403
+
+
+def test_reprocess_requeues_the_row_clears_the_reason_and_is_audited(db, org, admin):
+    row_id = _dropped(db, org.tenant_id)
+    redis = MagicMock()
+    with patch("src.routers.ingestion_health.get_redis_client", return_value=redis):
+        resp = _client(db, admin).post(f"/orgs/acme/webhook-deliveries/{row_id}/reprocess")
+
+    assert resp.status_code == 200 and resp.json()["drop_reason"] == "missing_fields"  # what it was dropped for
+    redis.xadd.assert_called_once()
+    stream, fields = redis.xadd.call_args.args[:2]
+    assert stream == "webhook_events"
+    assert fields == {"delivery_row_id": row_id, "event_type": "push", "tenant_id": org.tenant_id}
+    db.expire_all()
+    row = db.get(WebhookDelivery, row_id)
+    assert (row.status, row.drop_reason, row.drop_error) == ("queued", None, None)
+    audit = db.query(AuditLog).filter(AuditLog.action == "webhook_delivery.reprocess").one()
+    assert json.loads(audit.payload)["drop_reason"] == "missing_fields" and audit.target == "acme"
+    assert _client(db, admin).get("/orgs/acme/webhook-deliveries/dropped").json() == []
+
+
+def test_reprocess_leaves_the_row_dropped_when_the_queue_is_down(db, org, admin):
+    row_id = _dropped(db, org.tenant_id)
+    redis = MagicMock()
+    redis.xadd.side_effect = ConnectionError("redis down")
+    with patch("src.routers.ingestion_health.get_redis_client", return_value=redis):
+        resp = _client(db, admin).post(f"/orgs/acme/webhook-deliveries/{row_id}/reprocess")
+
+    assert resp.status_code == 503
+    db.expire_all()
+    row = db.get(WebhookDelivery, row_id)
+    assert (row.status, row.drop_reason) == ("dropped", "missing_fields")
+    assert db.query(AuditLog).filter(AuditLog.action == "webhook_delivery.reprocess").count() == 0
+
+
+def test_reprocess_only_accepts_this_orgs_dropped_rows(db, org, admin):
+    other = org_repo.get_or_create(db, github_login="globex")
+    foreign = _dropped(db, other.tenant_id)
+    _delivery(db, org.tenant_id, "processed", timedelta(hours=1))
+    processed = db.query(WebhookDelivery).filter(WebhookDelivery.status == "processed").one().id
+    redis = MagicMock()
+    with patch("src.routers.ingestion_health.get_redis_client", return_value=redis):
+        c = _client(db, admin)
+        assert c.post(f"/orgs/acme/webhook-deliveries/{foreign}/reprocess").status_code == 404
+        assert c.post(f"/orgs/acme/webhook-deliveries/{processed}/reprocess").status_code == 404
+        assert c.post("/orgs/acme/webhook-deliveries/999999/reprocess").status_code == 404
+    redis.xadd.assert_not_called()
+

@@ -20,6 +20,7 @@ import redis
 import org_membership_store
 import repo_events_store
 import security_alerts_store
+from _sanitize import sanitize_error
 from config import plain_db_url, settings
 
 log = logging.getLogger(__name__)
@@ -296,13 +297,22 @@ def _normalize_organization_event(payload: dict) -> dict | None:
     }
 
 
-def _mark_dropped(pg_conn: psycopg.Connection, delivery_row_id: str | int) -> None:
+_DROP_ERROR_MAX = 300
+
+
+def _mark_dropped(
+    pg_conn: psycopg.Connection, delivery_row_id: str | int, reason: str, error: str | None = None
+) -> None:
     """Give a delivery the consumer is abandoning a terminal status. Left at 'queued' it would look stuck,
-    and webhook_requeue_sweep would re-queue it every tick forever (and crowd out genuinely stuck rows)."""
+    and webhook_requeue_sweep would re-queue it every tick forever (and crowd out genuinely stuck rows).
+
+    ``reason`` is a short code and ``error`` a short detail (already free of tokens), kept on the row so an admin
+    can see why it was dropped; both are cleared if the delivery is reprocessed."""
     with pg_conn.cursor() as cur:
         cur.execute(
-            "UPDATE webhook_deliveries SET status = 'dropped' WHERE id = %s AND status IN ('queued', 'queue_failed')",
-            (delivery_row_id,),
+            "UPDATE webhook_deliveries SET status = 'dropped', drop_reason = %s, drop_error = %s "
+            "WHERE id = %s AND status IN ('queued', 'queue_failed')",
+            (reason, error[:_DROP_ERROR_MAX] if error else None, delivery_row_id),
         )
     pg_conn.commit()
 
@@ -409,7 +419,7 @@ def _retry_deferred(pg_conn: psycopg.Connection, redis_client: redis.Redis) -> N
                 _process_entry(pg_conn, redis_client, entry_id, fields, lock_wait_s=0)
             except TenantLockBusy:
                 break
-            except Exception:
+            except Exception as exc:
                 log.exception("failed to process deferred stream entry %s", entry_id)
                 _rollback_quietly(pg_conn)
                 failures = _deferred_failures.get(entry_id, 0) + 1
@@ -420,7 +430,7 @@ def _retry_deferred(pg_conn: psycopg.Connection, redis_client: redis.Redis) -> N
                 log.error("deferred stream entry %s failed %d times, dropping", entry_id, failures)
                 row_id = fields.get("delivery_row_id")
                 if row_id is not None:
-                    _mark_dropped(pg_conn, row_id)
+                    _mark_dropped(pg_conn, row_id, "too_many_failures", sanitize_error(exc))
                 redis_client.xack(_STREAM_KEY, _GROUP_NAME, entry_id)
             _deferred_failures.pop(entry_id, None)
             _deferred_retry_at.pop(entry_id, None)
@@ -512,7 +522,7 @@ def _process_entry(
         payload = json.loads(payload_bytes)
     except json.JSONDecodeError:
         log.error("webhook_deliveries row %s has malformed JSON payload, dropping", delivery_row_id)
-        _mark_dropped(pg_conn, delivery_row_id)
+        _mark_dropped(pg_conn, delivery_row_id, "malformed_payload", "The stored body is not valid JSON")
         redis_client.xack(_STREAM_KEY, _GROUP_NAME, entry_id)
         return
 
@@ -544,7 +554,7 @@ def _process_entry(
                     action = payload.get("action")
                     if member_normalized is None:
                         log.error("webhook_deliveries row %s has no repository.full_name or member.login, dropping", delivery_row_id)
-                        _mark_dropped(pg_conn, delivery_row_id)
+                        _mark_dropped(pg_conn, delivery_row_id, "missing_fields", "No repository.full_name or member.login")
                         redis_client.xack(_STREAM_KEY, _GROUP_NAME, entry_id)
                         return
                     if action == "removed":
@@ -564,7 +574,7 @@ def _process_entry(
                         login = ((payload.get("membership") or {}).get("user") or {}).get("login")
                         if not login:
                             log.error("webhook_deliveries row %s has no membership.user.login, dropping", delivery_row_id)
-                            _mark_dropped(pg_conn, delivery_row_id)
+                            _mark_dropped(pg_conn, delivery_row_id, "missing_fields", "No membership.user.login")
                             redis_client.xack(_STREAM_KEY, _GROUP_NAME, entry_id)
                             return
                         org_membership_store.remove_org_member(cur, tenant_id=tenant_id, login=login, event_received_at=received_at)
@@ -579,7 +589,7 @@ def _process_entry(
                         org_normalized = _normalize_organization_event(payload)
                         if org_normalized is None:
                             log.error("webhook_deliveries row %s has no membership.user.login, dropping", delivery_row_id)
-                            _mark_dropped(pg_conn, delivery_row_id)
+                            _mark_dropped(pg_conn, delivery_row_id, "missing_fields", "No membership.user.login")
                             redis_client.xack(_STREAM_KEY, _GROUP_NAME, entry_id)
                             return
                         # A late duplicate of an "added" whose "removed" was already processed re-inserts the row (no
@@ -606,7 +616,7 @@ def _process_entry(
         alert_normalized = _normalize_security_alert(event_type, payload, received_at)
         if alert_normalized is None:
             log.error("webhook_deliveries row %s has no repository.full_name or alert.number, dropping", delivery_row_id)
-            _mark_dropped(pg_conn, delivery_row_id)
+            _mark_dropped(pg_conn, delivery_row_id, "missing_fields", "No repository.full_name or alert.number")
             redis_client.xack(_STREAM_KEY, _GROUP_NAME, entry_id)
             return
 
@@ -636,7 +646,7 @@ def _process_entry(
     normalized = _normalize(event_type, payload, received_at)
     if normalized is None:
         log.error("webhook_deliveries row %s has no repository.full_name, dropping", delivery_row_id)
-        _mark_dropped(pg_conn, delivery_row_id)
+        _mark_dropped(pg_conn, delivery_row_id, "missing_fields", "No repository.full_name")
         redis_client.xack(_STREAM_KEY, _GROUP_NAME, entry_id)
         return
 
@@ -696,7 +706,10 @@ def _sweep_pending(pg_conn: psycopg.Connection, redis_client: redis.Redis) -> No
         for _entry_id, entry_fields in redis_client.xrange(_STREAM_KEY, min=message_id, max=message_id):
             row_id = entry_fields.get("delivery_row_id")
             if row_id is not None:
-                _mark_dropped(pg_conn, row_id)
+                _mark_dropped(
+                    pg_conn, row_id, "delivery_attempts_exceeded",
+                    f"Delivered {_MAX_DELIVERY_ATTEMPTS} times without being acknowledged",
+                )
         redis_client.xack(_STREAM_KEY, _GROUP_NAME, message_id)
 
     if not to_claim:
