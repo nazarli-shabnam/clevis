@@ -127,7 +127,7 @@ def _repo_commit_activity_from_aggregate(db: Session, tenant_id: int, repo: str)
     oldest_week_start = current_week_start - timedelta(weeks=51)
 
     rows = (
-        db.query(RepoEventDailyCount.day, RepoEventDailyCount.count)
+        db.query(RepoEventDailyCount.day, RepoEventDailyCount.count, RepoEventDailyCount.bot_count)
         .filter(
             RepoEventDailyCount.tenant_id == tenant_id,
             # Case-insensitive: the URL may use any casing while the stored name is GitHub's full_name.
@@ -138,15 +138,21 @@ def _repo_commit_activity_from_aggregate(db: Session, tenant_id: int, repo: str)
         .all()
     )
     counts_by_day: dict = {}
+    human_by_day: dict = {}
     for row in rows:  # one day can have a row per stored casing of the repo name
         counts_by_day[row.day] = counts_by_day.get(row.day, 0) + row.count
+        human_by_day[row.day] = human_by_day.get(row.day, 0) + row.count - row.bot_count
 
     weeks = []
     for i in range(52):
         week_start = oldest_week_start + timedelta(weeks=i)
         days = [counts_by_day.get(week_start + timedelta(days=d), 0) for d in range(7)]
+        human_days = [human_by_day.get(week_start + timedelta(days=d), 0) for d in range(7)]
         week_epoch = int(datetime(week_start.year, week_start.month, week_start.day, tzinfo=timezone.utc).timestamp())
-        weeks.append({"week": week_epoch, "total": sum(days), "days": days})
+        # human_total / human_days leave out pushes by bot accounts (GitHub's own stats have no such keys).
+        weeks.append(
+            {"week": week_epoch, "total": sum(days), "days": days, "human_total": sum(human_days), "human_days": human_days}
+        )
     return weeks
 
 

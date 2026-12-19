@@ -289,6 +289,9 @@ class CockpitResponse(BaseModel):
     total_cache_size_bytes: int
     cache_job_success_rate: float | None
     commit_heatmap_52w: list[int] = []
+    # The same 52 weekly totals without pushes by bot accounts; empty when the heatmap is not from the stored
+    # rollup (a live GitHub heatmap cannot tell who pushed).
+    commit_heatmap_52w_human: list[int] = []
     at_risk_repos: list[AtRiskRepo] = []
     milestones: list[MilestoneSummary] = []
     pr_cycle_time_8w: list[PrCycleTimeWeek] = []

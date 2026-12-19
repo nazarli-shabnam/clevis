@@ -915,16 +915,22 @@ def _cockpit_events_and_commit_activity(
     return recent_events, not recent_events_ok, recent_events_stale, commit_activity
 
 
-def _cockpit_commit_activity_from_aggregate(db: Session, tenant_id: int) -> tuple[list[int], list[int]]:
+def _cockpit_commit_activity_from_aggregate(
+    db: Session, tenant_id: int, human_only: bool = False
+) -> tuple[list[int], list[int]]:
     """Same {4w, 52w} shape, approximated from repo_event_daily_counts' push counts across the tenant.
 
+    ``human_only`` leaves out pushes by bot accounts (``count - bot_count``).
     Approximate since a push can carry multiple commits. Callers must set commit_activity_source="aggregate"."""
     today = datetime.now(timezone.utc).date()
     current_week_start = today - timedelta(days=(today.weekday() + 1) % 7)
     oldest_week_start = current_week_start - timedelta(weeks=51)
 
     rows = (
-        db.query(RepoEventDailyCount.day, func.sum(RepoEventDailyCount.count))
+        db.query(
+            RepoEventDailyCount.day,
+            func.sum(RepoEventDailyCount.count - RepoEventDailyCount.bot_count if human_only else RepoEventDailyCount.count),
+        )
         .filter(
             RepoEventDailyCount.tenant_id == tenant_id,
             RepoEventDailyCount.event_type == "push",
@@ -1366,6 +1372,13 @@ async def _build_cockpit(owner: str, user: UserOut, db: Session, token: str, rec
 
     # Last: audit_tenant re-points the RLS tenant context, which every read above has already finished with.
     has_automation_run = await anyio.to_thread.run_sync(lambda: _has_automation_run(db, user, owner))
+    # The same heatmap without bot pushes, for the "Human activity only" toggle. Only the stored rollup knows who
+    # pushed, so a live GitHub heatmap has none.
+    commit_heatmap_52w_human = (
+        await anyio.to_thread.run_sync(lambda: _cockpit_commit_activity_from_aggregate(db, connected_tenant_id, True)[1])
+        if connected_tenant_id is not None
+        else []
+    )
 
     return CockpitResponse(
         repo_count=len(repos),
@@ -1378,6 +1391,7 @@ async def _build_cockpit(owner: str, user: UserOut, db: Session, token: str, rec
         pr_merge_rate_4w=pr_merge_rate_4w,
         commit_activity_4w=commit_activity_4w,
         commit_heatmap_52w=commit_heatmap_52w,
+        commit_heatmap_52w_human=commit_heatmap_52w_human,
         total_cache_size_bytes=total_cache_size_bytes,
         cache_job_success_rate=cache_job_success_rate,
         at_risk_repos=at_risk_repos,
