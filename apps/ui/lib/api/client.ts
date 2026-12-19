@@ -59,6 +59,7 @@ import type {
   InvitationCreateResponse,
   InvitationOut,
   InvitationPreview,
+  DiagnosticCheck,
   JobOut,
   HygieneScoringSettings,
   TargetScore,
@@ -1077,6 +1078,9 @@ export const api = {
     disable: (id: number) => post<{ ok: boolean }>(`/auth/admin/users/${id}/disable`, {}),
     enable: (id: number) => post<{ ok: boolean }>(`/auth/admin/users/${id}/enable`, {}),
     remove: (id: number) => del(`/auth/admin/users/${id}`),
+  },
+  diagnostics: {
+    get: () => get<DiagnosticCheck[]>("/admin/diagnostics"),
   },
   githubApp: {
     status: () => get<GithubAppStatus>("/github-app"),

@@ -46,6 +46,7 @@ vi.mock("@/lib/api/client", () => ({
     },
     githubApp: { status: (...args: unknown[]) => githubAppStatusMock(...args) },
     adminUsers: { list: () => Promise.resolve([]) },
+    diagnostics: { get: () => Promise.resolve([]) },
     config: {
       getAll: (...args: unknown[]) => configGetAllMock(...args),
       update: (...args: unknown[]) => configUpdateMock(...args),
@@ -509,6 +510,7 @@ describe("SettingsPage", () => {
         ["Connected accounts", "#connected"],
         ["Saved tokens", "#tokens"],
         ["Instance configuration", "#instance"],
+        ["Diagnostics", "#diagnostics"],
         ["Delete account", "#delete-account"],
       ]);
       for (const [, href] of navLinks()) expect(document.getElementById(String(href).slice(1))).not.toBeNull();
