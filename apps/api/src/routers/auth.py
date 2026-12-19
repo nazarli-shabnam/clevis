@@ -35,7 +35,7 @@ from src.core.config import settings
 from src.core.db import Org, User, get_db, set_session_user
 from src.core.rate_limit import check_account_rate_limit, rate_limit
 from src.repositories import audit_repo, invitation_repo, session_repo, tenant_repo
-from src.services import account_deletion, auth_audit, email_change, github_app, github_oauth, password_reset
+from src.services import account_deletion, auth_audit, email_change, github_app, github_oauth, mfa, password_reset
 from src.services.email import (
     EmailNotConfigured,
     is_configured as smtp_configured,
@@ -167,6 +167,9 @@ class DeleteAccountRequest(BaseModel):
 class LoginRequest(BaseModel):
     email: EmailStr
     password: _Password
+    # An authenticator code or a recovery code, for an account with two-factor on (answered 403 "mfa_required"
+    # when it is on and this is missing).
+    code: str | None = Field(default=None, max_length=32)
 
 
 class PendingInvitationSummary(BaseModel):
@@ -203,6 +206,7 @@ class MeResponse(BaseModel):
     github_login: str | None = None
     # False for a GitHub-only account: change-password / change-email can only fail for it (the UI hides them).
     has_password: bool = True
+    mfa_enabled: bool = False
 
 
 class PatchMeRequest(BaseModel):
@@ -657,7 +661,8 @@ def confirm_email_change(
     session_repo.forget_all(db, user.id)
     # Under the old address, so the account's history is not split at the change (from/to are in the payload).
     auth_audit.record(
-        db, user, "auth.email_changed", request=request, extra={"from": old_email, "to": new_email}, commit=False, email=old_email
+        db, user, "auth.email_changed", request=request,
+        extra={"from": old_email, "to": new_email}, commit=False, email=old_email,
     )
     try:
         db.commit()
@@ -781,6 +786,10 @@ def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
     if not user.email_verified and email_verification_required(db):
         # Only reached with the right password, so this tells nobody anything they could not already do.
         raise HTTPException(status_code=403, detail="Verify your email first: follow the link we sent you")
+    if user.totp_enabled_at is not None:
+        # Only reached with the right password. A password reset or email change never gets around this: both
+        # leave the second factor in place and neither starts a session.
+        mfa.check_second_factor(db, request, user, body.code)
     token = start_session(db, request, user)
     auth_audit.record(db, user, "auth.login", request=request, extra={"method": "password"})
     return {
