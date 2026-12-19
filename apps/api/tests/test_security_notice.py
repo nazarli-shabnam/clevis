@@ -141,3 +141,21 @@ def test_a_failing_mail_server_does_not_break_the_request(client, db, sent):
     sent.side_effect = RuntimeError("smtp down")
 
     assert client.post("/auth/me/revoke-sessions", headers=_headers(user)).status_code == 200
+
+
+def test_a_failed_device_lookup_does_not_roll_back_the_callers_transaction(db, monkeypatch):
+    from fastapi import Request
+
+    from src.services import auth_audit
+
+    user = _user(db)
+    user.name = "pending change"  # uncommitted, like the row lock a GitHub sign-in holds until start_session
+    db.flush()
+    monkeypatch.setattr(
+        auth_audit.tenant_repo, "ensure_personal_tenant", MagicMock(side_effect=RuntimeError("lookup failed"))
+    )
+    request = Request({"type": "http", "headers": [], "client": ("1.2.3.4", 1)})
+
+    assert auth_audit.is_new_device(db, user, request) is False
+    assert user.name == "pending change"
+    assert db.query(User.name).filter(User.id == user.id).scalar() == "pending change"
