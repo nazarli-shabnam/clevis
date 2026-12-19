@@ -1324,6 +1324,25 @@ describe("api.auth email verification (issue #217)", () => {
   });
 });
 
+describe("api.github.events window (#1286)", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("sends since/until only when a window is given", async () => {
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(new Response(JSON.stringify({ org: "acme", events: [] }), { status: 200 }))));
+    await api.github.events("acme", "");
+    expect(JSON.parse((fetch as ReturnType<typeof vi.fn>).mock.calls[0][1].body as string)).toEqual({ per_page: 30 });
+    await api.github.events("acme", "", 100, { since: "2026-11-08", until: "2026-11-14" });
+    expect(JSON.parse((fetch as ReturnType<typeof vi.fn>).mock.calls[1][1].body as string)).toEqual({
+      per_page: 100,
+      since: "2026-11-08",
+      until: "2026-11-14",
+    });
+  });
+});
+
 describe("api.invitations (bulk / regenerate / resend)", () => {
   afterEach(() => {
     vi.unstubAllGlobals();

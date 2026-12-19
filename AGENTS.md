@@ -86,6 +86,8 @@ The API uses `postgresql+psycopg://` (SQLAlchemy dialect). The worker strips the
 
 ### UI routing
 
+On the Activity page each heatmap cell is a button that drills into its week: `?week=<Sunday, yyyy-mm-dd>` (`activityWeekCodec`; only the start of one of the heatmap's 52 UTC weeks is accepted, see `lib/heatmap-weeks.ts`) makes the feed call `POST /github/orgs/{org}/events` with an inclusive `since`/`until` window (at most 31 days; stored `repo_events` answer it even when empty, live GitHub results are narrowed after the call), and the feed's own type filter (for example Pull Requests) then narrows that week further.
+
 Keyboard shortcuts (`components/keyboard-shortcuts.tsx`, mounted in the shell): `g` then `o`/`s`/`r`/`p`/`n` jumps to Overview/Security/Repositories/Pull Requests/Notifications, `/` focuses the page's search input, `?` lists them and holds the off switch (`localStorage` key `clevis.shortcuts.disabled`; `?` and Ctrl/Cmd+K always work). They ignore typing in fields, held modifiers and open dialogs. The chords come from `lib/shortcuts.ts`, which the command palette also shows as hints.
 
 Owner and repo are joined with `~` in URL dynamic segments (e.g., `/repos/octocat~hello-world/cache`). The API client lives in `apps/ui/lib/api/client.ts`; it centralises JSON serialisation, error parsing, and Bearer JWT injection from the session token.

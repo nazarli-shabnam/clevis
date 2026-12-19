@@ -19,6 +19,8 @@ type FilterId = (typeof FILTERS)[number]["id"]
 interface EventFeedProps {
   events: OrgEvent[]
   isLoading: boolean
+  /** Shown when there is nothing to list (default "— no events yet"), e.g. for a week with no events. */
+  emptyMessage?: string
 }
 
 function RepoLink({ repo }: { repo: string }) {
@@ -49,7 +51,7 @@ function ItemLink({ repo, summary }: { repo: string; summary: string }) {
   )
 }
 
-export function EventFeed({ events, isLoading }: EventFeedProps) {
+export function EventFeed({ events, isLoading, emptyMessage = "— no events yet" }: EventFeedProps) {
   const [filter, setFilter] = useState<FilterId>("all")
 
   const activeType = FILTERS.find((f) => f.id === filter)?.type ?? null
@@ -91,7 +93,7 @@ export function EventFeed({ events, isLoading }: EventFeedProps) {
         </div>
       ) : visible.length === 0 ? (
         <div className="px-4 py-8">
-          <p className="text-sm text-muted-foreground font-mono">— no events yet</p>
+          <p className="text-sm text-muted-foreground font-mono">{emptyMessage}</p>
         </div>
       ) : (
         <div className="divide-y divide-border">
