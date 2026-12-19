@@ -419,3 +419,40 @@ def test_a_failed_heartbeat_write_is_logged_and_does_not_stop_the_run(org, monke
             assert heartbeat._thread.is_alive()  # one failed beat does not end the loop
         heartbeat._thread.join(5)
     assert "could not record the run heartbeat" in caplog.text
+
+
+# --- failure alerts (#1407) -----------------------------------------------------------------------------------------
+
+
+def _alerts_sent(db, org):
+    return [a for a, _ in _actions(db, org) if a == "pr_nudge.failure_alerted"]
+
+
+def test_a_failed_scheduled_run_alerts_automation_failed_destinations_once_a_day(db, org):
+    stack, m = _sweep(token=None)
+    with stack, patch("src.services.automation_sweep.notifications.notify_scheduled_automation_failed") as alert:
+        run_automation_sweep(db)
+        # The retry window (6 h) passes and the run fails again: still the same day, so no second message.
+        db.execute(text("UPDATE audit_logs SET created_at = created_at - interval '7 hours' WHERE action LIKE '%.scheduled_failed'"))
+        db.commit()
+        run_automation_sweep(db)
+    assert [c.args[3:6] for c in alert.call_args_list if c.args[3] == "PR nudge"] == [("PR nudge", 1, "NoGitHubTokenAvailable")]
+    assert _alerts_sent(db, org) == ["pr_nudge.failure_alerted"]
+
+
+def test_the_alert_repeats_after_a_day_and_counts_the_streak(db, org):
+    stack, m = _sweep(token=None)
+    with stack, patch("src.services.automation_sweep.notifications.notify_scheduled_automation_failed") as alert:
+        run_automation_sweep(db)
+        db.execute(text("UPDATE audit_logs SET created_at = created_at - interval '25 hours' WHERE action LIKE 'pr_nudge.%'"))
+        db.commit()
+        run_automation_sweep(db)
+    nudge = [c.args for c in alert.call_args_list if c.args[3] == "PR nudge"]
+    assert [a[4] for a in nudge] == [1, 2]
+
+
+def test_a_failing_alert_destination_does_not_break_the_sweep(db, org):
+    stack, m = _sweep(token=None)
+    with stack, patch("src.services.automation_sweep.notifications.notify_scheduled_automation_failed", side_effect=RuntimeError("down")):
+        run_automation_sweep(db)
+    assert ("pr_nudge.scheduled_failed", "system:pr_nudge") in _actions(db, org)

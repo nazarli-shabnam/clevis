@@ -850,3 +850,15 @@ def test_resend_is_rate_limited_and_re_checks_the_url(db, acme):
     assert resp.status_code == 200 and resp.json()["ok"] is False
     codes = [client.post(f"/orgs/acme/notification-destinations/{dest.id}/deliveries/{row.id}/resend").status_code for _ in range(11)]
     assert 429 in codes
+
+
+def test_a_failed_scheduled_automation_reaches_automation_failed_destinations(db, acme):
+    org = acme["org"]
+    hit = _dest(db, org, events=("automation_failed",))
+    _dest(db, org, events=("score_drop",))
+    with patch("src.services.notifications.send", return_value=(True, "HTTP 200")) as send:
+        notifications.notify_scheduled_automation_failed(
+            db, org.tenant_id, "acme", "PR nudge", 3, "NoGitHubTokenAvailable", actor="system:pr_nudge"
+        )
+    assert [c.args[0].id for c in send.call_args_list] == [hit.id]
+    assert "PR nudge has failed 3 times" in send.call_args.args[2] and "NoGitHubTokenAvailable" in send.call_args.args[2]

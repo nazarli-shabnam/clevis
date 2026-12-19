@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from src.core._sanitize import sanitize_error
 from src.core.auth import UserOut, require_auth
-from src.core.db import ApiToken, CheckWaiver, Job, SavedToken, ScanResult, SecurityAlert, WaiverRequest, get_db
+from src.core.db import ApiToken, AuditLog, CheckWaiver, Job, SavedToken, ScanResult, SecurityAlert, WaiverRequest, get_db
 from src.core.rbac import OrgContext, require_org_role
 from src.repositories import (
     api_token_repo,
@@ -32,7 +32,7 @@ from src.repositories import (
     waiver_request_repo,
 )
 from src.schemas.notification_feed import NotificationFeed, NotificationItem, NotificationKind, NotificationPreferences
-from src.services import app_permissions, dependabot_burndown
+from src.services import app_permissions, automation_failures, dependabot_burndown
 from src.services import waivers as waiver_service
 from src.services.scan_service import comparable_scans
 
@@ -49,7 +49,7 @@ _PER_SOURCE = 40
 _MAX_SCANS_IN_WINDOW = 1000
 # How many scans back the alert looks for a clean baseline (scan_results_repo.latest_without_errors).
 _BASELINE_LOOKBACK = 10
-_ITEM_ID = re.compile(r"^(critical_alert|score_drop|job_failed|permission_drift|waiver_expired|waiver_expiring|waiver_request|below_target|sla_breach|api_token_expiring|saved_token_health):[0-9]{1,18}$")
+_ITEM_ID = re.compile(r"^(critical_alert|score_drop|job_failed|permission_drift|waiver_expired|waiver_expiring|waiver_request|below_target|sla_breach|api_token_expiring|saved_token_health|automation_failed):[0-9]{1,18}$")
 
 
 def _aware(value: datetime) -> datetime:
@@ -378,6 +378,28 @@ def _api_token_expiring_items(db: Session, org_login: str, tenant_id: int) -> li
     return items
 
 
+def _automation_failed_items(db: Session, org_login: str, tenant_id: int) -> list[dict]:
+    """One standing item per unattended automation whose newest scheduled run failed, dated at that failure and
+    keyed by its audit row, so a dismissal holds for the streak and a later failure after a success is new."""
+    items: list[dict] = []
+    for name in automation_failures.AUTOMATION_LABELS:
+        f = automation_failures.current_failure(db, tenant_id, name)
+        if f is None:
+            continue
+        reason = f": {f.reason}" if f.reason else ""
+        items.append(
+            {
+                "id": f"automation_failed:{f.audit_id}",
+                "kind": "automation_failed",
+                "at": f.at,
+                "title": f"{f.label} has failed {f.consecutive} time{'s' if f.consecutive != 1 else ''}{reason}",
+                "detail": "Scheduled runs are retried automatically; see the audit log for each attempt.",
+                "href": "/automation",
+            }
+        )
+    return items
+
+
 def _saved_token_health_items(db: Session, tenant_id: int) -> list[dict]:
     """Saved PATs linked to this org that GitHub rejected, or that expire within the warning window (or already
     have). Standing warnings, so not cut by the feed's ``days``: an invalid token is dated when it turned invalid
@@ -588,6 +610,8 @@ def get_notifications(
         raw += _api_token_expiring_items(db, org_login, tenant_id)
     if is_admin and "saved_token_health" not in muted:
         raw += _saved_token_health_items(db, tenant_id)
+    if is_admin and "automation_failed" not in muted:
+        raw += _automation_failed_items(db, org_login, tenant_id)
     if "below_target" not in muted:
         raw += _below_target_items(db, org_login, ctx.org, tenant_id)
     if "sla_breach" not in muted:
@@ -683,6 +707,12 @@ def _item_exists(db: Session, ctx: OrgContext, org_login: str, kind: str, row_id
         model = ApiToken
     elif kind == "saved_token_health":
         model = SavedToken
+    elif kind == "automation_failed":
+        return db.query(AuditLog.id).filter(
+            AuditLog.id == row_id,
+            AuditLog.tenant_id == tenant_id,
+            AuditLog.action.in_([f"{n}.scheduled_failed" for n in automation_failures.AUTOMATION_LABELS]),
+        ).first() is not None
     elif kind == "waiver_request":
         return db.query(WaiverRequest.id).filter(
             WaiverRequest.id == row_id, WaiverRequest.tenant_id == tenant_id, WaiverRequest.status == "pending"

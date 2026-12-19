@@ -13,6 +13,7 @@ export const KIND_LABEL = {
   sla_breach: "SLA breach",
   api_token_expiring: "Token expiring",
   saved_token_health: "Saved token",
+  automation_failed: "Automation failed",
 } as const satisfies Record<NotificationKind, string>
 
 export const KIND_ORDER: NotificationKind[] = [
@@ -27,6 +28,7 @@ export const KIND_ORDER: NotificationKind[] = [
   "sla_breach",
   "api_token_expiring",
   "saved_token_health",
+  "automation_failed",
 ]
 
 export const KIND_HINT: Record<NotificationKind, string> = {
@@ -41,4 +43,5 @@ export const KIND_HINT: Record<NotificationKind, string> = {
   sla_breach: "Dependabot and code-scanning alerts past their remediation SLA",
   api_token_expiring: "API tokens close to expiring (admins)",
   saved_token_health: "Saved GitHub tokens that expired, are about to, or stopped working (admins)",
+  automation_failed: "Scheduled automations (PR nudge, Dependabot triage, cache clear) whose latest run failed (admins)",
 }

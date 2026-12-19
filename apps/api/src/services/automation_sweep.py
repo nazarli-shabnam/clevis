@@ -38,7 +38,7 @@ from sqlalchemy.orm import Session
 from src.core.app_config import get_config
 from src.core.db import SessionLocal, set_session_tenant
 from src.repositories import audit_repo, automation_settings_repo
-from src.services import dependabot_triage, notifications, pr_nudge, stale_cache_clear
+from src.services import automation_failures, dependabot_triage, notifications, pr_nudge, stale_cache_clear
 from src.services.github_client import GitHubClient
 from src.services.scan_schedule import CADENCE_INTERVAL
 from src.services.sweep_lock import try_acquire_sweep_slot
@@ -284,7 +284,32 @@ def _record_failure(db: Session, auto: Automation, tenant_id: int, org_login: st
         db, actor=auto.actor, action=f"{auto.name}.scheduled_failed", target=org_login,
         payload={"error": type(exc).__name__}, tenant_id=tenant_id,
     )
+    _alert_failure(db, auto, tenant_id, org_login)
     return False
+
+
+def _alert_failure(db: Session, auto: Automation, tenant_id: int, org_login: str) -> None:
+    """Tell ``automation_failed`` destinations a scheduled run failed, at most once a day per automation (a failing
+    run is retried every FAILURE_RETRY, so unthrottled it would message every six hours). Best-effort: the failure
+    is already recorded, and a problem here must not turn into a second failure of the run."""
+    try:
+        now = datetime.now(timezone.utc)
+        if not automation_failures.alert_due(db, tenant_id, auto.name, now):
+            return
+        failure = automation_failures.current_failure(db, tenant_id, auto.name)
+        if failure is None:
+            return
+        # The marker first: a destination that hangs or errors must not make the next tick alert again.
+        audit_repo.write(
+            db, actor=auto.actor, action=f"{auto.name}.failure_alerted", target=org_login,
+            payload={"consecutive_failures": failure.consecutive}, tenant_id=tenant_id,
+        )
+        notifications.notify_scheduled_automation_failed(
+            db, tenant_id, org_login, failure.label, failure.consecutive, failure.reason, actor=auto.actor
+        )
+    except Exception:
+        db.rollback()
+        logger.exception("scheduled %s: could not send the failure alert for tenant %d", auto.name, tenant_id)
 
 
 class _RunHeartbeat:

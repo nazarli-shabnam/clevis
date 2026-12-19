@@ -10,8 +10,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 
 from src.core.auth import UserOut, require_auth
-from src.core.db import Job, ScanResult, SecurityAlert, User, get_db
-from src.repositories import installation_repo, job_repo, org_membership_repo, org_repo, scan_results_repo
+from src.core.db import AuditLog, Job, ScanResult, SecurityAlert, User, get_db
+from src.repositories import audit_repo, installation_repo, job_repo, org_membership_repo, org_repo, scan_results_repo
 from src.routers.org_notifications import router
 
 NOW = datetime.now(timezone.utc)
@@ -751,3 +751,64 @@ def test_score_drop_after_an_errored_scan_is_compared_with_the_last_clean_scan(d
 
     assert [(d["id"], d["title"]) for d in drops] == [(f"score_drop:{s3}", "Security score dropped from 90 to 70")]
     assert drops[0]["href"].endswith(f"compare={s1}")
+
+
+# --- failed scheduled automations (#1407) ---------------------------------------------------------------------------
+
+
+def _audit(db, tenant_id, action, *, error=None):
+    db.execute(text(f"SET app.tenant_id = {int(tenant_id)}"))
+    audit_repo.write(db, "system:pr_nudge", action, "acme", {"error": error} if error else {}, tenant_id=tenant_id)
+    return db.query(AuditLog).order_by(AuditLog.id.desc()).first().id
+
+
+def _failed_items(db, user, org="acme"):
+    resp = _client(db, user).get(f"/orgs/{org}/notifications")
+    assert resp.status_code == 200
+    return [i for i in resp.json()["items"] if i["kind"] == "automation_failed"]
+
+
+def test_a_failing_scheduled_automation_is_a_standing_admin_item_with_its_streak(db, world):
+    tenant_id = world["acme"].tenant_id
+    _audit(db, tenant_id, "pr_nudge.scheduled_failed", error="NoGitHubTokenAvailable")
+    newest = _audit(db, tenant_id, "pr_nudge.scheduled_failed", error="NoGitHubTokenAvailable")
+
+    (item,) = _failed_items(db, world["users"]["admin"])
+
+    assert item["id"] == f"automation_failed:{newest}"
+    assert item["title"] == "PR nudge has failed 2 times: NoGitHubTokenAvailable"
+    assert item["href"] == "/automation"
+    assert _failed_items(db, world["users"]["member"]) == []  # admin-only
+
+
+def test_a_later_success_clears_the_item_and_a_new_failure_starts_a_new_streak(db, world):
+    tenant_id = world["acme"].tenant_id
+    _audit(db, tenant_id, "pr_nudge.scheduled_failed")
+    _audit(db, tenant_id, "pr_nudge.scheduled")
+    assert _failed_items(db, world["users"]["admin"]) == []
+
+    _audit(db, tenant_id, "pr_nudge.scheduled_failed")
+
+    (item,) = _failed_items(db, world["users"]["admin"])
+    assert item["title"] == "PR nudge has failed 1 time"
+
+
+def test_another_orgs_failures_and_muting_hide_the_item(db, world):
+    _audit(db, world["globex"].tenant_id, "pr_nudge.scheduled_failed")
+    assert _failed_items(db, world["users"]["admin"]) == []
+
+    _audit(db, world["acme"].tenant_id, "dependabot_triage.scheduled_failed")
+    admin = _client(db, world["users"]["admin"])
+    assert len(_failed_items(db, world["users"]["admin"])) == 1
+    admin.put("/orgs/acme/notifications/preferences", json={"muted_kinds": ["automation_failed"]})
+    assert _failed_items(db, world["users"]["admin"]) == []
+
+
+def test_the_item_can_be_dismissed_by_an_admin_only(db, world):
+    audit_id = _audit(db, world["acme"].tenant_id, "stale_cache_clear.scheduled_failed")
+
+    assert _client(db, world["users"]["member"]).post(f"/orgs/acme/notifications/automation_failed:{audit_id}/dismiss").status_code == 404
+    assert _client(db, world["users"]["admin"]).post(f"/orgs/acme/notifications/automation_failed:{audit_id}/dismiss").status_code == 204
+    (item,) = _failed_items(db, world["users"]["admin"])
+    assert item["read"] is True
+
