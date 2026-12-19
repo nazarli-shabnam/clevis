@@ -188,7 +188,7 @@ def test_get_all_pages_raises_roster_incomplete_on_invalid_json():
         membership_reconcile._get_all_pages(client, "https://api.github.com", {}, "/orgs/acme/members", {})
 
 
-def test_fetch_org_roster_2fa_overlay_is_none_when_incomplete():
+def test_fetch_org_roster_2fa_overlay_propagates_roster_incomplete():
     client = _FakeClient(
         {
             "/orgs/acme/members": [
@@ -200,9 +200,43 @@ def test_fetch_org_roster_2fa_overlay_is_none_when_incomplete():
         }
     )
 
-    roster = membership_reconcile.fetch_org_roster(client, "https://api.github.com", {}, "acme")
+    with pytest.raises(membership_reconcile.RosterIncomplete):
+        membership_reconcile.fetch_org_roster(client, "https://api.github.com", {}, "acme")
 
-    assert roster["two_factor_disabled_logins"] is None
+
+@pytest.mark.parametrize("status", [429, 502])
+def test_fetch_org_roster_2fa_overlay_propagates_transient_errors(status):
+    client = _FakeClient(
+        {
+            "/orgs/acme/members": [
+                _FakeResponse([]),  # role=admin
+                _FakeResponse([_member("someone")]),  # role=all
+                *[_FakeResponse({}, status_code=status)] * 3,  # filter=2fa_disabled, all retries
+            ],
+            "/orgs/acme/outside_collaborators": [_FakeResponse([])],
+        }
+    )
+
+    with patch("membership_reconcile.time.sleep"), pytest.raises(httpx.HTTPStatusError):
+        membership_reconcile.fetch_org_roster(client, "https://api.github.com", {}, "acme")
+
+
+def test_fetch_org_roster_2fa_overlay_propagates_network_errors():
+    class _Down(_FakeClient):
+        def get(self, url, headers=None, params=None):
+            if params and params.get("filter") == "2fa_disabled":
+                raise httpx.ConnectError("boom")
+            return super().get(url, headers=headers, params=params)
+
+    client = _Down(
+        {
+            "/orgs/acme/members": [_FakeResponse([]), _FakeResponse([_member("someone")])],
+            "/orgs/acme/outside_collaborators": [_FakeResponse([])],
+        }
+    )
+
+    with patch("membership_reconcile.time.sleep"), pytest.raises(httpx.RequestError):
+        membership_reconcile.fetch_org_roster(client, "https://api.github.com", {}, "acme")
 
 
 def test_fetch_org_roster_propagates_roster_incomplete_for_the_members_call():
