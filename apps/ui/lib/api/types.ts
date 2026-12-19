@@ -325,6 +325,8 @@ export interface LatestScanResponse {
   failed_checks: number
   scanned_at: string
   checks: CheckResult[]
+  /** Days after which the newest scan counts as stale (the instance's `stale_scan_days`). */
+  stale_after_days?: number
 }
 
 /** A Clevis membership of an org (GET /orgs/{org}/members). Only invite-sourced ones can be changed here. */
