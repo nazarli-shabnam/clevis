@@ -586,6 +586,25 @@ export interface JobOut {
   result: string | null
   created_at: string
   updated_at: string
+  /** Times the worker gave up and put the job back; with `max_retries` it reads as "retry 2 of 5". */
+  retry_count?: number
+  max_retries?: number
+  /** When a requeued job becomes claimable again; null for a job that has not failed yet or has finished. */
+  next_attempt_at?: string | null
+  /** A queued job no worker has claimed yet can be cancelled by an org admin. */
+  can_cancel?: boolean
+  /** A failed backfill or membership reconcile can be re-run now by an org admin. */
+  can_retry?: boolean
+}
+
+/** A background sync whose last job failed, so its sweep is waiting before it tries again (GET /orgs/{org}/sync-status). */
+export interface PausedSync {
+  job_id: number
+  job_type: string
+  failed_at: string
+  error: string | null
+  next_automatic_retry_at: string
+  can_retry: boolean
 }
 
 // Filters for GET /orgs/{org}/audit; all optional, combined with AND.

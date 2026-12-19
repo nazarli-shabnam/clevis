@@ -4,6 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const auditMock = vi.fn();
 const jobsMock = vi.fn();
+const syncMock = vi.fn();
+const cancelMock = vi.fn();
+const retryMock = vi.fn();
 const mineMock = vi.fn();
 const downloadMock = vi.fn();
 const downloadBlobMock = vi.fn();
@@ -28,7 +31,12 @@ vi.mock("@/lib/api/client", () => ({
       listForOrg: (...args: unknown[]) => auditMock(...args),
       exportForOrg: (...args: unknown[]) => exportMock(...args),
     },
-    jobs: { listForOrg: (...args: unknown[]) => jobsMock(...args) },
+    jobs: {
+      listForOrg: (...args: unknown[]) => jobsMock(...args),
+      syncStatus: (...args: unknown[]) => syncMock(...args),
+      cancel: (...args: unknown[]) => cancelMock(...args),
+      retry: (...args: unknown[]) => retryMock(...args),
+    },
   },
 }));
 
@@ -69,6 +77,10 @@ describe("OrgActivityPage", () => {
     orgLoginParam = "acme";
     auditMock.mockReset();
     jobsMock.mockReset();
+    syncMock.mockReset();
+    syncMock.mockResolvedValue([]);
+    cancelMock.mockReset();
+    retryMock.mockReset();
     mineMock.mockReset();
     downloadMock.mockReset();
     downloadBlobMock.mockReset();
@@ -266,5 +278,44 @@ describe("OrgActivityPage", () => {
     jobsMock.mockRejectedValue(new Error("jobs down"));
     renderPage();
     await waitFor(() => expect(screen.getByText(/Couldn't load jobs: jobs down/)).toBeInTheDocument());
+  });
+
+  it("shows a requeued job's attempt and next try, and cancels a queued job", async () => {
+    jobsMock.mockResolvedValue([
+      {
+        id: 12, job_type: "github.clear_actions_cache", status: "queued", result: "502", updated_at: "2026-01-01T00:00:00Z",
+        retry_count: 2, max_retries: 5, next_attempt_at: "2026-01-01T14:02:00Z", can_cancel: true, can_retry: false,
+      },
+    ]);
+    cancelMock.mockResolvedValue({});
+    renderPage();
+    expect(await screen.findByText(/retry 2 of 5, next attempt/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel job 12" }));
+    await waitFor(() => expect(cancelMock).toHaveBeenCalledWith("acme", 12));
+  });
+
+  it("retries a failed backfill now and explains the paused sync", async () => {
+    jobsMock.mockResolvedValue([
+      { id: 9, job_type: "github.backfill_repo_events", status: "failed", result: "boom", updated_at: "2026-01-01T00:00:00Z", retry_count: 5, max_retries: 5, can_retry: true },
+    ]);
+    syncMock.mockResolvedValue([
+      { job_id: 9, job_type: "github.backfill_repo_events", failed_at: "2026-01-01T00:00:00Z", error: "boom", next_automatic_retry_at: "2026-01-01T06:00:00Z", can_retry: true },
+    ]);
+    retryMock.mockResolvedValue({ id: 10 });
+    renderPage();
+    expect(await screen.findByText(/Next automatic retry/)).toBeInTheDocument();
+    expect(screen.getByText(/gave up after 5 retries/)).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole("button", { name: "Retry now" })[0]);
+    await waitFor(() => expect(retryMock).toHaveBeenCalledWith("acme", 9));
+  });
+
+  it("shows why a retry was refused", async () => {
+    jobsMock.mockResolvedValue([
+      { id: 9, job_type: "github.backfill_repo_events", status: "failed", result: "boom", updated_at: "2026-01-01T00:00:00Z", can_retry: true },
+    ]);
+    retryMock.mockRejectedValue(new Error("A job of this kind is already queued or running"));
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Retry job 9 now" }));
+    expect(await screen.findByText(/already queued or running/)).toBeInTheDocument();
   });
 });

@@ -16,17 +16,21 @@ read the same data, scoped to the org's tenant, behind ``require_org_role("admin
 import re
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from src.core.auth import UserOut, require_auth
 from src.core.db import get_db
+from src.core.path_params import RowId
 from src.core.rate_limit import check_account_rate_limit
 from src.core.rbac import OrgContext, require_org_role
 from src.repositories import audit_repo, job_repo
 from src.schemas.audit import AuditLogOut
 from src.schemas.job import JobOut
+from src.services import job_retry
 from src.services.evidence_bundle import to_csv
+from src.services.sweep_lock import CANCELLED_PREFIX
 
 router = APIRouter()
 
@@ -152,3 +156,80 @@ def org_jobs(
     db: Session = Depends(get_db),
 ):
     return job_repo.list_for_tenant(db, ctx.org.tenant_id, limit=limit, before_id=before_id)
+
+
+def _job_or_404(db: Session, job_id: int, ctx: OrgContext):
+    job = job_repo.get_for_tenant(db, job_id, ctx.org.tenant_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Unknown job")
+    return job
+
+
+@router.post("/orgs/{org_login}/jobs/{job_id}/cancel", response_model=JobOut)
+def cancel_job(
+    org_login: str,
+    job_id: RowId,
+    ctx: OrgContext = Depends(require_org_role(min_role="admin")),
+    user: UserOut = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
+    """Cancel a job no worker has claimed yet. Fenced in SQL on ``status = 'queued'``, so a job that started (or
+    finished) a moment earlier is left alone and answered 409."""
+    job = _job_or_404(db, job_id, ctx)
+    if not job_repo.cancel_queued(db, job.id, ctx.org.tenant_id, f"{CANCELLED_PREFIX} {user.email}"):
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Only a queued job can be cancelled; this one has already started or finished")
+    audit_repo.write(
+        db, actor=user.email, action="job.cancelled", target=ctx.org.github_login,
+        payload={"job_id": job.id, "job_type": job.job_type}, tenant_id=ctx.org.tenant_id, commit=False,
+    )
+    db.commit()
+    db.refresh(job)
+    return job
+
+
+@router.post("/orgs/{org_login}/jobs/{job_id}/retry", response_model=JobOut, status_code=status.HTTP_201_CREATED)
+def retry_job(
+    org_login: str,
+    job_id: RowId,
+    ctx: OrgContext = Depends(require_org_role(min_role="admin")),
+    user: UserOut = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
+    """Run a failed backfill or membership-reconcile job again now, with a fresh installation token, instead of
+    waiting for its sweep's pause to end. The failed row stays as the record; the answer is the new job."""
+    job = _job_or_404(db, job_id, ctx)
+    try:
+        new_id = job_retry.retry(db, job, ctx.org)
+    except job_retry.RetryRefused as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    audit_repo.write(
+        db, actor=user.email, action="job.retried", target=ctx.org.github_login,
+        payload={"job_id": job.id, "new_job_id": new_id, "job_type": job.job_type},
+        tenant_id=ctx.org.tenant_id, commit=False,
+    )
+    db.commit()
+    return job_repo.get_job(db, new_id)
+
+
+class PausedSyncOut(BaseModel):
+    job_id: int
+    job_type: str
+    failed_at: datetime
+    error: str | None
+    # When the sweep tries again by itself.
+    next_automatic_retry_at: datetime
+    can_retry: bool
+
+
+@router.get("/orgs/{org_login}/sync-status", response_model=list[PausedSyncOut])
+def sync_status(
+    org_login: str,
+    ctx: OrgContext = Depends(require_org_role(min_role="admin")),
+    db: Session = Depends(get_db),
+):
+    """Background syncs (activity backfill, alert backfill, membership reconcile) whose last job failed and whose
+    sweep is therefore waiting before it tries again, with when that is. Empty when nothing is paused."""
+    return [PausedSyncOut(**vars(p)) for p in job_retry.paused_syncs(db, ctx.org.tenant_id)]
+

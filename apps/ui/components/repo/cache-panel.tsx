@@ -17,6 +17,7 @@ import { shouldApplyResolvedToken } from "@/lib/token-resolve"
 import { BarGroupChart } from "@/components/charts/bar-group-chart"
 import { CHART_COLORS } from "@/lib/charts/theme"
 import { formatBytes, classifyStaleness, stalenessColor } from "@/lib/format"
+import { jobAttemptLabel } from "@/lib/job-attempt"
 import { isOrgMemberOnly } from "@/lib/members-href"
 import type { CacheEntry, InstallationMeta, JobOut, MyOrgMembership } from "@/lib/api/types"
 
@@ -449,6 +450,7 @@ export function CachePanel({ owner, repo, active = true }: CachePanelProps) {
               ) : job?.status === "failed" ? (
                 <p className="text-sm text-destructive">
                   Cache clear failed — {job.result ?? "unknown error"}
+                  {jobAttemptLabel(job) && <span className="text-muted-foreground"> ({jobAttemptLabel(job)})</span>}
                 </p>
               ) : jobQuery.error ? (
                 <div className="text-sm text-destructive flex items-center gap-2">
@@ -467,8 +469,11 @@ export function CachePanel({ owner, repo, active = true }: CachePanelProps) {
                   {job?.status === "processing" ? "Clearing caches…" : "Queued…"} (Job #{jobId})
                 </p>
               )}
-              {job?.status === "queued" && job.result && (
-                <p className="text-xs text-muted-foreground">Retrying after: {job.result}</p>
+              {job?.status === "queued" && (job.result || jobAttemptLabel(job)) && (
+                <p className="text-xs text-muted-foreground">
+                  {jobAttemptLabel(job) && <span>{jobAttemptLabel(job)}</span>}
+                  {job.result && <span>{jobAttemptLabel(job) ? " · " : ""}Retrying after: {job.result}</span>}
+                </p>
               )}
               {queuedTooLong && job?.status === "queued" && (
                 <p className="text-xs text-amber-400">

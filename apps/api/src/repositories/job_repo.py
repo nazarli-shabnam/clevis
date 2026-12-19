@@ -1,6 +1,6 @@
 import json
 
-from sqlalchemy import cast, func
+from sqlalchemy import cast, func, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session, defer
 
@@ -51,6 +51,7 @@ def list_jobs(db: Session, limit: int = 50) -> list[dict]:
             "id": r.id,
             "job_type": r.job_type,
             "status": r.status,
+            "retry_count": r.retry_count,
             "result": r.result,
             "created_at": r.created_at.isoformat() if r.created_at else None,
             "updated_at": r.updated_at.isoformat() if r.updated_at else None,
@@ -105,3 +106,31 @@ def mark_failed(db: Session, job_id: int, error: str) -> None:
         {"status": "failed", "result": sanitize_error(error), "updated_at": func.now()}
     )
     db.commit()
+
+
+def get_for_tenant(db: Session, job_id: int, tenant_id: int) -> Job | None:
+    """A job only if it belongs to the tenant: jobs has no RLS, so every by-id read for an org scopes it here."""
+    return db.query(Job).filter(Job.id == job_id, Job.tenant_id == tenant_id).one_or_none()
+
+
+def cancel_queued(db: Session, job_id: int, tenant_id: int, reason: str) -> bool:
+    """Fail a job no worker has claimed yet (False if it was claimed or finished meanwhile: the update is fenced on
+    ``status = 'queued'``, so it can never overwrite a running job's outcome). The token goes with it, as when a
+    worker finishes a job."""
+    result = db.execute(
+        text(
+            "UPDATE jobs SET status = 'failed', result = :reason, payload = jobs_scrub_token(payload), updated_at = NOW() "
+            "WHERE id = :id AND tenant_id = :tenant_id AND status = 'queued'"
+        ),
+        {"reason": reason, "id": job_id, "tenant_id": tenant_id},
+    )
+    return result.rowcount == 1
+
+
+def has_active(db: Session, job_type: str, tenant_id: int) -> bool:
+    return (
+        db.query(Job.id)
+        .filter(Job.job_type == job_type, Job.tenant_id == tenant_id, Job.status.in_(("queued", "processing")))
+        .first()
+        is not None
+    )
