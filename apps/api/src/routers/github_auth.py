@@ -20,7 +20,7 @@ carries the proof instead. See ``_complete_link``.
 import logging
 import time
 
-from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Cookie, Depends, HTTPException, Request, Response, status
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 from sqlalchemy import func, text
@@ -42,7 +42,7 @@ from src.core.config import settings
 from src.core.db import RevokedToken, User, get_db, set_session_user
 from src.core.rate_limit import rate_limit
 from src.repositories import invitation_repo, tenant_repo
-from src.services import account_deletion, auth_audit, github_oauth, org_provisioning
+from src.services import account_deletion, auth_audit, github_oauth, org_provisioning, security_notice
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -267,7 +267,7 @@ def _ui_settings_redirect(query: str) -> RedirectResponse:
 
 
 def _complete_link(
-    request: Request, db: Session, code: str, state: str, session_cookie: str | None
+    request: Request, background: BackgroundTasks, db: Session, code: str, state: str, session_cookie: str | None
 ) -> RedirectResponse:
     """Finish a link started by ``github_link_start``. Every failure is a redirect back to Settings with a code the
     UI explains; nothing is written unless the checks pass."""
@@ -324,12 +324,14 @@ def _complete_link(
     db.refresh(user)
     org_provisioning.sync_org_admin_memberships(db, user, user_token)
     auth_audit.record(db, user, "auth.github_linked", request=request, extra={"github_login": identity.login})
+    security_notice.queue(background, user, "github_linked", request)
     return _ui_settings_redirect("github=linked")
 
 
 @router.get("/callback", name="github_callback", dependencies=[Depends(rate_limit())])
 def github_callback(
     request: Request,
+    background: BackgroundTasks,
     code: str | None = None,
     state: str | None = None,
     session: str | None = Cookie(default=None, alias=SESSION_COOKIE_NAME),
@@ -345,7 +347,7 @@ def github_callback(
     ):
         if not code:  # e.g. the user denied access on GitHub (error=access_denied)
             return _ui_settings_redirect("github_link_error=oauth")
-        return _complete_link(request, db, code, state, session)
+        return _complete_link(request, background, db, code, state, session)
     if not state or not github_oauth.verify_state(state, cookie_nonce=cookie_nonce):
         error_response = _ui_login_error_redirect("github_invalid_state")
         _clear_state_cookie(error_response)
@@ -393,6 +395,7 @@ def github_callback(
         _clear_state_cookie(error_response)
         return error_response
     user = locked
+    security_notice.queue_if_new_device(db, background, user, request)
     token = start_session(db, request, user)
     auth_audit.record(db, user, "auth.login", request=request, extra={"method": "github"})
     redirect_target = f"{_ui_redirect_target()}{next_path}" if next_path else _ui_redirect_target()

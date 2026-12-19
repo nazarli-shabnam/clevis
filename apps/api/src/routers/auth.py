@@ -35,7 +35,7 @@ from src.core.config import settings
 from src.core.db import Org, User, get_db, set_session_user
 from src.core.rate_limit import check_account_rate_limit, rate_limit
 from src.repositories import audit_repo, invitation_repo, session_repo, tenant_repo
-from src.services import account_deletion, auth_audit, email_change, github_app, github_oauth, mfa, password_reset
+from src.services import account_deletion, auth_audit, email_change, github_app, github_oauth, mfa, password_reset, security_notice
 from src.services.email import (
     EmailNotConfigured,
     is_configured as smtp_configured,
@@ -207,10 +207,13 @@ class MeResponse(BaseModel):
     # False for a GitHub-only account: change-password / change-email can only fail for it (the UI hides them).
     has_password: bool = True
     mfa_enabled: bool = False
+    # Whether a sign-in from a device the account has not used before is emailed to it.
+    notify_new_device: bool = True
 
 
 class PatchMeRequest(BaseModel):
     name: str | None = None
+    notify_new_device: bool | None = None
 
     @field_validator("name", mode="before")
     @classmethod
@@ -520,7 +523,7 @@ def forgot_password(body: ForgotPasswordRequest, background: BackgroundTasks, db
 
 
 @router.post("/reset-password", response_model=VerifyEmailResponse, dependencies=[Depends(rate_limit())])
-def reset_password(body: ResetPasswordRequest, request: Request, db: Session = Depends(get_db)):
+def reset_password(body: ResetPasswordRequest, request: Request, background: BackgroundTasks, db: Session = Depends(get_db)):
     """Set a new password with the emailed token. The token stops working once it is used (the password hash it
     was issued against has changed), every existing session is signed out, and, because the link reached the
     mailbox, the email is marked verified."""
@@ -544,6 +547,7 @@ def reset_password(body: ResetPasswordRequest, request: Request, db: Session = D
     # Committed with the change: a reset is never applied without its audit row.
     auth_audit.record(db, user, "auth.password_reset", request=request, extra=unlinked, commit=False)
     db.commit()
+    security_notice.queue(background, user, "password_reset", request)
     return {"ok": True}
 
 
@@ -551,6 +555,7 @@ def reset_password(body: ResetPasswordRequest, request: Request, db: Session = D
 def change_password(
     body: ChangePasswordRequest,
     request: Request,
+    background: BackgroundTasks,
     current_user: UserOut = Depends(require_auth),
     db: Session = Depends(get_db),
 ):
@@ -575,6 +580,7 @@ def change_password(
     auth_audit.record(db, user, "auth.password_changed", request=request, commit=False)
     db.commit()
     db.refresh(user)
+    security_notice.queue(background, user, "password_changed", request)
     token = start_session(db, request, user)
     return {
         "access_token": token,
@@ -768,7 +774,7 @@ def logout(
 
 
 @router.post("/login", response_model=TokenResponse, dependencies=[Depends(rate_limit())])
-def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
+def login(body: LoginRequest, request: Request, background: BackgroundTasks, db: Session = Depends(get_db)):
     """Returns a JWT on valid credentials. Always returns 401 on failure (no field leaking)."""
     # Per-account limit in addition to the per-IP one -- catches credential stuffing
     # spread across many source IPs targeting one victim.
@@ -790,6 +796,8 @@ def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
         # Only reached with the right password. A password reset or email change never gets around this: both
         # leave the second factor in place and neither starts a session.
         mfa.check_second_factor(db, request, user, body.code)
+    # Before this sign-in's own audit row exists, so the device is compared with the earlier ones.
+    security_notice.queue_if_new_device(db, background, user, request)
     token = start_session(db, request, user)
     auth_audit.record(db, user, "auth.login", request=request, extra={"method": "password"})
     return {
@@ -823,6 +831,8 @@ def patch_me(
     # An omitted name leaves it alone; null or blank clears it.
     if "name" in body.model_fields_set:
         user.name = body.name
+    if body.notify_new_device is not None:
+        user.notify_new_device = body.notify_new_device
     db.commit()
     db.refresh(user)
     return user
@@ -831,6 +841,7 @@ def patch_me(
 @router.post("/me/revoke-sessions")
 def revoke_sessions(
     request: Request,
+    background: BackgroundTasks,
     current_user: UserOut = Depends(require_auth),
     db: Session = Depends(get_db),
 ):
@@ -846,6 +857,7 @@ def revoke_sessions(
     # Committed with the revoke, so a signed-out-everywhere account always has its row.
     auth_audit.record(db, user, "auth.sessions_revoked_all", request=request, commit=False)
     db.commit()
+    security_notice.queue(background, user, "sessions_revoked_all", request)
     return {"ok": True}
 
 

@@ -1123,9 +1123,12 @@ export const api = {
         email_verified: boolean
         /** The linked GitHub account, once there is one. */
         github_login?: string | null
+        /** Whether a sign-in from a device this account has not used before is emailed to it. */
+        notify_new_device?: boolean
       }>("/auth/me"),
     /** Start linking a GitHub account to the signed-in user; resolves with the GitHub authorize URL to open. */
     linkGithub: () => post<{ url: string }>("/auth/github/link", {}),
+    setNewDeviceNotice: (on: boolean) => patch<{ notify_new_device: boolean }>("/auth/me", { notify_new_device: on }),
     patchMe: (name: string) =>
       patch<{ id: number; email: string; name: string | null; is_workspace_admin: boolean }>("/auth/me", { name }),
     revokeSessions: () => post<{ ok: boolean }>("/auth/me/revoke-sessions", {}),

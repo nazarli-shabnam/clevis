@@ -15,6 +15,7 @@ import { PendingInstallationsCard } from "@/components/pending-installations-car
 import { GithubAppSetupCard } from "@/components/github-app-setup-card"
 import { AdminUsersCard } from "@/components/admin-users-card"
 import { GithubLinkField, githubLinkErrorMessage } from "@/components/github-link-field"
+import { NewDeviceNoticeField } from "@/components/new-device-notice-field"
 import { SessionsCard } from "@/components/sessions-card"
 import { ChangePasswordCard } from "@/components/change-password-card"
 import { MfaCard } from "@/components/mfa-card"
@@ -113,6 +114,7 @@ function ProfileSection() {
           <FieldDescription>To change it, use the Email address section below.</FieldDescription>
         </Field>
         <GithubLinkField />
+        <NewDeviceNoticeField />
         <p className="text-xs text-muted-foreground -mt-1">
           Switch between your organizations and personal GitHub account from the profile menu in the sidebar.
         </p>

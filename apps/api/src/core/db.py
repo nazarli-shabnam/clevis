@@ -408,6 +408,8 @@ class User(Base):
     email_verify_token_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # Set by a workspace admin (migration 0106): the account cannot sign in or use a session until it is cleared.
     disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Per-account opt-out of the new-device sign-in email (migration 0108); the other security notices have none.
+    notify_new_device: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=text("true"))
     # TOTP two-factor (migration 0107). The secret is Fernet-encrypted; totp_enabled_at is NULL until the user
     # confirmed a code; totp_last_step blocks replaying an accepted code; recovery codes are stored as hashes.
     totp_secret_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
