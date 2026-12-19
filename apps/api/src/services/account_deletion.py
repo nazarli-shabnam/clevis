@@ -6,8 +6,8 @@ rows written there). What stays: the audit rows written in organizations (their 
 the org's history still reads correctly), and org scans they ran, which lose only the link to the user.
 Each org they leave gets an ``account.deleted`` audit row so its admins can see why a member disappeared.
 
-Refused (``AccountDeletionRefused``) while it would strand something: the workspace admin (nobody else can be
-promoted) and the only admin of an organization must hand over first.
+Refused (``AccountDeletionRefused``) while it would strand something: the only workspace admin (Settings -> Users:
+make another account an admin, or hand the role over) and the only admin of an organization must hand over first.
 """
 
 import warnings
@@ -36,8 +36,11 @@ class AccountDeletionRefused(Exception):
 
 def blockers(db: Session, user: User) -> list[str]:
     reasons: list[str] = []
-    if user.is_workspace_admin:
-        reasons.append("You are the workspace admin; deleting this account would leave the instance without one")
+    if user.is_workspace_admin and not db.query(User.id).filter(User.is_workspace_admin.is_(True), User.id != user.id).first():
+        reasons.append(
+            "You are the only workspace admin; make another account a workspace admin first (Settings, Users), "
+            "or the instance would be left without one"
+        )
     for org, membership in tenant_repo.list_org_memberships_for_user(db, user.id):
         if membership.role != "admin":
             continue

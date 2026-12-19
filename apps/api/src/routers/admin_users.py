@@ -5,11 +5,14 @@
 ``POST   /{id}/disable``             refuse the account's sign-ins and end its sessions
 ``POST   /{id}/enable``              lift that
 ``DELETE /{id}``                     remove an unverified account (a squatter's self-registration)
+``POST   /{id}/make-admin``          make a verified account a workspace admin too (``demote_self`` hands the role over)
+``POST   /{id}/revoke-admin``        take the role from another workspace admin (one always remains)
 
 Workspace admins only. Every action is audited under ``user.*`` in the acting admin's personal tenant (an
 instance-level action, like ``config.update``), and an admin account can neither be disabled nor deleted here:
-no route promotes anyone, so that would leave the instance without one. Marking an email verified stays at
-``POST /auth/admin/verify-email``.
+an admin first hands the role over (or another admin revokes it). Granting or revoking the role needs the acting
+admin's password, so a stolen session cannot grant itself or anyone else instance-wide power. Marking an email
+verified stays at ``POST /auth/admin/verify-email``.
 """
 
 from datetime import datetime
@@ -21,8 +24,9 @@ from sqlalchemy.orm import Session
 
 from src.core.auth import UserOut, require_workspace_admin
 from src.core.db import User, UserSession, get_db, set_session_user
-from src.core.rate_limit import rate_limit
+from src.core.rate_limit import check_account_rate_limit, rate_limit
 from src.repositories import api_token_repo, audit_repo, session_repo, tenant_repo
+from src.routers.auth import _Password, _verify_password
 from src.services import account_deletion
 
 router = APIRouter()
@@ -157,3 +161,85 @@ def delete_unverified_user(user_id: int, admin: UserOut = Depends(require_worksp
     except Exception:
         db.rollback()
         raise
+
+
+class AdminRoleRequest(BaseModel):
+    # The acting admin's own password: granting instance-wide power is not something a session alone may do.
+    password: _Password
+    # make-admin only: also give up the caller's own role, in the same transaction (a hand-over).
+    demote_self: bool = False
+
+
+def _lock_workspace_admins(db: Session) -> list[User]:
+    """Every workspace admin row, locked in id order until the transaction ends, so two admins revoking each other
+    at once cannot both see a spare. Always taken before any other row, so concurrent calls queue, not deadlock."""
+    return db.query(User).filter(User.is_workspace_admin.is_(True)).order_by(User.id).with_for_update().populate_existing().all()
+
+
+def _confirm_admin_password(db: Session, admin: UserOut, password: str) -> tuple[User, list[User]]:
+    """The acting admin's row and all admin rows (locked), after checking their password. A GitHub-only admin has
+    none to check and must set one first (Settings -> Password and email)."""
+    check_account_rate_limit(f"admin-role:{admin.id}")
+    admins = _lock_workspace_admins(db)
+    me = next((u for u in admins if u.id == admin.id), None)
+    if me is None:  # demoted by another admin while this request waited for the lock
+        raise HTTPException(status_code=403, detail="Workspace admin access required")
+    if not me.password_hash:
+        raise HTTPException(status_code=409, detail="Set a password first: changing admins needs it to confirm")
+    if not _verify_password(password, me.password_hash):
+        raise HTTPException(status_code=400, detail="Password is incorrect")
+    return me, admins
+
+
+@router.post("/{user_id}/make-admin", dependencies=_limited)
+def make_workspace_admin(
+    user_id: int,
+    body: AdminRoleRequest,
+    admin: UserOut = Depends(require_workspace_admin),
+    db: Session = Depends(get_db),
+):
+    me, _admins = _confirm_admin_password(db, admin, body.password)
+    if user_id == admin.id:
+        raise HTTPException(status_code=409, detail="You are already a workspace admin")
+    user = _target(db, user_id)
+    if not user.email_verified:
+        raise HTTPException(status_code=409, detail="Only an account with a verified email can be made a workspace admin")
+    if user.disabled_at is not None:
+        raise HTTPException(status_code=409, detail="A disabled account cannot be made a workspace admin")
+    if not user.is_workspace_admin:
+        user.is_workspace_admin = True
+    if body.demote_self:
+        me.is_workspace_admin = False
+    _audit(
+        db, admin,
+        "user.workspace_admin_transferred" if body.demote_self else "user.workspace_admin_granted",
+        user, demoted_self=body.demote_self,
+    )
+    db.commit()
+    return {"ok": True, "demoted_self": body.demote_self}
+
+
+@router.post("/{user_id}/revoke-admin", dependencies=_limited)
+def revoke_workspace_admin(
+    user_id: int,
+    body: AdminRoleRequest,
+    admin: UserOut = Depends(require_workspace_admin),
+    db: Session = Depends(get_db),
+):
+    """Take the role from another admin. Handing over your own is ``make-admin`` with ``demote_self``."""
+    _me, admins = _confirm_admin_password(db, admin, body.password)
+    if user_id == admin.id:
+        raise HTTPException(status_code=409, detail="To give up your own role, make someone else an admin with demote_self")
+    user = _target(db, user_id)
+    if not user.is_workspace_admin:
+        raise HTTPException(status_code=409, detail="That account is not a workspace admin")
+    if len(admins) <= 1:
+        raise HTTPException(status_code=409, detail="The instance needs at least one workspace admin")
+    user.is_workspace_admin = False
+    # Their session tokens carry the old role; the API reads the row, but end them so no client keeps a stale view.
+    user.token_version += 1
+    session_repo.forget_all(db, user.id)
+    _audit(db, admin, "user.workspace_admin_revoked", user)
+    db.commit()
+    return {"ok": True}
+

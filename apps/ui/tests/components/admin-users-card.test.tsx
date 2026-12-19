@@ -7,7 +7,11 @@ const revokeMock = vi.fn()
 const disableMock = vi.fn()
 const enableMock = vi.fn()
 const removeMock = vi.fn()
+const makeAdminMock = vi.fn()
+const revokeAdminMock = vi.fn()
+const updateUserMock = vi.fn()
 
+vi.mock("@/lib/auth-context", () => ({ useAuth: () => ({ user: { id: 1 }, updateUser: updateUserMock }) }))
 vi.mock("@/lib/api/client", () => ({
   api: {
     adminUsers: {
@@ -16,6 +20,8 @@ vi.mock("@/lib/api/client", () => ({
       disable: (...a: unknown[]) => disableMock(...a),
       enable: (...a: unknown[]) => enableMock(...a),
       remove: (...a: unknown[]) => removeMock(...a),
+      makeAdmin: (...a: unknown[]) => makeAdminMock(...a),
+      revokeAdmin: (...a: unknown[]) => revokeAdminMock(...a),
     },
   },
 }))
@@ -37,8 +43,8 @@ function renderCard() {
 }
 
 beforeEach(() => {
-  ;[listMock, revokeMock, disableMock, enableMock, removeMock].forEach((m) => m.mockReset())
-  ;[revokeMock, disableMock, enableMock, removeMock].forEach((m) => m.mockResolvedValue({ ok: true }))
+  ;[listMock, revokeMock, disableMock, enableMock, removeMock, makeAdminMock, revokeAdminMock, updateUserMock].forEach((m) => m.mockReset())
+  ;[revokeMock, disableMock, enableMock, removeMock, makeAdminMock, revokeAdminMock].forEach((m) => m.mockResolvedValue({ ok: true }))
 })
 afterEach(cleanup)
 
@@ -132,5 +138,34 @@ describe("AdminUsersCard (#1510)", () => {
     renderCard()
     fireEvent.click(await screen.findByRole("button", { name: "Disable u2@x.com" }))
     expect(screen.getByRole("alertdialog")).toHaveTextContent("cannot sign in until you enable the account again")
+  })
+
+  it("adds a workspace admin only after the password is entered", async () => {
+    listMock.mockResolvedValue([user(1, { is_workspace_admin: true }), user(2)])
+    renderCard()
+    fireEvent.click(await screen.findByRole("button", { name: "Make u2@x.com a workspace admin" }))
+    expect(screen.getByRole("button", { name: "Confirm" })).toBeDisabled()
+    fireEvent.change(screen.getByLabelText("Your password"), { target: { value: "pw-pw-pw-pw-1" } })
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }))
+    await waitFor(() => expect(makeAdminMock).toHaveBeenCalledWith(2, "pw-pw-pw-pw-1", false))
+    expect(updateUserMock).not.toHaveBeenCalled()
+  })
+
+  it("hands the role over and drops the caller's own admin state", async () => {
+    listMock.mockResolvedValue([user(1, { is_workspace_admin: true }), user(2)])
+    renderCard()
+    fireEvent.click(await screen.findByRole("button", { name: "Hand the admin role over to u2@x.com" }))
+    fireEvent.change(screen.getByLabelText("Your password"), { target: { value: "pw-pw-pw-pw-1" } })
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }))
+    await waitFor(() => expect(makeAdminMock).toHaveBeenCalledWith(2, "pw-pw-pw-pw-1", true))
+    await waitFor(() => expect(updateUserMock).toHaveBeenCalledWith({ is_workspace_admin: false }))
+  })
+
+  it("offers 'Remove admin' only on another admin, never on the caller or a non-admin", async () => {
+    listMock.mockResolvedValue([user(1, { is_workspace_admin: true }), user(2, { is_workspace_admin: true }), user(3)])
+    renderCard()
+    expect(await screen.findByRole("button", { name: "Remove u2@x.com as workspace admin" })).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Remove u1@x.com as workspace admin" })).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Remove u3@x.com as workspace admin" })).not.toBeInTheDocument()
   })
 })
