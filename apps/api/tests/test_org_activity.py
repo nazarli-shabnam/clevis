@@ -184,7 +184,10 @@ def test_org_admin_sees_only_their_orgs_jobs_and_never_the_payload(db, world):
     assert resp.status_code == 200
     body = resp.json()
     assert [j["id"] for j in body] == [mine]
-    assert set(body[0]) == {"id", "job_type", "status", "result", "created_at", "updated_at"}
+    assert set(body[0]) == {
+        "id", "job_type", "status", "result", "created_at", "updated_at",
+        "retry_count", "max_retries", "next_attempt_at", "can_cancel", "can_retry",
+    }
     assert "ENCRYPTED-SECRET" not in resp.text  # the payload holds the encrypted GitHub token
     assert body[0]["status"] == "failed" and body[0]["result"] == "boom"
 
