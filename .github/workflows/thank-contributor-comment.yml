@@ -1,0 +1,69 @@
+name: Thank outside contributors (comment)
+
+# Runs from the default branch with a write token even for fork PRs. The artifact is untrusted input: it is
+# only used as a PR number, and everything else (merged, author, association, labels) is read from the API.
+on:
+  workflow_run:
+    workflows: ["Thank outside contributors"]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  thank:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read        # download the artifact of the triggering run
+      pull-requests: write # post the comment on that PR only
+    steps:
+      - name: Post thank-you comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          gh run download "$RUN_ID" --repo "$REPO" --name thank-pr-number --dir artifact
+          PR=$(head -c 20 artifact/pr-number | tr -d '[:space:]')
+          if ! [[ "$PR" =~ ^[0-9]{1,9}$ ]]; then
+            echo "::error::Unexpected artifact content."
+            exit 1
+          fi
+
+          IFS=$'\t' read -r MERGED AUTHOR ASSOCIATION AUTHOR_TYPE SKIP < <(
+            gh api "repos/$REPO/pulls/$PR" --jq '[(.merged_at != null), .user.login, .author_association, .user.type, ([.labels[].name] | any(. == "skip-thanks" or . == "[skip thanks]"))] | @tsv')
+
+          if [ "$MERGED" != true ] || [ "$AUTHOR_TYPE" = Bot ] || [ "$SKIP" = true ]; then
+            echo "Nothing to do for #$PR (merged=$MERGED, type=$AUTHOR_TYPE, skip=$SKIP)."
+            exit 0
+          fi
+          case "$ASSOCIATION" in
+            NONE|FIRST_TIME_CONTRIBUTOR|FIRST_TIMER|CONTRIBUTOR) ;;
+            *) echo "Not an outside contributor ($ASSOCIATION)."; exit 0 ;;
+          esac
+
+          marker='<!-- clevis-thanks -->'
+          if gh api --paginate "repos/$REPO/issues/$PR/comments" --jq '.[].body' | grep -qF "$marker"; then
+            echo "Already thanked #$PR."
+            exit 0
+          fi
+
+          # Deterministic by PR number, so it varies but never flakes.
+          case $((PR % 6)) in
+            0) msg="Merged! Thank you @$AUTHOR, this just made clevis a little bit better. Your change is going to be quietly doing its job in the next release." ;;
+            1) msg="@$AUTHOR your PR is in. If this repo had a fridge, it would be going on it. Thank you!" ;;
+            2) msg="Shipped. Somewhere, a failing check just turned green and a security lead exhaled. Thanks @$AUTHOR." ;;
+            3) msg="One more commit for the history books, and it has your name on it. Thank you, @$AUTHOR." ;;
+            4) msg="@$AUTHOR merged and delighted. Reviewing a PR this clean was a good part of our day." ;;
+            5) msg="Thank you @$AUTHOR. We would offer you a coffee, but all we can send from here is this comment and a lot of gratitude." ;;
+          esac
+
+          case "$ASSOCIATION" in
+            NONE|FIRST_TIME_CONTRIBUTOR|FIRST_TIMER)
+              msg="$msg
+
+          Welcome to the contributors list! If you want another, there are issues labelled [\`good first issue\`](https://github.com/$REPO/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) waiting." ;;
+          esac
+
+          gh pr comment "$PR" --repo "$REPO" --body "$msg
+          $marker"
