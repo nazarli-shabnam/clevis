@@ -10,18 +10,17 @@ LEFT JOIN so an enabled org with no scan still returns its row (with a NULL scor
 Schema change: adds one function and its grants. No table, column or data is touched. ``public_badge_scan`` is left
 in place (dropping it would break a mixed-version rollout). Downgrade drops the new function only.
 
-Numbering: written while #1405 also claims ``0108`` off ``0107``. Whichever lands first keeps its number; re-point
-``down_revision`` at the new head (and renumber) before merging the other.
+Numbering: off ``0112``, the head on main when this was written. Open PRs claim the numbers after it off the same head; whichever lands later renumbers and re-points ``down_revision``.
 
-Revision ID: 0108
-Revises: 0107
+Revision ID: 0113
+Revises: 0112
 Create Date: 2026-12-20
 """
 
 from alembic import op
 
-revision = "0108"
-down_revision = "0107"
+revision = "0113"
+down_revision = "0112"
 branch_labels = None
 depends_on = None
 
