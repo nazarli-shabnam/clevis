@@ -23,6 +23,7 @@ import type {
   WaiverRequestInput,
   NotificationFeed,
   NotificationKind,
+  InstanceStatus,
   NotificationPreferences,
   ActionsUsageResponse,
   CacheSizePoint,
@@ -1074,6 +1075,10 @@ export const api = {
     resolve: (org: string) =>
       post<{ token: string }>("/tokens/resolve", { org }),
     delete: (org: string) => del(`/tokens/${encodeURIComponent(org)}`),
+  },
+  // Workspace admin only: worker, queue, webhooks, Redis, SMTP and GitHub reachability in one read.
+  instanceStatus: {
+    get: () => get<InstanceStatus>("/internal/status"),
   },
   adminUsers: {
     list: (q: string, beforeId?: number) =>

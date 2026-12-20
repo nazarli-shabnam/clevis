@@ -383,6 +383,10 @@ To restore onto a fresh volume: set the same `.env` (the same `DB_*`, `API_DB_PA
 - The API has request-ID-tagged logs and a health endpoint at `/healthz`.
 - The worker logs each job's outcome (done/failed) as it processes the queue.
 
+### System status page
+
+Settings → System status (workspace admins only, backed by `GET /internal/status`) shows in one place whether the database is reachable, how many jobs are queued and how long the oldest has waited, whether a running job's heartbeat is stale, the jobs that failed in the last 24 hours with their error text, the webhook backlog, whether Redis is up and the event consumer is reporting in, whether SMTP is configured, whether the GitHub App credentials are set and whether the API container can reach GitHub. A row that is not green links back here. Typical causes: a growing queue or no consumer heartbeat means the worker container is down or stuck (`docker compose logs worker`, then `docker compose restart worker`); a webhook backlog with Redis down means Redis needs attention first; "GitHub API not reachable" is the API container's outbound network or `GITHUB_API_BASE`.
+
 ### Operator metrics (`/internal/metrics`)
 
 The API serves Prometheus text at `GET /internal/metrics` for the things that stall without an error: the job queue, the webhook backlog, the event consumer, each org's scan age and failing notification destinations. It is instance-wide and read live. Authenticate with `Authorization: Bearer <METRICS_API_TOKEN>` (set `METRICS_API_TOKEN` in `.env` to a long random value and recreate the API container with `docker compose up -d api`, since a running container keeps its old environment and the scraper would get 401 until then; it is read-only and separate from `WORKER_API_TOKEN`, which can mint GitHub installation tokens and must not be given to a scraper) or with a workspace admin's session token. Anyone else gets 401/403.

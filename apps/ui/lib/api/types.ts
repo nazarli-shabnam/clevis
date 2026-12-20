@@ -1194,6 +1194,21 @@ export type NotificationKind =
   | "api_token_expiring"
   | "saved_token_health"
 
+export interface InstanceStatusRow {
+  id: string
+  label: string
+  status: "ok" | "warn" | "error" | "info"
+  detail: string
+  /** A path in the repository to read for a non-ok row. */
+  doc: string
+}
+
+export interface InstanceStatus {
+  checked_at: number
+  rows: InstanceStatusRow[]
+  recent_failures: string[]
+}
+
 export interface NotificationPreferences {
   // Kinds this user has hidden from the org's feed and unread count; empty = show everything.
   muted_kinds: NotificationKind[]
