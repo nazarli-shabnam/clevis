@@ -7,6 +7,8 @@ import {
   repoLanguages,
   repoViewFromParams,
   repoViewToParams,
+  scoresFromMatrix,
+  worstRepos,
   type RepoFilters,
 } from "@/lib/repo-filters";
 import type { RepoSummary } from "@/lib/api/types";
@@ -109,5 +111,25 @@ describe("repo view <-> URL", () => {
   it("ignores unknown values and never restores the protection filter", () => {
     const view = repoViewFromParams(new URLSearchParams("sort=bogus&visibility=x&status=y&protection=unprotected"));
     expect(view).toEqual({ search: "", sort: "pushed", filters: NO_REPO_FILTERS });
+  });
+});
+
+describe("security scores (#1287)", () => {
+  const row = (repo: string, score: number) => ({ repo, score, unknown_dimensions: [] }) as never;
+
+  it("keys matrix rows by repository name, whether or not the row says owner/repo", () => {
+    const scores = scoresFromMatrix([row("api", 80), row("acme/web", 40)]);
+    expect(scores.get("api")?.score).toBe(80);
+    expect(scores.get("web")?.score).toBe(40);
+  });
+
+  it("keeps the lowest scores, ties by name, and skips repositories with no score", () => {
+    const scores = scoresFromMatrix([row("b", 50), row("a", 50), row("c", 10), row("d", 90)]);
+    const repos = ["a", "b", "c", "d", "unscored"].map((name) => repo({ name }));
+    expect(worstRepos(repos, scores, 3).map((r) => r.name)).toEqual(["c", "a", "b"]);
+  });
+
+  it("never writes the score sort to the URL", () => {
+    expect(repoViewToParams({ search: "", sort: "score", filters: NO_REPO_FILTERS }).toString()).toBe("");
   });
 });

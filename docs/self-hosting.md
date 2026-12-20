@@ -204,6 +204,62 @@ score-drop alert. It is **off by default**.
   check, so a large instance spreads its GitHub API usage across checks. Each run is recorded in
   the audit log as `scan.scheduled`.
 
+## Verifying webhook signatures (generic destinations)
+
+A notification destination of kind **generic webhook** that has a signing secret sends three headers with each
+POST. A Slack or Teams destination, and a generic one without a secret, is not signed.
+
+- `X-Clevis-Timestamp`: Unix time in seconds when the request was signed.
+- `X-Clevis-Signature`: `sha256=` followed by the hex HMAC-SHA256, keyed with the signing secret, of the
+  timestamp, a literal `.`, and the **raw request body bytes**: `HMAC(secret, "<timestamp>.<body>")`.
+- `X-Clevis-Event`: the event name (`score_drop`, `new_critical_alert`, ...), not covered by the signature.
+
+To verify, recompute the HMAC over the bytes you received (not a re-serialised copy of the JSON), compare it to
+the header with a constant-time function, and reject a timestamp that is too old or too far ahead. Clevis does not
+enforce a window for you; 5 minutes (300 s) is a sensible tolerance, and it is what stops someone replaying a
+captured request later, since the timestamp is inside the signed text.
+
+Python:
+
+```python
+import hashlib, hmac, time
+
+def verify(secret: str, body: bytes, timestamp: str, signature: str, tolerance: int = 300) -> bool:
+    try:
+        age = abs(time.time() - int(timestamp))
+    except ValueError:
+        return False
+    if age > tolerance:
+        return False
+    expected = "sha256=" + hmac.new(secret.encode(), timestamp.encode() + b"." + body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, signature)
+```
+
+Node.js (pass the raw `Buffer`, for example from `express.raw({ type: "application/json" })`):
+
+```js
+const crypto = require("node:crypto");
+
+function verify(secret, body, timestamp, signature, tolerance = 300) {
+  const age = Math.abs(Date.now() / 1000 - Number(timestamp));
+  if (!Number.isFinite(age) || age > tolerance) return false;
+  const expected = "sha256=" + crypto.createHmac("sha256", secret)
+    .update(`${timestamp}.`).update(body).digest("hex");
+  const a = Buffer.from(expected), b = Buffer.from(signature);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+```
+
+Shell, to check a captured request by hand (`body.json` holds the exact body bytes):
+
+```sh
+(printf '%s.' "$TIMESTAMP"; cat body.json) | openssl dgst -sha256 -hmac "$SECRET" | sed 's/^.* /sha256=/'
+```
+
+Compare the output with `X-Clevis-Signature`. Do not use it to verify live traffic: a shell `=` comparison is not
+constant-time. The secret is write-only in Settings, so keep your own copy; a destination whose secret you lost
+needs a new one (Settings, edit the destination).
+
 ## Recovering a forgotten password
 
 Users reset their own password from the login page (**Forgot password?**): Clevis emails a single-use link that expires in an hour and signs the account out everywhere, so it needs SMTP (see step 4 above). Signed-in users can change their password under Settings > Profile.

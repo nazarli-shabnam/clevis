@@ -1,4 +1,16 @@
 /** One of the caller's signed-in sessions (`GET /auth/me/sessions`). */
+export interface AdminUserOut {
+  id: number
+  email: string
+  name: string | null
+  created_at: string | null
+  email_verified: boolean
+  github_login: string | null
+  is_workspace_admin: boolean
+  disabled: boolean
+  last_seen_at: string | null
+}
+
 export interface UserSessionOut {
   id: string
   created_at: string
@@ -1182,6 +1194,13 @@ export type NotificationKind =
   | "sla_breach"
   | "api_token_expiring"
   | "saved_token_health"
+
+export interface NotificationSnooze {
+  scope: "kind" | "repo"
+  /** A notification kind, or "owner/repo". */
+  target: string
+  until: string
+}
 
 export interface NotificationPreferences {
   // Kinds this user has hidden from the org's feed and unread count; empty = show everything.

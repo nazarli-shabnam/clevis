@@ -315,3 +315,65 @@ def test_me_says_whether_the_account_has_a_password(client, db):
     _, gh_headers = _github_only_headers(db)
     assert client.get("/auth/me", headers=gh_headers).json()["has_password"] is False
 
+
+# --- an unverified squatter does not block the real owner's email change (#1500) -------------------------
+
+def _squat(client, db, email="owner-corp@example.com"):
+    """A self-registered, never-verified account holding an address it does not own."""
+    _register(client, email)
+    squatter = db.query(User).filter(User.email == email).one()
+    assert not squatter.email_verified and squatter.github_user_id is None and not squatter.is_workspace_admin
+    return squatter
+
+
+def test_an_unclaimed_registration_does_not_block_an_email_change_and_is_replaced_on_confirm(client, db, monkeypatch):
+    _setup_owner(client)
+    headers = _register(client)
+    squatter = _squat(client, db)
+    squatter_id = squatter.id
+    _smtp_on(monkeypatch)
+    with patch("src.routers.auth.send_email_change_email") as send:
+        resp = client.post("/auth/me/email", headers=headers, json={"new_email": "owner-corp@example.com", "password": "supersecret1234"})
+    assert resp.status_code == 200
+    token = send.call_args.args[1].split("token=", 1)[1]
+    # Asking proves nothing about the mailbox, so the squatter's row is still there.
+    assert db.query(User).filter(User.id == squatter_id).count() == 1
+
+    assert client.post("/auth/confirm-email-change", json={"token": token}).status_code == 200
+    db.expire_all()
+    assert db.query(User).filter(User.id == squatter_id).count() == 0
+    assert db.query(User).filter(User.email == "owner-corp@example.com").one().email_verified is True
+    assert json.loads(_rows(db, "auth.unverified_registration_replaced")[0].payload)["replaced_user_id"] == squatter_id
+
+
+def test_a_verified_holder_still_blocks_an_email_change(client, db, monkeypatch):
+    _setup_owner(client)
+    headers = _register(client)
+    holder = _squat(client, db)
+    holder.email_verified = True
+    db.commit()
+    _smtp_on(monkeypatch)
+    with patch("src.routers.auth.send_email_change_email") as send:
+        resp = client.post("/auth/me/email", headers=headers, json={"new_email": holder.email, "password": "supersecret1234"})
+    assert resp.status_code == 409
+    send.assert_not_called()
+
+
+def test_a_confirmed_email_change_is_refused_when_the_unclaimed_holder_cannot_be_deleted(client, db, monkeypatch):
+    from src.services import account_deletion
+
+    _setup_owner(client)
+    headers = _register(client)
+    squatter = _squat(client, db)
+    squatter_id = squatter.id
+    _smtp_on(monkeypatch)
+    with patch("src.routers.auth.send_email_change_email") as send:
+        client.post("/auth/me/email", headers=headers, json={"new_email": "owner-corp@example.com", "password": "supersecret1234"})
+    token = send.call_args.args[1].split("token=", 1)[1]
+    monkeypatch.setattr(
+        account_deletion, "delete_account", lambda *_a, **_k: (_ for _ in ()).throw(account_deletion.AccountDeletionRefused(["x"]))
+    )
+    resp = client.post("/auth/confirm-email-change", json={"token": token})
+    assert resp.status_code == 409
+    db.expire_all()
+    assert db.query(User).filter(User.id == squatter_id).count() == 1
