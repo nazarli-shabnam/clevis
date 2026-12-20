@@ -1,6 +1,7 @@
 """Scheduled stale-PR nudges and Dependabot auto-triage (#833): the sweep's rails and the org controls."""
 
 import json
+from datetime import datetime, timedelta
 from contextlib import ExitStack
 from unittest.mock import patch
 
@@ -441,14 +442,20 @@ def test_a_failed_scheduled_run_alerts_automation_failed_destinations_once_a_day
     assert _alerts_sent(db, org) == ["pr_nudge.failure_alerted"]
 
 
+class _ADayLater(datetime):
+    """A datetime class whose now() is 25 hours ahead, to age the audit rows a sweep reads without writing to them."""
+
+    @classmethod
+    def now(cls, tz=None):
+        return datetime.now(tz) + timedelta(hours=25)
+
+
 def test_the_alert_repeats_after_a_day_and_counts_the_streak(db, org):
     stack, m = _sweep(token=None)
     with stack, patch("src.services.automation_sweep.notifications.notify_scheduled_automation_failed") as alert:
         run_automation_sweep(db)
-        set_session_tenant(db, org.tenant_id)  # audit_logs RLS: an UPDATE outside the tenant matches nothing
-        db.execute(text("UPDATE audit_logs SET created_at = created_at - interval '25 hours' WHERE action LIKE 'pr_nudge.%'"))
-        db.commit()
-        run_automation_sweep(db)
+        with patch("src.services.automation_sweep.datetime", _ADayLater):  # the first run's rows are now a day old
+            run_automation_sweep(db)
     nudge = [c.args for c in alert.call_args_list if c.args[3] == "PR nudge"]
     assert [a[4] for a in nudge] == [1, 2]
 
