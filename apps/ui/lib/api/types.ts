@@ -976,6 +976,7 @@ export interface DependabotBurndown {
     breaches: number
     oldest_age_days: number
     oldest_alert_number: number
+    oldest_alert_kind: "dependabot" | "code_scanning"
   }[]
   repos_total: number
   trend: { date: string; critical: number; high: number; medium: number; low: number }[]

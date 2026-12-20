@@ -23,10 +23,11 @@ def _ago(days):
     return NOW - timedelta(days=days)
 
 
-def _row(repo="acme/api", number=1, state="open", severity="critical", created=10, updated=None):
+def _row(repo="acme/api", number=1, state="open", severity="critical", created=10, updated=None, kind="dependabot"):
     return SimpleNamespace(
         repo=repo,
         number=number,
+        kind=kind,
         state=state,
         severity=severity,
         created_at=_ago(created),
@@ -101,6 +102,15 @@ def test_by_repo_orders_breaching_repos_first_and_links_the_breaching_alert():
     bad = out[0]
     assert bad["breaches"] == 2 and bad["oldest_alert_number"] == 4 and bad["oldest_age_days"] == 35.0
     assert bad["open"] == {"critical": 2, "high": 1, "medium": 0, "low": 0}
+
+
+def test_the_linked_oldest_alert_carries_its_own_kind_because_numbers_repeat_across_kinds():
+    rows = [
+        _row(repo="acme/api", number=7, severity="high", created=5, kind="dependabot"),
+        _row(repo="acme/api", number=7, severity="high", created=20, kind="code_scanning"),  # older: the link target
+    ]
+    (repo,) = bd.by_repo(rows, NOW, SLA)
+    assert (repo["oldest_alert_number"], repo["oldest_alert_kind"]) == (7, "code_scanning")
 
 
 def test_trend_counts_alerts_open_at_the_end_of_each_day():

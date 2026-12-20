@@ -130,7 +130,7 @@ def by_repo(rows: list, now: datetime, sla_days: dict[str, int | None], by_kind=
         # The "oldest" alert is the link target, preferring breaching ones.
         key = (breached, age)
         if entry["oldest"] is None or key > entry["oldest"][0]:
-            entry["oldest"] = (key, r.number, age)
+            entry["oldest"] = (key, r.number, age, r.kind)
     result = [
         {
             "repo": repo,
@@ -138,6 +138,7 @@ def by_repo(rows: list, now: datetime, sla_days: dict[str, int | None], by_kind=
             "breaches": e["breaches"],
             "oldest_age_days": round(e["oldest"][2], 1),
             "oldest_alert_number": e["oldest"][1],
+            "oldest_alert_kind": e["oldest"][3],
         }
         for repo, e in repos.items()
     ]

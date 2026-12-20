@@ -30,7 +30,7 @@ const DATA: DependabotBurndown = {
     { severity: "low", open: 2, median_age_days: 90, oldest_age_days: 120, sla_days: null, breaches: 0, at_risk: 0, fixed_count: 0, mttr_days: null },
   ],
   repos: [
-    { repo: "acme/api", open: { critical: 3, high: 1, medium: 0, low: 0 }, breaches: 1, oldest_age_days: 10, oldest_alert_number: 42 },
+    { repo: "acme/api", open: { critical: 3, high: 1, medium: 0, low: 0 }, breaches: 1, oldest_age_days: 10, oldest_alert_number: 42, oldest_alert_kind: "dependabot" },
   ],
   repos_total: 1,
   trend: [
@@ -165,13 +165,23 @@ describe("DependabotBurndownPage", () => {
     expect(await screen.findByRole("heading", { name: "Code scanning burn-down" })).toBeInTheDocument()
   })
 
+  it("links the oldest alert to the page of its own kind, not always Dependabot", async () => {
+    burndownMock.mockResolvedValue({
+      ...DATA,
+      repos: [{ ...DATA.repos[0], oldest_alert_number: 9, oldest_alert_kind: "code_scanning" }],
+    })
+    renderPage()
+    const link = await screen.findByRole("link", { name: "Open the oldest alert of acme/api on GitHub" })
+    expect(link.getAttribute("href")).toMatch(/\/acme\/api\/security\/code-scanning\/9$/)
+  })
+
   it("restores the view from the URL and narrows to a deep-linked repo", async () => {
     window.history.replaceState(null, "", "/security/burndown?days=60&repo=acme%2Fweb")
     burndownMock.mockResolvedValue({
       ...DATA,
       repos: [
         ...DATA.repos,
-        { repo: "acme/web", open: { critical: 0, high: 2 }, breaches: 0, oldest_age_days: 5, oldest_alert_number: 7 },
+        { repo: "acme/web", open: { critical: 0, high: 2 }, breaches: 0, oldest_age_days: 5, oldest_alert_number: 7, oldest_alert_kind: "dependabot" },
       ],
     })
     renderPage()
@@ -189,7 +199,7 @@ describe("DependabotBurndownPage", () => {
       ...DATA,
       repos: [
         ...DATA.repos,
-        { repo: "acme/web", open: { critical: 0, high: 1, medium: 0, low: 0 }, breaches: 0, oldest_age_days: 3, oldest_alert_number: 7 },
+        { repo: "acme/web", open: { critical: 0, high: 1, medium: 0, low: 0 }, breaches: 0, oldest_age_days: 3, oldest_alert_number: 7, oldest_alert_kind: "dependabot" },
       ],
     })
     const { rerender } = renderPage()
@@ -214,8 +224,8 @@ describe("DependabotBurndownPage", () => {
       ...DATA,
       repos: [
         ...DATA.repos,
-        { repo: "acme/web", open: { critical: 0, high: 2 }, breaches: 0, oldest_age_days: 50, oldest_alert_number: 7 },
-        { repo: "weird", open: { critical: 0, high: 1 }, breaches: 0, oldest_age_days: 1, oldest_alert_number: 8 },
+        { repo: "acme/web", open: { critical: 0, high: 2 }, breaches: 0, oldest_age_days: 50, oldest_alert_number: 7, oldest_alert_kind: "dependabot" },
+        { repo: "weird", open: { critical: 0, high: 1 }, breaches: 0, oldest_age_days: 1, oldest_alert_number: 8, oldest_alert_kind: "dependabot" },
       ],
     })
     renderPage()
@@ -236,7 +246,7 @@ describe("DependabotBurndownPage", () => {
   it("explains an empty result caused by the filters", async () => {
     burndownMock.mockResolvedValue({
       ...DATA,
-      repos: [{ repo: "acme/web", open: { critical: 0, high: 2 }, breaches: 0, oldest_age_days: 5, oldest_alert_number: 7 }],
+      repos: [{ repo: "acme/web", open: { critical: 0, high: 2 }, breaches: 0, oldest_age_days: 5, oldest_alert_number: 7, oldest_alert_kind: "dependabot" }],
     })
     renderPage()
     await screen.findByRole("link", { name: "acme/web" })
@@ -250,8 +260,8 @@ describe("DependabotBurndownPage", () => {
     burndownMock.mockResolvedValue({
       ...DATA,
       repos: [
-        { repo: "acme/api", open: { critical: 3, high: 1 }, breaches: 1, oldest_age_days: 10, oldest_alert_number: 42 },
-        { repo: "acme/web", open: { critical: 0, high: 2 }, breaches: 0, oldest_age_days: 25, oldest_alert_number: 7 },
+        { repo: "acme/api", open: { critical: 3, high: 1 }, breaches: 1, oldest_age_days: 10, oldest_alert_number: 42, oldest_alert_kind: "dependabot" },
+        { repo: "acme/web", open: { critical: 0, high: 2 }, breaches: 0, oldest_age_days: 25, oldest_alert_number: 7, oldest_alert_kind: "dependabot" },
       ],
     })
     renderPage()

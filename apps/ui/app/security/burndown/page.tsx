@@ -25,6 +25,12 @@ import {
 import type { DependabotBurndown } from "@/lib/api/types"
 
 const days = (value: number | null) => (value == null ? "—" : `${value}d`)
+// GitHub's URL segment per alert kind; the numbers are per kind, so the wrong segment opens another alert or a 404.
+const ALERT_PATH: Record<DependabotBurndown["repos"][number]["oldest_alert_kind"], string> = {
+  dependabot: "dependabot",
+  code_scanning: "code-scanning",
+}
+
 const BURNDOWN_KIND_LABELS: Record<BurndownView["kind"], string> = {
   dependabot: "Dependabot",
   code_scanning: "Code scanning",
@@ -245,7 +251,7 @@ export default function DependabotBurndownPage() {
                         <span className="font-mono truncate">{r.repo}</span>
                       )}
                       <a
-                        href={githubWebUrl(`${r.repo}/security/dependabot/${r.oldest_alert_number}`)}
+                        href={githubWebUrl(`${r.repo}/security/${ALERT_PATH[r.oldest_alert_kind]}/${r.oldest_alert_number}`)}
                         target="_blank"
                         rel="noreferrer"
                         className="text-muted-foreground hover:text-foreground whitespace-nowrap"

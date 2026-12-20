@@ -94,6 +94,8 @@ class BurndownRepo(BaseModel):
     oldest_age_days: float
     # Link target: the oldest open alert, preferring one that breaches its SLA.
     oldest_alert_number: int
+    # Alert numbers are per kind, so the link needs the kind of the alert the number belongs to.
+    oldest_alert_kind: str
 
 
 class BurndownPoint(BaseModel):
