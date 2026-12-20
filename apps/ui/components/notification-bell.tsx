@@ -7,8 +7,73 @@ import { useState } from "react"
 import { Popover } from "@base-ui/react/popover"
 import { Bell, GearSix } from "@phosphor-icons/react"
 import type { NotificationKind } from "@/lib/api/types"
-import { useNotificationPreferences, useNotifications } from "@/lib/use-notifications"
+import { useNotificationPreferences, useNotificationSnoozes, useNotifications } from "@/lib/use-notifications"
 import { KIND_HINT, KIND_LABEL, KIND_ORDER } from "@/lib/notification-kinds"
+
+const SNOOZE_DAYS = [1, 3, 7, 14, 30]
+
+/** Snooze a kind, or one repository's alerts, for a while; active snoozes are listed and can be cancelled. */
+function SnoozeSection({ org }: { org: string }) {
+  const { query, snooze, cancel, snoozes } = useNotificationSnoozes(org)
+  const [scope, setScope] = useState<"kind" | "repo">("kind")
+  const [kind, setKind] = useState<NotificationKind>(KIND_ORDER[0])
+  const [repo, setRepo] = useState("")
+  const [days, setDays] = useState(7)
+  const target = scope === "kind" ? kind : repo.trim()
+  const error = (snooze.error ?? cancel.error ?? (query.isError ? query.error : null)) as Error | null
+  return (
+    <div className="mt-2 border-t border-border pt-2">
+      <p className="mb-1 text-xs text-muted-foreground">Snooze for a while:</p>
+      <div className="flex flex-wrap items-center gap-1 text-xs">
+        <select aria-label="Snooze what" value={scope} onChange={(e) => setScope(e.target.value as "kind" | "repo")} className="rounded border border-border bg-background px-1 py-0.5">
+          <option value="kind">A kind</option>
+          <option value="repo">A repository</option>
+        </select>
+        {scope === "kind" ? (
+          <select aria-label="Kind to snooze" value={kind} onChange={(e) => setKind(e.target.value as NotificationKind)} className="rounded border border-border bg-background px-1 py-0.5">
+            {KIND_ORDER.map((k) => (
+              <option key={k} value={k}>{KIND_LABEL[k]}</option>
+            ))}
+          </select>
+        ) : (
+          <input aria-label="Repository to snooze" placeholder="owner/repo" value={repo} onChange={(e) => setRepo(e.target.value)} className="w-28 rounded border border-border bg-background px-1 py-0.5" />
+        )}
+        <select aria-label="Snooze days" value={days} onChange={(e) => setDays(Number(e.target.value))} className="rounded border border-border bg-background px-1 py-0.5">
+          {SNOOZE_DAYS.map((d) => (
+            <option key={d} value={d}>{d} day{d === 1 ? "" : "s"}</option>
+          ))}
+        </select>
+        <button
+          type="button"
+          disabled={!target || snooze.isPending}
+          onClick={() => snooze.mutate({ scope, target, days }, { onSuccess: () => setRepo("") })}
+          className="text-primary hover:underline disabled:text-muted-foreground disabled:no-underline"
+        >
+          Snooze
+        </button>
+      </div>
+      {scope === "repo" && <p className="mt-1 text-[0.6875rem] text-muted-foreground">Hides that repository&apos;s alert and SLA items.</p>}
+      {snoozes.length > 0 && (
+        <ul className="mt-1 space-y-0.5">
+          {snoozes.map((s) => (
+            <li key={`${s.scope}:${s.target}`} className="flex items-center gap-2 text-xs">
+              <span>{s.scope === "kind" ? KIND_LABEL[s.target as NotificationKind] ?? s.target : s.target}</span>
+              <span className="text-muted-foreground">until {new Date(s.until).toLocaleDateString()}</span>
+              <button type="button" disabled={cancel.isPending} onClick={() => cancel.mutate({ scope: s.scope, target: s.target })} className="ml-auto text-primary hover:underline">
+                Cancel
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {error && (
+        <p role="alert" className="mt-1 text-xs text-destructive">
+          {error.message}
+        </p>
+      )}
+    </div>
+  )
+}
 
 /** Per-user switches for which kinds appear in the bell. Loads (and saves) only while shown. */
 export function PreferencesPanel({ org }: { org: string }) {
@@ -44,6 +109,7 @@ export function PreferencesPanel({ org }: { org: string }) {
           Couldn&apos;t save: {save.error.message}
         </p>
       )}
+      <SnoozeSection org={org} />
     </div>
   )
 }
