@@ -243,4 +243,28 @@ describe("DigestCard", () => {
     renderCard();
     expect(await screen.findByRole("button", { name: "Send now to all recipients" })).toBeDisabled();
   });
+
+  it("words a single recipient in the singular and omits the count when it was not recorded", async () => {
+    digestMock.mockResolvedValue(settings({ last_sent_at: "2026-12-14T09:00:00Z", last_sent_recipients: 1 }));
+    renderCard();
+    expect(await screen.findByText(/Last sent:/)).toHaveTextContent("to 1 recipient");
+    expect(screen.getByText(/Last sent:/)).not.toHaveTextContent("1 recipients");
+    cleanup();
+    digestMock.mockResolvedValue(settings({ last_sent_at: "2026-12-14T09:00:00Z", last_sent_recipients: null }));
+    renderCard();
+    expect(await screen.findByText(/Last sent:/)).not.toHaveTextContent("recipient");
+  });
+
+  it("shows Sending while the send is running and the API's message when it fails", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    sendNowMock.mockReturnValueOnce(new Promise(() => {}));
+    renderCard();
+    fireEvent.click(await screen.findByRole("button", { name: "Send now to all recipients" }));
+    expect(await screen.findByRole("button", { name: "Sending…" })).toBeDisabled();
+    cleanup();
+    sendNowMock.mockRejectedValueOnce(new Error("SMTP is down"));
+    renderCard();
+    fireEvent.click(await screen.findByRole("button", { name: "Send now to all recipients" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("SMTP is down");
+  });
 });
