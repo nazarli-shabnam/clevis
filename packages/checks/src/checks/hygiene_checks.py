@@ -1,6 +1,6 @@
 """Repository-hygiene checks: CODEOWNERS, SECURITY.md, license, stale branches, unpinned Actions, a default-branch
-ruleset requiring review or status checks, protection rules on production environments, and secret-scanning push
-protection.
+ruleset requiring review or status checks, protection rules on production environments, the organization's
+default workflow token permissions, and secret-scanning push protection.
 
 All informational (`CheckMetadata.informational`): they don't affect the score unless the instance
 opts in, and `analytics_service` only runs them at all when it will score them (see `run_all_checks`).
@@ -385,6 +385,44 @@ class SecretScanningPushProtection(Check):
         return {"status": "fail" if disabled else "pass", "value": value}
 
 
+class OrgWorkflowTokenPermissions(Check):
+    """The organization's default ``GITHUB_TOKEN`` permissions for workflows (one call, org level).
+
+    A workflow token that is read-write by default, or that may approve pull requests, lets one compromised or
+    malicious workflow change code and merge its own change: a common supply-chain weakness, and the natural
+    companion of the unpinned-Actions check. Individual repos can override the org default, so this reports the
+    default, not every repo."""
+
+    metadata = CheckMetadata(
+        check_id="organization_workflow_token_read_only",
+        title="Workflows get a read-only GITHUB_TOKEN by default",
+        severity="medium",
+        remediation=(
+            "Set the organization's default workflow permissions to read-only and untick \"Allow GitHub Actions to "
+            "create and approve pull requests\" (organization Settings -> Actions -> General -> Workflow permissions); "
+            "grant write access per workflow with a `permissions:` block."
+        ),
+        informational=True,
+    )
+    requires_repos = False  # org-level: reads /orgs/{owner}/actions/permissions/workflow, never the repo list
+
+    def run(self, owner, token, base_url="https://api.github.com", repos=None, account_type="Organization") -> dict:
+        if account_type == "User":
+            return {"status": "not_applicable", "value": "Org workflow permissions do not apply to personal accounts"}
+        try:
+            settings = _gh._get(f"{base_url}/orgs/{owner}/actions/permissions/workflow", token)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code in (403, 404):
+                return {"status": "error", "value": "Token cannot read the organization's Actions workflow permissions"}
+            raise
+        default = settings.get("default_workflow_permissions")
+        can_approve = bool(settings.get("can_approve_pull_request_reviews"))
+        value = {"default_workflow_permissions": default, "can_approve_pull_request_reviews": can_approve}
+        if default is None:
+            return {"status": "error", "value": value}
+        return {"status": "fail" if default != "read" or can_approve else "pass", "value": value}
+
+
 HYGIENE_CHECKS = (
     CodeownersPresent,
     SecurityPolicyPresent,
@@ -394,4 +432,5 @@ HYGIENE_CHECKS = (
     DefaultBranchRulesetRequired,
     ProductionEnvironmentProtected,
     SecretScanningPushProtection,
+    OrgWorkflowTokenPermissions,
 )

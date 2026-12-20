@@ -19,6 +19,7 @@ import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
 import { SectionError } from "@/components/section-error"
 import { ScoringExclusionsNote } from "@/components/scoring-exclusions-note"
+import { StaleScanBanner } from "@/components/stale-scan-banner"
 import { TargetScoreBanner } from "@/components/target-score-banner"
 import { Warning, Key, ShieldWarning, DownloadSimple } from "@phosphor-icons/react"
 import { api } from "@/lib/api/client"
@@ -351,6 +352,9 @@ export default function SecurityPage() {
   const storedScan = storedScanQuery.data && lookupOwner === owner.trim() ? storedScanQuery.data : undefined
   const shown = scanIsForOwner && scan.data ? scan.data : storedScan
   const shownScannedAt = scanIsForOwner && scan.data ? null : (storedScan?.scanned_at ?? null)
+  // What the stale-scan banner ages from: a scan run here has no stored timestamp yet, but it started just now,
+  // and the banner must still warn if this result stays open for days.
+  const bannerScannedAt = scanIsForOwner && scan.data ? new Date(scan.submittedAt).toISOString() : shownScannedAt
   const shownOwner = shown?.owner ?? ""
   const scoreChange = shown && shownOwner.toLowerCase() === scopeOrgLogin.toLowerCase() ? scoreChangeFrom(changesQuery.data, shown.score) : null
   const matrixIsForOwner = matrixMutation.variables === owner
@@ -610,6 +614,14 @@ export default function SecurityPage() {
               <div className="px-4 pt-3">
                 {shown.owner.toLowerCase() === lookupOwner.toLowerCase() && (
                   <TargetScoreBanner score={shown.score} target={target} />
+                )}
+                {shown.owner.toLowerCase() === lookupOwner.toLowerCase() && (
+                  <StaleScanBanner
+                    scannedAt={bannerScannedAt}
+                    staleAfterDays={storedScan?.stale_after_days}
+                    onScanNow={() => runScan()}
+                    scanning={scan.isPending}
+                  />
                 )}
                 <ScoringExclusionsNote orgLogin={shown.owner} matched={"excluded_repos" in shown ? shown.excluded_repos : undefined} />
               </div>

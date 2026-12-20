@@ -29,10 +29,12 @@ def test_a_failed_repo_list_prefetch_errors_only_the_checks_that_need_repos():
         result = run_all_checks(owner="acme", token="tok")
 
     assert result["repo_count"] == 0
-    assert len(result["checks"]) == 14
+    assert len(result["checks"]) == 15
     by_id = {c["id"]: c for c in result["checks"]}
     assert by_id["organization_members_mfa_required"]["status"] == "pass"
-    others = [c for c in result["checks"] if c["id"] != "organization_members_mfa_required"]
+    # The workflow-token check is org level too (requires_repos is False): it ran against the stubbed response.
+    org_level = {"organization_members_mfa_required", "organization_workflow_token_read_only"}
+    others = [c for c in result["checks"] if c["id"] not in org_level]
     assert len(others) == 13
     assert all(c["status"] == "error" for c in others)
     assert all(c["value"] == "Check failed: could not fetch repository list" for c in others)
@@ -81,4 +83,4 @@ def test_only_org_mfa_opts_out_of_needing_the_repo_list():
         DefaultBranchNoForcePushCheck,
         *HYGIENE_CHECKS,
     ]
-    assert [cls.__name__ for cls in every_check if not cls.requires_repos] == ["OrgMFARequired"]
+    assert [cls.__name__ for cls in every_check if not cls.requires_repos] == ["OrgMFARequired", "OrgWorkflowTokenPermissions"]

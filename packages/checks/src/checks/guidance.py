@@ -97,4 +97,9 @@ GUIDANCE: dict[str, Guidance] = {
         _D + "code-security/secret-scanning/enabling-secret-scanning-features/enabling-push-protection-for-your-repository",
         "Repository admin", "repo", "{owner}/{repo}/settings/security_analysis",
     ),
+    "organization_workflow_token_read_only": Guidance(
+        ("Open the organization's Settings -> Actions -> General.", "Under Workflow permissions choose Read repository contents and packages permissions.", "Let individual workflows request more with an explicit permissions: block.",),
+        _D + "actions/security-for-github-actions/security-guides/automatic-token-authentication#modifying-the-permissions-for-the-github_token",
+        "Organization owner", "org", "organizations/{owner}/settings/actions",
+    ),
 }
