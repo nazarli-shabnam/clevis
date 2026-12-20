@@ -210,3 +210,18 @@ def test_digest_shows_no_score_delta_against_an_errored_previous_scan(db):
     body = digest_service.render_text(content)
     assert "Security score: 100/100 (not comparable with the previous scan" in body
     assert "up 50" not in body
+
+
+def test_digest_explains_a_missing_delta_when_the_previous_scan_had_no_score(db):
+    org = org_repo.get_or_create(db, github_login="digest-delta-unscored")
+    # Nothing was assessed in the previous scan, so it stored no score and scored a different set of checks.
+    scan_results_repo.insert(db, owner="digest-delta-unscored", score=None, total_checks=0, failed_checks=0, checks=[], tenant_id=org.tenant_id)
+    scan_results_repo.insert(db, owner="digest-delta-unscored", score=100, total_checks=1, failed_checks=0, checks=[_chk("a", "pass")], tenant_id=org.tenant_id)
+    _set_tenant(db, org.tenant_id)
+
+    content = digest_service.build_digest(db, tenant_id=org.tenant_id, org_login="digest-delta-unscored", period_label="weekly")
+
+    body = digest_service.render_text(content)
+    assert "not comparable with the previous scan" in body
+    assert "first recorded scan" not in body
+

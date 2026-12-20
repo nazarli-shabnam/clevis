@@ -172,7 +172,7 @@ def render_text(content: DigestContent) -> str:
     ]
     if content.latest_score is not None:
         delta = content.score_delta
-        if content.previous_score is not None and not content.scores_comparable:
+        if not content.scores_comparable:
             trend = " (not comparable with the previous scan: it had an errored check or scored different checks)"
         elif delta is None:
             trend = " (first recorded scan)"
