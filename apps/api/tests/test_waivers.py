@@ -143,7 +143,9 @@ def test_persist_scan_applies_waivers_so_the_stored_score_matches_the_response(d
     assert stored["checks"][0]["waived"]["owner"] == "o"
 
 
-def test_a_scan_with_a_waiver_is_not_compared_with_one_without(db, world):
+def test_a_waiver_does_not_change_the_basis_scans_are_compared_on(db, world):
+    """#1326: a waiver only hides a failure from the score, so a scan with one is still comparable with one without,
+    and a waiver that lapses surfaces as an ordinary score drop instead of being swallowed."""
     org = world["org"]
     first = _result({"id": BP, "status": "pass"}, {"id": MFA, "status": "pass"})
     scan_service.persist_scan(db, first, tenant_id=org.tenant_id)
@@ -151,8 +153,21 @@ def test_a_scan_with_a_waiver_is_not_compared_with_one_without(db, world):
     second = _result({"id": BP, "status": "fail"}, {"id": MFA, "status": "pass"})
     scan_service.persist_scan(db, second, tenant_id=org.tenant_id)
     assert second["checks"][0]["waived"]["owner"] == "o"
-    # A different scored set is not a real score change, so no drop alert is raised for it.
-    assert not scan_service.comparable_scans({"checks": first["checks"]}, {"checks": second["checks"]})
+    assert scan_service.comparable_scans({"checks": first["checks"]}, {"checks": second["checks"]})
+
+    # The waiver lapses: the same failing check is scored again, which is comparable with the waived scan.
+    lapsed = _result({"id": BP, "status": "fail"}, {"id": MFA, "status": "pass"})
+    assert scan_service.comparable_scans({"checks": second["checks"]}, {"checks": lapsed["checks"]})
+
+
+def test_a_waived_informational_or_not_applicable_check_still_changes_the_basis():
+    waived = {"id": "x", "status": "fail", "scored": False, "waived": {"owner": "o"}}
+    base = [{"id": "a", "status": "pass", "scored": True}]
+    for check in (
+        {**waived, "informational": True},
+        {**waived, "status": "not_applicable"},
+    ):
+        assert not scan_service.comparable_scans({"checks": base + [{"id": "x", "status": "fail", "scored": True}]}, {"checks": base + [check]})
 
 
 def _stored_with_waiver(db, org, extra=()):

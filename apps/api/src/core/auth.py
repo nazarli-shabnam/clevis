@@ -97,6 +97,9 @@ def start_session(db: Session, request: Request, user: User) -> str:
     The record is bookkeeping: if it cannot be written the sign-in still succeeds (the session is valid, just
     not listed), and the failure is logged. Commits.
     """
+    if user.disabled_at is not None:
+        # Every sign-in path ends here, so a disabled account cannot get a session by password, reset link or GitHub.
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This account is disabled")
     user_id = user.id  # read before any insert: a failed flush expires ``user`` and reading it then would raise
     token = create_access_token(user_id, user.email, user.is_workspace_admin, user.name, user.token_version)
     try:
@@ -153,6 +156,8 @@ def require_auth(
     db_user = db.query(User).filter(User.id == user_id).first()
     if db_user is None or db_user.token_version != payload.get("token_version", 0):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session revoked")
+    if db_user.disabled_at is not None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Account disabled")
     if db.get(RevokedToken, _revocation_key(token, payload)) is not None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session revoked")
     _touch_session(db, payload.get("jti"))
