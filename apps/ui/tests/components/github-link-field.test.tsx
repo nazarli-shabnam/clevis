@@ -59,6 +59,21 @@ describe("GithubLinkField", () => {
     await waitFor(() => expect(setSessionMock).toHaveBeenCalledWith("new", { id: 1 }, []))
   })
 
+  it("closes the confirmation, forgetting the password and any refusal, when cancelled", async () => {
+    meMock.mockResolvedValue({ id: 1, github_login: "octo", has_password: true })
+    unlinkMock.mockRejectedValue(new Error("Password is incorrect"))
+    renderField()
+    fireEvent.click(await screen.findByRole("button", { name: "Unlink GitHub account" }))
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "wrong-password" } })
+    fireEvent.click(screen.getByRole("button", { name: "Unlink GitHub account" }))
+    await screen.findByRole("alert")
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+    expect(screen.queryByLabelText("Password")).toBeNull()
+    expect(screen.queryByRole("alert")).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Unlink GitHub account" }))
+    expect(screen.getByLabelText("Password")).toHaveValue("")
+  })
+
   it("shows the API's reason when unlinking is refused", async () => {
     meMock.mockResolvedValue({ id: 1, github_login: "octo", has_password: true })
     unlinkMock.mockRejectedValue(new Error("Password is incorrect"))

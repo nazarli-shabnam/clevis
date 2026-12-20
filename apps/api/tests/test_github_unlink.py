@@ -72,8 +72,10 @@ def test_unlink_clears_the_identity_and_the_github_granted_memberships(client, d
     assert resp.status_code == 200
     db.refresh(user)
     assert (user.github_user_id, user.github_login, user.avatar_url) == (None, None, None)
-    sources = [m.source for m in db.query(Membership).filter(Membership.user_id == user.id).all()]
-    assert "github" not in sources and "invite" in sources
+    # Only the two orgs' rows: the account's own personal-tenant membership is not a GitHub grant and stays.
+    org_tenants = [github_org.tenant_id, invited_org.tenant_id]
+    sources = {m.tenant_id: m.source for m in db.query(Membership).filter(Membership.user_id == user.id, Membership.tenant_id.in_(org_tenants)).all()}
+    assert sources == {invited_org.tenant_id: "invite"}
     assert len(_audit(db, "auth.github_unlinked")) == 1
     assert len(_audit(db, "membership.github_unlinked")) == 1
     # The earlier session is signed out; the token in the response is the new one.
