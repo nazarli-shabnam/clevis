@@ -54,6 +54,13 @@ def _in_tenant(db: Session, tenant_id: int) -> None:
     db.execute(text(f"SET LOCAL app.tenant_id = {int(tenant_id)}"))
 
 
+def is_unclaimed_registration(user: User) -> bool:
+    """A self-registered row nobody has proven they own: unverified, no GitHub identity, not an admin. Whoever
+    later proves they own its address (GitHub sign-in, a confirmed email change) replaces it instead of being
+    blocked by it."""
+    return not user.email_verified and user.github_user_id is None and not user.is_workspace_admin
+
+
 def delete_account(db: Session, user: User) -> None:
     """Does everything in the caller's transaction and does not commit; the caller commits (or rolls back on
     any error, so nothing is half-deleted). Raises ``AccountDeletionRefused``."""

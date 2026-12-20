@@ -96,7 +96,8 @@ class _PerRepoCheck(Check):
         def safe(repo: dict) -> tuple[bool | None, int]:
             try:
                 return self._inspect(base_url, owner, repo, token)
-            except httpx.HTTPError:
+            except (httpx.HTTPError, KeyError, ValueError):
+                # A malformed response for one repo (missing key, bad base64) makes that repo unknown, not the whole check an error.
                 return None, 0
 
         with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
