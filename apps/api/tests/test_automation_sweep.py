@@ -433,6 +433,7 @@ def test_a_failed_scheduled_run_alerts_automation_failed_destinations_once_a_day
     with stack, patch("src.services.automation_sweep.notifications.notify_scheduled_automation_failed") as alert:
         run_automation_sweep(db)
         # The retry window (6 h) passes and the run fails again: still the same day, so no second message.
+        db.execute(text(f"SET app.tenant_id = {int(org.tenant_id)}"))  # audit_logs RLS: an UPDATE outside the tenant matches nothing
         db.execute(text("UPDATE audit_logs SET created_at = created_at - interval '7 hours' WHERE action LIKE '%.scheduled_failed'"))
         db.commit()
         run_automation_sweep(db)
@@ -444,6 +445,7 @@ def test_the_alert_repeats_after_a_day_and_counts_the_streak(db, org):
     stack, m = _sweep(token=None)
     with stack, patch("src.services.automation_sweep.notifications.notify_scheduled_automation_failed") as alert:
         run_automation_sweep(db)
+        db.execute(text(f"SET app.tenant_id = {int(org.tenant_id)}"))  # audit_logs RLS: an UPDATE outside the tenant matches nothing
         db.execute(text("UPDATE audit_logs SET created_at = created_at - interval '25 hours' WHERE action LIKE 'pr_nudge.%'"))
         db.commit()
         run_automation_sweep(db)
