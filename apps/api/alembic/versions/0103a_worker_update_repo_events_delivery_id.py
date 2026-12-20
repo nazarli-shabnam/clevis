@@ -9,15 +9,18 @@ a second one, so the event is counted once (issue #1388). 0036 gave the worker `
 Privilege change only: no data or schema change. Guarded on the role existing, so a deployment without
 ``WORKER_DB_PASSWORD`` (no ``clevis_worker``) is unaffected. Downgrade revokes the column grant again.
 
-Revision ID: 0103
-Revises: 0102
+Revision ID: 0103a
+Revises: 0103
+
+Numbering: two migrations were both numbered 0103 (this one, #1857, and public_badge_scan, #1385), which gave Alembic two
+heads. This one now follows public_badge_scan and is ``0103a``; 0104 follows it.
 Create Date: 2026-12-13
 """
 
 from alembic import op
 
-revision = "0103"
-down_revision = "0102"
+revision = "0103a"
+down_revision = "0103"
 branch_labels = None
 depends_on = None
 

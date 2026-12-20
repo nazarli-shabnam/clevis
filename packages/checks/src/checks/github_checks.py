@@ -43,10 +43,13 @@ class PaginationTruncatedError(RuntimeError):
 
 
 def _is_secondary_rate_limit(r: httpx.Response) -> bool:
-    """GitHub's secondary rate limit returns 403 (not 429), usually with Retry-After."""
+    """GitHub's secondary rate limit returns 403 (not 429), usually with Retry-After. Some responses carry
+    neither that nor an exhausted X-RateLimit-Remaining; only the message tells them from a permission refusal."""
     if r.status_code != 403:
         return False
-    return "Retry-After" in r.headers or r.headers.get("X-RateLimit-Remaining") == "0"
+    if "Retry-After" in r.headers or r.headers.get("X-RateLimit-Remaining") == "0":
+        return True
+    return "secondary rate limit" in r.text.lower()
 
 # Cap on a server-supplied Retry-After so a huge value can't stall a scan.
 _MAX_RETRY_AFTER_SECONDS = 60

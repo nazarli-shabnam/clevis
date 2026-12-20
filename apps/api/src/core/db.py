@@ -406,6 +406,18 @@ class User(Base):
     )
     email_verify_token: Mapped[str | None] = mapped_column(Text, nullable=True, unique=True)
     email_verify_token_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Set by a workspace admin (migration 0106): the account cannot sign in or use a session until it is cleared.
+    disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # TOTP two-factor (migration 0107). The secret is Fernet-encrypted; totp_enabled_at is NULL until the user
+    # confirmed a code; totp_last_step blocks replaying an accepted code; recovery codes are stored as hashes.
+    totp_secret_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
+    totp_enabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    totp_last_step: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    totp_recovery_hashes: Mapped[list | None] = mapped_column(JSONB, nullable=True)
+
+    @property
+    def mfa_enabled(self) -> bool:
+        return self.totp_enabled_at is not None
 
     @property
     def has_password(self) -> bool:
@@ -529,10 +541,26 @@ class NotificationPreference(Base):
     muted_kinds: Mapped[list[str]] = mapped_column(ARRAY(Text), nullable=False, server_default=text("'{}'"))
 
 
+class NotificationSnooze(Base):
+    """A notification kind or repository a user has snoozed in an org until ``until`` (#1289). Expired rows are
+    ignored on read; snoozing the same target again replaces the end time."""
+
+    __tablename__ = "notification_snoozes"
+    __table_args__ = (CheckConstraint("scope IN ('kind', 'repo')", name="ck_notification_snoozes_scope"),)
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), primary_key=True)
+    scope: Mapped[str] = mapped_column(String, primary_key=True)
+    target: Mapped[str] = mapped_column(String, primary_key=True)
+    until: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class Membership(Base):
     __tablename__ = "memberships"
     __table_args__ = (
         UniqueConstraint("tenant_id", "user_id", name="uq_memberships_tenant_user"),
+        # Created by 0047 and widened to include "pat" by 0101; `alembic check` does not compare CHECK constraints.
+        CheckConstraint("source IN ('github', 'invite', 'pat')", name="ck_memberships_source"),
         # The unique constraint leads with tenant_id, so "which tenants is this user in" needs its own index (0098).
         Index("ix_memberships_user_id", "user_id"),
     )
@@ -541,8 +569,9 @@ class Membership(Base):
     tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), nullable=False)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
     role: Mapped[str] = mapped_column(String, nullable=False)  # "admin" | "member"
-    # How access was granted: "github" (verified GitHub org status) or "invite" (accepted
-    # invitation). GitHub-driven reconciliation only ever demotes/deletes "github" rows.
+    # How access was granted: "github" (verified GitHub org status), "invite" (accepted
+    # invitation) or "pat" (org connected by pasting a PAT). GitHub-driven reconciliation only
+    # ever demotes/deletes "github" and "pat" rows.
     source: Mapped[str] = mapped_column(Text, nullable=False, default="github", server_default="github")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
@@ -648,6 +677,11 @@ class NotificationDestination(Base):
     # `score_drop` fires when a scan's score falls by at least this many points.
     min_score_drop: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("10"))
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+    # Alert filters (migration 0103), applied to the item-list events (new_critical_alert, sla_breach): only alerts at
+    # or above `min_severity` (low|medium|high|critical; NULL = all) and in a repo matching `repo_glob` (comma-separated
+    # case-insensitive globs; NULL = all) are sent. An alert with no severity (secret scanning) always passes the floor.
+    min_severity: Mapped[str | None] = mapped_column(String, nullable=True)
+    repo_glob: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Last time an alert claimed this destination; drives the cooldown (see notifications.notify_score_drop).
     last_notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # Delivery health (migration 0088), set by notification_repo.record_delivery after every send attempt.
@@ -656,6 +690,19 @@ class NotificationDestination(Base):
     last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     consecutive_failures: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class RepoOwner(Base):
+    """Who owns a repository, derived from its CODEOWNERS file by services/repo_owner_sweep.py (migration 0103).
+    A row with no owners means "looked, found none"; ``synced_at`` drives the re-check."""
+
+    __tablename__ = "repo_owners"
+
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), primary_key=True)
+    repo: Mapped[str] = mapped_column(String, primary_key=True)
+    owners: Mapped[list] = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+    source: Mapped[str] = mapped_column(String, nullable=False, server_default=text("'codeowners'"))
+    synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
 class CheckWaiver(Base):
