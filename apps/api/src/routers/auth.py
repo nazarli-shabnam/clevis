@@ -628,7 +628,10 @@ def request_email_change(
     new_email = body.new_email.lower()
     if new_email == user.email.lower():
         raise HTTPException(status_code=400, detail="That is already your email address")
-    if db.query(User).filter(func.lower(User.email) == new_email).first():
+    holder = db.query(User).filter(func.lower(User.email) == new_email).first()
+    # An unclaimed self-registration does not block the address: whoever opens the link in this mailbox replaces it
+    # (see confirm_email_change). Nothing is deleted here, since the requester has not proven the mailbox yet.
+    if holder is not None and not account_deletion.is_unclaimed_registration(holder):
         raise HTTPException(status_code=409, detail="An account with this email already exists")
     token = email_change.make_token(user, new_email)
     background.add_task(_send_email_change_email, new_email, token)
@@ -650,8 +653,20 @@ def confirm_email_change(
     user = db.query(User).filter(User.id == user_id).with_for_update().first()
     if user is None or not email_change.matches_current_state(fingerprint, user):
         raise invalid
-    if db.query(User).filter(func.lower(User.email) == new_email, User.id != user.id).first():
-        raise HTTPException(status_code=409, detail="An account with this email already exists")
+    replaced_user_id: int | None = None
+    holder = db.query(User).filter(func.lower(User.email) == new_email, User.id != user.id).with_for_update().first()
+    if holder is not None:
+        if not account_deletion.is_unclaimed_registration(holder):
+            raise HTTPException(status_code=409, detail="An account with this email already exists")
+        # The link reached this mailbox, which the unverified registrant never proved, so their row is replaced
+        # (as a GitHub sign-in does): deleting it frees the address and ends its sessions.
+        replaced_user_id = holder.id
+        set_session_user(db, holder.id)
+        try:
+            account_deletion.delete_account(db, holder)
+        except account_deletion.AccountDeletionRefused:
+            db.rollback()
+            raise HTTPException(status_code=409, detail="An account with this email already exists") from None
     old_email = user.email
     user.email = new_email
     user.email_verified = True
@@ -664,6 +679,8 @@ def confirm_email_change(
         db, user, "auth.email_changed", request=request,
         extra={"from": old_email, "to": new_email}, commit=False, email=old_email,
     )
+    if replaced_user_id is not None:
+        auth_audit.record(db, user, "auth.unverified_registration_replaced", extra={"replaced_user_id": replaced_user_id}, commit=False)
     try:
         db.commit()
     except IntegrityError:

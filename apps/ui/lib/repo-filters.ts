@@ -1,11 +1,35 @@
 import type { CsvColumn } from "@/lib/csv"
-import type { RepoSecurityResponse, RepoSummary } from "@/lib/api/types"
+import type { RepoSecurityResponse, RepoSecurityRow, RepoSummary } from "@/lib/api/types"
 
 export type VisibilityFilter = "all" | "public" | "private"
 export type StatusFilter = "all" | "active" | "archived"
 export type ProtectionFilter = "all" | "protected" | "unprotected"
 /** Default-branch protection per repo name, as fetched on demand (never inferred). */
 export type ProtectionMap = ReadonlyMap<string, RepoSecurityResponse["branch_protection"]>
+
+/** A repository's security score from the Security matrix (0-100), joined by name once the matrix was loaded on request. */
+export interface RepoScore {
+  score: number
+  /** Dimensions the token could not evaluate; they are left out of the score. */
+  unknown: string[]
+}
+export type ScoreMap = ReadonlyMap<string, RepoScore>
+
+/** How many repositories "Worst 10" keeps. */
+export const WORST_COUNT = 10
+
+/** The matrix rows keyed by repository name (a row may name it "owner/repo"). */
+export function scoresFromMatrix(rows: readonly RepoSecurityRow[]): ScoreMap {
+  return new Map(rows.map((r) => [r.repo.split("/").pop() as string, { score: r.score, unknown: r.unknown_dimensions }]))
+}
+
+/** The `n` lowest-scoring of `repos` (ties by name); repositories with no score are not candidates. */
+export function worstRepos(repos: readonly RepoSummary[], scores: ScoreMap, n: number = WORST_COUNT): RepoSummary[] {
+  return repos
+    .filter((r) => scores.has(r.name))
+    .sort((a, b) => scores.get(a.name)!.score - scores.get(b.name)!.score || a.name.localeCompare(b.name))
+    .slice(0, n)
+}
 
 export interface RepoFilters {
   /** "" = any language */
@@ -64,8 +88,8 @@ export function filterRepos(
 
 /** CSV columns for the repository export. Protection is only known for repos that were checked, so an
  * unchecked repo reads "unknown" rather than being reported as protected or unprotected. */
-export function repoCsvColumns(protection: ProtectionMap, now: number = Date.now()): CsvColumn<RepoSummary>[] {
-  return [
+export function repoCsvColumns(protection: ProtectionMap, now: number = Date.now(), scores?: ScoreMap): CsvColumn<RepoSummary>[] {
+  const columns: CsvColumn<RepoSummary>[] = [
     { header: "Repository", value: (r) => r.full_name },
     { header: "Visibility", value: (r) => (r.private ? "private" : "public") },
     { header: "Archived", value: (r) => (r.archived ? "yes" : "no") },
@@ -78,9 +102,15 @@ export function repoCsvColumns(protection: ProtectionMap, now: number = Date.now
     { header: `No push in ${STALE_DAYS}+ days`, value: (r) => (isStale(r, now) ? "yes" : "no") },
     { header: "URL", value: (r) => r.html_url },
   ]
+  // Only once the matrix was loaded: an unscored repository is blank, never 0.
+  if (scores && scores.size > 0) {
+    columns.splice(8, 0, { header: "Security score", value: (r) => scores.get(r.name)?.score ?? "" })
+  }
+  return columns
 }
 
-export type RepoSort = "pushed" | "stars" | "name"
+/** "score" (lowest first) needs the matrix loaded on request, so it is never written to the URL. */
+export type RepoSort = "pushed" | "stars" | "name" | "score"
 export const DEFAULT_REPO_SORT: RepoSort = "pushed"
 
 /** What the Repositories page keeps in the URL so a view can be bookmarked or shared. The protection filter
@@ -97,7 +127,7 @@ export function repoViewToParams(view: RepoView): URLSearchParams {
   const params = new URLSearchParams()
   const { filters } = view
   if (view.search) params.set("q", view.search)
-  if (view.sort !== DEFAULT_REPO_SORT) params.set("sort", view.sort)
+  if (view.sort !== DEFAULT_REPO_SORT && view.sort !== "score") params.set("sort", view.sort)
   if (filters.language) params.set("lang", filters.language)
   if (filters.visibility !== "all") params.set("visibility", filters.visibility)
   if (filters.status !== "all") params.set("status", filters.status)
