@@ -11,12 +11,13 @@ from sqlalchemy.orm import Session
 
 from src.core.auth import UserOut, require_auth
 from src.core.path_params import Owner, Repo
-from src.core.db import Org, RepoEventDailyCount, RepoOwner, get_db
+from src.core.db import Org, RepoEventDailyCount, RepoOwner, SecurityAlert, get_db
 from src.core.rbac import OrgContext, assert_owner_matches_org, require_org_role, set_tenant_session_context
 from src.repositories import installation_repo, org_repo, tenant_repo
 from src.schemas.repos import (
     RepoListInput,
     RepoFlowMetricsResponse,
+    OwnedReposResponse,
     RepoListResponse,
     RepoPullsInput,
     RepoPullsResponse,
@@ -285,6 +286,44 @@ def org_repo_owners(
     been looked at yet; the sweep fills in a bounded batch per hour, so a large org completes over a day."""
     rows = db.query(RepoOwner.repo, RepoOwner.owners).filter(RepoOwner.tenant_id == ctx.org.tenant_id).all()
     return {repo: owners for repo, owners in rows}
+
+
+@router.get("/orgs/{org_login}/repos/owned-by-me", response_model=OwnedReposResponse)
+def org_repos_owned_by_me(
+    org_login: str,
+    ctx: OrgContext = Depends(require_org_role(min_role="member")),
+    user: UserOut = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
+    """Repositories whose CODEOWNERS name the caller by their GitHub login (``@login``), with their open critical
+    and high alerts, most critical first. Team owners (``@org/team``) are not resolved, so a repo owned only through
+    a team does not appear."""
+    login = (user.github_login or "").lower()
+    if not login:
+        return OwnedReposResponse(github_login=None, repos=[])
+    rows = db.query(RepoOwner.repo, RepoOwner.owners).filter(RepoOwner.tenant_id == ctx.org.tenant_id).all()
+    mine = sorted(repo for repo, owners in rows if f"@{login}" in {o.lower() for o in owners})
+    counts: dict[str, dict[str, int]] = {}
+    if mine:
+        alert_rows = (
+            db.query(SecurityAlert.repo, SecurityAlert.severity, func.count())
+            .filter(
+                SecurityAlert.tenant_id == ctx.org.tenant_id,
+                SecurityAlert.state == "open",
+                SecurityAlert.severity.in_(("critical", "high")),
+                func.lower(SecurityAlert.repo).in_([f"{org_login}/{r}".lower() for r in mine]),
+            )
+            .group_by(SecurityAlert.repo, SecurityAlert.severity)
+            .all()
+        )
+        for full, severity, n in alert_rows:
+            counts.setdefault(full.lower().split("/", 1)[-1], {})[severity] = n
+    repos = [
+        {"repo": r, "critical": counts.get(r.lower(), {}).get("critical", 0), "high": counts.get(r.lower(), {}).get("high", 0)}
+        for r in mine
+    ]
+    repos.sort(key=lambda r: (-r["critical"], -r["high"], r["repo"]))
+    return OwnedReposResponse(github_login=user.github_login, repos=repos)
 
 
 @router.post("/me/repos/{owner}", response_model=RepoListResponse)
