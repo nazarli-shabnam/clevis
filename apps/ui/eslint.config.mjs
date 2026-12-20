@@ -1,18 +1,32 @@
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { FlatCompat } from "@eslint/eslintrc";
+import coreWebVitals from "eslint-config-next/core-web-vitals";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-
-const compat = new FlatCompat({
-  baseDirectory: __dirname,
-});
+// eslint-config-next 16 turns on the React Compiler rules of eslint-plugin-react-hooks 7. They flag long-standing
+// patterns across the app (state set from effects, reads of Date.now() or refs during render) that are not bugs,
+// so they stay off until the app is moved over deliberately; the rules the app already followed are unchanged.
+const reactCompilerRules = [
+  "set-state-in-effect",
+  "purity",
+  "refs",
+  "immutability",
+  "static-components",
+  "use-memo",
+  "preserve-manual-memoization",
+  "globals",
+  "incompatible-library",
+  "error-boundaries",
+  "unsupported-syntax",
+  "config",
+  "gating",
+];
 
 const eslintConfig = [
   {
     ignores: [".next/**", "node_modules/**", "out/**"],
   },
-  ...compat.extends("next/core-web-vitals"),
+  ...coreWebVitals,
+  {
+    rules: Object.fromEntries(reactCompilerRules.map((name) => [`react-hooks/${name}`, "off"])),
+  },
 ];
 
 export default eslintConfig;
