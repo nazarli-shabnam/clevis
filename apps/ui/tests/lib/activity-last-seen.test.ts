@@ -11,6 +11,7 @@ const LEGACY_KEY = "activity_last_seen_at";
 
 beforeEach(() => localStorage.clear());
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   localStorage.clear();
 });
@@ -32,12 +33,15 @@ describe("activity stamps", () => {
   });
 
   it("keeps one account's stamp away from another account", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-20T12:00:00.000Z"));
     writeActivityLastSeen("org", "acme");
     const first = readActivityLastSeen("org", "acme");
 
+    vi.setSystemTime(new Date("2026-12-20T12:00:01.000Z"));
     writeActivityLastSeen("org", "other");
 
-    expect(localStorage.getItem(activityLastSeenKey("org", "other"))).not.toBeNull();
+    expect(readActivityLastSeen("org", "other")).not.toBe(first);
     expect(readActivityLastSeen("org", "acme")).toBe(first);
     expect(readActivityLastSeen("user", "acme")).toBeNull();
   });
