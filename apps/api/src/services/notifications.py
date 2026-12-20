@@ -559,8 +559,19 @@ def notify_membership_changes(
     if not changes:
         return
 
+    def context(c: dict, safe) -> str:
+        # The role move and where the membership came from, so "had their role changed" is not all a reader gets.
+        bits = []
+        if c.get("previous_role") and c.get("role") and c["previous_role"] != c["role"]:
+            bits.append(f"role {safe(str(c['previous_role']))} to {safe(str(c['role']))}")
+        elif c.get("previous_role"):
+            bits.append(f"was {safe(str(c['previous_role']))}")
+        if c.get("source"):
+            bits.append(f"{safe(str(c['source']))} membership")
+        return f" [{', '.join(bits)}]" if bits else ""
+
     def render(safe) -> str:
-        shown = "; ".join(f"{safe(c['subject'])} {c['detail']} (by {safe(c['by'])})" for c in changes[:5])
+        shown = "; ".join(f"{safe(c['subject'])} {c['detail']} (by {safe(c['by'])}){context(c, safe)}" for c in changes[:5])
         more = f" and {len(changes) - 5} more" if len(changes) > 5 else ""
         return f"Clevis: {len(changes)} membership change{'s' if len(changes) != 1 else ''} in {org_login}: {shown}{more}."
 

@@ -127,12 +127,19 @@ def run_membership_alert_sweep(db: Session) -> None:
                     AuditLog.tenant_id == tenant_id,
                     AuditLog.id > last,
                     AuditLog.action.like("membership.%"),
-                    AuditLog.created_at <= cutoff,
                 )
                 .order_by(AuditLog.id)
                 .limit(_MAX_PER_TICK)
                 .all()
             )
+            # Only the unbroken run of settled rows: the cursor moves to the last one, so a settled row behind a
+            # younger lower-id one (a slow transaction still committing) would carry the cursor past it for good.
+            settled = []
+            for r in rows:
+                if r.created_at is None or r.created_at > cutoff:
+                    break
+                settled.append(r)
+            rows = settled
             if not rows:
                 db.commit()  # release the advisory slot
                 continue

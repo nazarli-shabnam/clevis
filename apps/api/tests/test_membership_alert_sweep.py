@@ -110,6 +110,36 @@ def test_subscribed_destinations_get_the_message_and_others_do_not(db, org):
     assert "a@m.com was removed from the organization (by b@m.com)" in str(send.call_args)
 
 
+def test_a_settled_row_behind_a_younger_lower_one_waits_so_the_cursor_never_skips_it(db, org):
+    _sweep(db)
+    _row(db, org, "membership.remove", payload={"user_id": 99998}, created_at=datetime.now(timezone.utc))  # still settling
+    later = _row(db, org, "membership.remove", payload={"user_id": 99999})  # older timestamp, higher id
+
+    assert not _sweep(db).called  # the unsettled row ahead of it holds the whole batch back
+
+    through = max(json.loads(r.payload)["through_id"] for r in _cursor_rows(db, org))
+    assert through < later.id
+
+
+def test_the_message_names_the_role_move_and_where_the_membership_came_from(db, org):
+    notification_repo.create(
+        db, tenant_id=org.tenant_id, kind="slack", name="on", encrypted_url="v2:x", events=["membership_changed"],
+        min_score_drop=10, enabled=True,
+    )
+    change = {
+        "subject": "a@m.com", "by": "b@m.com", "detail": "had their role changed", "action": "membership.update",
+        "previous_role": "admin", "role": "member", "source": "invite",
+    }
+    with patch("src.services.notifications.send", return_value=(True, "ok")) as send, patch(
+        "src.services.notifications.allowed_emails_for", return_value=set()
+    ):
+        notifications.notify_membership_changes(db, org.tenant_id, "acme-m", [change, {**change, "previous_role": "member", "role": None, "source": None}])
+
+    text = str(send.call_args)
+    assert "had their role changed (by b@m.com) [role admin to member, invite membership]" in text
+    assert "(by b@m.com) [was member]" in text
+
+
 def test_payload_tolerates_rows_that_are_not_a_json_object():
     from src.services.membership_alert_sweep import _payload
 
