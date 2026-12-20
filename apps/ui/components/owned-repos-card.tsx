@@ -36,7 +36,7 @@ export function OwnedReposCard({ org }: { org: string }) {
                 {r.repo}
               </Link>
               <Link
-                href={`/security/burndown?repo=${encodeURIComponent(`${org}/${r.repo}`)}`}
+                href={`/security/burndown?kind=all&repo=${encodeURIComponent(`${org}/${r.repo}`)}`}
                 className={`ml-auto font-mono ${r.critical > 0 ? "text-destructive" : r.high > 0 ? "text-warning" : "text-muted-foreground"}`}
               >
                 {r.critical} critical · {r.high} high

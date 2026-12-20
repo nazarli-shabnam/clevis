@@ -317,7 +317,8 @@ def org_repos_owned_by_me(
             .all()
         )
         for full, severity, n in alert_rows:
-            counts.setdefault(full.lower().split("/", 1)[-1], {})[severity] = n
+            bucket = counts.setdefault(full.lower().split("/", 1)[-1], {})
+            bucket[severity] = bucket.get(severity, 0) + n
     repos = [
         {"repo": r, "critical": counts.get(r.lower(), {}).get("critical", 0), "high": counts.get(r.lower(), {}).get("high", 0)}
         for r in mine

@@ -24,7 +24,7 @@ describe("OwnedReposCard (#1351)", () => {
     ownedMock.mockResolvedValue({ github_login: "alice", repos: [{ repo: "api", critical: 2, high: 1 }, { repo: "docs", critical: 0, high: 0 }] });
     renderCard();
     const link = await screen.findByRole("link", { name: "2 critical · 1 high" });
-    expect(link).toHaveAttribute("href", "/security/burndown?repo=acme%2Fapi");
+    expect(link).toHaveAttribute("href", "/security/burndown?kind=all&repo=acme%2Fapi");
     expect(screen.getByRole("link", { name: "api" })).toHaveAttribute("href", "/repos/acme~api/cache");
     expect(screen.getByText("0 critical · 0 high")).toBeInTheDocument();
   });
