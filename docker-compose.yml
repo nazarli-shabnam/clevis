@@ -53,7 +53,7 @@ services:
   # required, mirroring DB_PASSWORD.
   redis:
     container_name: redis
-    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    image: redis:8-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
     mem_limit: 256m
     # Hardening (#1689): no setuid escalation inside the container and a cap on process count. Capabilities stay
     # at Docker's default here because the official image starts as root.
@@ -84,7 +84,7 @@ services:
   # the auth secret is mounted into the api only, so the worker still never receives AUTH_SECRET.
   init-secrets:
     container_name: init-secrets
-    image: busybox:1.38@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
+    image: busybox:1.38@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5
     mem_limit: 32m
     security_opt:
       - no-new-privileges:true
