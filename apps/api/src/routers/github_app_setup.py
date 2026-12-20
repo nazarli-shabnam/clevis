@@ -20,7 +20,7 @@ from src.core.auth import UserOut, require_workspace_admin
 from src.core.db import GitHubAppCredentials, User, get_db
 from src.repositories import audit_repo, tenant_repo
 from src.routers.webhooks import SUBSCRIBED_EVENT_TYPES
-from src.services import app_permissions, github_app, github_app_credentials, github_app_manifest
+from src.services import app_permissions, github_app, github_app_credentials, github_app_manifest, installation_health
 from src.services.github_app_manifest import ManifestError
 
 logger = logging.getLogger(__name__)
@@ -106,6 +106,30 @@ def app_status(_user: UserOut = Depends(require_workspace_admin)) -> AppStatus:
             else:
                 status.app_check_error = "GitHub did not return the App's permissions."
     return status
+
+
+class InstallationHealthOut(BaseModel):
+    installation_id: int
+    account_login: str
+    account_type: str | None
+    state: str  # ok | suspended | not_connected | gone_on_github
+    suspended_at: str | None = None
+
+
+@router.get("/installations", response_model=list[InstallationHealthOut])
+def installations_health(
+    db: Session = Depends(get_db), _user: UserOut = Depends(require_workspace_admin)
+) -> list[InstallationHealthOut]:
+    """The App's installations on GitHub next to the ones Clevis has stored, differences first: suspended by
+    GitHub, installed but never connected in Clevis, and stored but no longer on GitHub (a missed uninstall)."""
+    try:
+        listed = github_app.list_installations()
+    except github_app.GitHubAppNotConfigured:
+        raise HTTPException(status_code=409, detail="The GitHub App is not configured.")
+    except (httpx.HTTPError, ValueError, TypeError, jwt.PyJWTError):
+        logger.warning("could not list the GitHub App's installations", exc_info=True)
+        raise HTTPException(status_code=502, detail="Could not read the App's installations from GitHub.")
+    return [InstallationHealthOut(**vars(h)) for h in installation_health.compare(listed, installation_health.stored_installations(db))]
 
 
 @router.post("/manifest", response_model=ManifestResponse)

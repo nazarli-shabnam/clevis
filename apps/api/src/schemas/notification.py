@@ -12,6 +12,7 @@ EventName = Literal[
     "stale_pr_summary",
     "automation_failed",
     "sla_breach",
+    "membership_changed",
 ]
 
 
