@@ -923,6 +923,8 @@ export const api = {
       ),
   },
   apiTokens: {
+    // The trimmed OpenAPI document of the routes an API token can call (public; nothing else is published).
+    reference: () => get<{ paths: Record<string, Record<string, { summary?: string; description?: string; "x-required-scope"?: string }>> }>("/api/v1/openapi.json"),
     list: (orgLogin: string) => get<ApiToken[]>(`/orgs/${encodeURIComponent(orgLogin)}/api-tokens`),
     // expiresInDays: omit for a token that never expires.
     create: (orgLogin: string, name: string, expiresInDays?: number) =>

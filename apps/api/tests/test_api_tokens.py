@@ -998,3 +998,23 @@ def test_score_api_reports_the_score_without_waivers_only_when_a_check_is_waived
     _waived_scan(db, acme["org"])
     body = _client(db).get("/api/v1/orgs/acme/score", headers=_bearer(token)).json()
     assert body["score"] == 100 and body["score_without_waivers"] == 50 and body["waivers_add"] == 50
+
+
+def test_token_openapi_lists_only_the_token_callable_routes():
+    """The trimmed reference (#1345): only /api/v1 routes, each with its scope and bearer auth, no settings routes."""
+    import src.routers.api_tokens as mod
+
+    mod._token_openapi = None
+    app = FastAPI()
+    app.include_router(tokens_router)
+    doc = TestClient(app).get("/api/v1/openapi.json").json()
+    mod._token_openapi = None
+
+    assert set(doc["paths"]) == {"/api/v1/orgs/{org_login}/score", "/api/v1/orgs/{org_login}/scan"}
+    for methods in doc["paths"].values():
+        for operation in methods.values():
+            assert operation["x-required-scope"] == "read"
+            assert operation["security"] == [{"bearerToken": []}]
+    assert doc["components"]["securitySchemes"]["bearerToken"]["scheme"] == "bearer"
+    assert "ScoreOut" in doc["components"]["schemas"]
+
