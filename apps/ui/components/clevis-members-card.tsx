@@ -2,11 +2,12 @@
 
 import { useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { CircleNotch } from "@phosphor-icons/react"
+import { CircleNotch, DownloadSimple } from "@phosphor-icons/react"
 import { api } from "@/lib/api/client"
 import { SectionError } from "@/components/section-error"
 import { Button } from "@/components/ui/button"
 import { ConfirmDialog } from "@/components/ui/confirm-dialog"
+import { downloadBlob } from "@/lib/download"
 import type { OrgMembership } from "@/lib/api/types"
 
 /** Who has Clevis access to the org. Members that mirror GitHub are read-only (the next GitHub sync would
@@ -36,11 +37,25 @@ export function ClevisMembersCard({ orgLogin }: { orgLogin: string }) {
     },
   })
 
+  // The access review for an auditor: role, source, joined, last sign-in and 2FA for everyone, not just this list.
+  const exportCsv = useMutation({
+    mutationFn: () => api.orgMemberships.exportCsv(orgLogin),
+    onSuccess: ({ blob, filename }) => downloadBlob(filename, blob),
+  })
+
   return (
     <div className="card mb-4">
-      <div className="px-4 py-3 border-b border-border">
+      <div className="px-4 py-3 border-b border-border flex items-center justify-between gap-3">
         <span className="section-title">Clevis access</span>
+        <Button size="sm" variant="outline" onClick={() => exportCsv.mutate()} disabled={exportCsv.isPending}>
+          <DownloadSimple className="size-3.5" /> {exportCsv.isPending ? "Preparing…" : "Export CSV"}
+        </Button>
       </div>
+      {exportCsv.isError && (
+        <p role="alert" className="px-4 pt-3 text-xs text-destructive">
+          Couldn&apos;t export: {exportCsv.error instanceof Error ? exportCsv.error.message : "unknown error"}
+        </p>
+      )}
       <p className="px-4 pt-3 text-xs text-muted-foreground">
         Everyone with access to {orgLogin} in Clevis. Members managed by GitHub follow their GitHub organization role;
         invited members can be changed or removed here. An organization always keeps at least one admin.
