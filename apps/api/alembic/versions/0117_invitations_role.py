@@ -8,19 +8,18 @@ Data risk: a constant default rewrites no rows (PostgreSQL 11+) and every existi
 what it always granted. Downgrade drops the column, losing only the choice on invitations still pending (they would then
 grant ``member``). No grant change: ``clevis_api`` holds table-level privileges on ``invitations``.
 
-Numbering: follows ``0107``. Open PRs claim ``0108`` (#1905, #1910), ``0109`` (#1914) and ``0110`` (#1915), all off
-``0107``; this file takes ``0111``. Whichever merges last must re-point ``down_revision`` to the real head.
+Numbering: off ``0112``, the head on main when this was written. Open PRs claim the numbers after it off the same head; whichever lands later renumbers and re-points ``down_revision``.
 
-Revision ID: 0111
-Revises: 0107
+Revision ID: 0117
+Revises: 0112
 Create Date: 2026-12-20
 """
 
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0111"
-down_revision = "0107"
+revision = "0117"
+down_revision = "0112"
 branch_labels = None
 depends_on = None
 

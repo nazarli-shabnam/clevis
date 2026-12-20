@@ -599,7 +599,7 @@ class Invitation(Base):
         String, nullable=False, default="pending", server_default=text("'pending'")
     )  # pending|accepted|revoked
     invited_by_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
-    # The role accepting grants ("member" | "admin"); migration 0111. Never changes an existing membership.
+    # The role accepting grants ("member" | "admin"); migration 0117. Never changes an existing membership.
     role: Mapped[str] = mapped_column(Text, nullable=False, default="member", server_default=text("'member'"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
