@@ -1,6 +1,6 @@
 import json
 
-from sqlalchemy import cast, func, text
+from sqlalchemy import and_, cast, func, or_, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session, defer
 
@@ -74,15 +74,19 @@ def get_job(db: Session, job_id: int) -> Job | None:
 
 
 def list_recent_by_type(
-    db: Session, job_type: str, *, owner: str, actor: str | None = None, tenant_id: int | None = None, limit: int = 20
+    db: Session, job_type: str, *, owner: str, actor_user_id: int | None = None, actor_email: str | None = None, tenant_id: int | None = None, limit: int = 20
 ) -> list[dict]:
     """Newest jobs of a type for one GitHub owner (login, matched case-insensitively against the
-    payload's `owner`), optionally only those enqueued by `actor` and/or belonging to `tenant_id`.
+    payload's `owner`), optionally only those enqueued by `actor_user_id` (rows written before the id was recorded
+    match on `actor_email` instead) and/or belonging to `tenant_id`.
     jobs has no RLS, so an unscoped read would mix other orgs' and users' jobs."""
     payload = cast(Job.payload, JSONB)
     query = db.query(Job).filter(Job.job_type == job_type, func.lower(payload["owner"].astext) == owner.lower())
-    if actor is not None:
-        query = query.filter(payload["actor"].astext == actor)
+    if actor_user_id is not None:
+        by_id = payload["actor_user_id"].astext == str(actor_user_id)
+        query = query.filter(
+            or_(by_id, and_(payload["actor_user_id"].astext.is_(None), payload["actor"].astext == actor_email))
+        )
     if tenant_id is not None:
         query = query.filter(Job.tenant_id == tenant_id)
     rows = (

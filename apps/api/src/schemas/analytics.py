@@ -213,6 +213,8 @@ class LatestScanOut(BaseModel):
     failed_checks: int
     scanned_at: datetime
     checks: list[dict]
+    # The instance's ``stale_scan_days``: past this many days the UI warns the score may be out of date.
+    stale_after_days: int = 7
 
 
 class ScanExportEntry(ScanHistoryEntry):

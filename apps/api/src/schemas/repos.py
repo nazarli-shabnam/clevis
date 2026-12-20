@@ -127,3 +127,16 @@ class RepoSecurityResponse(BaseModel):
     repository: str
     branch_protection: str  # "protected" | "unprotected" | "unknown"
     secret_scanning: str  # "enabled" | "disabled" | "unknown"
+
+
+class OwnedRepo(BaseModel):
+    repo: str
+    # Open alerts in the stored security alert table (webhook-ingested plus the open-alert backfill).
+    critical: int
+    high: int
+
+
+class OwnedReposResponse(BaseModel):
+    # The GitHub login matched against CODEOWNERS; None when the account has no linked GitHub identity.
+    github_login: str | None
+    repos: list[OwnedRepo]

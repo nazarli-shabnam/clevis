@@ -167,6 +167,29 @@ def get_installation(installation_id: int) -> dict:
     return resp.json()
 
 
+def list_installations(*, max_pages: int = 20) -> list[dict]:
+    """Every installation of the App (``GET /app/installations``, App JWT), each with ``id``, ``account`` and
+    ``suspended_at``. Raises like ``get_installation``; a listing longer than ``max_pages`` pages is refused
+    rather than returned short, since a missing installation reads as "gone on GitHub"."""
+    headers = {
+        "Authorization": f"Bearer {generate_app_jwt()}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    out: list[dict] = []
+    with httpx.Client(timeout=20) as client:
+        for page in range(1, max_pages + 1):
+            resp = client.get(
+                f"{settings.github_api_base}/app/installations", headers=headers, params={"per_page": 100, "page": page}
+            )
+            resp.raise_for_status()
+            batch = resp.json()
+            out.extend(batch)
+            if len(batch) < 100:
+                return out
+    raise ValueError("The App has more installations than Clevis lists in one pass.")
+
+
 def get_app() -> dict:
     """The App itself (``GET /app``, App JWT): its registered ``permissions`` and ``owner``. What the App
     requests bounds what any installation can be granted. Raises like ``get_installation``."""

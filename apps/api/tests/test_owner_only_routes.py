@@ -2,6 +2,7 @@
 per-org column to scope by), plus auth enforcement for the actions-cache routes.
 """
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import text
@@ -64,6 +65,17 @@ def test_single_job_hidden_from_a_different_user(db):
         )
     )
     resp = _client(jobs_router, db, _NON_OWNER, prefix="/jobs").get("/jobs/9992")
+    assert resp.status_code == 404
+
+
+@pytest.mark.parametrize("payload", ["not json", "[]", "null"])
+def test_single_job_with_an_unreadable_payload_belongs_to_nobody(db, payload):
+    # A payload that is not a JSON object names no owner, so nobody may read the job by id.
+    db.execute(
+        text("INSERT INTO jobs (id, job_type, payload, status) VALUES (9994, 'github.clear_actions_cache', :p, 'done')"),
+        {"p": payload},
+    )
+    resp = _client(jobs_router, db, _NON_OWNER, prefix="/jobs").get("/jobs/9994")
     assert resp.status_code == 404
 
 
