@@ -168,6 +168,7 @@ export type AlertEvent =
   | "stale_pr_summary"
   | "automation_failed"
   | "sla_breach"
+  | "membership_changed"
 
 /** A pending invitation addressed to the signed-in, verified user; `token` is the accept link's token. */
 export interface MyInvitation {
