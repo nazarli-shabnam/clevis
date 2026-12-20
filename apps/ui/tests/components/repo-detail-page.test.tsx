@@ -284,6 +284,40 @@ describe("RepoDetailPage", () => {
     expect(captions).toHaveLength(2);
   });
 
+  it("can show the calendar without bot pushes when the aggregate knows who pushed (#1416)", async () => {
+    reposStatsMock.mockResolvedValue({
+      repository: "acme/demo",
+      commit_activity: Array.from({ length: 4 }, (_, i) => ({
+        week: 1700000000 + i * 604800, total: 10, days: [], human_total: i, human_days: [],
+      })),
+      commit_activity_source: "aggregate",
+      participation: {},
+      contributors: [],
+    });
+
+    renderPage();
+
+    expect(await screen.findByRole("img", { name: /4 weeks, 40 in total/ })).toBeInTheDocument();
+    fireEvent.click(await screen.findByLabelText("Human activity only"));
+    expect(await screen.findByRole("img", { name: /4 weeks, 6 in total/ })).toBeInTheDocument();
+  });
+
+  it("has no human-only toggle for GitHub's own stats, which cannot tell who pushed", async () => {
+    reposStatsMock.mockResolvedValue({
+      repository: "acme/demo",
+      commit_activity: Array.from({ length: 4 }, (_, i) => ({ week: 1700000000 + i * 604800, total: i + 1, days: [] })),
+      commit_activity_source: "github",
+      participation: {},
+      contributors: [],
+    });
+
+    const { queryClient } = renderPage();
+    await waitFor(() => {
+      expect(queryClient.getQueryState(["repo-detail-stats", "acme", "demo", ""])?.status).toBe("success");
+    });
+    expect(screen.queryByLabelText("Human activity only")).not.toBeInTheDocument();
+  });
+
   it("does not show the estimated caption when the source is github", async () => {
     reposStatsMock.mockResolvedValue({
       repository: "acme/demo",

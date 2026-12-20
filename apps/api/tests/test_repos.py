@@ -485,14 +485,14 @@ def acme_org_with_installation(db, acme_org):
     return acme_org
 
 
-def _insert_daily_count(db, tenant_id, *, repo, event_type, day, count):
+def _insert_daily_count(db, tenant_id, *, repo, event_type, day, count, bot_count=0):
     db.execute(text(f"SET app.tenant_id = {int(tenant_id)}"))
     db.execute(
         text(
-            "INSERT INTO repo_event_daily_counts (tenant_id, repo, event_type, day, count) "
-            "VALUES (:tenant_id, :repo, :event_type, :day, :count)"
+            "INSERT INTO repo_event_daily_counts (tenant_id, repo, event_type, day, count, bot_count) "
+            "VALUES (:tenant_id, :repo, :event_type, :day, :count, :bot_count)"
         ),
-        {"tenant_id": tenant_id, "repo": repo, "event_type": event_type, "day": day, "count": count},
+        {"tenant_id": tenant_id, "repo": repo, "event_type": event_type, "day": day, "count": count, "bot_count": bot_count},
     )
     db.commit()
 
@@ -972,3 +972,15 @@ def test_personal_repo_routes_need_a_token_and_respect_the_org_role_gate(repos_c
     with patch("src.routers.repos.resolve_owner_token", side_effect=InsufficientOrgRole("admin role required")):
         resp = repos_client.post(url, json={"token": _PAT})
     assert resp.status_code == 403 and "admin role required" in resp.json()["detail"]
+
+
+def test_repo_stats_aggregate_also_reports_the_week_without_bot_pushes(repos_client, db, acme_org_with_installation):
+    today = datetime.now(timezone.utc).date()
+    _insert_daily_count(db, acme_org_with_installation.tenant_id, repo="acme/demo", event_type="push", day=today, count=5, bot_count=4)
+
+    with patch("src.routers.repos.GitHubClient") as mock_client:
+        mock_client.return_value.request.side_effect = _stats_side_effect(repo_meta=_REPO_META, release_error=_not_found())
+        week = repos_client.post("/me/repos/acme/demo/stats", json={"token": _PAT}).json()["commit_activity"][-1]
+
+    assert (week["total"], week["human_total"]) == (5, 1)
+    assert sum(week["days"]) == 5 and sum(week["human_days"]) == 1 and len(week["human_days"]) == 7

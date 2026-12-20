@@ -419,6 +419,19 @@ describe("SecurityPage", () => {
     expect(screen.getByRole("button", { name: "Rescan" })).toBeInTheDocument();
   });
 
+  it("warns that a stored scan is old and offers to scan now (#1413)", async () => {
+    orgsMineMock.mockResolvedValue([{ org_login: "acme", role: "member" }]);
+    analyticsLatestScanMock.mockResolvedValue({ ...STORED_SCAN, scanned_at: new Date(Date.now() - 9 * 86_400_000).toISOString(), stale_after_days: 7 });
+    analyticsOverviewMock.mockResolvedValue({ owner: "acme", score: 100, total_checks: 1, failed_checks: 0, repo_count: 1, checks: [] });
+    renderPage();
+    fireEvent.change(screen.getByPlaceholderText("e.g. octocat"), { target: { value: "acme" } });
+
+    expect(await screen.findByText(/so this score may be out of date/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Scan now" }));
+    await waitFor(() => expect(analyticsOverviewMock).toHaveBeenCalled());
+    orgsMineMock.mockResolvedValue([]); // the mock is shared; later tests expect no memberships
+  });
+
   it("replaces the stored results with the fresh ones when a rescan finishes", async () => {
     analyticsLatestScanMock.mockResolvedValue(STORED_SCAN);
     analyticsOverviewMock.mockResolvedValue({

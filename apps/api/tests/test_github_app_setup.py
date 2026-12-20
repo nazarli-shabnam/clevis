@@ -305,3 +305,41 @@ def test_a_refused_code_stores_nothing(db):
     ):
         assert client.post("/github-app/manifest/convert", json={"code": "abc", "state": state}).status_code == 422
     assert db.get(GitHubAppCredentials, 1) is None
+
+
+# --- installation health (#1512) ---------------------------------------------------------------------------------
+
+def _gh(iid, login, suspended=None):
+    return {"id": iid, "account": {"login": login, "type": "Organization"}, "suspended_at": suspended}
+
+
+def test_installation_health_flags_suspended_unconnected_and_gone_installations(db):
+    from src.repositories import installation_repo, org_repo
+
+    for iid, login in ((1, "ok-org"), (2, "paused-org"), (4, "deleted-org")):
+        org = org_repo.get_or_create(db, github_login=login)
+        installation_repo.upsert(
+            db, account_login=login, account_type="Organization", auth_mode="app", installation_id=iid, org_id=org.id
+        )
+    listing = [_gh(1, "ok-org"), _gh(2, "paused-org", "2026-12-01T00:00:00Z"), _gh(3, "new-org")]
+    client = _client(db, _user(db))
+
+    with patch.object(github_app, "list_installations", return_value=listing):
+        resp = client.get("/github-app/installations")
+
+    assert resp.status_code == 200
+    by_login = {r["account_login"]: r for r in resp.json()}
+    assert {k: v["state"] for k, v in by_login.items()} == {
+        "ok-org": "ok", "paused-org": "suspended", "new-org": "not_connected", "deleted-org": "gone_on_github",
+    }
+    assert by_login["paused-org"]["suspended_at"] == "2026-12-01T00:00:00Z"
+    assert resp.json()[-1]["state"] == "ok"  # problems are listed before healthy installations
+
+
+def test_installation_health_is_workspace_admin_only_and_reports_github_failures(db):
+    assert _client(db, _user(db, admin=False)).get("/github-app/installations").status_code == 403
+    client = _client(db, _user(db))
+    with patch.object(github_app, "list_installations", side_effect=httpx.ConnectError("down")):
+        assert client.get("/github-app/installations").status_code == 502
+    with patch.object(github_app, "list_installations", side_effect=github_app.GitHubAppNotConfigured("no")):
+        assert client.get("/github-app/installations").status_code == 409
