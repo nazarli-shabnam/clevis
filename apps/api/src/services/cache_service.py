@@ -5,7 +5,7 @@ from src.schemas.cache import CacheClearInput
 from src.services.job_token import job_token_fields
 
 
-def clear(db: Session, owner: str, repo: str, payload: CacheClearInput, actor: str, token: str, tenant_id: int | None = None) -> dict:
+def clear(db: Session, owner: str, repo: str, payload: CacheClearInput, actor: str, token: str, tenant_id: int | None = None, actor_user_id: int | None = None) -> dict:
     target = f"{owner}/{repo}"
     if payload.dry_run:
         audit_repo.write(db, actor, "cache.clear.dry_run", target, payload.model_dump(exclude={"token"}), tenant_id=tenant_id)
@@ -20,6 +20,7 @@ def clear(db: Session, owner: str, repo: str, payload: CacheClearInput, actor: s
         "key": payload.key,
         "ref": payload.ref,
         "actor": actor,
+        "actor_user_id": actor_user_id,
     }, tenant_id=tenant_id, commit=False)
     audit_repo.write(
         db,
