@@ -443,6 +443,9 @@ export interface CommitActivityWeek {
   week: number
   total: number
   days: number[]
+  /** The same week without pushes by bot accounts; only the stored aggregate has them (not GitHub's own stats). */
+  human_total?: number
+  human_days?: number[]
 }
 
 export interface LatestRelease {
@@ -889,6 +892,8 @@ export interface CockpitResponse {
   total_cache_size_bytes: number
   cache_job_success_rate: number | null
   commit_heatmap_52w: number[]
+  /** The same weeks without pushes by bot accounts; empty when the heatmap is live GitHub data. */
+  commit_heatmap_52w_human?: number[]
   at_risk_repos: AtRiskRepo[]
   milestones: MilestoneSummary[]
   pr_cycle_time_8w: PrCycleTimeWeek[]
