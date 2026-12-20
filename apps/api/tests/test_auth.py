@@ -1312,6 +1312,7 @@ def test_update_config_int_below_minimum(config_client_owner, value):
         ("gap_heal_stale_hours", "87601"),
         ("retention_jobs_days", "3651"),
         ("invitation_lifetime_days", "91"),
+        ("stale_scan_days", "366"),
     ],
 )
 def test_update_config_day_and_hour_settings_have_an_upper_bound(config_client_owner, key, value):

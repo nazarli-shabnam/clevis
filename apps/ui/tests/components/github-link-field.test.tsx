@@ -5,9 +5,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 const meMock = vi.fn()
 const linkMock = vi.fn()
 
+const unlinkMock = vi.fn()
+const setSessionMock = vi.fn()
+
 vi.mock("@/lib/api/client", () => ({
-  api: { auth: { me: (...a: unknown[]) => meMock(...a), linkGithub: (...a: unknown[]) => linkMock(...a) } },
+  api: {
+    auth: {
+      me: (...a: unknown[]) => meMock(...a),
+      linkGithub: (...a: unknown[]) => linkMock(...a),
+      unlinkGithub: (...a: unknown[]) => unlinkMock(...a),
+    },
+  },
 }))
+vi.mock("@/lib/auth-context", () => ({ useAuth: () => ({ setSession: setSessionMock }) }))
 
 import { GithubLinkField } from "@/components/github-link-field"
 
@@ -24,16 +34,62 @@ describe("GithubLinkField", () => {
   beforeEach(() => {
     meMock.mockReset()
     linkMock.mockReset()
+    unlinkMock.mockReset()
+    setSessionMock.mockReset()
     // jsdom throws on a real navigation; make href a plain writable property.
     Object.defineProperty(window, "location", { writable: true, value: { href: "" } })
   })
   afterEach(cleanup)
 
-  it("shows the linked account and offers nothing to change", async () => {
-    meMock.mockResolvedValue({ id: 1, github_login: "octo" })
+  it("shows the linked account and offers no link button", async () => {
+    meMock.mockResolvedValue({ id: 1, github_login: "octo", has_password: true })
     renderField()
     expect(await screen.findByText("@octo")).toBeInTheDocument()
-    expect(screen.queryByRole("button", { name: /Link GitHub account/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /^Link GitHub account/ })).not.toBeInTheDocument()
+  })
+
+  it("unlinks after the password is confirmed and starts the fresh session", async () => {
+    meMock.mockResolvedValue({ id: 1, github_login: "octo", has_password: true })
+    unlinkMock.mockResolvedValue({ access_token: "new", user: { id: 1 }, pending_invitations: [] })
+    renderField()
+    fireEvent.click(await screen.findByRole("button", { name: "Unlink GitHub account" }))
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "hunter2hunter2" } })
+    fireEvent.click(screen.getByRole("button", { name: "Unlink GitHub account" }))
+    await waitFor(() => expect(unlinkMock).toHaveBeenCalledWith("hunter2hunter2"))
+    await waitFor(() => expect(setSessionMock).toHaveBeenCalledWith("new", { id: 1 }, []))
+  })
+
+  it("closes the confirmation, forgetting the password and any refusal, when cancelled", async () => {
+    meMock.mockResolvedValue({ id: 1, github_login: "octo", has_password: true })
+    unlinkMock.mockRejectedValue(new Error("Password is incorrect"))
+    renderField()
+    fireEvent.click(await screen.findByRole("button", { name: "Unlink GitHub account" }))
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "wrong-password" } })
+    fireEvent.click(screen.getByRole("button", { name: "Unlink GitHub account" }))
+    await screen.findByRole("alert")
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+    expect(screen.queryByLabelText("Password")).toBeNull()
+    expect(screen.queryByRole("alert")).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Unlink GitHub account" }))
+    expect(screen.getByLabelText("Password")).toHaveValue("")
+  })
+
+  it("shows the API's reason when unlinking is refused", async () => {
+    meMock.mockResolvedValue({ id: 1, github_login: "octo", has_password: true })
+    unlinkMock.mockRejectedValue(new Error("Password is incorrect"))
+    renderField()
+    fireEvent.click(await screen.findByRole("button", { name: "Unlink GitHub account" }))
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "wrong-password" } })
+    fireEvent.click(screen.getByRole("button", { name: "Unlink GitHub account" }))
+    expect(await screen.findByRole("alert")).toHaveTextContent("Password is incorrect")
+    expect(setSessionMock).not.toHaveBeenCalled()
+  })
+
+  it("asks a GitHub-only account to set a password before it can unlink", async () => {
+    meMock.mockResolvedValue({ id: 1, github_login: "octo", has_password: false })
+    renderField()
+    expect(await screen.findByText(/Set a password/)).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Unlink GitHub account" })).not.toBeInTheDocument()
   })
 
   it("starts linking and opens the GitHub URL the API returns", async () => {
