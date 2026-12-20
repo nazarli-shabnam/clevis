@@ -39,6 +39,7 @@ describe("matchesExpiry", () => {
   it.each(["7", "14", "30"] as const)("includes the %s-day boundary but not the next millisecond", (filter) => {
     const days = Number(filter);
 
+    expect(matchesExpiry(at(1), filter, NOW)).toBe(true);
     expect(matchesExpiry(at(days * DAY), filter, NOW)).toBe(true);
     expect(matchesExpiry(at(days * DAY + 1), filter, NOW)).toBe(false);
   });
