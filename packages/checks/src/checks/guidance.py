@@ -92,4 +92,9 @@ GUIDANCE: dict[str, Guidance] = {
         _D + "organizations/managing-user-access-to-your-organizations-repositories/managing-outside-collaborators/removing-an-outside-collaborator-from-an-organization-repository",
         "Organization owner", "org", "orgs/{owner}/outside-collaborators",
     ),
+    "repository_default_branch_requires_review": Guidance(
+        ("Open the repository's Settings -> Branches (or Rules -> Rulesets) and edit the default branch's protection.", "Require a pull request before merging and at least one approving review.", "Enforce it for administrators too if they should not bypass it.",),
+        _D + "repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches#require-pull-request-reviews-before-merging",
+        "Repository admin", "repo", "{owner}/{repo}/settings/branches",
+    ),
 }
