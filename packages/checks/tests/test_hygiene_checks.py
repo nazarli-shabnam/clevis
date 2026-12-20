@@ -371,3 +371,28 @@ def test_production_environment_check():
     res = _run_pages(check, [_repo("ok"), _repo("noreview"), _repo("nobranch")], pages)
     assert res["status"] == "fail"
     assert res["value"]["missing"] == 2 and res["value"]["unprotected_environments"] == 2
+
+
+def test_a_malformed_branch_entry_makes_one_repo_unknown_not_the_whole_check_error():
+    def get(url, token):
+        if "/bad/branches" in url:
+            return [{"name": "x", "protected": False, "commit": {}}]  # no commit.sha
+        if "/branches" in url:
+            return [_branch("a")]
+        return {"commit": {"committer": {"date": "2026-09-30T00:00:00Z"}}}
+
+    with patch.object(h, "_now", return_value=NOW):
+        out = _run(h.StaleBranches(), [_repo("good"), _repo("bad")], get)
+    # Clean-but-partial is `error` (as for any unreachable repo), yet the per-repo counts survive.
+    assert out["status"] == "error"
+    assert out["value"]["checked"] == 1 and out["value"]["unknown"] == 1
+
+
+def test_invalid_base64_in_a_workflow_file_makes_one_repo_unknown():
+    def get(url, token):
+        if "/git/trees" in url:
+            return _tree(".github/workflows/ci.yml")
+        return {"content": "A"}  # incorrect padding -> binascii.Error (a ValueError)
+
+    out = _run(h.UnpinnedActions(), [_repo()], get)
+    assert out["status"] == "error" and out["value"]["unknown"] == 1

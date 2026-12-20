@@ -45,6 +45,7 @@ vi.mock("@/lib/api/client", () => ({
       delete: (...args: unknown[]) => tokensDeleteMock(...args),
     },
     githubApp: { status: (...args: unknown[]) => githubAppStatusMock(...args) },
+    adminUsers: { list: () => Promise.resolve([]) },
     config: {
       getAll: (...args: unknown[]) => configGetAllMock(...args),
       update: (...args: unknown[]) => configUpdateMock(...args),
@@ -54,6 +55,7 @@ vi.mock("@/lib/api/client", () => ({
       revokeSessions: (...args: unknown[]) => revokeSessionsMock(...args),
       sessions: (...args: unknown[]) => sessionsMock(...args),
       activity: () => Promise.resolve([]),
+      mfaStatus: () => Promise.resolve({ enabled: false, recovery_codes_remaining: 0 }),
       me: (...args: unknown[]) => meMock(...args),
       linkGithub: vi.fn(),
     },
@@ -504,6 +506,7 @@ describe("SettingsPage", () => {
         ["Appearance", "#appearance"],
         ["Organizations", "#organizations"],
         ["GitHub App", "#github-app"],
+        ["Users", "#users"],
         ["Connected accounts", "#connected"],
         ["Saved tokens", "#tokens"],
         ["Instance configuration", "#instance"],

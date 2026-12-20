@@ -3,7 +3,7 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { api } from "@/lib/api/client"
 import { useActiveScope } from "@/lib/active-scope"
-import type { MyOrgMembership, NotificationFeed, NotificationKind, NotificationPreferences } from "@/lib/api/types"
+import type { MyOrgMembership, NotificationFeed, NotificationKind, NotificationPreferences, NotificationSnooze } from "@/lib/api/types"
 
 export const notificationsKey = (org: string) => ["notifications", org] as const
 export const notificationPrefsKey = (org: string) => ["notification-preferences", org] as const
@@ -87,6 +87,35 @@ export function useNotifications({ full = false }: { full?: boolean } = {}) {
 
   const more = { hasMore: !!long.hasNextPage, loadingMore: long.isFetchingNextPage, loadMoreFailed, refreshFailed, loadMore: () => long.fetchNextPage() }
   return { org, notMember, query, markRead, dismiss, markKindRead, items, unread, ...more }
+}
+
+export const notificationSnoozesKey = (org: string) => ["notification-snoozes", org] as const
+
+/** The caller's active snoozes for `org`; snoozing or cancelling refreshes the feed and the bell badge. */
+export function useNotificationSnoozes(org: string) {
+  const queryClient = useQueryClient()
+  const query = useQuery<NotificationSnooze[]>({
+    queryKey: notificationSnoozesKey(org),
+    queryFn: () => api.notifications.snoozes(org),
+    enabled: org !== "",
+    retry: false,
+  })
+  const refresh = () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: notificationSnoozesKey(org) }),
+      queryClient.invalidateQueries({ queryKey: notificationsKey(org) }),
+    ])
+  const snooze = useMutation({
+    mutationFn: (v: { scope: NotificationSnooze["scope"]; target: string; days: number }) =>
+      api.notifications.snooze(org, v.scope, v.target, v.days),
+    onSuccess: refresh,
+  })
+  const cancel = useMutation({
+    mutationFn: (v: { scope: NotificationSnooze["scope"]; target: string }) =>
+      api.notifications.cancelSnooze(org, v.scope, v.target),
+    onSuccess: refresh,
+  })
+  return { query, snooze, cancel, snoozes: query.data ?? [] }
 }
 
 /** The caller's muted notification kinds for `org`. Loaded only while `enabled` (the settings panel is

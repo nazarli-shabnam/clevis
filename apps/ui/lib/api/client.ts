@@ -24,6 +24,7 @@ import type {
   NotificationFeed,
   NotificationKind,
   NotificationPreferences,
+  NotificationSnooze,
   ActionsUsageResponse,
   CacheSizePoint,
   AnalyticsHistoryResponse,
@@ -89,6 +90,7 @@ import type {
   SecurityMatrixResponse,
   UserSessionOut,
   SignInActivityOut,
+  AdminUserOut,
   SyncInstallationsResponse,
   WorkflowLintResponse,
   WorkflowsResponse,
@@ -505,6 +507,14 @@ export const api = {
       get<NotificationPreferences>(`/orgs/${encodeURIComponent(org)}/notifications/preferences`),
     setPreferences: (org: string, muted_kinds: NotificationPreferences["muted_kinds"]) =>
       put<NotificationPreferences>(`/orgs/${encodeURIComponent(org)}/notifications/preferences`, { muted_kinds }),
+    // Snooze a kind, or one repository's alert items, for 1-90 days (per user); ending early is a DELETE.
+    snoozes: (org: string) => get<NotificationSnooze[]>(`/orgs/${encodeURIComponent(org)}/notifications/snoozes`),
+    snooze: (org: string, scope: NotificationSnooze["scope"], target: string, days: number) =>
+      put<NotificationSnooze>(`/orgs/${encodeURIComponent(org)}/notifications/snoozes`, { scope, target, days }),
+    cancelSnooze: (org: string, scope: NotificationSnooze["scope"], target: string) =>
+      del(
+        `/orgs/${encodeURIComponent(org)}/notifications/snoozes?scope=${scope}&target=${encodeURIComponent(target)}`,
+      ),
   },
   analytics: {
     // The org's newest stored scan with every check (404 = never scanned), so results show without a rescan.
@@ -994,6 +1004,13 @@ export const api = {
     setRole: (orgLogin: string, userId: number, role: "member" | "admin") =>
       put<OrgMembership>(`/orgs/${encodeURIComponent(orgLogin)}/members/${userId}`, { role }),
     remove: (orgLogin: string, userId: number) => del(`/orgs/${encodeURIComponent(orgLogin)}/members/${userId}`),
+    /** Access-review CSV of everyone with access (role, source, joined, last sign-in, 2FA). Org-admin only. */
+    exportCsv: (orgLogin: string) =>
+      downloadFile(`/orgs/${encodeURIComponent(orgLogin)}/members/export.csv`, new URLSearchParams(), {
+        fallbackName: `clevis-members-${orgLogin}.csv`,
+        truncatedHeader: "X-Members-Truncated",
+        timeoutMessage: "The members export timed out — try again.",
+      }),
     /** Leave an organization yourself (invite-sourced memberships only). */
     leave: (orgLogin: string) => del(`/orgs/${encodeURIComponent(orgLogin)}/members/me`),
   },
@@ -1068,6 +1085,16 @@ export const api = {
       post<{ token: string }>("/tokens/resolve", { org }),
     delete: (org: string) => del(`/tokens/${encodeURIComponent(org)}`),
   },
+  adminUsers: {
+    list: (q: string, beforeId?: number) =>
+      get<AdminUserOut[]>(
+        `/auth/admin/users?limit=50${q ? `&q=${encodeURIComponent(q)}` : ""}${beforeId !== undefined ? `&before_id=${beforeId}` : ""}`,
+      ),
+    revokeSessions: (id: number) => post<{ ok: boolean }>(`/auth/admin/users/${id}/revoke-sessions`, {}),
+    disable: (id: number) => post<{ ok: boolean }>(`/auth/admin/users/${id}/disable`, {}),
+    enable: (id: number) => post<{ ok: boolean }>(`/auth/admin/users/${id}/enable`, {}),
+    remove: (id: number) => del(`/auth/admin/users/${id}`),
+  },
   githubApp: {
     status: () => get<GithubAppStatus>("/github-app"),
     manifest: (body: { ui_origin: string; organization?: string; read_only?: boolean; name?: string; replace?: boolean }) =>
@@ -1126,6 +1153,11 @@ export const api = {
       get<SignInActivityOut[]>(`/auth/me/activity?limit=${limit}${beforeId !== undefined ? `&before_id=${beforeId}` : ""}`),
     // Ends one other session; 204. The current session is refused (use logout).
     revokeSession: (id: string) => del(`/auth/me/sessions/${encodeURIComponent(id)}`),
+    mfaStatus: () => get<{ enabled: boolean; recovery_codes_remaining: number }>("/auth/me/mfa"),
+    mfaSetup: (password: string) => post<{ secret: string; otpauth_uri: string }>("/auth/me/mfa/setup", { password }),
+    mfaEnable: (code: string) =>
+      post<{ recovery_codes: string[]; access_token: string; user: { id: number; email: string; name: string | null; is_workspace_admin: boolean } }>("/auth/me/mfa/enable", { code }),
+    mfaDisable: (password: string, code: string) => post<{ ok: boolean }>("/auth/me/mfa/disable", { password, code }),
     /** Also sets the account password and ends every earlier session, so a squatter's password stops working. */
     verifyEmail: (token: string, password: string) => post<{ ok: boolean }>("/auth/verify-email", { token, password }),
     /** Workspace admin only: mark an account's email verified without the emailed link (for no-SMTP deployments). */
