@@ -1194,6 +1194,13 @@ export type NotificationKind =
   | "api_token_expiring"
   | "saved_token_health"
 
+export interface NotificationSnooze {
+  scope: "kind" | "repo"
+  /** A notification kind, or "owner/repo". */
+  target: string
+  until: string
+}
+
 export interface NotificationPreferences {
   // Kinds this user has hidden from the org's feed and unread count; empty = show everything.
   muted_kinds: NotificationKind[]
