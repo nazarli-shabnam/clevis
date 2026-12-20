@@ -26,6 +26,9 @@ vi.mock("@/components/running-jobs-banner", () => ({ RunningJobsBanner: () => nu
 // It reads the membership list; its own test covers it.
 vi.mock("@/components/non-member-notice", () => ({ NonMemberNotice: () => null }))
 
+// It reads ?org= and the membership list; its own test covers it.
+vi.mock("@/components/scope-deep-link", () => ({ ScopeDeepLink: () => null }))
+
 import { ShellRouter } from "@/components/shell-router"
 import { isPublicRoute } from "@/lib/public-routes"
 
