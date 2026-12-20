@@ -13,9 +13,11 @@ import { EmptyStatePage } from "@/components/empty-state"
 import { PermissionDriftNotice } from "@/components/permission-drift-notice"
 import { PendingInstallationsCard } from "@/components/pending-installations-card"
 import { GithubAppSetupCard } from "@/components/github-app-setup-card"
+import { AdminUsersCard } from "@/components/admin-users-card"
 import { GithubLinkField, githubLinkErrorMessage } from "@/components/github-link-field"
 import { SessionsCard } from "@/components/sessions-card"
 import { ChangePasswordCard } from "@/components/change-password-card"
+import { MfaCard } from "@/components/mfa-card"
 import { ChangeEmailCard, DeleteAccountCard } from "@/components/account-cards"
 import { ConfirmDialog } from "@/components/ui/confirm-dialog"
 import { toast } from "@/components/ui/toast"
@@ -32,6 +34,20 @@ import { githubWebUrl } from "@/lib/github-web"
 import { useGithubAppSlug } from "@/lib/use-github-app-slug"
 import { invalidateInstallations, invalidateTokens } from "@/lib/query-invalidation"
 
+
+/** Emails the GitHub-only account a link to the reset-password page, where it sets its first password. */
+function SetPasswordButton() {
+  const request = useMutation({ mutationFn: () => api.auth.requestPasswordSetup() })
+  return (
+    <>
+      <Button type="button" variant="outline" disabled={request.isPending || request.isSuccess} onClick={() => request.mutate()}>
+        {request.isPending ? "Sending…" : "Email me a link to set a password"}
+      </Button>
+      {request.isSuccess && <p role="status" className="text-xs text-primary">Check your email for the link (it expires in 1 hour).</p>}
+      {request.isError && <p role="alert" className="text-xs text-destructive">{request.error.message}</p>}
+    </>
+  )
+}
 
 function ProfileSection() {
   const { user, updateUser, logout } = useAuth()
@@ -939,6 +955,7 @@ const SECTIONS = [
   { id: "appearance", label: "Appearance" },
   { id: "organizations", label: "Organizations" },
   { id: "github-app", label: "GitHub App", adminOnly: true },
+  { id: "users", label: "Users", adminOnly: true },
   { id: "connected", label: "Connected accounts" },
   { id: "tokens", label: "Saved tokens", adminOnly: true },
   { id: "instance", label: "Instance configuration", adminOnly: true },
@@ -1005,14 +1022,18 @@ export default function SettingsPage() {
               <div className="px-4 py-3 border-b border-border">
                 <span className="section-title">Password and email</span>
               </div>
-              <p className="p-4 text-sm text-muted-foreground">
-                You sign in with GitHub; your email and password are managed there.
-              </p>
+              <div className="p-4 flex flex-col gap-3 items-start">
+                <p className="text-sm text-muted-foreground">
+                  You sign in with GitHub. Add a password to also sign in with your email, or to be able to unlink GitHub.
+                </p>
+                <SetPasswordButton />
+              </div>
             </div>
           ) : (
             <>
               <ChangePasswordCard />
               <ChangeEmailCard />
+              <MfaCard />
             </>
           )}
         </SectionAnchor>
@@ -1029,6 +1050,11 @@ export default function SettingsPage() {
         {admin && (
           <SectionAnchor id="github-app">
             <GithubAppSetupCard />
+          </SectionAnchor>
+        )}
+        {admin && (
+          <SectionAnchor id="users">
+            <AdminUsersCard />
           </SectionAnchor>
         )}
         <SectionAnchor id="connected">

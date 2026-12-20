@@ -17,10 +17,12 @@ import { api } from "@/lib/api/client"
 import type { CheckWaiver, RepoSecurityRow } from "@/lib/api/types"
 import { githubWebUrl } from "@/lib/github-web"
 import { setActiveScope } from "@/lib/active-scope"
+import { OrgScopePrompt } from "@/components/scope-deep-link"
 import { parseOwnerRepo } from "@/lib/repo-segment"
 import { AreaTimeChart } from "@/components/charts/area-time-chart"
 import { BarGroupChart } from "@/components/charts/bar-group-chart"
 import { HeatmapCalendar } from "@/components/charts/heatmap-calendar"
+import { HumanOnlyToggle } from "@/components/human-only-toggle"
 import { CHART_COLORS } from "@/lib/charts/theme"
 import { CachePanel } from "@/components/repo/cache-panel"
 import { cn } from "@/lib/utils"
@@ -164,6 +166,7 @@ export default function RepoDetailPage() {
   const personalOwner = !memberships?.some((m) => m.org_login.toLowerCase() === owner.toLowerCase())
 
   const [tab, setTab] = useState<Tab>("overview")
+  const [humanOnly, setHumanOnly] = useState(false)
   // The API resolves the installation token server-side (falling back to a saved token for a workspace
   // admin), so the page never fetches or holds a PAT; "" is what the sibling pages pass too.
   const token = ""
@@ -257,7 +260,8 @@ export default function RepoDetailPage() {
     week: new Date(w.week * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" }),
     value: w.total,
   }))
-  const heatmapData = commitActivity.map((w) => w.total)
+  const hasHumanData = commitActivity.some((w) => w.human_total !== undefined)
+  const heatmapData = commitActivity.map((w) => (humanOnly && hasHumanData ? (w.human_total ?? 0) : w.total))
   const topContributors = [...(statsQuery.data?.contributors ?? [])]
     .sort((a, b) => b.total - a.total)
     .slice(0, 8)
@@ -290,6 +294,8 @@ export default function RepoDetailPage() {
           </span>
         }
       />
+
+      <OrgScopePrompt owner={owner} />
 
       <div className="flex items-center gap-1 border-b border-border mb-4" role="tablist">
         {TABS.map((t, i) => (
@@ -423,6 +429,7 @@ export default function RepoDetailPage() {
                 (estimated)
               </span>
             )}
+            {hasHumanData && <HumanOnlyToggle id="repo-heatmap-human-only" checked={humanOnly} onChange={setHumanOnly} />}
           </div>
           <div className="p-4">
             {statsQuery.isLoading ? (

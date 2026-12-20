@@ -79,4 +79,4 @@ def personal_clear_caches(
             raise HTTPException(status_code=403, detail=str(exc))
         except NoGitHubTokenAvailable as exc:
             raise HTTPException(status_code=400, detail=str(exc))
-    return clear(db, owner, repo, payload, actor=user.email, token=token, tenant_id=audit_write_tenant(db, user.id, owner))
+    return clear(db, owner, repo, payload, actor=user.email, token=token, tenant_id=audit_write_tenant(db, user.id, owner), actor_user_id=user.id)

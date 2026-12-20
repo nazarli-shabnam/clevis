@@ -38,6 +38,8 @@ class DigestContent:
     newly_failing: list[str] = field(default_factory=list)
     recovered: list[str] = field(default_factory=list)
     push_events_7d: int = 0
+    # How many of those came from bot accounts (Dependabot, Renovate, GitHub Actions): the rest is people.
+    push_events_7d_bots: int = 0
     # Open Dependabot alerts past their SLA: how many in all, and the oldest few as display lines.
     sla_breach_total: int = 0
     sla_breaches: list[str] = field(default_factory=list)
@@ -93,13 +95,13 @@ def build_digest(db: Session, *, tenant_id: int, org_login: str, period_label: s
     # Inclusive lower bound: the window is _ACTIVITY_WINDOW_DAYS days counting today --
     # subtracting the full 7 would span 8 daily buckets and overreport.
     since = (datetime.now(timezone.utc) - timedelta(days=_ACTIVITY_WINDOW_DAYS - 1)).date()
-    push_count = db.execute(
+    push_count, bot_push_count = db.execute(
         text(
-            "SELECT COALESCE(SUM(count), 0) FROM repo_event_daily_counts "
+            "SELECT COALESCE(SUM(count), 0), COALESCE(SUM(bot_count), 0) FROM repo_event_daily_counts "
             "WHERE tenant_id = :t AND event_type = 'push' AND day >= :since"
         ),
         {"t": tenant_id, "since": since},
-    ).scalar()
+    ).one()
 
     now = datetime.now(timezone.utc)
     breach_filter = (
@@ -124,6 +126,7 @@ def build_digest(db: Session, *, tenant_id: int, org_login: str, period_label: s
         newly_failing=newly_failing,
         recovered=recovered,
         push_events_7d=int(push_count or 0),
+        push_events_7d_bots=int(bot_push_count or 0),
         sla_breach_total=breach_total,
         sla_breaches=[
             f"{r.repo} #{r.number} ({r.severity}, "
@@ -206,7 +209,12 @@ def render_text(content: DigestContent) -> str:
 
     lines += [
         "",
-        f"Team activity: {content.push_events_7d} push events in the last {_ACTIVITY_WINDOW_DAYS} days.",
+        f"Team activity: {content.push_events_7d} push events in the last {_ACTIVITY_WINDOW_DAYS} days"
+        + (
+            f" ({content.push_events_7d - content.push_events_7d_bots} by people, {content.push_events_7d_bots} by bots)."
+            if content.push_events_7d_bots
+            else "."
+        ),
         "",
         "— Clevis. Adjust or disable this digest under Settings → Instance Configuration.",
     ]

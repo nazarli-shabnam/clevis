@@ -225,3 +225,29 @@ def test_digest_explains_a_missing_delta_when_the_previous_scan_had_no_score(db)
     assert "not comparable with the previous scan" in body
     assert "first recorded scan" not in body
 
+
+def test_the_digest_splits_push_events_into_people_and_bots(db):
+    org = org_repo.get_or_create(db, github_login="digest-bots")
+    scan_results_repo.insert(db, owner="digest-bots", score=80, total_checks=1, failed_checks=0, checks=[], tenant_id=org.tenant_id)
+    _set_tenant(db, org.tenant_id)
+    db.execute(
+        text(
+            "INSERT INTO repo_event_daily_counts (tenant_id, repo, event_type, day, count, bot_count) "
+            "VALUES (:t, 'digest-bots/api', 'push', :day, 10, 7), (:t, 'digest-bots/ui', 'pull_request', :day, 5, 5)"
+        ),
+        {"t": org.tenant_id, "day": date.today()},
+    )
+    db.commit()
+    _set_tenant(db, org.tenant_id)
+
+    content = digest_service.build_digest(db, tenant_id=org.tenant_id, org_login="digest-bots", period_label="weekly")
+
+    assert (content.push_events_7d, content.push_events_7d_bots) == (10, 7)  # only push events count
+    assert "10 push events in the last 7 days (3 by people, 7 by bots)." in digest_service.render_text(content)
+
+
+def test_the_digest_says_nothing_about_bots_when_there_are_none(db):
+    content = digest_service.DigestContent(
+        org_login="o", period_label="weekly", latest_score=80, previous_score=None, scanned_at=None, push_events_7d=4
+    )
+    assert "4 push events in the last 7 days." in digest_service.render_text(content)

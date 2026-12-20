@@ -38,6 +38,7 @@ _INT_KEYS = {
     "retention_jobs_days",
     "retention_repo_events_days",
     "invitation_lifetime_days",
+    "stale_scan_days",
 }
 # Retention windows in days: 0 switches that purge off, and nothing is kept longer than ten years.
 _RETENTION_KEYS = {"retention_webhook_deliveries_days", "retention_jobs_days", "retention_repo_events_days"}
@@ -46,7 +47,7 @@ _RETENTION_KEYS = {"retention_webhook_deliveries_days", "retention_jobs_days", "
 _MAX_DAYS = 3650
 _MAX_HOURS = _MAX_DAYS * 24
 # Tighter caps for settings where ten years makes no sense.
-_KEY_MAX = {"invitation_lifetime_days": 90}
+_KEY_MAX = {"invitation_lifetime_days": 90, "stale_scan_days": 365}
 _BOOL_KEYS = {"registration_enabled", "score_hygiene_checks"}
 # key -> allowed values, for small closed-vocabulary settings.
 _ENUM_KEYS = {

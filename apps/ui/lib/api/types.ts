@@ -1,4 +1,16 @@
 /** One of the caller's signed-in sessions (`GET /auth/me/sessions`). */
+export interface AdminUserOut {
+  id: number
+  email: string
+  name: string | null
+  created_at: string | null
+  email_verified: boolean
+  github_login: string | null
+  is_workspace_admin: boolean
+  disabled: boolean
+  last_seen_at: string | null
+}
+
 export interface UserSessionOut {
   id: string
   created_at: string
@@ -156,6 +168,7 @@ export type AlertEvent =
   | "stale_pr_summary"
   | "automation_failed"
   | "sla_breach"
+  | "membership_changed"
 
 /** A pending invitation addressed to the signed-in, verified user; `token` is the accept link's token. */
 export interface MyInvitation {
@@ -313,6 +326,8 @@ export interface LatestScanResponse {
   failed_checks: number
   scanned_at: string
   checks: CheckResult[]
+  /** Days after which the newest scan counts as stale (the instance's `stale_scan_days`). */
+  stale_after_days?: number
 }
 
 /** A Clevis membership of an org (GET /orgs/{org}/members). Only invite-sourced ones can be changed here. */
@@ -428,6 +443,9 @@ export interface CommitActivityWeek {
   week: number
   total: number
   days: number[]
+  /** The same week without pushes by bot accounts; only the stored aggregate has them (not GitHub's own stats). */
+  human_total?: number
+  human_days?: number[]
 }
 
 export interface LatestRelease {
@@ -874,6 +892,8 @@ export interface CockpitResponse {
   total_cache_size_bytes: number
   cache_job_success_rate: number | null
   commit_heatmap_52w: number[]
+  /** The same weeks without pushes by bot accounts; empty when the heatmap is live GitHub data. */
+  commit_heatmap_52w_human?: number[]
   at_risk_repos: AtRiskRepo[]
   milestones: MilestoneSummary[]
   pr_cycle_time_8w: PrCycleTimeWeek[]
@@ -1182,6 +1202,25 @@ export type NotificationKind =
   | "api_token_expiring"
   | "saved_token_health"
 
+export interface OwnedRepo {
+  repo: string
+  critical: number
+  high: number
+}
+
+export interface OwnedReposResponse {
+  /** The GitHub login matched against CODEOWNERS; null when the account has no linked GitHub identity. */
+  github_login: string | null
+  repos: OwnedRepo[]
+}
+
+export interface NotificationSnooze {
+  scope: "kind" | "repo"
+  /** A notification kind, or "owner/repo". */
+  target: string
+  until: string
+}
+
 export interface NotificationPreferences {
   // Kinds this user has hidden from the org's feed and unread count; empty = show everything.
   muted_kinds: NotificationKind[]
@@ -1306,6 +1345,14 @@ export interface GithubAppStatus {
   app_owner_login?: string | null
   app_owner_type?: string | null
   app_check_error?: string | null
+}
+
+export interface GithubInstallationHealth {
+  installation_id: number
+  account_login: string
+  account_type: string | null
+  state: "ok" | "suspended" | "not_connected" | "gone_on_github"
+  suspended_at: string | null
 }
 
 /** POST /github-app/manifest: the manifest GitHub shows the admin and the URL the browser posts it to. */

@@ -17,6 +17,8 @@ from src.core.validation_errors import validation_error_handler
 from src.core.version import VERSION
 from src.routers import (
     actions_cache,
+    admin_users,
+    auth_mfa,
     analytics,
     api_tokens,
     audit,
@@ -65,6 +67,7 @@ from src.services.membership_reconcile_loop import membership_reconcile_loop
 from src.services.scheduled_scan_loop import scheduled_scan_loop
 from src.services.retention_loop import retention_loop
 from src.services.scan_service import ScanAllErrored
+from src.services.membership_alert_loop import membership_alert_loop
 from src.services.security_alert_loop import security_alert_loop
 from src.services import api_job_runner, retention_sweep
 from src.services.repo_owner_loop import repo_owner_loop
@@ -108,6 +111,8 @@ async def lifespan(_: FastAPI):
         asyncio.create_task(repo_owner_loop()),
         # Announces newly ingested critical/high security alerts once to alert destinations.
         asyncio.create_task(security_alert_loop()),
+        # Announces removed, demoted, GitHub-revoked and refused-last-admin membership changes once.
+        asyncio.create_task(membership_alert_loop()),
     ]
     try:
         yield
@@ -167,6 +172,8 @@ app.add_middleware(
 
 app.include_router(health.router)
 app.include_router(auth.router, prefix="/auth", tags=["auth"])
+app.include_router(auth_mfa.router, prefix="/auth", tags=["auth"])
+app.include_router(admin_users.router, prefix="/auth/admin/users", tags=["admin-users"])
 app.include_router(github_auth.router, prefix="/auth/github", tags=["github-auth"])
 app.include_router(installations.router, tags=["installations"])
 app.include_router(ingestion_health.router, tags=["orgs"])
