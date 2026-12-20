@@ -243,6 +243,9 @@ BEGIN
   IF EXISTS (SELECT FROM pg_proc WHERE proname = 'public_badge_scan') THEN
     GRANT EXECUTE ON FUNCTION public_badge_scan(text) TO clevis_api;
   END IF;
+  IF EXISTS (SELECT FROM pg_proc WHERE proname = 'public_badge_state') THEN
+    GRANT EXECUTE ON FUNCTION public_badge_state(text) TO clevis_api;
+  END IF;
 END
 $do$;
 

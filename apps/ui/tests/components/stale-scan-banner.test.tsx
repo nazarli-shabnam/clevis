@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { StaleScanBanner, scanAgeDays } from "@/components/stale-scan-banner";
 
@@ -39,3 +39,20 @@ describe("StaleScanBanner", () => {
     expect(screen.getByRole("link", { name: /Scan now on the Security page/ })).toHaveAttribute("href", "/security");
   });
 });
+
+describe("StaleScanBanner while the page stays open (#1413)", () => {
+  it("appears by itself when the scan crosses the threshold", () => {
+    vi.useFakeTimers({ now: NOW });
+    try {
+      render(<StaleScanBanner scannedAt={new Date(NOW - 7 * 86_400_000 + 5_000).toISOString()} />);
+      expect(screen.queryByRole("status")).toBeNull();
+      act(() => {
+        vi.advanceTimersByTime(6_000);
+      });
+      expect(screen.getByRole("status")).toHaveTextContent("Last scanned 7 days ago");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
