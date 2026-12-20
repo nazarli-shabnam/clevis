@@ -1196,6 +1196,18 @@ export type NotificationKind =
   | "api_token_expiring"
   | "saved_token_health"
 
+export interface OwnedRepo {
+  repo: string
+  critical: number
+  high: number
+}
+
+export interface OwnedReposResponse {
+  /** The GitHub login matched against CODEOWNERS; null when the account has no linked GitHub identity. */
+  github_login: string | null
+  repos: OwnedRepo[]
+}
+
 export interface NotificationSnooze {
   scope: "kind" | "repo"
   /** A notification kind, or "owner/repo". */
