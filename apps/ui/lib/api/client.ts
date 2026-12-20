@@ -25,6 +25,7 @@ import type {
   NotificationKind,
   NotificationPreferences,
   OwnedReposResponse,
+  NotificationSnooze,
   ActionsUsageResponse,
   CacheSizePoint,
   AnalyticsHistoryResponse,
@@ -506,6 +507,14 @@ export const api = {
       get<NotificationPreferences>(`/orgs/${encodeURIComponent(org)}/notifications/preferences`),
     setPreferences: (org: string, muted_kinds: NotificationPreferences["muted_kinds"]) =>
       put<NotificationPreferences>(`/orgs/${encodeURIComponent(org)}/notifications/preferences`, { muted_kinds }),
+    // Snooze a kind, or one repository's alert items, for 1-90 days (per user); ending early is a DELETE.
+    snoozes: (org: string) => get<NotificationSnooze[]>(`/orgs/${encodeURIComponent(org)}/notifications/snoozes`),
+    snooze: (org: string, scope: NotificationSnooze["scope"], target: string, days: number) =>
+      put<NotificationSnooze>(`/orgs/${encodeURIComponent(org)}/notifications/snoozes`, { scope, target, days }),
+    cancelSnooze: (org: string, scope: NotificationSnooze["scope"], target: string) =>
+      del(
+        `/orgs/${encodeURIComponent(org)}/notifications/snoozes?scope=${scope}&target=${encodeURIComponent(target)}`,
+      ),
   },
   analytics: {
     // The org's newest stored scan with every check (404 = never scanned), so results show without a rescan.

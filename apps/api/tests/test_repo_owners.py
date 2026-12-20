@@ -140,7 +140,7 @@ def test_owned_by_me_lists_repos_naming_my_login_with_open_critical_and_high_ale
         ("owners-f/docs", "high", "open"), ("owners-f/web", "critical", "open"),
     ]):
         db.execute(
-            text("INSERT INTO security_alerts (tenant_id, repo, kind, number, state, severity, details) VALUES (:t, :r, 'dependabot', :n, :s, :v, '{}')"),
+            text("INSERT INTO security_alerts (tenant_id, repo, kind, number, state, severity, details, created_at, updated_at) VALUES (:t, :r, 'dependabot', :n, :s, :v, '{}', now(), now())"),
             {"t": t, "r": repo, "n": n, "s": state, "v": sev},
         )
     db.commit()
