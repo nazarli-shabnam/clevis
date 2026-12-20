@@ -1,6 +1,7 @@
 """Workspace-admin diagnostics (#1410): each check's status from the facts it reads, and who may call it."""
 
 import time
+from dataclasses import asdict
 from unittest.mock import MagicMock, patch
 
 import httpx
@@ -39,7 +40,7 @@ def client(db):
 
 
 def _by_id(checks):
-    return {c["id"]: c for c in checks}
+    return {c.id: asdict(c) for c in checks}
 
 
 # --- who may read it -----------------------------------------------------------------------------------------------
@@ -80,15 +81,14 @@ def test_rls_status_follows_the_database_role(result, status):
 # --- migrations ----------------------------------------------------------------------------------------------------
 
 
-def _set_db_revision(db, revision):
-    # The test schema may come from create_all (no alembic_version) or from alembic: make it either way, inside
-    # the test's transaction.
-    db.execute(text("CREATE TABLE IF NOT EXISTS alembic_version (version_num varchar(32) NOT NULL PRIMARY KEY)"))
-    db.execute(text("DELETE FROM alembic_version"))
-    db.execute(text("INSERT INTO alembic_version (version_num) VALUES (:v)"), {"v": revision})
+def _db_at(*revisions):
+    # A stand-in session: the real API role is not allowed to create or rewrite alembic_version, and CI tests run as it.
+    db = MagicMock()
+    db.execute.return_value.all.return_value = [(r,) for r in revisions]
+    return db
 
 
-def test_the_database_at_the_code_head_is_ok_and_a_stale_one_fails(db):
+def test_the_database_at_the_code_head_is_ok_and_a_stale_one_fails():
     from alembic.config import Config
     from alembic.script import ScriptDirectory
     from pathlib import Path
@@ -97,12 +97,17 @@ def test_the_database_at_the_code_head_is_ok_and_a_stale_one_fails(db):
     config.set_main_option("script_location", str(Path(diagnostics.__file__).resolve().parents[2] / "alembic"))
     (head,) = ScriptDirectory.from_config(config).get_heads()
 
-    _set_db_revision(db, head)
-    assert diagnostics._migrations(db).status == "ok"
+    assert diagnostics._migrations(_db_at(head)).status == "ok"
 
-    _set_db_revision(db, "0001_old")
-    check = diagnostics._migrations(db)
+    check = diagnostics._migrations(_db_at("0001_old"))
     assert check.status == "fail" and "0001_old" in check.summary and "alembic upgrade head" in check.hint
+
+
+def test_a_refused_migration_read_is_unknown_and_leaves_the_session_usable(db):
+    with patch("src.services.diagnostics.text", return_value=text("SELECT version_num FROM no_such_table_1410")):
+        check = diagnostics._migrations(db)
+    assert check.status == "unknown"
+    assert db.execute(text("SELECT 1")).scalar() == 1  # the failed read did not abort the transaction
 
 
 # --- worker and stream ---------------------------------------------------------------------------------------------

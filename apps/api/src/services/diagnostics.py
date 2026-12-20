@@ -71,10 +71,16 @@ def _migrations(db: Session) -> Check:
         config = Config()
         config.set_main_option("script_location", str(Path(__file__).resolve().parents[2] / "alembic"))
         heads = sorted(ScriptDirectory.from_config(config).get_heads())
-        current = sorted(r[0] for r in db.execute(text("SELECT version_num FROM alembic_version")).all())
+        # A savepoint, so a refused read (the restricted API role may not be granted alembic_version) does not
+        # abort the transaction the other checks still use.
+        with db.begin_nested():
+            current = sorted(r[0] for r in db.execute(text("SELECT version_num FROM alembic_version")).all())
     except Exception:
         logger.warning("diagnostics: could not compare the migration head", exc_info=True)
-        return Check("migrations", "Database migrations", UNKNOWN, "Could not read the migration state.", "Run `alembic current` in apps/api.")
+        return Check(
+            "migrations", "Database migrations", UNKNOWN, "Could not read the migration state.",
+            "Run `alembic current` in apps/api. The API's database role needs SELECT on alembic_version to show it here.",
+        )
     if current == heads:
         return Check("migrations", "Database migrations", OK, f"Up to date at {', '.join(heads)}.")
     return Check(
