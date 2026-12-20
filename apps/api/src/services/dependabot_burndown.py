@@ -80,7 +80,8 @@ def summarize(
     """``sla_days`` is the window shown per severity; with ``by_kind`` (rows of several kinds) each row is
     judged against its own kind's window instead. ``at_risk`` counts open alerts not yet over their window
     that will be within ``forecast_days``; ``mttr_days`` is the mean open-to-fixed time of the alerts in
-    ``rows`` that were fixed (dismissed alerts were not remediated, so they are left out)."""
+    ``rows`` that were fixed (dismissed alerts were not remediated, and closures only inferred by a sync are not confirmed
+    fixes, so both are left out)."""
     out = []
     for severity in SEVERITIES:
         open_rows = [r for r in rows if r.state == "open" and r.severity == severity]
@@ -90,8 +91,11 @@ def summarize(
             window = _window(r, sla_days, by_kind)
             breaches += window is not None and age > window
             at_risk += window is not None and window - forecast_days <= age <= window
+        # Closures the sync inferred from a missing listing (see the worker's close_missing) are not confirmed fixes.
         fixed = [
-            _age_days(r.created_at, r.updated_at) for r in rows if r.state == "fixed" and r.severity == severity
+            _age_days(r.created_at, r.updated_at)
+            for r in rows
+            if r.state == "fixed" and r.severity == severity and not getattr(r, "closed_by_sync", False)
         ]
         out.append(
             {

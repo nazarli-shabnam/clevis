@@ -426,6 +426,7 @@ def org_dependabot_burndown(
             SecurityAlert.severity,
             SecurityAlert.created_at,
             SecurityAlert.updated_at,
+            SecurityAlert.details["closed_by_sync"].as_boolean().label("closed_by_sync"),
         )
         .filter(
             SecurityAlert.tenant_id == ctx.org.tenant_id,

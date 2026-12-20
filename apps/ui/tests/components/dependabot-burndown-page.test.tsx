@@ -84,6 +84,19 @@ describe("DependabotBurndownPage", () => {
     expect(screen.getByTitle("1 fixed")).toBeInTheDocument()
   })
 
+  it("keeps the breach and forecast counts when the kinds' windows differ, and dashes only severities nothing measures", async () => {
+    // "Both" kinds with different critical windows has no single SLA to show (sla_days null), yet the API still judged
+    // each alert against its own kind's window.
+    const severities = DATA.severities.map((s) => (s.severity === "critical" ? { ...s, sla_days: null, breaches: 2, at_risk: 1 } : s))
+    burndownMock.mockResolvedValue({ ...DATA, severities })
+    renderPage()
+    const row = (await screen.findByText("critical")).closest("tr") as HTMLElement
+    const cells = Array.from(row.querySelectorAll("td")).map((td) => td.textContent)
+    expect(cells.slice(4, 7)).toEqual(["—", "2", "1"])
+    const low = screen.getByText("low").closest("tr") as HTMLElement
+    expect(Array.from(low.querySelectorAll("td")).map((td) => td.textContent).slice(4, 7)).toEqual(["—", "—", "—"])
+  })
+
   it("says how many repositories the table leaves out", async () => {
     burndownMock.mockResolvedValue({ ...DATA, repos_total: 80 })
     renderPage()

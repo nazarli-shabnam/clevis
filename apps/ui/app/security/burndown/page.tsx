@@ -190,11 +190,13 @@ export default function DependabotBurndownPage() {
                     <td className="px-4 py-2.5 text-right font-mono">{days(s.median_age_days)}</td>
                     <td className="px-4 py-2.5 text-right font-mono">{days(s.oldest_age_days)}</td>
                     <td className="px-4 py-2.5 text-right font-mono">{days(s.sla_days)}</td>
+                    {/* "Both" with differing windows has no single SLA to show, yet each alert is still judged against its
+                        own kind's window: keep a count, and dash only a severity nothing is measured for. */}
                     <td className={`px-4 py-2.5 text-right font-mono ${s.breaches > 0 ? "text-destructive" : ""}`}>
-                      {s.sla_days == null ? "—" : s.breaches}
+                      {s.sla_days == null && s.breaches === 0 ? "—" : s.breaches}
                     </td>
                     <td className={`px-4 py-2.5 text-right font-mono ${s.at_risk > 0 ? "text-yellow-400" : ""}`}>
-                      {s.sla_days == null ? "—" : s.at_risk}
+                      {s.sla_days == null && s.at_risk === 0 ? "—" : s.at_risk}
                     </td>
                     <td className="px-4 py-2.5 text-right font-mono" title={`${s.fixed_count} fixed`}>{days(s.mttr_days)}</td>
                   </tr>

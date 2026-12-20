@@ -71,6 +71,14 @@ def test_mttr_counts_only_fixed_alerts_and_the_forecast_only_unbreached_ones_ins
     assert bd.summarize([], NOW, SLA)[0]["mttr_days"] is None
 
 
+def test_a_closure_the_sync_only_inferred_is_not_a_confirmed_fix():
+    confirmed = _row(number=1, severity="high", state="fixed", created=20, updated=10)  # 10d
+    inferred = _row(number=2, severity="high", state="fixed", created=300, updated=10)
+    inferred.closed_by_sync = True  # the listing stopped containing it; GitHub never said it was fixed
+    high = {x["severity"]: x for x in bd.summarize([confirmed, inferred], NOW, SLA)}["high"]
+    assert (high["fixed_count"], high["mttr_days"]) == (1, 10.0)
+
+
 def test_by_repo_orders_breaching_repos_first_and_links_the_breaching_alert():
     rows = [
         _row(repo="acme/ok", number=1, severity="high", created=40 - 25),  # 15d, within SLA
