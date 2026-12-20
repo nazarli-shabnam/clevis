@@ -9,20 +9,18 @@ Data risk: none. Nullable columns with no default touch no existing row; deliver
 NULL (shown as "reason not recorded"). Downgrade drops both columns, which only loses the explanation. No grants change:
 ``clevis_api`` and ``clevis_worker`` hold table-level privileges on ``webhook_deliveries``, so they cover new columns.
 
-Numbering: follows ``0107`` (TOTP). Open PRs #1905 and #1910 each also claim ``0108`` off ``0107``; this file takes ``0109`` so
-the three do not share a number, but until those land its ``down_revision`` is ``0107`` too. Whichever merges last
-must re-point ``down_revision`` to the real head, and renumber if it still collides.
+Numbering: off ``0112``, the head on main when this was written. Open PRs claim the numbers after it off the same head; whichever lands later renumbers and re-points ``down_revision``.
 
-Revision ID: 0109
-Revises: 0107
+Revision ID: 0115
+Revises: 0112
 Create Date: 2026-12-20
 """
 
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0109"
-down_revision = "0107"
+revision = "0115"
+down_revision = "0112"
 branch_labels = None
 depends_on = None
 
