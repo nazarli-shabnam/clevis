@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from src.core.auth import create_access_token
-from src.core.db import AuditLog, Membership, User, get_db
+from src.core.db import AuditLog, Membership, User, get_db, set_session_tenant
 from src.core.rate_limit import _account_buckets as _account_rate_limit_buckets
 from src.core.rate_limit import _buckets as _rate_limit_buckets
 from src.repositories import org_membership_repo, org_repo
@@ -77,6 +77,7 @@ def test_unlink_clears_the_identity_and_the_github_granted_memberships(client, d
     sources = {m.tenant_id: m.source for m in db.query(Membership).filter(Membership.user_id == user.id, Membership.tenant_id.in_(org_tenants)).all()}
     assert sources == {invited_org.tenant_id: "invite"}
     assert len(_audit(db, "auth.github_unlinked")) == 1
+    set_session_tenant(db, github_org.tenant_id)  # the row is written under the org's tenant, which RLS scopes reads to
     assert len(_audit(db, "membership.github_unlinked")) == 1
     # The earlier session is signed out; the token in the response is the new one.
     assert client.get("/auth/me", headers=old_headers).status_code == 401
