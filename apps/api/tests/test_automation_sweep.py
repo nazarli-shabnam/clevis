@@ -442,22 +442,26 @@ def test_a_failed_scheduled_run_alerts_automation_failed_destinations_once_a_day
     assert _alerts_sent(db, org) == ["pr_nudge.failure_alerted"]
 
 
-class _ADayLater(datetime):
-    """A datetime class whose now() is 25 hours ahead, to age the audit rows a sweep reads without writing to them."""
-
-    @classmethod
-    def now(cls, tz=None):
-        return datetime.now(tz) + timedelta(hours=25)
-
-
 def test_the_alert_repeats_after_a_day_and_counts_the_streak(db, org):
+    from datetime import timezone
+
+    from src.repositories import audit_repo
+    from src.services import automation_failures
+
     stack, m = _sweep(token=None)
     with stack, patch("src.services.automation_sweep.notifications.notify_scheduled_automation_failed") as alert:
         run_automation_sweep(db)
-        with patch("src.services.automation_sweep.datetime", _ADayLater):  # the first run's rows are now a day old
-            run_automation_sweep(db)
-    nudge = [c.args for c in alert.call_args_list if c.args[3] == "PR nudge"]
-    assert [a[4] for a in nudge] == [1, 2]
+    assert [c.args[4] for c in alert.call_args_list if c.args[3] == "PR nudge"] == [1]
+
+    now = datetime.now(timezone.utc)
+    set_session_tenant(db, org.tenant_id)
+    # Just alerted: not again within the day, but due once a day has passed.
+    assert automation_failures.alert_due(db, org.tenant_id, "pr_nudge", now + timedelta(hours=1)) is False
+    assert automation_failures.alert_due(db, org.tenant_id, "pr_nudge", now + timedelta(hours=25)) is True
+
+    # A second failed run in a row extends the streak the next alert reports.
+    audit_repo.write(db, actor="system:pr_nudge", action="pr_nudge.scheduled_failed", target=org.github_login, payload={}, tenant_id=org.tenant_id)
+    assert automation_failures.current_failure(db, org.tenant_id, "pr_nudge").consecutive == 2
 
 
 def test_a_failing_alert_destination_does_not_break_the_sweep(db, org):
