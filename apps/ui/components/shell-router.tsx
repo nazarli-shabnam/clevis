@@ -1,5 +1,6 @@
 "use client"
 
+import { Suspense } from "react"
 import { usePathname } from "next/navigation"
 import { SidebarProvider, SidebarInset, SidebarTrigger } from "@/components/ui/sidebar"
 import { AppSidebar } from "@/components/app-sidebar"
@@ -10,6 +11,7 @@ import { KeyboardShortcuts } from "@/components/keyboard-shortcuts"
 import { EmailVerificationBanner } from "@/components/email-verification-banner"
 import { RunningJobsBanner } from "@/components/running-jobs-banner"
 import { NonMemberNotice } from "@/components/non-member-notice"
+import { ScopeDeepLink } from "@/components/scope-deep-link"
 import { isPublicRoute } from "@/lib/public-routes"
 
 export function ShellRouter({ children }: { children: React.ReactNode }) {
@@ -38,6 +40,10 @@ export function ShellRouter({ children }: { children: React.ReactNode }) {
         <div className="flex-1 p-5">
           <EmailVerificationBanner />
           <RunningJobsBanner />
+          {/* useSearchParams needs a Suspense boundary so static pages still prerender. */}
+          <Suspense fallback={null}>
+            <ScopeDeepLink />
+          </Suspense>
           <NonMemberNotice />
           {children}
         </div>

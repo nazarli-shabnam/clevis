@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 NotificationKind = Literal[
     "critical_alert", "score_drop", "job_failed", "permission_drift", "waiver_expired", "waiver_expiring", "waiver_request", "below_target", "sla_breach",
@@ -25,6 +25,19 @@ class NotificationPreferences(BaseModel):
     """Kinds this user has hidden from the org's feed and unread count (empty = show everything)."""
 
     muted_kinds: list[NotificationKind] = []
+
+
+class SnoozeIn(BaseModel):
+    scope: Literal["kind", "repo"]
+    # A notification kind, or "owner/repo".
+    target: str = Field(min_length=1, max_length=200)
+    days: int = Field(ge=1, le=90)
+
+
+class SnoozeOut(BaseModel):
+    scope: Literal["kind", "repo"]
+    target: str
+    until: datetime
 
 
 class NotificationFeed(BaseModel):
