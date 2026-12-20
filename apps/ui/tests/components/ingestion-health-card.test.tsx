@@ -181,4 +181,21 @@ describe("IngestionHealthCard", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Reprocess push delivery 7" }))
     expect(await screen.findByRole("alert")).toHaveTextContent("The queue is unavailable; try again shortly")
   })
+
+  it("says so when the dropped deliveries cannot be loaded", async () => {
+    healthMock.mockResolvedValue(health({ dropped: 1, lost_recent: 1 }))
+    droppedMock.mockRejectedValue(new Error("boom"))
+    renderCard()
+    expect(await screen.findByText(/Couldn.t load the dropped deliveries: boom/)).toBeInTheDocument()
+  })
+
+  it("names a delivery with no recorded reason and shows Queuing while a reprocess runs", async () => {
+    healthMock.mockResolvedValue(health({ dropped: 1, lost_recent: 1 }))
+    droppedMock.mockResolvedValue([{ id: 9, event_type: "push", received_at: ago(60_000), drop_reason: null, drop_error: null, reprocessable: true }])
+    reprocessMock.mockReturnValue(new Promise(() => {}))
+    renderCard()
+    expect(await screen.findByText("Reason not recorded")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Reprocess push delivery 9" }))
+    expect(await screen.findByText("Queuing…")).toBeInTheDocument()
+  })
 })
