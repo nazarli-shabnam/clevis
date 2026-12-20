@@ -268,3 +268,16 @@ def test_send_now_needs_smtp_a_recipient_and_an_admin(db, acme):
         assert resp.status_code == 409 and "nobody" in resp.json()["detail"]
         assert _client(db, acme["member"]).post("/orgs/acme/digest/send").status_code == 403
 
+
+
+def test_send_now_refuses_a_digest_with_no_scan_behind_it(db, acme):
+    from types import SimpleNamespace
+
+    with (
+        patch("src.routers.digest.email.is_configured", return_value=True),
+        patch("src.routers.digest._build", return_value=SimpleNamespace(is_empty=True)),
+        patch("src.routers.digest.email.send_email") as send,
+    ):
+        resp = _client(db, acme["admin"]).post("/orgs/acme/digest/send")
+    assert resp.status_code == 409 and "No scan" in resp.json()["detail"]
+    send.assert_not_called()

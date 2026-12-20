@@ -203,15 +203,15 @@ describe("DigestCard", () => {
     );
     renderCard();
     expect(await screen.findByText(/Last sent:/)).toHaveTextContent("to 2 recipients");
-    expect(screen.getByText(/Next due:/)).not.toHaveTextContent("on the next check");
+    expect(screen.getByText(/Next due:/)).not.toHaveTextContent("due now");
     expect(screen.getByRole("alert")).toHaveTextContent("reached nobody");
   });
 
-  it("says the digest was never sent and is due on the next check", async () => {
+  it("says the digest was never sent and is due now", async () => {
     digestMock.mockResolvedValue(settings({ due_now: true }));
     renderCard();
     expect(await screen.findByText(/Last sent:/)).toHaveTextContent("never");
-    expect(screen.getByText(/Next due:/)).toHaveTextContent("on the next check");
+    expect(screen.getByText(/Next due:/)).toHaveTextContent("due now");
   });
 
   it("names a configured recipient that is skipped and why", async () => {

@@ -159,6 +159,8 @@ def send_digest_now(
     if not recipients:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="There is nobody to send it to: no verified recipient is selected")
     content = _build(db, org)
+    if content.is_empty:  # the scheduled sweep skips this state too
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="No scan has run yet, so there is no digest to send")
     subject, body = digest_service.render_subject(content), digest_service.render_text(content)
     sent: list[str] = []
     failed: list[str] = []
