@@ -64,7 +64,7 @@ from src.schemas.analytics import (
     ScanExportResponse,
     ScanHistoryEntry,
 )
-from src.services import api_job_runner, github_app, notifications, scan_limiter, scan_service  # noqa: F401 - tests patch src.routers.analytics.notifications
+from src.services import api_job_runner, github_app, notifications, scan_limiter, scan_service, scan_staleness  # noqa: F401 - tests patch src.routers.analytics.notifications
 from src.services.stored_identity import load_stored_identity
 from src.services.analytics_service import (
     get_account_type,
@@ -634,7 +634,7 @@ def org_latest_scan(
     scan = scan_results_repo.latest_for_org(db, ctx.org.github_login, ctx.org.tenant_id)
     if scan is None or scan["scanned_at"] is None:
         raise HTTPException(status_code=404, detail="No scan yet")
-    return scan
+    return {**scan, "stale_after_days": scan_staleness.stale_after_days()}
 
 
 def _billing_num(value: object) -> float:

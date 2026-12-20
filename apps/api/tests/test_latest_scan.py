@@ -101,3 +101,25 @@ def test_an_unparseable_stored_checks_blob_gives_an_empty_list_not_a_500(db, org
 
     assert resp.status_code == 200 and resp.json()["checks"] == []
     assert json.loads(json.dumps(resp.json()))["score"] == 83
+
+
+def test_reports_after_how_many_days_a_scan_counts_as_stale(db, org, member):
+    from unittest.mock import patch
+
+    _seed(db, org, 70, [CHECK])
+    client = _client(db, member)
+
+    assert client.get("/orgs/acme/analytics/latest-scan").json()["stale_after_days"] == 7  # the default
+    with patch("src.services.scan_staleness.get_config", return_value="30"):
+        assert client.get("/orgs/acme/analytics/latest-scan").json()["stale_after_days"] == 30
+
+
+def test_the_stale_threshold_is_clamped_and_survives_a_bad_value():
+    from unittest.mock import patch
+
+    from src.services import scan_staleness
+
+    for raw, expected in [("0", 1), ("-4", 1), ("9999", 365), ("abc", 7), ("14", 14)]:
+        with patch("src.services.scan_staleness.get_config", return_value=raw):
+            assert scan_staleness.stale_after_days() == expected
+
