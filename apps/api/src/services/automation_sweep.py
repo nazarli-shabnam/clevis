@@ -294,6 +294,9 @@ def _alert_failure(db: Session, auto: Automation, tenant_id: int, org_login: str
     is already recorded, and a problem here must not turn into a second failure of the run."""
     try:
         now = datetime.now(timezone.utc)
+        # Held until the marker commits: a replica that loses the race skips, so the day's alert goes out once.
+        if not try_acquire_sweep_slot(db, f"{auto.name}.failure_alert", tenant_id):
+            return
         if not automation_failures.alert_due(db, tenant_id, auto.name, now):
             return
         failure = automation_failures.current_failure(db, tenant_id, auto.name)
