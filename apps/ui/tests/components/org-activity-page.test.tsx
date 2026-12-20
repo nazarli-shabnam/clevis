@@ -318,4 +318,19 @@ describe("OrgActivityPage", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Retry job 9 now" }));
     expect(await screen.findByText(/already queued or running/)).toBeInTheDocument();
   });
+
+  it("shows a paused sync without a recorded error, and why its Retry now was refused", async () => {
+    jobsMock.mockResolvedValue([]);
+    syncMock.mockResolvedValue([
+      { job_id: 9, job_type: "github.backfill_repo_events", failed_at: "2026-01-01T00:00:00Z", error: null, next_automatic_retry_at: "2026-01-01T06:00:00Z", can_retry: true },
+      { job_id: 8, job_type: "github.reconcile_org_membership", failed_at: "2026-01-01T00:00:00Z", error: "boom", next_automatic_retry_at: "2026-01-01T06:00:00Z", can_retry: false },
+    ]);
+    retryMock.mockRejectedValue(new Error("Already queued"));
+    renderPage();
+    expect(await screen.findByText(/boom/)).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Retry now" })).toHaveLength(1); // only the retryable one
+    fireEvent.click(screen.getByRole("button", { name: "Retry now" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Already queued");
+  });
 });
+

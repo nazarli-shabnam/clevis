@@ -307,6 +307,51 @@ describe("CachePage", () => {
     expect(await screen.findByText(/retrying after: github returned 502/i)).toBeInTheDocument();
   });
 
+  it("says how many retries a failed clear used before giving up", async () => {
+    cacheClearMock.mockResolvedValue({ queued: true, dry_run: false, job_id: 42 });
+    jobsGetMock.mockResolvedValue({ id: 42, job_type: "github.clear_actions_cache", created_at: "", updated_at: "", status: "failed", result: "GitHub returned 403", retry_count: 3, max_retries: 5 });
+
+    renderPage();
+
+    const clearButton = await screen.findByRole("button", { name: /^clear$/i });
+    await waitFor(() => expect(clearButton).not.toBeDisabled());
+    fireEvent.click(clearButton);
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: /^delete$/i }));
+
+    expect(await screen.findByText(/cache clear failed — github returned 403/i)).toHaveTextContent("gave up after 3 retries");
+  });
+
+  it("shows the attempt and the reason together while a clear is being retried", async () => {
+    cacheClearMock.mockResolvedValue({ queued: true, dry_run: false, job_id: 42 });
+    jobsGetMock.mockResolvedValue({ id: 42, job_type: "github.clear_actions_cache", created_at: "", updated_at: "", status: "queued", result: "GitHub returned 502", retry_count: 2, max_retries: 5, next_attempt_at: null });
+
+    renderPage();
+
+    const clearButton = await screen.findByRole("button", { name: /^clear$/i });
+    await waitFor(() => expect(clearButton).not.toBeDisabled());
+    fireEvent.click(clearButton);
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: /^delete$/i }));
+
+    expect((await screen.findByText(/retrying after: github returned 502/i)).closest("p")).toHaveTextContent("retry 2 of 5 · Retrying after");
+  });
+
+  it("shows only the attempt when a retried clear has no recorded reason", async () => {
+    cacheClearMock.mockResolvedValue({ queued: true, dry_run: false, job_id: 42 });
+    jobsGetMock.mockResolvedValue({ id: 42, job_type: "github.clear_actions_cache", created_at: "", updated_at: "", status: "queued", result: null, retry_count: 1, max_retries: 5, next_attempt_at: null });
+
+    renderPage();
+
+    const clearButton = await screen.findByRole("button", { name: /^clear$/i });
+    await waitFor(() => expect(clearButton).not.toBeDisabled());
+    fireEvent.click(clearButton);
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: /^delete$/i }));
+
+    expect(await screen.findByText("retry 1 of 5")).toBeInTheDocument();
+  });
+
   it("warns that the worker may be down once a job stays queued for two minutes", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
