@@ -58,10 +58,23 @@ describe("SessionsCard", () => {
     renderCard();
 
     fireEvent.click(await screen.findByRole("button", { name: /Revoke the Safari on iOS session/ }));
+    expect(revokeMock).not.toHaveBeenCalled() // asks first
+    fireEvent.click(await screen.findByRole("button", { name: "Revoke session" }));
 
     await waitFor(() => expect(revokeMock).toHaveBeenCalledWith("b"));
     await waitFor(() => expect(screen.queryByText("Safari on iOS")).not.toBeInTheDocument());
     expect(screen.getByText("This device")).toBeInTheDocument();
+  });
+
+  it("does not revoke when the confirmation is cancelled", async () => {
+    sessionsMock.mockResolvedValue([session("b", { user_agent: SAFARI })]);
+    renderCard();
+
+    fireEvent.click(await screen.findByRole("button", { name: /Revoke the Safari on iOS session/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Revoke session" })).toBeNull());
+    expect(revokeMock).not.toHaveBeenCalled();
   });
 
   it("shows an error and keeps the session when the revoke fails", async () => {
@@ -70,6 +83,7 @@ describe("SessionsCard", () => {
     renderCard();
 
     fireEvent.click(await screen.findByRole("button", { name: /Revoke/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Revoke session" }));
 
     expect(await screen.findByText(/not revoked[\s\S]*boom/)).toBeInTheDocument();
     expect(screen.getByText("Safari on iOS")).toBeInTheDocument();

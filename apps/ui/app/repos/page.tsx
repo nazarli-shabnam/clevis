@@ -30,9 +30,14 @@ import {
   repoLanguages,
   repoViewFromParams,
   repoViewToParams,
+  scoresFromMatrix,
+  worstRepos,
+  WORST_COUNT,
   type ProtectionMap,
+  type RepoScore,
   type RepoSort,
   type RepoFilters,
+  type ScoreMap,
 } from "@/lib/repo-filters"
 import type { InstallationMeta, RepoSecurityResponse, RepoSummary } from "@/lib/api/types"
 
@@ -40,9 +45,12 @@ type SortKey = RepoSort
 
 const PROTECTION_BATCH_SIZE = 10
 
-function sortRepos(repos: RepoSummary[], sort: SortKey): RepoSummary[] {
+function sortRepos(repos: RepoSummary[], sort: SortKey, scores: ScoreMap): RepoSummary[] {
   const sorted = [...repos]
-  if (sort === "stars") sorted.sort((a, b) => b.stargazers_count - a.stargazers_count)
+  // Lowest score first; a repository with no score (not in the scanned part of the org) goes last.
+  if (sort === "score")
+    sorted.sort((a, b) => (scores.get(a.name)?.score ?? Infinity) - (scores.get(b.name)?.score ?? Infinity) || a.name.localeCompare(b.name))
+  else if (sort === "stars") sorted.sort((a, b) => b.stargazers_count - a.stargazers_count)
   else if (sort === "name") sorted.sort((a, b) => a.name.localeCompare(b.name))
   else sorted.sort((a, b) => (b.pushed_at ?? "").localeCompare(a.pushed_at ?? ""))
   return sorted
@@ -145,6 +153,10 @@ function RepoPullsCell({ org, repo, token }: { org: string; repo: string; token:
   )
 }
 
+function scoreTone(score: number): string {
+  return score >= 80 ? "text-success" : score >= 50 ? "text-yellow-400" : "text-destructive"
+}
+
 function RepoRow({
   org,
   repo,
@@ -152,6 +164,9 @@ function RepoRow({
   selected,
   onToggle,
   protection,
+  owners,
+  score,
+  showScore,
 }: {
   org: string
   repo: RepoSummary
@@ -159,6 +174,10 @@ function RepoRow({
   selected: boolean
   onToggle: () => void
   protection?: RepoSecurityResponse["branch_protection"]
+  owners?: string[]
+  score?: RepoScore
+  /** The matrix was loaded, so the Score cell exists for every row ("—" when this repo was not scored). */
+  showScore: boolean
 }) {
   return (
     <tr className="hover:bg-muted/40 transition-colors">
@@ -191,6 +210,9 @@ function RepoRow({
         )}
       </td>
       <td className="hidden xl:table-cell px-4 py-2.5 text-muted-foreground">{repo.language ?? "—"}</td>
+      <td className="hidden lg:table-cell px-4 py-2.5 text-muted-foreground max-w-[12rem] truncate" title={owners?.join(", ")}>
+        {owners && owners.length > 0 ? owners.join(", ") : "—"}
+      </td>
       <td className="px-4 py-2.5 text-right text-muted-foreground tabular-nums">
         <span className="inline-flex items-center gap-1">
           <Star className="size-3.5" />
@@ -209,6 +231,21 @@ function RepoRow({
       <td className="px-4 py-2.5 text-right text-muted-foreground whitespace-nowrap">
         {repo.pushed_at ? <Time iso={repo.pushed_at} /> : "—"}
       </td>
+      {showScore && (
+        <td className="px-4 py-2.5 text-right whitespace-nowrap">
+          {score ? (
+            <span
+              className={`font-mono ${scoreTone(score.score)}`}
+              title={score.unknown.length > 0 ? `Not evaluated (left out of the score): ${score.unknown.join(", ")}` : undefined}
+            >
+              {score.score}
+              {score.unknown.length > 0 && "*"}
+            </span>
+          ) : (
+            <span className="text-muted-foreground" title="Not part of the scored repositories">—</span>
+          )}
+        </td>
+      )}
       <td className="px-4 py-2.5 text-right whitespace-nowrap">
         <Link
           href={`/repos/${encodeURIComponent(org)}~${encodeURIComponent(repo.name)}/cache`}
@@ -256,6 +293,10 @@ function ReposView() {
   }, [urlRestored, search, sort, filters])
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
   const [protection, setProtection] = useState<ProtectionMap>(new Map())
+  // Security scores from the Security matrix, loaded on request (it reads GitHub for every repository).
+  const [scores, setScores] = useState<ScoreMap>(new Map())
+  const [scoredCounts, setScoredCounts] = useState<{ scanned: number; total: number } | null>(null)
+  const [worstOnly, setWorstOnly] = useState(false)
   const [protectionProgress, setProtectionProgress] = useState<{ done: number; total: number } | null>(null)
 
   const { scope } = useActiveScope()
@@ -342,6 +383,10 @@ function ReposView() {
         // Both describe a specific org's repos, so they must not outlive a reload.
         setSelected(new Set())
         setProtection(new Map())
+        setScores(new Map())
+        setScoredCounts(null)
+        setWorstOnly(false)
+        setSort((current) => (current === "score" ? "pushed" : current))
         // The protection select is disabled without results, so a leftover choice would hide every repo.
         setFilters((f) => ({ ...f, protection: "all" }))
       },
@@ -383,15 +428,30 @@ function ReposView() {
       setFilters((f) => ({ ...f, language: "" }))
     }
   }, [languages, filters.language, listMutation.data])
-  const repos = sortRepos(
-    filterRepos(
-      allRepos.filter((r) => r.name.toLowerCase().includes(search.toLowerCase())),
-      effectiveFilters,
-      Date.now(),
-      protection,
+  // Owners come from each repo's CODEOWNERS (org members only, so a failure just leaves the column empty).
+  const ownersQuery = useQuery({
+    queryKey: ["repo-owners", loadedOrg],
+    queryFn: () => api.repos.owners(loadedOrg),
+    enabled: loadedOrg !== "",
+    retry: false,
+    structuralSharing: false, // sharing can put a "__proto__" repo's new owners on the prototype, which the null-prototype copy below drops
+  })
+  const ownerMap = useMemo(() => Object.assign(Object.create(null) as Record<string, string[]>, ownersQuery.data), [ownersQuery.data]) // no prototype: a repo named "constructor" must not find an inherited member
+  const ownerNames = useMemo(() => [...new Set(Object.values(ownerMap).flat())].sort(), [ownerMap])
+  const [ownerFilter, setOwnerFilter] = useState("")
+  const activeOwner = ownerNames.includes(ownerFilter) ? ownerFilter : ""
+  const filteredRepos = filterRepos(
+    allRepos.filter(
+      (r) =>
+        r.name.toLowerCase().includes(search.toLowerCase()) && (!activeOwner || (ownerMap[r.name] ?? []).includes(activeOwner)),
     ),
-    sort,
+    effectiveFilters,
+    Date.now(),
+    protection,
   )
+  const scoresLoaded = scoredCounts !== null
+  // "Worst 10" keeps the lowest-scoring of whatever the other filters leave.
+  const repos = sortRepos(worstOnly && scoresLoaded ? worstRepos(filteredRepos, scores) : filteredRepos, sort, scores)
   const filtersActive = hasActiveRepoFilters(effectiveFilters)
 
   // Protection is one GitHub call per repo, so it is fetched only on request, for the repos the
@@ -429,11 +489,22 @@ function ReposView() {
   }
   const protectionChecked = protection.size > 0
 
+  // One matrix call scores every repository (up to the matrix's cap). A load for another org that finishes after
+  // a switch must not leave its scores on this one's rows.
+  const scoreMutation = useMutation({
+    mutationFn: (org: string) => api.security.matrix(org, loadedToken),
+    onSuccess: (data, org) => {
+      if (loadedOrgRef.current !== org) return
+      setScores(scoresFromMatrix(data.repos))
+      setScoredCounts({ scanned: data.repos_scanned, total: data.repos_total })
+    },
+  })
+
   // Exports exactly the rows on screen (every active filter and the chosen sort applied).
   function exportRepos() {
     const stamp = new Date().toISOString().slice(0, 10)
     const name = (loadedOrg || "repositories").replace(/[^A-Za-z0-9._-]+/g, "-")
-    downloadTextFile(`clevis-repos-${name}-${stamp}.csv`, toCsv(repos, repoCsvColumns(protection)), "text/csv")
+    downloadTextFile(`clevis-repos-${name}-${stamp}.csv`, toCsv(repos, repoCsvColumns(protection, Date.now(), scores)), "text/csv")
   }
 
   const toggleRepo = (name: string) =>
@@ -558,6 +629,7 @@ function ReposView() {
                       <option value="pushed">Sort: Pushed</option>
                       <option value="stars">Sort: Stars</option>
                       <option value="name">Sort: Name</option>
+                      {scoresLoaded && <option value="score">Sort: Score (lowest first)</option>}
                     </select>
                     <span className="stat-chip">{repos.length} of {listMutation.data.total}</span>
                     <Button size="sm" variant="outline" disabled={repos.length === 0} onClick={exportRepos}>
@@ -581,6 +653,19 @@ function ReposView() {
                     <option key={l} value={l}>{l}</option>
                   ))}
                 </select>
+                {ownerNames.length > 0 && (
+                  <select
+                    aria-label="Filter by owner"
+                    value={activeOwner}
+                    onChange={(e) => setOwnerFilter(e.target.value)}
+                    className="card text-muted-foreground px-2 py-1 focus:outline-none focus:ring-1 focus:ring-ring"
+                  >
+                    <option value="">Any owner</option>
+                    {ownerNames.map((o) => (
+                      <option key={o} value={o}>{o}</option>
+                    ))}
+                  </select>
+                )}
                 <select
                   aria-label="Filter by visibility"
                   value={effectiveFilters.visibility}
@@ -618,6 +703,21 @@ function ReposView() {
                     ? `Checking ${protectionProgress.done}/${protectionProgress.total}…`
                     : "Check protection"}
                 </Button>
+                <Button size="sm" variant="outline" disabled={scoreMutation.isPending} onClick={() => scoreMutation.mutate(loadedOrg)}>
+                  {scoreMutation.isPending ? "Scoring…" : scoresLoaded ? "Reload scores" : "Load security scores"}
+                </Button>
+                {scoresLoaded && (
+                  <label className="inline-flex items-center gap-1.5 text-muted-foreground">
+                    <input type="checkbox" checked={worstOnly} onChange={(e) => setWorstOnly(e.target.checked)} />
+                    Worst {WORST_COUNT} by score
+                  </label>
+                )}
+                {scoredCounts && scoredCounts.scanned < scoredCounts.total && (
+                  <span className="text-muted-foreground">Scored {scoredCounts.scanned} of {scoredCounts.total} repositories</span>
+                )}
+                {scoreMutation.isError && (
+                  <span role="alert" className="text-destructive">Couldn&apos;t load scores: {scoreMutation.error.message}</span>
+                )}
                 <label className="inline-flex items-center gap-1.5 text-muted-foreground">
                   <input
                     type="checkbox"
@@ -692,11 +792,13 @@ function ReposView() {
                       </th>
                       <th className="text-left text-muted-foreground font-medium px-4 py-2">Repository</th>
                       <th className="hidden xl:table-cell text-left text-muted-foreground font-medium px-4 py-2">Language</th>
+                      <th className="hidden lg:table-cell text-left text-muted-foreground font-medium px-4 py-2">Owner</th>
                       <th className="text-right text-muted-foreground font-medium px-4 py-2">Stars</th>
                       <th className="text-right text-muted-foreground font-medium px-4 py-2">Open PRs</th>
                       <th className="text-left text-muted-foreground font-medium px-4 py-2">Activity (8w)</th>
                       <th className="text-right text-muted-foreground font-medium px-4 py-2">Release</th>
                       <th className="text-right text-muted-foreground font-medium px-4 py-2">Pushed</th>
+                      {scoresLoaded && <th className="text-right text-muted-foreground font-medium px-4 py-2">Score</th>}
                       <th className="px-4 py-2" />
                     </tr>
                   </thead>
@@ -710,6 +812,9 @@ function ReposView() {
                         selected={selected.has(r.name)}
                         onToggle={() => toggleRepo(r.name)}
                         protection={protection.get(r.name)}
+                        owners={ownerMap[r.name]}
+                        score={scores.get(r.name)}
+                        showScore={scoresLoaded}
                       />
                     ))}
                   </tbody>

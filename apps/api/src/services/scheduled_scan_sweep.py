@@ -30,6 +30,7 @@ from src.core._sanitize import sanitize_error
 from src.core.db import Org, set_session_tenant
 from src.repositories import audit_repo, scan_results_repo
 from src.services import scan_service
+from src.services.scan_service import ScanAllErrored
 from src.services.analytics_service import get_overview, org_scores_hygiene, org_scoring_exclusions
 from src.services.stored_identity import load_stored_identity
 from src.services.scan_schedule import CADENCE_INTERVAL, effective_cadence, instance_cadence
@@ -45,10 +46,6 @@ MAX_SCANS_PER_TICK = 3
 _GRACE = timedelta(hours=1)
 FAILURE_RETRY = timedelta(hours=6)
 IN_PROGRESS_WINDOW = timedelta(hours=1)
-
-
-class ScanAllErrored(Exception):
-    """Every scored check errored (expired token, rate limit): nothing was assessed, so the result is not stored."""
 
 
 def _aware(value: datetime | None) -> datetime | None:
@@ -129,9 +126,6 @@ def _scan_one(db: Session, org_id: int, tenant_id: int, org_login: str, cadence:
             stored_identity=stored_identity,
             exclude_repos=exclude_repos,
         )
-        scored = [c for c in result["checks"] if c.get("scored")]
-        if scored and all(c["status"] == "error" for c in scored):
-            raise ScanAllErrored(f"all {len(scored)} scored checks errored")
         previous = scan_service.persist_scan_and_alert(db, org, result, tenant_id, actor=ACTOR)
         audit_repo.write(
             db, actor=ACTOR, action="scan.scheduled", target=org_login,

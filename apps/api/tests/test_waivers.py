@@ -143,7 +143,9 @@ def test_persist_scan_applies_waivers_so_the_stored_score_matches_the_response(d
     assert stored["checks"][0]["waived"]["owner"] == "o"
 
 
-def test_a_scan_with_a_waiver_is_not_compared_with_one_without(db, world):
+def test_a_waiver_does_not_change_the_basis_scans_are_compared_on(db, world):
+    """#1326: a waiver only hides a failure from the score, so a scan with one is still comparable with one without,
+    and a waiver that lapses surfaces as an ordinary score drop instead of being swallowed."""
     org = world["org"]
     first = _result({"id": BP, "status": "pass"}, {"id": MFA, "status": "pass"})
     scan_service.persist_scan(db, first, tenant_id=org.tenant_id)
@@ -151,8 +153,57 @@ def test_a_scan_with_a_waiver_is_not_compared_with_one_without(db, world):
     second = _result({"id": BP, "status": "fail"}, {"id": MFA, "status": "pass"})
     scan_service.persist_scan(db, second, tenant_id=org.tenant_id)
     assert second["checks"][0]["waived"]["owner"] == "o"
-    # A different scored set is not a real score change, so no drop alert is raised for it.
-    assert not scan_service.comparable_scans({"checks": first["checks"]}, {"checks": second["checks"]})
+    assert scan_service.comparable_scans({"checks": first["checks"]}, {"checks": second["checks"]})
+
+    # The waiver lapses: the same failing check is scored again, which is comparable with the waived scan.
+    lapsed = _result({"id": BP, "status": "fail"}, {"id": MFA, "status": "pass"})
+    assert scan_service.comparable_scans({"checks": second["checks"]}, {"checks": lapsed["checks"]})
+
+
+def test_a_waived_informational_or_not_applicable_check_still_changes_the_basis():
+    waived = {"id": "x", "status": "fail", "scored": False, "waived": {"owner": "o"}}
+    base = [{"id": "a", "status": "pass", "scored": True}]
+    for check in (
+        {**waived, "informational": True},
+        {**waived, "status": "not_applicable"},
+    ):
+        assert not scan_service.comparable_scans({"checks": base + [{"id": "x", "status": "fail", "scored": True}]}, {"checks": base + [check]})
+
+
+def _stored_with_waiver(db, org, extra=()):
+    w = _waiver(db, org, BP)
+    result = _result({"id": BP, "status": "fail", "title": "bp"}, {"id": MFA, "status": "pass", "title": "m"}, *extra)
+    waiver_service.apply_to_result(db, org.tenant_id, result)
+    return w, result
+
+
+def test_waiver_lift_is_the_points_the_waivers_add_to_the_score(db, world):
+    w, scan = _stored_with_waiver(db, world["org"])
+    assert scan["score"] == 100
+    assert waiver_service.score_without_waivers(scan["checks"]) == 50
+    assert waiver_service.waiver_lift(scan) == 50
+    assert waiver_service.waiver_lift(scan, {w.id}) == 50
+    assert waiver_service.waiver_lift(scan, {w.id + 999}) == 0  # a different waiver's lapse changes nothing
+
+
+def test_waiver_lift_is_zero_without_waivers_and_none_without_a_score(db, world):
+    plain = _result({"id": BP, "status": "fail"}, {"id": MFA, "status": "pass"})
+    plain["score"] = 50
+    assert waiver_service.waiver_lift(plain) == 0
+    assert waiver_service.waiver_lift({"score": None, "checks": []}) is None
+
+
+def test_waiver_lift_counts_only_the_requested_waiver(db, world):
+    org = world["org"]
+    a = _waiver(db, org, BP)
+    b = _waiver(db, org, SECRETS)
+    result = _result(
+        {"id": BP, "status": "fail"}, {"id": SECRETS, "status": "fail"}, {"id": MFA, "status": "pass"}, {"id": "x", "status": "pass"}
+    )
+    waiver_service.apply_to_result(db, org.tenant_id, result)
+    assert result["score"] == 100
+    assert waiver_service.waiver_lift(result, {a.id}) == 34 and waiver_service.waiver_lift(result, {b.id}) == 34
+    assert waiver_service.waiver_lift(result) == 50
 
 
 # --- API ----------------------------------------------------------------------------------------

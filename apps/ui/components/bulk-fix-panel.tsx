@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { useMutation } from "@tanstack/react-query"
 import { CircleNotch, Wrench } from "@phosphor-icons/react"
 import { Button } from "@/components/ui/button"
+import { ConfirmDialog } from "@/components/ui/confirm-dialog"
 import { api } from "@/lib/api/client"
 import type { BulkRemediateItem, BulkRemediateStatus, RepoSecurityRow } from "@/lib/api/types"
 
@@ -69,7 +70,7 @@ function ResultList({ items }: { items: BulkRemediateItem[] }) {
 
 /**
  * "Fix many repos at once" for the compliance matrix: pick a fixable check, tick the repos that
- * fail it, preview what each would get (nothing is written), then confirm to apply. Org admins
+ * fail it, preview what each would get (nothing is written), then confirm in a dialog to apply. Org admins
  * only; the caller decides whether to render it.
  */
 export function BulkFixPanel({
@@ -89,7 +90,7 @@ export function BulkFixPanel({
 }) {
   const [checkId, setCheckId] = useState(FIXABLE_CHECKS[0].id)
   const [selected, setSelected] = useState<Set<string>>(() => new Set())
-  const [armed, setArmed] = useState(false)
+  const [confirming, setConfirming] = useState(false)
 
   const check = FIXABLE_CHECKS.find((c) => c.id === checkId) ?? FIXABLE_CHECKS[0]
   const candidates = useMemo(() => repos.filter((r) => check.failing(r)).map((r) => r.repo), [repos, check])
@@ -126,7 +127,7 @@ export function BulkFixPanel({
   // Anything that changes what would be sent invalidates the preview and the confirmation.
   useEffect(() => {
     preview.reset()
-    setArmed(false)
+    setConfirming(false)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [checkId, owner, chosen.join("\n")])
   // The applied results are the record of a write, so they outlive the re-scan that follows it (which
@@ -233,23 +234,22 @@ export function BulkFixPanel({
           </Button>
           {preview.data && toApply.length > 0 && !apply.isSuccess && (
             <>
-              <Button
-                size="sm"
-                disabled={busy}
-                onClick={() => (armed ? apply.mutate(toApply) : setArmed(true))}
-              >
+              <Button size="sm" disabled={busy} onClick={() => setConfirming(true)}>
                 <Wrench className="size-3.5" />
-                {apply.isPending
-                  ? "Applying…"
-                  : armed
-                    ? `Confirm — change ${toApply.length} repo${toApply.length === 1 ? "" : "s"}`
-                    : `Apply to ${toApply.length} repo${toApply.length === 1 ? "" : "s"}`}
+                {apply.isPending ? "Applying…" : `Apply to ${toApply.length} repo${toApply.length === 1 ? "" : "s"}`}
               </Button>
-              {armed && !apply.isPending && (
-                <button type="button" onClick={() => setArmed(false)} className="text-xs text-muted-foreground hover:text-foreground">
-                  Cancel
-                </button>
-              )}
+              <ConfirmDialog
+                open={confirming}
+                onOpenChange={setConfirming}
+                variant="default"
+                title={`${check.label}: change ${toApply.length} repo${toApply.length === 1 ? "" : "s"}?`}
+                description={`This changes ${
+                  toApply.length > 5 ? `${toApply.slice(0, 5).join(", ")} and ${toApply.length - 5} more` : toApply.join(", ")
+                } in ${owner} on GitHub, as shown in the preview.`}
+                confirmLabel={`Change ${toApply.length} repo${toApply.length === 1 ? "" : "s"}`}
+                pending={apply.isPending}
+                onConfirm={() => apply.mutate(toApply, { onSettled: () => setConfirming(false) })}
+              />
             </>
           )}
         </div>
