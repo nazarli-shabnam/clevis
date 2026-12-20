@@ -204,6 +204,62 @@ score-drop alert. It is **off by default**.
   check, so a large instance spreads its GitHub API usage across checks. Each run is recorded in
   the audit log as `scan.scheduled`.
 
+## Verifying webhook signatures (generic destinations)
+
+A notification destination of kind **generic webhook** that has a signing secret sends three headers with each
+POST. A Slack or Teams destination, and a generic one without a secret, is not signed.
+
+- `X-Clevis-Timestamp`: Unix time in seconds when the request was signed.
+- `X-Clevis-Signature`: `sha256=` followed by the hex HMAC-SHA256, keyed with the signing secret, of the
+  timestamp, a literal `.`, and the **raw request body bytes**: `HMAC(secret, "<timestamp>.<body>")`.
+- `X-Clevis-Event`: the event name (`score_drop`, `new_critical_alert`, ...), not covered by the signature.
+
+To verify, recompute the HMAC over the bytes you received (not a re-serialised copy of the JSON), compare it to
+the header with a constant-time function, and reject a timestamp that is too old or too far ahead. Clevis does not
+enforce a window for you; 5 minutes (300 s) is a sensible tolerance, and it is what stops someone replaying a
+captured request later, since the timestamp is inside the signed text.
+
+Python:
+
+```python
+import hashlib, hmac, time
+
+def verify(secret: str, body: bytes, timestamp: str, signature: str, tolerance: int = 300) -> bool:
+    try:
+        age = abs(time.time() - int(timestamp))
+    except ValueError:
+        return False
+    if age > tolerance:
+        return False
+    expected = "sha256=" + hmac.new(secret.encode(), timestamp.encode() + b"." + body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, signature)
+```
+
+Node.js (pass the raw `Buffer`, for example from `express.raw({ type: "application/json" })`):
+
+```js
+const crypto = require("node:crypto");
+
+function verify(secret, body, timestamp, signature, tolerance = 300) {
+  const age = Math.abs(Date.now() / 1000 - Number(timestamp));
+  if (!Number.isFinite(age) || age > tolerance) return false;
+  const expected = "sha256=" + crypto.createHmac("sha256", secret)
+    .update(`${timestamp}.`).update(body).digest("hex");
+  const a = Buffer.from(expected), b = Buffer.from(signature);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+```
+
+Shell, to check a captured request by hand (`body.json` holds the exact body bytes):
+
+```sh
+(printf '%s.' "$TIMESTAMP"; cat body.json) | openssl dgst -sha256 -hmac "$SECRET" | sed 's/^.* /sha256=/'
+```
+
+Compare the output with `X-Clevis-Signature`. Do not use it to verify live traffic: a shell `=` comparison is not
+constant-time. The secret is write-only in Settings, so keep your own copy; a destination whose secret you lost
+needs a new one (Settings, edit the destination).
+
 ## Recovering a forgotten password
 
 Users reset their own password from the login page (**Forgot password?**): Clevis emails a single-use link that expires in an hour and signs the account out everywhere, so it needs SMTP (see step 4 above). Signed-in users can change their password under Settings > Profile.
@@ -329,7 +385,7 @@ To restore onto a fresh volume: set the same `.env` (the same `DB_*`, `API_DB_PA
 
 ### Operator metrics (`/internal/metrics`)
 
-The API serves Prometheus text at `GET /internal/metrics` for the things that stall without an error: the job queue, the webhook backlog and the event consumer. It is instance-wide and read live. Authenticate with `Authorization: Bearer <METRICS_API_TOKEN>` (set `METRICS_API_TOKEN` in `.env` to a long random value and recreate the API container with `docker compose up -d api`, since a running container keeps its old environment and the scraper would get 401 until then; it is read-only and separate from `WORKER_API_TOKEN`, which can mint GitHub installation tokens and must not be given to a scraper) or with a workspace admin's session token. Anyone else gets 401/403.
+The API serves Prometheus text at `GET /internal/metrics` for the things that stall without an error: the job queue, the webhook backlog, the event consumer, each org's scan age and failing notification destinations. It is instance-wide and read live. Authenticate with `Authorization: Bearer <METRICS_API_TOKEN>` (set `METRICS_API_TOKEN` in `.env` to a long random value and recreate the API container with `docker compose up -d api`, since a running container keeps its old environment and the scraper would get 401 until then; it is read-only and separate from `WORKER_API_TOKEN`, which can mint GitHub installation tokens and must not be given to a scraper) or with a workspace admin's session token. Anyone else gets 401/403.
 
 | Metric | Meaning |
 | --- | --- |
@@ -338,6 +394,8 @@ The API serves Prometheus text at `GET /internal/metrics` for the things that st
 | `clevis_jobs_processing_stalest_heartbeat_age_seconds` | Longest time since a processing job last touched its heartbeat (normally under ~10 s). |
 | `clevis_webhook_deliveries{status}` | Stored deliveries by status (`queued`, `queue_failed`, `queue_abandoned`, `processed`, `dropped`). |
 | `clevis_webhook_deliveries_oldest_backlog_age_seconds` | Age of the oldest `queue_failed` delivery, or `queued` one that has a tenant. A `queued` delivery with no tenant (an event for an installation Clevis does not know) is acknowledged and left queued on purpose until retention purges it, so it is not counted. |
+| `clevis_last_scan_age_seconds{org}` | Seconds since each connected org's newest stored scan (any scan: scheduled, manual or API). Absent for an org never scanned, so alert with `absent(...)` or `> 86400 * 2`. |
+| `clevis_destination_failures{org}` | Notification destinations whose most recent send failed, per org (0 when all are healthy). A failing destination also shows a "failing" badge in Settings. |
 | `clevis_redis_up` | 1 when the API could read Redis. When 0 the stream metrics below are left out; the database ones are still served. |
 | `clevis_event_stream_length`, `clevis_event_stream_pending`, `clevis_event_stream_lag` | Retained entries, delivered-but-unacknowledged entries and (Redis 7+) not-yet-delivered entries of the webhook stream's consumer group. |
 | `clevis_event_stream_group_present` | 0 when the consumer group does not exist. |

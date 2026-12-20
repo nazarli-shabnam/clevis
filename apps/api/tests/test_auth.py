@@ -675,6 +675,54 @@ def test_reset_password_sets_the_password_once_signs_everyone_out_and_verifies_t
     assert again.status_code == 400
 
 
+def _link_squatter_github(db, email):
+    user = db.query(User).filter(User.email == email).one()
+    user.github_user_id, user.github_login, user.avatar_url = 987654, "squatter", "https://example.test/a.png"
+    db.commit()
+    return user
+
+
+def _assert_github_link_gone(db, email):
+    db.expire_all()
+    user = db.query(User).filter(User.email == email).one()
+    assert user.email_verified is True
+    assert (user.github_user_id, user.github_login, user.avatar_url) == (None, None, None)
+
+
+def test_reset_password_drops_a_github_identity_linked_while_the_email_was_unverified(auth_client, db):
+    # #1383: a squatter links their GitHub account to a row for an address they do not own.
+    _setup_owner(auth_client)
+    auth_client.post("/auth/register", json={"email": "member@example.com", "password": "supersecret1234"})
+    _link_squatter_github(db, "member@example.com")
+    with patch("src.routers.auth.send_password_reset_email") as send:
+        auth_client.post("/auth/forgot-password", json={"email": "member@example.com"})
+    resp = auth_client.post("/auth/reset-password", json={"token": _reset_token_from(send), "password": "a-brand-new-password"})
+    assert resp.status_code == 200
+    _assert_github_link_gone(db, "member@example.com")
+
+
+def test_verify_email_drops_a_github_identity_linked_while_the_email_was_unverified(auth_client, db):
+    _setup_owner(auth_client)
+    auth_client.post("/auth/register", json={"email": "member@example.com", "password": "attackers-password-1"})
+    user = _link_squatter_github(db, "member@example.com")
+    resp = auth_client.post("/auth/verify-email", json={"token": user.email_verify_token, "password": _NEW_PW})
+    assert resp.status_code == 200
+    _assert_github_link_gone(db, "member@example.com")
+
+
+def test_reset_password_keeps_the_github_link_of_an_already_verified_account(auth_client, db):
+    _setup_owner(auth_client)
+    auth_client.post("/auth/register", json={"email": "member@example.com", "password": "supersecret1234"})
+    user = _link_squatter_github(db, "member@example.com")
+    user.email_verified = True
+    db.commit()
+    with patch("src.routers.auth.send_password_reset_email") as send:
+        auth_client.post("/auth/forgot-password", json={"email": "member@example.com"})
+    auth_client.post("/auth/reset-password", json={"token": _reset_token_from(send), "password": "a-brand-new-password"})
+    db.expire_all()
+    assert db.query(User).filter(User.email == "member@example.com").one().github_user_id == 987654
+
+
 def test_reset_password_rejects_bad_expired_and_session_tokens_and_keeps_a_valid_token_after_a_weak_password(auth_client, db):
     owner = _setup_owner(auth_client)
     with patch("src.routers.auth.send_password_reset_email") as send:

@@ -24,6 +24,7 @@ import type {
   NotificationFeed,
   NotificationKind,
   NotificationPreferences,
+  NotificationSnooze,
   ActionsUsageResponse,
   CacheSizePoint,
   AnalyticsHistoryResponse,
@@ -88,6 +89,7 @@ import type {
   RepoSecurityRow,
   SecurityMatrixResponse,
   UserSessionOut,
+  AdminUserOut,
   SyncInstallationsResponse,
   WorkflowLintResponse,
   WorkflowsResponse,
@@ -504,6 +506,14 @@ export const api = {
       get<NotificationPreferences>(`/orgs/${encodeURIComponent(org)}/notifications/preferences`),
     setPreferences: (org: string, muted_kinds: NotificationPreferences["muted_kinds"]) =>
       put<NotificationPreferences>(`/orgs/${encodeURIComponent(org)}/notifications/preferences`, { muted_kinds }),
+    // Snooze a kind, or one repository's alert items, for 1-90 days (per user); ending early is a DELETE.
+    snoozes: (org: string) => get<NotificationSnooze[]>(`/orgs/${encodeURIComponent(org)}/notifications/snoozes`),
+    snooze: (org: string, scope: NotificationSnooze["scope"], target: string, days: number) =>
+      put<NotificationSnooze>(`/orgs/${encodeURIComponent(org)}/notifications/snoozes`, { scope, target, days }),
+    cancelSnooze: (org: string, scope: NotificationSnooze["scope"], target: string) =>
+      del(
+        `/orgs/${encodeURIComponent(org)}/notifications/snoozes?scope=${scope}&target=${encodeURIComponent(target)}`,
+      ),
   },
   analytics: {
     // The org's newest stored scan with every check (404 = never scanned), so results show without a rescan.
@@ -526,8 +536,11 @@ export const api = {
     },
     // The API answers 403 when the caller has no scans or installation for this owner -- the normal
     // never-scanned state, not a failure -- so that reads as an empty history.
-    history: (owner: string) =>
-      get<AnalyticsHistoryResponse>(`/me/analytics/history?owner=${encodeURIComponent(owner)}`).catch(
+    // `range` returns the last scan of each day in that window instead of the last 30 scans.
+    history: (owner: string, range?: "30d" | "90d" | "1y") =>
+      get<AnalyticsHistoryResponse>(
+        `/me/analytics/history?owner=${encodeURIComponent(owner)}${range ? `&range=${range}` : ""}`,
+      ).catch(
         (err: unknown) => {
           if (err instanceof ApiError && err.status === 403) return []
           throw err
@@ -650,6 +663,8 @@ export const api = {
     // Clevis org row for /orgs/{org}/repos to resolve.
     list: (owner: string, token: string) =>
       post<RepoListResponse>(`/me/repos/${encodeURIComponent(owner)}`, { token: token || undefined }),
+    // repo name -> owners read from its CODEOWNERS (org members only; a repo not yet looked at is absent).
+    owners: (org: string) => get<Record<string, string[]>>(`/orgs/${encodeURIComponent(org)}/repo-owners`),
     // The per-repo routes are /me too, for the same reason: the org-scoped ones 404 for a personal account.
     stats: (owner: string, repo: string, token: string) =>
       post<RepoStatsResponse>(`/me/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/stats`, { token: token || undefined }),
@@ -988,6 +1003,13 @@ export const api = {
     setRole: (orgLogin: string, userId: number, role: "member" | "admin") =>
       put<OrgMembership>(`/orgs/${encodeURIComponent(orgLogin)}/members/${userId}`, { role }),
     remove: (orgLogin: string, userId: number) => del(`/orgs/${encodeURIComponent(orgLogin)}/members/${userId}`),
+    /** Access-review CSV of everyone with access (role, source, joined, last sign-in, 2FA). Org-admin only. */
+    exportCsv: (orgLogin: string) =>
+      downloadFile(`/orgs/${encodeURIComponent(orgLogin)}/members/export.csv`, new URLSearchParams(), {
+        fallbackName: `clevis-members-${orgLogin}.csv`,
+        truncatedHeader: "X-Members-Truncated",
+        timeoutMessage: "The members export timed out — try again.",
+      }),
     /** Leave an organization yourself (invite-sourced memberships only). */
     leave: (orgLogin: string) => del(`/orgs/${encodeURIComponent(orgLogin)}/members/me`),
   },
@@ -1062,6 +1084,16 @@ export const api = {
       post<{ token: string }>("/tokens/resolve", { org }),
     delete: (org: string) => del(`/tokens/${encodeURIComponent(org)}`),
   },
+  adminUsers: {
+    list: (q: string, beforeId?: number) =>
+      get<AdminUserOut[]>(
+        `/auth/admin/users?limit=50${q ? `&q=${encodeURIComponent(q)}` : ""}${beforeId !== undefined ? `&before_id=${beforeId}` : ""}`,
+      ),
+    revokeSessions: (id: number) => post<{ ok: boolean }>(`/auth/admin/users/${id}/revoke-sessions`, {}),
+    disable: (id: number) => post<{ ok: boolean }>(`/auth/admin/users/${id}/disable`, {}),
+    enable: (id: number) => post<{ ok: boolean }>(`/auth/admin/users/${id}/enable`, {}),
+    remove: (id: number) => del(`/auth/admin/users/${id}`),
+  },
   githubApp: {
     status: () => get<GithubAppStatus>("/github-app"),
     manifest: (body: { ui_origin: string; organization?: string; read_only?: boolean; name?: string; replace?: boolean }) =>
@@ -1117,6 +1149,11 @@ export const api = {
     sessions: () => get<UserSessionOut[]>("/auth/me/sessions"),
     // Ends one other session; 204. The current session is refused (use logout).
     revokeSession: (id: string) => del(`/auth/me/sessions/${encodeURIComponent(id)}`),
+    mfaStatus: () => get<{ enabled: boolean; recovery_codes_remaining: number }>("/auth/me/mfa"),
+    mfaSetup: (password: string) => post<{ secret: string; otpauth_uri: string }>("/auth/me/mfa/setup", { password }),
+    mfaEnable: (code: string) =>
+      post<{ recovery_codes: string[]; access_token: string; user: { id: number; email: string; name: string | null; is_workspace_admin: boolean } }>("/auth/me/mfa/enable", { code }),
+    mfaDisable: (password: string, code: string) => post<{ ok: boolean }>("/auth/me/mfa/disable", { password, code }),
     /** Also sets the account password and ends every earlier session, so a squatter's password stops working. */
     verifyEmail: (token: string, password: string) => post<{ ok: boolean }>("/auth/verify-email", { token, password }),
     /** Workspace admin only: mark an account's email verified without the emailed link (for no-SMTP deployments). */

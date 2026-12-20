@@ -5,17 +5,22 @@ reconciliation, so a manual change would not last: they are listed but read-only
 (an accepted email invitation, e.g. a contractor) are Clevis's own grant, so an org admin may change their
 role or remove them. The last admin can never be removed or demoted. Every change is audited."""
 
+import re
+from datetime import datetime, timezone
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import BaseModel
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from src.core.auth import UserOut, require_auth
-from src.core.db import Membership, User, get_db
+from src.core.db import Membership, OrgMember, User, UserSession, get_db
 from src.core.path_params import RowId
+from src.core.rate_limit import check_account_rate_limit
 from src.core.rbac import OrgContext, require_org_role
 from src.repositories import audit_repo, tenant_repo
+from src.services.evidence_bundle import ROSTER_LIMIT, to_csv
 
 router = APIRouter()
 
@@ -87,6 +92,71 @@ def list_org_memberships(
         .all()
     )
     return [_out(m, u) for m, u in rows]
+
+
+_EXPORTS_PER_WINDOW = 5
+
+
+@router.get("/orgs/{org_login}/members/export.csv")
+def export_org_memberships(
+    ctx: OrgContext = Depends(require_org_role(min_role="admin")),
+    user: UserOut = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
+    """Access review: who can open this org in Clevis and why, as a CSV (an org admin; audited).
+
+    ``last_sign_in`` is the newest session still on record for the person (sessions are dropped on logout, revoke
+    and expiry, so it can be empty for someone who signed in long ago). ``two_factor`` comes from the GitHub roster
+    Clevis stores and is empty when it is not known (never polled, or the person is not in that roster)."""
+    check_account_rate_limit(f"members-export:{ctx.org.tenant_id}", max_requests=_EXPORTS_PER_WINDOW)
+    rows = (
+        db.query(Membership, User)
+        .join(User, User.id == Membership.user_id)
+        .filter(Membership.tenant_id == ctx.org.tenant_id)
+        .order_by(Membership.created_at, Membership.id)
+        .limit(ROSTER_LIMIT + 1)
+        .all()
+    )
+    truncated = len(rows) > ROSTER_LIMIT
+    rows = rows[:ROSTER_LIMIT]
+    user_ids = [u.id for _, u in rows]
+    last_sign_in = dict(
+        db.query(UserSession.user_id, func.max(UserSession.created_at))
+        .filter(UserSession.user_id.in_(user_ids))
+        .group_by(UserSession.user_id)
+        .all()
+    ) if user_ids else {}
+    two_factor = {
+        login.lower(): enabled
+        for login, enabled in db.query(OrgMember.login, OrgMember.two_factor_enabled).filter(OrgMember.tenant_id == ctx.org.tenant_id)
+    }
+    body = to_csv(
+        ["github_login", "email", "name", "role", "source", "joined", "last_sign_in", "two_factor"],
+        [
+            [
+                u.github_login or "", u.email, u.name or "", m.role, m.source,
+                m.created_at.isoformat() if m.created_at else "",
+                last_sign_in[u.id].isoformat() if last_sign_in.get(u.id) else "",
+                two_factor.get((u.github_login or "").lower()),
+            ]
+            for m, u in rows
+        ],
+    )
+    audit_repo.write(
+        db, actor=user.email, action="members.export", target=ctx.org.github_login,
+        payload={"rows": len(rows), "truncated": truncated}, tenant_id=ctx.org.tenant_id,
+    )
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    safe_org = re.sub(r"[^A-Za-z0-9_.-]", "_", ctx.org.github_login)
+    return Response(
+        content=body,
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="clevis-members-{safe_org}-{stamp}.csv"',
+            "Cache-Control": "no-store",  # who has access: never cache it
+            "X-Members-Truncated": "true" if truncated else "false",
+        },
+    )
 
 
 @router.put("/orgs/{org_login}/members/{user_id}", response_model=OrgMembershipOut)

@@ -17,6 +17,7 @@ import { api } from "@/lib/api/client"
 import type { CheckWaiver, RepoSecurityRow } from "@/lib/api/types"
 import { githubWebUrl } from "@/lib/github-web"
 import { setActiveScope } from "@/lib/active-scope"
+import { OrgScopePrompt } from "@/components/scope-deep-link"
 import { parseOwnerRepo } from "@/lib/repo-segment"
 import { AreaTimeChart } from "@/components/charts/area-time-chart"
 import { BarGroupChart } from "@/components/charts/bar-group-chart"
@@ -290,6 +291,8 @@ export default function RepoDetailPage() {
           </span>
         }
       />
+
+      <OrgScopePrompt owner={owner} />
 
       <div className="flex items-center gap-1 border-b border-border mb-4" role="tablist">
         {TABS.map((t, i) => (

@@ -13,6 +13,17 @@ logger = logging.getLogger(__name__)
 _FAILING = {"fail", "error"}
 
 
+class ScanAllErrored(Exception):
+    """Every scored check errored (expired token, rate limit, GitHub outage): nothing was assessed, so the result
+    is not stored. Its score would be a real-looking 0 that the badge, score API and CI gate then publish."""
+
+
+def _assert_assessed(result: dict) -> None:
+    scored = [c for c in result["checks"] if c.get("scored")]
+    if scored and all(c["status"] == "error" for c in scored):
+        raise ScanAllErrored(f"all {len(scored)} scored checks errored")
+
+
 def persist_scan(
     db: Session,
     result: dict,
@@ -20,6 +31,7 @@ def persist_scan(
     scanned_by_user_id: int | None = None,
     owner: str | None = None,
 ) -> None:
+    _assert_assessed(result)  # before waivers rewrite `scored`
     if tenant_id is not None:
         # Mutates `result`, so the caller's response, the stored row and the alert comparison all agree.
         waivers.apply_to_result(db, tenant_id, result)
@@ -40,9 +52,18 @@ def comparable_scans(previous: dict, result: dict) -> bool:
 
     An errored check (GitHub hiccup, missing permission) lowers the score without the org getting
     worse, and a different set of scored checks (e.g. ``score_hygiene_checks`` toggled) means the two
-    scores aren't on the same basis. Rows stored before the ``scored`` stamp count as scored unless informational."""
+    scores aren't on the same basis. Rows stored before the ``scored`` stamp count as scored unless informational.
+
+    A waiver is not a different basis: it only hides a failure from the score, so a waived (real, non-informational)
+    check counts as scored here. Otherwise a waiver that lapses or is revoked between two scans would make them
+    incomparable and swallow the resulting score drop (#1326)."""
     def scored_ids(checks: list[dict]) -> set[str]:
-        return {c.get("id") for c in checks if c.get("scored", not c.get("informational"))}
+        return {
+            c.get("id")
+            for c in checks
+            if c.get("scored", not c.get("informational"))
+            or (c.get("waived") and c.get("status") != "not_applicable" and not c.get("informational"))
+        }
 
     if scan_results_repo.has_errored_check([*previous["checks"], *result["checks"]]):
         return False

@@ -10,6 +10,8 @@ read status follows them across devices.
 
 import re
 from urllib.parse import quote
+from collections.abc import Sequence
+from typing import Literal, get_args
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
@@ -27,11 +29,19 @@ from src.repositories import (
     notification_dismissal_repo,
     notification_preference_repo,
     notification_read_repo,
+    notification_snooze_repo,
     scan_results_repo,
     waiver_repo,
     waiver_request_repo,
 )
-from src.schemas.notification_feed import NotificationFeed, NotificationItem, NotificationKind, NotificationPreferences
+from src.schemas.notification_feed import (
+    NotificationFeed,
+    NotificationItem,
+    NotificationKind,
+    NotificationPreferences,
+    SnoozeIn,
+    SnoozeOut,
+)
 from src.services import app_permissions, dependabot_burndown
 from src.services import waivers as waiver_service
 from src.services.scan_service import comparable_scans
@@ -78,8 +88,13 @@ def _after_cursor(at_col, id_col, kind: str, cursor: Cursor | None) -> list:
     return [at_col <= at] if kind < cursor_kind else [at_col < at]
 
 
-def _critical_alert_filters(tenant_id: int, since: datetime) -> list:
+def _repo_not_snoozed(skip_repos: Sequence[str]) -> list:
+    return [SecurityAlert.repo.notin_(list(skip_repos))] if skip_repos else []
+
+
+def _critical_alert_filters(tenant_id: int, since: datetime, skip_repos: Sequence[str] = ()) -> list:
     return [
+        *_repo_not_snoozed(skip_repos),
         SecurityAlert.tenant_id == tenant_id,
         SecurityAlert.kind.in_(dependabot_burndown.KINDS),
         SecurityAlert.severity == "critical",
@@ -102,11 +117,11 @@ def _alert_detail(row) -> str:
 
 
 def _critical_alert_items(
-    db: Session, tenant_id: int, since: datetime, per_source: int, cursor: Cursor | None = None
+    db: Session, tenant_id: int, since: datetime, per_source: int, cursor: Cursor | None = None, skip_repos: Sequence[str] = ()
 ) -> list[dict]:
     """New critical Dependabot and code-scanning alerts after the cursor, newest first."""
     q = db.query(SecurityAlert).filter(
-        *_critical_alert_filters(tenant_id, since),
+        *_critical_alert_filters(tenant_id, since, skip_repos),
         *_after_cursor(SecurityAlert.ingested_at, SecurityAlert.id, "critical_alert", cursor),
     )
     rows = q.order_by(SecurityAlert.ingested_at.desc(), SecurityAlert.id.desc()).limit(per_source).all()
@@ -265,7 +280,12 @@ def _waiver_expiring_items(db: Session, org_login: str, tenant_id: int) -> list[
     ``waiver_expired`` takes over), so it is not cut by the feed's ``days``."""
     now = datetime.now(timezone.utc)
     items: list[dict] = []
-    for w in waiver_repo.candidates_for_expiry_warning(db, tenant_id, now, max(waiver_service.WARNING_DAYS)):
+    candidates = waiver_repo.candidates_for_expiry_warning(db, tenant_id, now, max(waiver_service.WARNING_DAYS))
+    # What each lapse would cost is read off the newest scan; no scan, or a waiver the scan does not carry, adds nothing.
+    scan = scan_results_repo.latest_for_org(db, org_login, tenant_id) if candidates else None
+    for w in candidates:
+        drop = waiver_service.waiver_lift(scan, {w.id}) if scan else None
+        cost = f", score {-drop:+d}" if drop else ""
         expires_at = _aware(w.expires_at)
         days_left = max(1, -(-int((expires_at - now).total_seconds()) // 86400))
         window = timedelta(days=min(d for d in waiver_service.WARNING_DAYS if expires_at - now <= timedelta(days=d)))
@@ -274,7 +294,7 @@ def _waiver_expiring_items(db: Session, org_login: str, tenant_id: int) -> list[
                 "id": f"waiver_expiring:{w.id}",
                 "kind": "waiver_expiring",
                 "at": max(expires_at - window, _aware(w.created_at)),
-                "title": f"Waiver for {w.check_id} expires in {days_left} day{'s' if days_left != 1 else ''}",
+                "title": f"Waiver for {w.check_id} expires in {days_left} day{'s' if days_left != 1 else ''}{cost}",
                 "detail": f"Owner {w.owner}: {w.reason}"[:140],
                 "href": f"/settings/org/{quote(org_login, safe='')}/members?waiver={w.id}",
             }
@@ -420,7 +440,7 @@ def _sla_windows() -> list[tuple[str, str, int]]:
 
 
 def _sla_breach_items(
-    db: Session, tenant_id: int, since: datetime, per_source: int, cursor: Cursor | None = None
+    db: Session, tenant_id: int, since: datetime, per_source: int, cursor: Cursor | None = None, skip_repos: Sequence[str] = ()
 ) -> list[dict]:
     """Open Dependabot and code-scanning alerts that passed their SLA window inside the feed window, dated by
     the breach moment (opened + window), so each is one item that appears when it crosses the line."""
@@ -437,6 +457,7 @@ def _sla_breach_items(
                 SecurityAlert.severity == severity,
                 SecurityAlert.created_at >= since - window,
                 SecurityAlert.created_at <= now - window,
+                *_repo_not_snoozed(skip_repos),
                 # Dated by the breach moment (opened + window), so the cursor applies to that, per severity.
                 *_after_cursor(SecurityAlert.created_at + window, SecurityAlert.id, "sla_breach", cursor),
             )
@@ -458,7 +479,9 @@ def _sla_breach_items(
     return items
 
 
-def _sla_unread_beyond_limit(db: Session, tenant_id: int, since: datetime, last_read, items: list, dismissed) -> int:
+def _sla_unread_beyond_limit(
+    db: Session, tenant_id: int, since: datetime, last_read, items: list, dismissed, skip_repos: Sequence[str] = ()
+) -> int:
     """Unread SLA breaches the per-source LIMIT kept out of ``items``, with the same windows and dismissal rule."""
     now = datetime.now(timezone.utc)
     # Keyed by the integer id: a stored key may be zero-padded ("sla_breach:00042"), which the list path also matches.
@@ -478,6 +501,7 @@ def _sla_unread_beyond_limit(db: Session, tenant_id: int, since: datetime, last_
             SecurityAlert.severity == severity,
             SecurityAlert.created_at >= since - window,
             SecurityAlert.created_at <= now - window,
+            *_repo_not_snoozed(skip_repos),
         )
         if dismissed_ids:
             # A dismissal made before the breach does not count as reading it (same rule as the list's `read`).
@@ -561,12 +585,15 @@ def get_notifications(
     dismissed = notification_dismissal_repo.get_dismissed(db, user.id, tenant_id)
     # Muted kinds are left out of the list and of the unread count here, once, so the bell badge and the
     # Overview "since last visit" card (both read this feed) always agree.
-    muted = notification_preference_repo.get_muted(db, user.id, tenant_id)
+    # A snoozed kind is muted until its snooze ends; a snoozed repo drops that repo's alert items (SQL-side, so
+    # the unread count below agrees with the list).
+    snoozed_kinds, snoozed_repos = notification_snooze_repo.active(db, user.id, tenant_id)
+    muted = notification_preference_repo.get_muted(db, user.id, tenant_id) | snoozed_kinds
     is_admin = ctx.membership.role == "admin"
 
     raw: list[dict] = []
     if "critical_alert" not in muted:
-        raw += _critical_alert_items(db, tenant_id, since, per_source, cursor)
+        raw += _critical_alert_items(db, tenant_id, since, per_source, cursor, snoozed_repos)
     if "score_drop" not in muted:
         raw += _score_drop_items(db, org_login, tenant_id, since, per_source, cursor)
     if is_admin and "job_failed" not in muted:
@@ -586,7 +613,7 @@ def get_notifications(
     if "below_target" not in muted:
         raw += _below_target_items(db, org_login, ctx.org, tenant_id)
     if "sla_breach" not in muted:
-        raw += _sla_breach_items(db, tenant_id, since, per_source, cursor)
+        raw += _sla_breach_items(db, tenant_id, since, per_source, cursor, snoozed_repos)
 
     if cursor is not None:
         # permission drift, waivers and token expiries are not row-limited, so they are cut here instead of in a query.
@@ -607,11 +634,11 @@ def get_notifications(
         # A later page lists older items only; the unread badge is the first page's job.
         return NotificationFeed(org=org_login, unread_count=0, items=items[:limit], last_read_at=last_read)
     if "critical_alert" not in muted:
-        unread_count += _unread_beyond_limit(db, _critical_alert_filters(tenant_id, since), SecurityAlert.ingested_at, last_read, items, "critical_alert", dismissed)
+        unread_count += _unread_beyond_limit(db, _critical_alert_filters(tenant_id, since, snoozed_repos), SecurityAlert.ingested_at, last_read, items, "critical_alert", dismissed)
     if is_admin and "job_failed" not in muted:
         unread_count += _unread_beyond_limit(db, _failed_job_filters(tenant_id, since), Job.updated_at, last_read, items, "job_failed", dismissed)
     if "sla_breach" not in muted:
-        unread_count += _sla_unread_beyond_limit(db, tenant_id, since, last_read, items, dismissed)
+        unread_count += _sla_unread_beyond_limit(db, tenant_id, since, last_read, items, dismissed, snoozed_repos)
     return NotificationFeed(
         org=org_login,
         unread_count=unread_count,
@@ -641,6 +668,50 @@ def set_notification_preferences(
     """Replace the caller's muted kinds for this org. Per user: it never changes what anyone else sees."""
     stored = notification_preference_repo.set_muted(db, user.id, ctx.org.tenant_id, body.muted_kinds)
     return NotificationPreferences(muted_kinds=stored)
+
+
+_REPO_TARGET = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+
+
+@router.get("/orgs/{org_login}/notifications/snoozes", response_model=list[SnoozeOut])
+def list_notification_snoozes(
+    org_login: str,
+    ctx: OrgContext = Depends(require_org_role(min_role="member")),
+    user: UserOut = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
+    """The caller's active snoozes (kinds and repositories) for this org."""
+    return notification_snooze_repo.list_active(db, user.id, ctx.org.tenant_id)
+
+
+@router.put("/orgs/{org_login}/notifications/snoozes", response_model=SnoozeOut)
+def snooze_notifications(
+    org_login: str,
+    body: SnoozeIn,
+    ctx: OrgContext = Depends(require_org_role(min_role="member")),
+    user: UserOut = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
+    """Hide a notification kind, or one repository's alert items, from the caller's feed for ``days`` days.
+    Per user; snoozing the same target again moves its end."""
+    if body.scope == "kind" and body.target not in get_args(NotificationKind):
+        raise HTTPException(status_code=422, detail="Unknown notification kind")
+    if body.scope == "repo" and not _REPO_TARGET.match(body.target):
+        raise HTTPException(status_code=422, detail="A repository is named owner/repo")
+    return notification_snooze_repo.snooze(db, user.id, ctx.org.tenant_id, body.scope, body.target, body.days)
+
+
+@router.delete("/orgs/{org_login}/notifications/snoozes", status_code=204)
+def cancel_notification_snooze(
+    org_login: str,
+    scope: Literal["kind", "repo"],
+    target: str = Query(min_length=1, max_length=200),
+    ctx: OrgContext = Depends(require_org_role(min_role="member")),
+    user: UserOut = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
+    """End a snooze early; ending one that does not exist is a no-op."""
+    notification_snooze_repo.cancel(db, user.id, ctx.org.tenant_id, scope, target)
 
 
 _MAX_ROW_ID = 2_147_483_647  # the source tables use 32-bit integer ids
