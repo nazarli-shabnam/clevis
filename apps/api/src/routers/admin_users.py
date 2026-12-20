@@ -170,17 +170,11 @@ class AdminRoleRequest(BaseModel):
     demote_self: bool = False
 
 
-def _lock_workspace_admins(db: Session) -> list[User]:
-    """Every workspace admin row, locked in id order until the transaction ends, so two admins revoking each other
-    at once cannot both see a spare. Always taken before any other row, so concurrent calls queue, not deadlock."""
-    return db.query(User).filter(User.is_workspace_admin.is_(True)).order_by(User.id).with_for_update().populate_existing().all()
-
-
 def _confirm_admin_password(db: Session, admin: UserOut, password: str) -> tuple[User, list[User]]:
     """The acting admin's row and all admin rows (locked), after checking their password. A GitHub-only admin has
     none to check and must set one first (Settings -> Password and email)."""
     check_account_rate_limit(f"admin-role:{admin.id}")
-    admins = _lock_workspace_admins(db)
+    admins = account_deletion.lock_workspace_admins(db)
     me = next((u for u in admins if u.id == admin.id), None)
     if me is None:  # demoted by another admin while this request waited for the lock
         raise HTTPException(status_code=403, detail="Workspace admin access required")

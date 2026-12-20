@@ -34,9 +34,21 @@ class AccountDeletionRefused(Exception):
         super().__init__("; ".join(reasons))
 
 
+def lock_workspace_admins(db: Session) -> list[User]:
+    """Every workspace admin row, locked in id order until the transaction ends, so concurrent role changes and
+    deletions queue instead of each seeing a spare admin. Take it before any other row so they cannot deadlock.
+    The query runs twice: a statement blocked on a lock only rechecks rows it already matched, so an admin that
+    a hand-over committed meanwhile shows up in the second read."""
+    query = db.query(User).filter(User.is_workspace_admin.is_(True)).order_by(User.id).with_for_update().populate_existing()
+    query.all()
+    return query.all()
+
+
 def blockers(db: Session, user: User) -> list[str]:
     reasons: list[str] = []
-    if user.is_workspace_admin and not db.query(User.id).filter(User.is_workspace_admin.is_(True), User.id != user.id).first():
+    admins = lock_workspace_admins(db)
+    db.refresh(user)  # the role as it is now, not as the request loaded it
+    if user.is_workspace_admin and not any(a.id != user.id for a in admins):
         reasons.append(
             "You are the only workspace admin; make another account a workspace admin first (Settings, Users), "
             "or the instance would be left without one"

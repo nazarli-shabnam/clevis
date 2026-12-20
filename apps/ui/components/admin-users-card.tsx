@@ -112,11 +112,13 @@ export function AdminUsersCard() {
                     {u.disabled ? "Enable" : "Disable"}
                   </Button>
                 )}
-                {!u.is_workspace_admin && u.email_verified && !u.disabled && (
+                {u.id !== me?.id && u.email_verified && !u.disabled && (
                   <>
-                    <Button size="sm" variant="outline" aria-label={`Make ${u.email} a workspace admin`} onClick={() => setPending({ user: u, action: "makeAdmin" })}>
-                      Make admin
-                    </Button>
+                    {!u.is_workspace_admin && (
+                      <Button size="sm" variant="outline" aria-label={`Make ${u.email} a workspace admin`} onClick={() => setPending({ user: u, action: "makeAdmin" })}>
+                        Make admin
+                      </Button>
+                    )}
                     <Button size="sm" variant="outline" aria-label={`Hand the admin role over to ${u.email}`} onClick={() => setPending({ user: u, action: "handOver" })}>
                       Hand over
                     </Button>
