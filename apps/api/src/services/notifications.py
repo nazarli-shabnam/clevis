@@ -350,16 +350,28 @@ def _record_delivery(
 ) -> None:
     """Record one send attempt; the failure that reaches PAUSE_AFTER_FAILURES pauses the destination and audits it."""
     notification_repo.record_delivery(db, dest.id, ok, detail)
-    if ok or not notification_repo.pause_if_failing(db, dest.id, PAUSE_AFTER_FAILURES):
+    if ok:
         return
-    audit_repo.write(
-        db,
-        actor=actor,
-        action="notification.destination_paused",
-        target=org_login,
-        payload={"destination_id": dest.id, "kind": dest.kind, "consecutive_failures": PAUSE_AFTER_FAILURES, "error": detail[:300]},
-        tenant_id=tenant_id,
-    )
+    # The pause and its audit row commit together: an audit failure undoes the pause, so the next failing send
+    # reaches the threshold again and retries both.
+    failures = notification_repo.pause_if_failing(db, dest.id, PAUSE_AFTER_FAILURES, commit=False)
+    if failures is None:
+        db.rollback()
+        return
+    try:
+        audit_repo.write(
+            db,
+            actor=actor,
+            action="notification.destination_paused",
+            target=org_login,
+            payload={"destination_id": dest.id, "kind": dest.kind, "consecutive_failures": failures, "error": detail[:300]},
+            tenant_id=tenant_id,
+            commit=False,
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
 
 
 def notify_score_drop(

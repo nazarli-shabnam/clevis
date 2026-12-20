@@ -900,8 +900,25 @@ def test_only_one_of_several_concurrent_failures_announces_the_pause(db, acme):
     db.query(NotificationDestination).filter(NotificationDestination.id == dest.id).update({"consecutive_failures": 12})
     db.commit()
 
-    assert notification_repo.pause_if_failing(db, dest.id, 10) is True
-    assert notification_repo.pause_if_failing(db, dest.id, 10) is False
+    assert notification_repo.pause_if_failing(db, dest.id, 10) == 12  # the count it actually paused at
+    assert notification_repo.pause_if_failing(db, dest.id, 10) is None
+
+
+def test_a_paused_destination_keeps_its_marker_through_later_sends_and_a_url_change(db, acme):
+    admin = _client(db, acme["admin"])
+    dest_id = _create(admin, events=["waiver_expired"]).json()["id"]
+    _fail_n_times(db, acme["org"], 10)
+
+    notification_repo.record_delivery(db, dest_id, True, "HTTP 200")  # a test send, or one already in flight
+    notification_repo.record_delivery(db, dest_id, False, "HTTP 500")
+    row = db.query(NotificationDestination).filter(NotificationDestination.id == dest_id).one()
+    db.refresh(row)
+    assert (row.last_status, row.enabled, row.consecutive_failures) == ("paused", False, 10)
+    assert row.last_error != "HTTP 500"
+
+    with _public_dns():
+        out = admin.patch(f"/orgs/acme/notification-destinations/{dest_id}", json={"url": HOOK + "X"}).json()
+    assert (out["enabled"], out["last_status"]) == (False, "paused")
 
 
 def test_re_enabling_a_paused_destination_clears_its_failure_state(db, acme):

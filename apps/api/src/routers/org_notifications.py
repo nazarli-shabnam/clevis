@@ -711,8 +711,12 @@ def _item_exists(db: Session, ctx: OrgContext, org_login: str, kind: str, row_id
         model = ApiToken
     elif kind == "saved_token_health":
         model = SavedToken
-    elif kind == "destination_paused":
-        model = NotificationDestination
+    elif kind == "destination_paused":  # only a destination that is paused right now has a feed item
+        return db.query(NotificationDestination.id).filter(
+            NotificationDestination.id == row_id,
+            NotificationDestination.tenant_id == tenant_id,
+            NotificationDestination.last_status == "paused",
+        ).first() is not None
     elif kind == "waiver_request":
         return db.query(WaiverRequest.id).filter(
             WaiverRequest.id == row_id, WaiverRequest.tenant_id == tenant_id, WaiverRequest.status == "pending"

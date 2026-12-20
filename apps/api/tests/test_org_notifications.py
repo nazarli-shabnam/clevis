@@ -759,6 +759,7 @@ def test_score_drop_after_an_errored_scan_is_compared_with_the_last_clean_scan(d
 def _paused_destination(db, tenant_id, name="Slack #sec"):
     from src.repositories import notification_repo
 
+    db.execute(text(f"SET app.tenant_id = {int(tenant_id)}"))  # the destination's RLS policy needs its own tenant
     dest = notification_repo.create(
         db, tenant_id=tenant_id, kind="slack", name=name, encrypted_url="v2:x", events=["score_drop"], min_score_drop=10, enabled=True
     )
@@ -796,4 +797,14 @@ def test_re_enabling_or_another_orgs_pause_clears_the_item(db, world):
     db.execute(text("UPDATE notification_destinations SET enabled = true, last_status = NULL WHERE id = :i"), {"i": dest_id})
     db.commit()
     assert _paused_items(db, world["users"]["admin"]) == []
+
+
+def test_only_a_paused_destination_can_be_dismissed(db, world):
+    dest_id = _paused_destination(db, world["acme"].tenant_id)
+    admin = _client(db, world["users"]["admin"])
+    assert admin.post(f"/orgs/acme/notifications/destination_paused:{dest_id}/dismiss").status_code == 204
+
+    db.execute(text("UPDATE notification_destinations SET enabled = true, last_status = 'ok' WHERE id = :i"), {"i": dest_id})
+    db.commit()
+    assert admin.post(f"/orgs/acme/notifications/destination_paused:{dest_id}/dismiss").status_code == 404
 

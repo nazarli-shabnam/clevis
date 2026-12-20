@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from sqlalchemy import func, select, update
+from sqlalchemy import case, func, select, update
 from sqlalchemy.orm import Session
 
 from src.core.db import NotificationDestination
@@ -80,12 +80,13 @@ def release_alert_claim(db: Session, destination_id: int) -> None:
 PAUSED_STATUS = "paused"
 
 
-def pause_if_failing(db: Session, destination_id: int, threshold: int) -> bool:
+def pause_if_failing(db: Session, destination_id: int, threshold: int, *, commit: bool = True) -> int | None:
     """Switch an enabled destination off once ``consecutive_failures`` has reached ``threshold`` and mark it
     ``last_status = 'paused'`` (the failure count and last error stay, so the admin sees why). One conditional
-    UPDATE, so of several concurrent failing sends exactly one gets True and announces it. Re-enabling it (PATCH
-    ``enabled``) clears the health fields like any re-enable."""
-    paused = db.execute(
+    UPDATE, so of several concurrent failing sends exactly one gets the failure count it paused at (the rest get
+    None) and announces it. ``commit=False`` leaves the transaction open so the caller can audit the pause in it.
+    Re-enabling it (PATCH ``enabled``) clears the health fields like any re-enable."""
+    paused_at = db.execute(
         update(NotificationDestination)
         .where(
             NotificationDestination.id == destination_id,
@@ -93,24 +94,30 @@ def pause_if_failing(db: Session, destination_id: int, threshold: int) -> bool:
             NotificationDestination.consecutive_failures >= threshold,
         )
         .values(enabled=False, last_status=PAUSED_STATUS)
-    ).rowcount
-    db.commit()
-    return paused == 1
+        .returning(NotificationDestination.consecutive_failures)
+    ).scalar_one_or_none()
+    if commit:
+        db.commit()
+    return paused_at
 
 
 def record_delivery(db: Session, destination_id: int, ok: bool, detail: str) -> None:
     """Record one send attempt on the destination: status, short reason, time and the consecutive-failure
-    count (reset by a success). One atomic UPDATE so concurrent sends cannot lose an increment."""
+    count (reset by a success). One atomic UPDATE so concurrent sends cannot lose an increment. A paused
+    destination keeps its marker, error and count until an admin re-enables it, so a test send or a send that
+    was already in flight cannot hide why it was paused."""
+    paused = NotificationDestination.last_status == PAUSED_STATUS
     db.execute(
         update(NotificationDestination)
         .where(NotificationDestination.id == destination_id)
         .values(
-            last_status="ok" if ok else "failed",
-            last_error=None if ok else detail[:300],
+            last_status=case((paused, PAUSED_STATUS), else_="ok" if ok else "failed"),
+            last_error=case((paused, NotificationDestination.last_error), else_=None if ok else detail[:300]),
             last_attempt_at=func.now(),
-            consecutive_failures=0
-            if ok
-            else NotificationDestination.consecutive_failures + 1,
+            consecutive_failures=case(
+                (paused, NotificationDestination.consecutive_failures),
+                else_=0 if ok else NotificationDestination.consecutive_failures + 1,
+            ),
         )
     )
     db.commit()
