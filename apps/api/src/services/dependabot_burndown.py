@@ -75,13 +75,15 @@ MAX_FORECAST_DAYS = 90
 
 
 def summarize(
-    rows: list, now: datetime, sla_days: dict[str, int | None], by_kind=None, forecast_days: int = DEFAULT_FORECAST_DAYS
+    rows: list, now: datetime, sla_days: dict[str, int | None], by_kind=None, forecast_days: int = DEFAULT_FORECAST_DAYS,
+    fix_days: int | None = None,
 ) -> list[dict]:
     """``sla_days`` is the window shown per severity; with ``by_kind`` (rows of several kinds) each row is
     judged against its own kind's window instead. ``at_risk`` counts open alerts not yet over their window
     that will be within ``forecast_days``; ``mttr_days`` is the mean open-to-fixed time of the alerts in
     ``rows`` that were fixed (dismissed alerts were not remediated, and closures only inferred by a sync are not confirmed
-    fixes, so both are left out)."""
+    fixes, so both are left out). With ``fix_days`` only fixes closed within that many days count."""
+    fixed_since = None if fix_days is None else now - timedelta(days=fix_days)
     out = []
     for severity in SEVERITIES:
         open_rows = [r for r in rows if r.state == "open" and r.severity == severity]
@@ -96,6 +98,7 @@ def summarize(
             _age_days(r.created_at, r.updated_at)
             for r in rows
             if r.state == "fixed" and r.severity == severity and not getattr(r, "closed_by_sync", False)
+            and (fixed_since is None or r.updated_at >= fixed_since)
         ]
         out.append(
             {
@@ -181,7 +184,7 @@ def compute(
     return {
         "window_days": days,
         "forecast_days": forecast_days,
-        "severities": summarize(rows, now, sla_days, by_kind, forecast_days),
+        "severities": summarize(rows, now, sla_days, by_kind, forecast_days, fix_days=days),
         # The table lists the worst _MAX_REPO_ROWS; the totals above count every repo, so say how many there are.
         "repos": repos[:_MAX_REPO_ROWS],
         "repos_total": len(repos),

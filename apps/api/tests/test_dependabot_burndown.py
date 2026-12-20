@@ -79,6 +79,14 @@ def test_a_closure_the_sync_only_inferred_is_not_a_confirmed_fix():
     assert (high["fixed_count"], high["mttr_days"]) == (1, 10.0)
 
 
+def test_remediation_only_counts_fixes_inside_the_requested_window():
+    old = _row(number=1, severity="high", state="fixed", created=20, updated=2)  # closed 2 days ago
+    high = {x["severity"]: x for x in bd.summarize([old], NOW, SLA, fix_days=1)}["high"]
+    assert (high["fixed_count"], high["mttr_days"]) == (0, None)
+    high = {x["severity"]: x for x in bd.summarize([old], NOW, SLA, fix_days=3)}["high"]
+    assert high["fixed_count"] == 1
+
+
 def test_by_repo_orders_breaching_repos_first_and_links_the_breaching_alert():
     rows = [
         _row(repo="acme/ok", number=1, severity="high", created=40 - 25),  # 15d, within SLA
