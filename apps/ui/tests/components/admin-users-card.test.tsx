@@ -161,6 +161,16 @@ describe("AdminUsersCard (#1510)", () => {
     await waitFor(() => expect(updateUserMock).toHaveBeenCalledWith({ is_workspace_admin: false }))
   })
 
+  it("removes another admin only after the password is entered", async () => {
+    listMock.mockResolvedValue([user(1, { is_workspace_admin: true }), user(2, { is_workspace_admin: true })])
+    renderCard()
+    fireEvent.click(await screen.findByRole("button", { name: "Remove u2@x.com as workspace admin" }))
+    expect(screen.getByRole("alertdialog")).toHaveTextContent("Remove u2@x.com as a workspace admin?")
+    fireEvent.change(screen.getByLabelText("Your password"), { target: { value: "pw-pw-pw-pw-1" } })
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }))
+    await waitFor(() => expect(revokeAdminMock).toHaveBeenCalledWith(2, "pw-pw-pw-pw-1"))
+  })
+
   it("offers 'Remove admin' only on another admin, never on the caller or a non-admin", async () => {
     listMock.mockResolvedValue([user(1, { is_workspace_admin: true }), user(2, { is_workspace_admin: true }), user(3)])
     renderCard()
