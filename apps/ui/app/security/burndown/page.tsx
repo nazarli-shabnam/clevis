@@ -176,6 +176,10 @@ export default function DependabotBurndownPage() {
                   <th className="font-medium px-4 py-2 text-right">Oldest</th>
                   <th className="font-medium px-4 py-2 text-right">SLA</th>
                   <th className="font-medium px-4 py-2 text-right">Breaches</th>
+                  <th className="font-medium px-4 py-2 text-right">Breach within {data.forecast_days}d</th>
+                  <th className="font-medium px-4 py-2 text-right" title={`Mean open-to-fixed time of alerts fixed in the last ${data.window_days} days`}>
+                    Mean time to fix
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
@@ -189,6 +193,10 @@ export default function DependabotBurndownPage() {
                     <td className={`px-4 py-2.5 text-right font-mono ${s.breaches > 0 ? "text-destructive" : ""}`}>
                       {s.sla_days == null ? "—" : s.breaches}
                     </td>
+                    <td className={`px-4 py-2.5 text-right font-mono ${s.at_risk > 0 ? "text-yellow-400" : ""}`}>
+                      {s.sla_days == null ? "—" : s.at_risk}
+                    </td>
+                    <td className="px-4 py-2.5 text-right font-mono" title={`${s.fixed_count} fixed`}>{days(s.mttr_days)}</td>
                   </tr>
                 ))}
               </tbody>

@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 import httpx
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
@@ -405,6 +405,7 @@ def personal_secret_scanning(
 def org_dependabot_burndown(
     days: int = 30,
     kind: Literal["dependabot", "code_scanning", "all"] = "dependabot",
+    forecast_days: int = Query(dependabot_burndown.DEFAULT_FORECAST_DAYS, ge=1, le=dependabot_burndown.MAX_FORECAST_DAYS),
     ctx: OrgContext = Depends(require_org_role(min_role="member")),
     db: Session = Depends(get_db),
 ):
@@ -435,4 +436,4 @@ def org_dependabot_burndown(
     )
     by_kind = dependabot_burndown.sla_by_kind(kinds)
     shown = dependabot_burndown.shared_windows(by_kind)
-    return dependabot_burndown.compute(rows, now, days, shown, by_kind)
+    return dependabot_burndown.compute(rows, now, days, shown, by_kind, forecast_days)

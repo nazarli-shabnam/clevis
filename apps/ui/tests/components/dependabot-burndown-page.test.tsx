@@ -22,11 +22,12 @@ import type { DependabotBurndown } from "@/lib/api/types"
 
 const DATA: DependabotBurndown = {
   window_days: 30,
+  forecast_days: 7,
   severities: [
-    { severity: "critical", open: 3, median_age_days: 4, oldest_age_days: 10, sla_days: 7, breaches: 1 },
-    { severity: "high", open: 1, median_age_days: 20, oldest_age_days: 20, sla_days: 30, breaches: 0 },
-    { severity: "medium", open: 0, median_age_days: null, oldest_age_days: null, sla_days: null, breaches: 0 },
-    { severity: "low", open: 2, median_age_days: 90, oldest_age_days: 120, sla_days: null, breaches: 0 },
+    { severity: "critical", open: 3, median_age_days: 4, oldest_age_days: 10, sla_days: 7, breaches: 1, at_risk: 2, fixed_count: 1, mttr_days: 12.5 },
+    { severity: "high", open: 1, median_age_days: 20, oldest_age_days: 20, sla_days: 30, breaches: 0, at_risk: 0, fixed_count: 0, mttr_days: null },
+    { severity: "medium", open: 0, median_age_days: null, oldest_age_days: null, sla_days: null, breaches: 0, at_risk: 0, fixed_count: 0, mttr_days: null },
+    { severity: "low", open: 2, median_age_days: 90, oldest_age_days: 120, sla_days: null, breaches: 0, at_risk: 0, fixed_count: 0, mttr_days: null },
   ],
   repos: [
     { repo: "acme/api", open: { critical: 3, high: 1, medium: 0, low: 0 }, breaches: 1, oldest_age_days: 10, oldest_alert_number: 42 },
@@ -73,6 +74,14 @@ describe("DependabotBurndownPage", () => {
       expect.stringContaining("/acme/api/security/dependabot/42"),
     )
     expect(screen.getByText(/1 breaching SLA/)).toBeInTheDocument()
+  })
+
+  it("shows the mean time to fix and the alerts about to breach (#1288)", async () => {
+    burndownMock.mockResolvedValue(DATA)
+    renderPage()
+    expect(await screen.findByText("Breach within 7d")).toBeInTheDocument()
+    expect(screen.getByText("12.5d")).toBeInTheDocument()
+    expect(screen.getByTitle("1 fixed")).toBeInTheDocument()
   })
 
   it("says how many repositories the table leaves out", async () => {

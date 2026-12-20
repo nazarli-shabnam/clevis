@@ -47,10 +47,28 @@ def test_summary_median_oldest_and_sla_breaches():
 
     assert summary["critical"] == {
         "severity": "critical", "open": 3, "median_age_days": 4.0, "oldest_age_days": 10.0, "sla_days": 7, "breaches": 1,
+        "at_risk": 2, "fixed_count": 1, "mttr_days": 47.0,
     }
     assert summary["high"]["breaches"] == 0 and summary["high"]["open"] == 1
     assert summary["low"]["sla_days"] is None and summary["low"]["breaches"] == 0
     assert summary["medium"]["open"] == 0 and summary["medium"]["median_age_days"] is None
+
+
+def test_mttr_counts_only_fixed_alerts_and_the_forecast_only_unbreached_ones_inside_the_horizon():
+    rows = [
+        _row(number=1, severity="high", state="fixed", created=20, updated=10),  # 10d
+        _row(number=2, severity="high", state="fixed", created=30, updated=10),  # 20d
+        _row(number=3, severity="high", state="dismissed", created=90, updated=1),  # not remediated
+        _row(number=4, severity="high", created=25),  # 5d left: at risk within 7
+        _row(number=5, severity="high", created=10),  # 20d left: not yet
+        _row(number=6, severity="high", created=31),  # already breached, not "at risk"
+    ]
+    high = {s["severity"]: s for s in bd.summarize(rows, NOW, SLA)}["high"]
+    assert (high["fixed_count"], high["mttr_days"]) == (2, 15.0)
+    assert (high["at_risk"], high["breaches"]) == (1, 1)
+    wide = {s["severity"]: s for s in bd.summarize(rows, NOW, SLA, forecast_days=30)}["high"]
+    assert wide["at_risk"] == 2
+    assert bd.summarize([], NOW, SLA)[0]["mttr_days"] is None
 
 
 def test_by_repo_orders_breaching_repos_first_and_links_the_breaching_alert():
