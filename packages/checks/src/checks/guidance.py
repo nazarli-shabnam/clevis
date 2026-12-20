@@ -92,4 +92,9 @@ GUIDANCE: dict[str, Guidance] = {
         _D + "organizations/managing-user-access-to-your-organizations-repositories/managing-outside-collaborators/removing-an-outside-collaborator-from-an-organization-repository",
         "Organization owner", "org", "orgs/{owner}/outside-collaborators",
     ),
+    "repository_secret_scanning_push_protection": Guidance(
+        ("Open the repository's Settings -> Advanced Security.", "Turn on Push protection for secret scanning (or enable it for every repository under the organization's Code security settings).", "Developers are then blocked from pushing a detected secret.",),
+        _D + "code-security/secret-scanning/enabling-secret-scanning-features/enabling-push-protection-for-your-repository",
+        "Repository admin", "repo", "{owner}/{repo}/settings/security_analysis",
+    ),
 }
