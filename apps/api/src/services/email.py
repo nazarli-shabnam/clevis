@@ -90,6 +90,19 @@ def send_password_reset_email(to_email: str, reset_url: str) -> None:
     )
 
 
+def send_password_setup_email(to_email: str, setup_url: str) -> None:
+    send_email(
+        to_email,
+        "Set a password for your Clevis account",
+        (
+            "Someone signed in to your Clevis account asked to add a password, so you can sign in without GitHub.\n\n"
+            "Choose a password (the link expires in 1 hour and works once):\n"
+            f"{setup_url}\n\n"
+            "If you didn't ask for this, you can ignore this email; nothing changes."
+        ),
+    )
+
+
 def send_email_change_email(to_email: str, confirm_url: str) -> None:
     send_email(
         to_email,

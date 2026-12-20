@@ -243,6 +243,9 @@ BEGIN
   IF EXISTS (SELECT FROM pg_proc WHERE proname = 'public_badge_scan') THEN
     GRANT EXECUTE ON FUNCTION public_badge_scan(text) TO clevis_api;
   END IF;
+  IF EXISTS (SELECT FROM pg_proc WHERE proname = 'public_badge_state') THEN
+    GRANT EXECUTE ON FUNCTION public_badge_state(text) TO clevis_api;
+  END IF;
 END
 $do$;
 
@@ -286,6 +289,16 @@ DO $do$
 BEGIN
   IF EXISTS (SELECT FROM pg_tables WHERE schemaname = 'public' AND tablename = 'notification_preferences') THEN
     GRANT SELECT, INSERT, UPDATE, DELETE ON notification_preferences TO clevis_api;
+  END IF;
+END
+$do$;
+
+-- notification_snoozes (migration 0112): per-user snoozed notification kinds and repositories. Composite
+-- primary key, so no sequence.
+DO $do$
+BEGIN
+  IF EXISTS (SELECT FROM pg_tables WHERE schemaname = 'public' AND tablename = 'notification_snoozes') THEN
+    GRANT SELECT, INSERT, UPDATE, DELETE ON notification_snoozes TO clevis_api;
   END IF;
 END
 $do$;

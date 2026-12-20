@@ -163,7 +163,7 @@ def my_org_jobs(
     # Plain value: the repo call below must not reload the ORM org after a commit.
     org_login = ctx.org.github_login
     since = datetime.now(timezone.utc) - timedelta(days=MY_JOBS_DAYS)
-    rows = job_repo.list_started_by(db, ctx.org.tenant_id, user.email, SELF_READABLE_JOB_TYPES, since=since, limit=MY_JOBS_LIMIT)
+    rows = job_repo.list_started_by(db, ctx.org.tenant_id, user.id, user.email, SELF_READABLE_JOB_TYPES, since=since, limit=MY_JOBS_LIMIT)
     return [
         MyJobOut(
             id=job.id,

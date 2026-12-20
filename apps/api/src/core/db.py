@@ -204,6 +204,9 @@ class RepoEventDailyCount(Base):
     event_type: Mapped[str] = mapped_column(String, nullable=False)
     day: Mapped[date] = mapped_column(Date, nullable=False)
     count: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    # How many of `count` came from bot actors (login ending in "[bot]"); migration 0116. Human activity is
+    # count - bot_count. Days older than repo_events' retention before 0116 are not attributed (0).
+    bot_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
 
 
 class SecurityAlert(Base):
@@ -539,6 +542,20 @@ class NotificationPreference(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
     tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), primary_key=True)
     muted_kinds: Mapped[list[str]] = mapped_column(ARRAY(Text), nullable=False, server_default=text("'{}'"))
+
+
+class NotificationSnooze(Base):
+    """A notification kind or repository a user has snoozed in an org until ``until`` (#1289). Expired rows are
+    ignored on read; snoozing the same target again replaces the end time."""
+
+    __tablename__ = "notification_snoozes"
+    __table_args__ = (CheckConstraint("scope IN ('kind', 'repo')", name="ck_notification_snoozes_scope"),)
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), primary_key=True)
+    scope: Mapped[str] = mapped_column(String, primary_key=True)
+    target: Mapped[str] = mapped_column(String, primary_key=True)
+    until: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
 class Membership(Base):
