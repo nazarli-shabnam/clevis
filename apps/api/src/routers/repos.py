@@ -11,12 +11,13 @@ from sqlalchemy.orm import Session
 
 from src.core.auth import UserOut, require_auth
 from src.core.path_params import Owner, Repo
-from src.core.db import Org, RepoEventDailyCount, RepoOwner, get_db
+from src.core.db import Org, RepoEventDailyCount, RepoOwner, SecurityAlert, get_db
 from src.core.rbac import OrgContext, assert_owner_matches_org, require_org_role, set_tenant_session_context
 from src.repositories import installation_repo, org_repo, tenant_repo
 from src.schemas.repos import (
     RepoListInput,
     RepoFlowMetricsResponse,
+    OwnedReposResponse,
     RepoListResponse,
     RepoPullsInput,
     RepoPullsResponse,
@@ -127,7 +128,7 @@ def _repo_commit_activity_from_aggregate(db: Session, tenant_id: int, repo: str)
     oldest_week_start = current_week_start - timedelta(weeks=51)
 
     rows = (
-        db.query(RepoEventDailyCount.day, RepoEventDailyCount.count)
+        db.query(RepoEventDailyCount.day, RepoEventDailyCount.count, RepoEventDailyCount.bot_count)
         .filter(
             RepoEventDailyCount.tenant_id == tenant_id,
             # Case-insensitive: the URL may use any casing while the stored name is GitHub's full_name.
@@ -138,15 +139,21 @@ def _repo_commit_activity_from_aggregate(db: Session, tenant_id: int, repo: str)
         .all()
     )
     counts_by_day: dict = {}
+    human_by_day: dict = {}
     for row in rows:  # one day can have a row per stored casing of the repo name
         counts_by_day[row.day] = counts_by_day.get(row.day, 0) + row.count
+        human_by_day[row.day] = human_by_day.get(row.day, 0) + row.count - row.bot_count
 
     weeks = []
     for i in range(52):
         week_start = oldest_week_start + timedelta(weeks=i)
         days = [counts_by_day.get(week_start + timedelta(days=d), 0) for d in range(7)]
+        human_days = [human_by_day.get(week_start + timedelta(days=d), 0) for d in range(7)]
         week_epoch = int(datetime(week_start.year, week_start.month, week_start.day, tzinfo=timezone.utc).timestamp())
-        weeks.append({"week": week_epoch, "total": sum(days), "days": days})
+        # human_total / human_days leave out pushes by bot accounts (GitHub's own stats have no such keys).
+        weeks.append(
+            {"week": week_epoch, "total": sum(days), "days": days, "human_total": sum(human_days), "human_days": human_days}
+        )
     return weeks
 
 
@@ -285,6 +292,45 @@ def org_repo_owners(
     been looked at yet; the sweep fills in a bounded batch per hour, so a large org completes over a day."""
     rows = db.query(RepoOwner.repo, RepoOwner.owners).filter(RepoOwner.tenant_id == ctx.org.tenant_id).all()
     return {repo: owners for repo, owners in rows}
+
+
+@router.get("/orgs/{org_login}/repos/owned-by-me", response_model=OwnedReposResponse)
+def org_repos_owned_by_me(
+    org_login: str,
+    ctx: OrgContext = Depends(require_org_role(min_role="member")),
+    user: UserOut = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
+    """Repositories whose CODEOWNERS name the caller by their GitHub login (``@login``), with their open critical
+    and high alerts, most critical first. Team owners (``@org/team``) are not resolved, so a repo owned only through
+    a team does not appear."""
+    login = (user.github_login or "").lower()
+    if not login:
+        return OwnedReposResponse(github_login=None, repos=[])
+    rows = db.query(RepoOwner.repo, RepoOwner.owners).filter(RepoOwner.tenant_id == ctx.org.tenant_id).all()
+    mine = sorted(repo for repo, owners in rows if f"@{login}" in {o.lower() for o in owners})
+    counts: dict[str, dict[str, int]] = {}
+    if mine:
+        alert_rows = (
+            db.query(SecurityAlert.repo, SecurityAlert.severity, func.count())
+            .filter(
+                SecurityAlert.tenant_id == ctx.org.tenant_id,
+                SecurityAlert.state == "open",
+                SecurityAlert.severity.in_(("critical", "high")),
+                func.lower(SecurityAlert.repo).in_([f"{org_login}/{r}".lower() for r in mine]),
+            )
+            .group_by(SecurityAlert.repo, SecurityAlert.severity)
+            .all()
+        )
+        for full, severity, n in alert_rows:
+            bucket = counts.setdefault(full.lower().split("/", 1)[-1], {})
+            bucket[severity] = bucket.get(severity, 0) + n
+    repos = [
+        {"repo": r, "critical": counts.get(r.lower(), {}).get("critical", 0), "high": counts.get(r.lower(), {}).get("high", 0)}
+        for r in mine
+    ]
+    repos.sort(key=lambda r: (-r["critical"], -r["high"], r["repo"]))
+    return OwnedReposResponse(github_login=user.github_login, repos=repos)
 
 
 @router.post("/me/repos/{owner}", response_model=RepoListResponse)

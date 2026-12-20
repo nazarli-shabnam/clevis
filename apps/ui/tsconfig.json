@@ -1,7 +1,11 @@
 {
   "compilerOptions": {
     "target": "ES2017",
-    "lib": ["dom", "dom.iterable", "esnext"],
+    "lib": [
+      "dom",
+      "dom.iterable",
+      "esnext"
+    ],
     "allowJs": true,
     "skipLibCheck": true,
     "strict": true,
@@ -11,16 +15,29 @@
     "moduleResolution": "bundler",
     "resolveJsonModule": true,
     "isolatedModules": true,
-    "jsx": "preserve",
+    "jsx": "react-jsx",
     "incremental": true,
-    "plugins": [{ "name": "next" }],
-    "baseUrl": ".",
+    "plugins": [
+      {
+        "name": "next"
+      }
+    ],
     "paths": {
-      "@/*": ["./*"],
-      "vitest": ["./node_modules/vitest"],
-      "vitest/*": ["./node_modules/vitest/*"],
-      "@testing-library/react": ["./node_modules/@testing-library/react"],
-      "@testing-library/jest-dom": ["./node_modules/@testing-library/jest-dom"]
+      "@/*": [
+        "./*"
+      ],
+      "vitest": [
+        "./node_modules/vitest"
+      ],
+      "vitest/*": [
+        "./node_modules/vitest/*"
+      ],
+      "@testing-library/react": [
+        "./node_modules/@testing-library/react"
+      ],
+      "@testing-library/jest-dom": [
+        "./node_modules/@testing-library/jest-dom"
+      ]
     }
   },
   "include": [
@@ -32,7 +49,10 @@
     "tests/**/*.test.ts",
     "tests/**/*.test.tsx",
     "tests/**/*.spec.ts",
-    "tests/**/*.spec.tsx"
+    "tests/**/*.spec.tsx",
+    ".next/dev/types/**/*.ts"
   ],
-  "exclude": ["node_modules"]
+  "exclude": [
+    "node_modules"
+  ]
 }

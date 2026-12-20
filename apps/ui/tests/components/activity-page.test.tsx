@@ -357,6 +357,44 @@ describe("ActivityPage", () => {
     expect(await screen.findByText("(estimated)")).toBeInTheDocument();
   });
 
+  it("can show the commit heatmap without bot pushes (#1416)", async () => {
+    localStorage.setItem("default_org", "acme");
+    tokensResolveMock.mockResolvedValue({ token: "ghp_test" });
+    githubEventsMock.mockResolvedValue({ org: "acme", events: [] });
+    analyticsCockpitMock.mockResolvedValue({
+      repo_count: 1, member_count: 1, latest_score: null, score_trend: [], recent_events: [],
+      open_pr_count: 0, pr_merge_rate_4w: [], commit_activity_4w: [], total_cache_size_bytes: 0,
+      cache_job_success_rate: 0,
+      commit_heatmap_52w: Array.from({ length: 52 }, (_, i) => (i === 51 ? 7 : 0)),
+      commit_heatmap_52w_human: Array.from({ length: 52 }, (_, i) => (i === 51 ? 2 : 0)),
+      commit_activity_source: "aggregate" as const,
+    });
+
+    renderPage();
+
+    expect(await screen.findByRole("img", { name: /52 weeks, 7 in total/ })).toBeInTheDocument();
+    fireEvent.click(await screen.findByLabelText("Human activity only"));
+    expect(await screen.findByRole("img", { name: /52 weeks, 2 in total/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("Human activity only"));
+    expect(await screen.findByRole("img", { name: /52 weeks, 7 in total/ })).toBeInTheDocument();
+  });
+
+  it("does not offer the human-only toggle when the heatmap is live GitHub data", async () => {
+    localStorage.setItem("default_org", "acme");
+    tokensResolveMock.mockResolvedValue({ token: "ghp_test" });
+    githubEventsMock.mockResolvedValue({ org: "acme", events: [] });
+    analyticsCockpitMock.mockResolvedValue({
+      repo_count: 1, member_count: 1, latest_score: null, score_trend: [], recent_events: [],
+      open_pr_count: 0, pr_merge_rate_4w: [], commit_activity_4w: [], total_cache_size_bytes: 0,
+      cache_job_success_rate: 0, commit_heatmap_52w: Array.from({ length: 52 }, (_, i) => (i === 51 ? 5 : 0)),
+    });
+
+    renderPage();
+
+    await screen.findByText("Commit Heatmap (52w)");
+    expect(screen.queryByLabelText("Human activity only")).not.toBeInTheDocument();
+  });
+
   // The PR Board view is a toggle on /pulls; Activity just links there.
   it("has no PR Board tab and links to the Pull Requests page instead", async () => {
     localStorage.setItem("default_org", "acme");

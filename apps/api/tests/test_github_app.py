@@ -585,3 +585,28 @@ def test_a_404_to_a_pat_only_means_not_a_member_when_the_token_has_an_org_read_s
 def test_a_404_to_a_token_that_sends_no_scope_header_is_unknown_for_a_pat():
     """A fine-grained token has no X-OAuth-Scopes header, so nothing proves it could have seen the membership."""
     assert _lookup(_membership_resp(404), absent_needs_scope_proof=True).state == "unknown"
+
+
+def _paged_client(*pages):
+    client = MagicMock()
+    client.__enter__ = MagicMock(return_value=client)
+    client.__exit__ = MagicMock(return_value=False)
+    client.get = MagicMock(side_effect=[MagicMock(json=MagicMock(return_value=p)) for p in pages])
+    return client
+
+
+def test_list_installations_follows_pages_until_a_short_one(app_configured):
+    full = [{"id": i} for i in range(100)]
+    client = _paged_client(full, [{"id": 100}])
+    with patch("src.services.github_app.httpx.Client", return_value=client):
+        out = github_app.list_installations()
+    assert len(out) == 101 and client.get.call_count == 2
+    assert client.get.call_args.kwargs["params"] == {"per_page": 100, "page": 2}
+    assert client.get.call_args.args[0].endswith("/app/installations")
+
+
+def test_list_installations_refuses_a_listing_longer_than_max_pages(app_configured):
+    client = _paged_client([{"id": i} for i in range(100)], [{"id": i} for i in range(100)])
+    with patch("src.services.github_app.httpx.Client", return_value=client):
+        with pytest.raises(ValueError):
+            github_app.list_installations(max_pages=2)
