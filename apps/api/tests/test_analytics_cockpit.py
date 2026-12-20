@@ -475,14 +475,14 @@ def acme_org_with_installation(db, mock_user):
     return org
 
 
-def _insert_daily_count(db, tenant_id, *, repo, event_type, day, count):
+def _insert_daily_count(db, tenant_id, *, repo, event_type, day, count, bot_count=0):
     db.execute(text(f"SET app.tenant_id = {int(tenant_id)}"))
     db.execute(
         text(
-            "INSERT INTO repo_event_daily_counts (tenant_id, repo, event_type, day, count) "
-            "VALUES (:tenant_id, :repo, :event_type, :day, :count)"
+            "INSERT INTO repo_event_daily_counts (tenant_id, repo, event_type, day, count, bot_count) "
+            "VALUES (:tenant_id, :repo, :event_type, :day, :count, :bot_count)"
         ),
-        {"tenant_id": tenant_id, "repo": repo, "event_type": event_type, "day": day, "count": count},
+        {"tenant_id": tenant_id, "repo": repo, "event_type": event_type, "day": day, "count": count, "bot_count": bot_count},
     )
     db.commit()
 
@@ -1111,8 +1111,9 @@ def test_safe_total_cache_bytes_one_bad_repo_sums_the_rest_but_flags_not_ok():
     assert ok is False
 
 
-def _cache_job(db, owner, status, actor="someone@example.com", tenant_id=None):
-    db.add(Job(job_type="github.clear_actions_cache", payload=json.dumps({"owner": owner, "actor": actor}), status=status, tenant_id=tenant_id))
+def _cache_job(db, owner, status, actor="someone@example.com", tenant_id=None, actor_user_id=None):
+    payload = {"owner": owner, "actor": actor, **({"actor_user_id": actor_user_id} if actor_user_id is not None else {})}
+    db.add(Job(job_type="github.clear_actions_cache", payload=json.dumps(payload), status=status, tenant_id=tenant_id))
     db.commit()
 
 
@@ -1151,10 +1152,17 @@ def test_cache_job_success_rate_ignores_other_owners_jobs(db):
 def test_cache_job_success_rate_can_be_limited_to_one_actor(db):
     from src.routers.analytics import _cache_job_success_rate
 
-    _cache_job(db, "acme", "failed", actor="a@example.com")
-    _cache_job(db, "acme", "done", actor="b@example.com")
-    assert _cache_job_success_rate(db, "acme", actor="b@example.com") == 1.0
-    assert _cache_job_success_rate(db, "acme") == 0.5
+    from types import SimpleNamespace
+
+    _cache_job(db, "acme", "failed", actor="a@example.com", actor_user_id=1)
+    _cache_job(db, "acme", "done", actor="b@example.com", actor_user_id=2)
+    _cache_job(db, "acme", "failed", actor="c@example.com")  # written before the id was recorded
+    assert _cache_job_success_rate(db, "acme", user=SimpleNamespace(id=2, email="b@example.com")) == 1.0
+    # The id wins over a reused email: id 3 is not the account that started the "b" job.
+    assert _cache_job_success_rate(db, "acme", user=SimpleNamespace(id=3, email="b@example.com")) is None
+    # A row with no recorded id still matches on email.
+    assert _cache_job_success_rate(db, "acme", user=SimpleNamespace(id=9, email="c@example.com")) == 0.0
+    assert _cache_job_success_rate(db, "acme") == pytest.approx(1 / 3)
 
 
 def test_cache_job_success_rate_ignores_jobs_from_another_tenant(db):
@@ -1215,7 +1223,7 @@ def test_cockpit_cache_rate_for_an_own_scope_caller_counts_only_their_jobs(http,
         tenant_id=tenant_repo.ensure_personal_tenant(db, mock_user.id).id, scanned_by_user_id=mock_user.id,
     )
     _cache_job(db, "acme", "failed", actor="someone-else@example.com")
-    _cache_job(db, "acme", "done", actor=mock_user.email)
+    _cache_job(db, "acme", "done", actor=mock_user.email, actor_user_id=mock_user.id)
 
     patchers = _patch_all()
     _start_all(patchers)
@@ -1504,3 +1512,21 @@ def test_cockpit_degraded_response_is_not_cached(http, monkeypatch):
 
     assert degraded.json()["degraded"] is True
     assert healthy.json()["degraded"] is False
+
+
+def test_cockpit_also_returns_the_heatmap_without_bot_pushes(http, db, mock_user, acme_org_with_installation):
+    today = datetime.now(timezone.utc).date()
+    tenant = acme_org_with_installation.tenant_id
+    _insert_daily_count(db, tenant, repo="acme/demo", event_type="push", day=today, count=5, bot_count=3)
+    _insert_daily_count(db, tenant, repo="acme/bots-only", event_type="push", day=today, count=2, bot_count=2)
+
+    patchers = [patch(target, **kwargs) for target, kwargs in _CONNECTED_SAFE_MOCKS.items()]
+    _start_all(patchers)
+    try:
+        with patch("src.routers.analytics.resolve_owner_token", return_value="ghp_test"):
+            body = http.get("/me/analytics/cockpit/acme").json()
+    finally:
+        _stop_all(patchers)
+
+    assert body["commit_heatmap_52w"][-1] == 7  # every push, as before
+    assert len(body["commit_heatmap_52w_human"]) == 52 and body["commit_heatmap_52w_human"][-1] == 2

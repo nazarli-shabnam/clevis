@@ -46,7 +46,7 @@ type RepoRow = DependabotBurndown["repos"][number]
 /** Applies the repo and severity filters, then orders by oldest alert (default) or most SLA breaches. */
 export function visibleBurndownRepos(repos: readonly RepoRow[], view: BurndownView): RepoRow[] {
   return repos
-    .filter((r) => !view.repo || r.repo === view.repo)
+    .filter((r) => !view.repo || r.repo.toLowerCase() === view.repo.toLowerCase())
     .filter((r) => view.severity === "all" || (r.open[view.severity] ?? 0) > 0)
     .sort((a, b) =>
       view.sort === "breaches"
