@@ -521,6 +521,33 @@ def test_handler_inserts_members_and_upserts_cursor(pg_conn, tenant_id):
     assert cursor[1] is not None
 
 
+def test_handler_requeues_without_advancing_the_cursor_when_the_2fa_overlay_returns_502(pg_conn, tenant_id):
+    # Real fetch_org_roster against a fake GitHub: only the filter=2fa_disabled call fails (#1489).
+    client = _FakeClient(
+        {
+            "/orgs/acme/members": [
+                _FakeResponse([]),  # role=admin
+                _FakeResponse([_member("reconcile-overlay-member")]),  # role=all
+                *[_FakeResponse({}, status_code=502)] * 3,  # filter=2fa_disabled, all retries
+            ],
+            "/orgs/acme/outside_collaborators": [_FakeResponse([])],
+        }
+    )
+    http_client = MagicMock()
+    http_client.__enter__.return_value = client
+    cursor_before = _sync_cursor(pg_conn, tenant_id)  # the shared tenant may carry one from other tests
+
+    with patch("worker.httpx.Client", return_value=http_client), patch("membership_reconcile.time.sleep"), patch(
+        "worker._requeue_for_retry"
+    ) as requeue, patch("worker._mark_done") as mark_done:
+        worker._handle_reconcile_org_membership(pg_conn, 103, _payload_for(tenant_id), 0)
+
+    requeue.assert_called_once()
+    mark_done.assert_not_called()
+    assert "reconcile-overlay-member" not in [row[0] for row in _org_members(pg_conn, tenant_id)]
+    assert _sync_cursor(pg_conn, tenant_id) == cursor_before
+
+
 def test_a_status_write_that_times_out_still_frees_the_lock_and_surfaces_the_timeout(pg_conn, tenant_id):
     roster = {
         "members": [{"login": "reconcile-timeout", "avatar_url": "a", "role": "member"}],
