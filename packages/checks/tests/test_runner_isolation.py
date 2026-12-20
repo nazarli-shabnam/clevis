@@ -33,7 +33,7 @@ def test_a_failed_repo_list_prefetch_errors_only_the_checks_that_need_repos():
     by_id = {c["id"]: c for c in result["checks"]}
     assert by_id["organization_members_mfa_required"]["status"] == "pass"
     others = [c for c in result["checks"] if c["id"] != "organization_members_mfa_required"]
-    assert len(others) == 12
+    assert len(others) == 13
     assert all(c["status"] == "error" for c in others)
     assert all(c["value"] == "Check failed: could not fetch repository list" for c in others)
 
