@@ -15,20 +15,18 @@ Data risk: adding a column with a constant default rewrites no row (PostgreSQL 1
 rows that have bot events. Downgrade drops the column, losing only the attribution. No grant change: ``clevis_api``
 and ``clevis_worker`` hold table-level privileges on ``repo_event_daily_counts``, which cover a new column.
 
-Numbering: follows ``0107``. Open PRs #1905 and #1910 claim ``0108`` and #1914 claims ``0109``, all off ``0107``;
-this file takes ``0110``. Until those land its ``down_revision`` is ``0107`` too, so whichever merges last must
-re-point ``down_revision`` to the real head.
+Numbering: off ``0112``, the head on main when this was written. Open PRs claim the numbers after it off the same head; whichever lands later renumbers and re-points ``down_revision``.
 
-Revision ID: 0110
-Revises: 0107
+Revision ID: 0116
+Revises: 0112
 Create Date: 2026-12-20
 """
 
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0110"
-down_revision = "0107"
+revision = "0116"
+down_revision = "0112"
 branch_labels = None
 depends_on = None
 
