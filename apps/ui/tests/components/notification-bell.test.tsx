@@ -8,6 +8,9 @@ const dismissMock = vi.fn();
 const prefsMock = vi.fn();
 const setPrefsMock = vi.fn();
 const minesMock = vi.fn();
+const snoozesMock = vi.fn();
+const snoozeMock = vi.fn();
+const cancelSnoozeMock = vi.fn();
 let scope: { kind: "org" | "personal"; login: string } | null = { kind: "org", login: "acme" };
 
 vi.mock("@/lib/active-scope", () => ({ useActiveScope: () => ({ scope }) }));
@@ -20,6 +23,9 @@ vi.mock("@/lib/api/client", () => ({
       dismiss: (...a: unknown[]) => dismissMock(...a),
       preferences: (...a: unknown[]) => prefsMock(...a),
       setPreferences: (...a: unknown[]) => setPrefsMock(...a),
+      snoozes: (...a: unknown[]) => snoozesMock(...a),
+      snooze: (...a: unknown[]) => snoozeMock(...a),
+      cancelSnooze: (...a: unknown[]) => cancelSnoozeMock(...a),
     },
   },
 }));
@@ -47,6 +53,10 @@ describe("NotificationBell", () => {
     dismissMock.mockResolvedValue(null);
     markReadMock.mockResolvedValue(null);
     prefsMock.mockReset();
+    snoozesMock.mockReset();
+    snoozesMock.mockResolvedValue([]);
+    snoozeMock.mockReset();
+    cancelSnoozeMock.mockReset();
     setPrefsMock.mockReset();
     prefsMock.mockResolvedValue({ muted_kinds: [] });
     minesMock.mockReset();
@@ -181,6 +191,31 @@ describe("NotificationBell", () => {
     await waitFor(() => expect(screen.getByRole("checkbox", { name: "Security score drops" })).not.toBeChecked());
     await waitFor(() => expect(screen.queryByText("title a")).not.toBeInTheDocument());
     expect(screen.getByText(/Nothing new in the last 14 days/)).toBeInTheDocument();
+  });
+
+  it("snoozes a kind and a repository from the settings panel, lists them and cancels one (#1289)", async () => {
+    feedMock.mockResolvedValue(feed([item("a", "score_drop")]));
+    prefsMock.mockResolvedValue({ muted_kinds: [] });
+    snoozesMock.mockResolvedValue([{ scope: "repo", target: "acme/noisy", until: "2026-12-30T00:00:00Z" }]);
+    snoozeMock.mockResolvedValue({ scope: "kind", target: "critical_alert", until: "2026-12-27T00:00:00Z" });
+    cancelSnoozeMock.mockResolvedValue(undefined);
+    wrap(<NotificationBell />);
+    fireEvent.click(await screen.findByRole("button", { name: /Notifications, 1 unread/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Notification settings" }));
+
+    expect(await screen.findByText("acme/noisy")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Kind to snooze"), { target: { value: "critical_alert" } });
+    fireEvent.change(screen.getByLabelText("Snooze days"), { target: { value: "3" } });
+    fireEvent.click(screen.getByRole("button", { name: "Snooze" }));
+    await waitFor(() => expect(snoozeMock).toHaveBeenCalledWith("acme", "kind", "critical_alert", 3));
+
+    fireEvent.change(screen.getByLabelText("Snooze what"), { target: { value: "repo" } });
+    fireEvent.change(screen.getByLabelText("Repository to snooze"), { target: { value: " acme/api " } });
+    fireEvent.click(screen.getByRole("button", { name: "Snooze" }));
+    await waitFor(() => expect(snoozeMock).toHaveBeenCalledWith("acme", "repo", "acme/api", 3));
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(cancelSnoozeMock).toHaveBeenCalledWith("acme", "repo", "acme/noisy"));
   });
 
   it("says so when the preferences can't be loaded, and when saving them fails", async () => {
