@@ -65,6 +65,16 @@ describe("NotificationDestinationsCard", () => {
     expect(screen.getAllByText(/fire at 10\+ points/)).toHaveLength(2)
   })
 
+  it("says which security alerts a filtered destination is limited to", async () => {
+    listMock.mockResolvedValue([dest({ events: ["new_critical_alert"], min_severity: "high", repo_glob: "api-*" })])
+    renderCard()
+    expect(await screen.findByText(/limited to high and above/)).toHaveTextContent("in repositories matching api-*")
+    cleanup()
+    listMock.mockResolvedValue([dest({ events: ["sla_breach"], min_severity: "critical" })])
+    renderCard()
+    expect(await screen.findByText(/limited to critical/)).toBeInTheDocument()
+  })
+
   it("flags a destination whose last delivery failed, with the reason", async () => {
     listMock.mockResolvedValue([
       dest({ last_status: "failed", last_error: "HTTP 404", consecutive_failures: 3 }),
@@ -412,6 +422,30 @@ describe("NotificationDestinationsCard", () => {
       fireEvent.click(save)
       await waitFor(() => expect(updateMock).toHaveBeenCalledWith("acme", 1, { name: "#renamed", min_score_drop: 25 }))
       await waitFor(() => expect(screen.queryByRole("form", { name: /^Edit / })).not.toBeInTheDocument())
+    })
+
+    it("sets and clears the alert filters, sending null to clear (#1350)", async () => {
+      updateMock.mockResolvedValue(dest())
+      const form = await openEdit({ events: ["new_critical_alert"] })
+      fireEvent.change(within(form).getByLabelText("Minimum alert severity"), { target: { value: "critical" } })
+      fireEvent.change(within(form).getByLabelText("Only these repositories"), { target: { value: " api-* " } })
+      fireEvent.click(within(form).getByRole("button", { name: "Save changes" }))
+      await waitFor(() => expect(updateMock).toHaveBeenCalledWith("acme", 1, { min_severity: "critical", repo_glob: "api-*" }))
+    })
+
+    it("clears a stored filter with null and explains an active one on the row (#1350)", async () => {
+      updateMock.mockResolvedValue(dest())
+      const form = await openEdit({ events: ["sla_breach"], min_severity: "high", repo_glob: "api-*" })
+      fireEvent.change(within(form).getByLabelText("Minimum alert severity"), { target: { value: "" } })
+      fireEvent.change(within(form).getByLabelText("Only these repositories"), { target: { value: "" } })
+      fireEvent.click(within(form).getByRole("button", { name: "Save changes" }))
+      await waitFor(() => expect(updateMock).toHaveBeenCalledWith("acme", 1, { min_severity: null, repo_glob: null }))
+    })
+
+    it("tells the admin what an active filter drops (#1350)", async () => {
+      listMock.mockResolvedValue([dest({ events: ["new_critical_alert"], min_severity: "high", repo_glob: "api-*" })])
+      renderCard()
+      expect(await screen.findByText(/limited to high and above in repositories matching api-\*/)).toBeInTheDocument()
     })
 
     it("rotates the URL and the signing secret of a webhook, never prefilled", async () => {

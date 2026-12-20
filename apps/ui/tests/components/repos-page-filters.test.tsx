@@ -4,9 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const tokensResolveMock = vi.fn();
 const reposListMock = vi.fn();
+const reposOwnersMock = vi.fn();
 const installationsListMock = vi.fn();
 const installationsListForOrgMock = vi.fn();
 const securityMock = vi.fn();
+const matrixMock = vi.fn();
 
 vi.mock("next/navigation", () => ({
   useParams: () => ({}),
@@ -29,10 +31,12 @@ vi.mock("@/lib/api/client", () => ({
     tokens: { resolve: (...args: unknown[]) => tokensResolveMock(...args), upsert: vi.fn() },
     repos: {
       list: (...args: unknown[]) => reposListMock(...args),
+      owners: (...args: unknown[]) => reposOwnersMock(...args),
       stats: vi.fn().mockResolvedValue({ commit_activity: [], latest_release: null }),
       pulls: vi.fn().mockResolvedValue({ total: 0, pulls: [] }),
       security: (...args: unknown[]) => securityMock(...args),
     },
+    security: { matrix: (...args: unknown[]) => matrixMock(...args) },
     installations: {
       list: (...args: unknown[]) => installationsListMock(...args),
       listForOrg: (...args: unknown[]) => installationsListForOrgMock(...args),
@@ -93,6 +97,8 @@ describe("ReposPage filters", () => {
     tokensResolveMock.mockReset();
     tokensResolveMock.mockRejectedValue(new Error("no saved token"));
     reposListMock.mockReset();
+    reposOwnersMock.mockReset();
+    reposOwnersMock.mockResolvedValue({});
     reposListMock.mockResolvedValue({ org: "acme", total: 3, repos: REPOS });
     installationsListMock.mockReset();
     installationsListMock.mockResolvedValue([]);
@@ -115,6 +121,29 @@ describe("ReposPage filters", () => {
 
     fireEvent.change(language, { target: { value: "TypeScript" } });
     await waitFor(() => expect(visibleNames()).toEqual(["web"]));
+  });
+
+  it("shows each repo's CODEOWNERS owners and filters by one (#1351)", async () => {
+    reposOwnersMock.mockResolvedValue({ api: ["@acme/platform"], web: ["@acme/web", "@carol"] });
+    renderPage();
+    await loadReposByHand();
+
+    expect(await screen.findByText("@acme/web, @carol")).toBeInTheDocument();
+    const owner = screen.getByLabelText("Filter by owner");
+    expect(Array.from(owner.querySelectorAll("option")).map((o) => o.textContent)).toEqual([
+      "Any owner",
+      "@acme/platform",
+      "@acme/web",
+      "@carol",
+    ]);
+    fireEvent.change(owner, { target: { value: "@carol" } });
+    await waitFor(() => expect(visibleNames()).toEqual(["web"]));
+  });
+
+  it("offers no owner filter when nothing is known about owners yet (#1351)", async () => {
+    renderPage();
+    await loadReposByHand();
+    expect(screen.queryByLabelText("Filter by owner")).toBeNull();
   });
 
   it("filters by visibility, status and recent activity, and clears them again", async () => {
@@ -154,6 +183,63 @@ describe("ReposPage filters", () => {
 
     fireEvent.change(select, { target: { value: "unprotected" } });
     await waitFor(() => expect(visibleNames()).toEqual(["web"]));
+  });
+
+  it("loads security scores on request, adds a Score column and sorts the worst first (#1287)", async () => {
+    matrixMock.mockReset();
+    const row = (repo: string, score: number, unknown_dimensions: string[] = []) => ({ repo, score, unknown_dimensions });
+    matrixMock.mockResolvedValue({
+      owner: "acme", repos: [row("api", 80), row("web", 40, ["code_scanning"])], summary: {}, repos_total: 3, repos_scanned: 2,
+    });
+    renderPage();
+    await loadReposByHand();
+
+    // Nothing is scored, and the sort offers no score option, until the matrix is loaded.
+    expect(screen.queryByRole("columnheader", { name: "Score" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: /Score/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Load security scores" }));
+
+    expect(await screen.findByRole("columnheader", { name: "Score" })).toBeInTheDocument();
+    expect(matrixMock).toHaveBeenCalledWith("acme", "");
+    expect(screen.getByText("Scored 2 of 3 repositories")).toBeInTheDocument();
+    expect(screen.getByText("80")).toBeInTheDocument();
+    expect(screen.getByText("40*")).toHaveAttribute("title", expect.stringContaining("code_scanning"));
+
+    fireEvent.change(screen.getByLabelText("Sort repositories"), { target: { value: "score" } });
+    const order = () => screen.getAllByRole("link", { name: /^(api|web|legacy)$/ }).map((a) => a.textContent);
+    await waitFor(() => expect(order()).toEqual(["web", "api", "legacy"])); // lowest first, the unscored one last
+    expect(screen.getByTitle("Not part of the scored repositories")).toBeInTheDocument();
+    expect(window.location.search).not.toContain("sort=score"); // needs the scan, so not shareable
+
+    fireEvent.click(screen.getByLabelText("Worst 10 by score"));
+    await waitFor(() => expect(order()).toEqual(["web", "api"])); // unscored repos are not candidates
+  });
+
+  it("adds the score to the CSV export only once scores are loaded (#1287)", async () => {
+    matrixMock.mockReset();
+    matrixMock.mockResolvedValue({
+      owner: "acme", repos: [{ repo: "api", score: 90, unknown_dimensions: [] }], summary: {}, repos_total: 3, repos_scanned: 1,
+    });
+    renderPage();
+    await loadReposByHand();
+    fireEvent.click(screen.getByRole("button", { name: /export csv/i }));
+    expect(downloadTextFileMock.mock.calls[0][1]).not.toContain("Security score");
+
+    fireEvent.click(screen.getByRole("button", { name: "Load security scores" }));
+    await screen.findByRole("columnheader", { name: "Score" });
+    fireEvent.click(screen.getByRole("button", { name: /export csv/i }));
+    const csv = downloadTextFileMock.mock.calls[1][1] as string;
+    expect(csv).toContain("Security score");
+    expect(csv).toMatch(/acme\/api,.*,90,/);
+  });
+
+  it("says why scores could not be loaded (#1287)", async () => {
+    matrixMock.mockReset();
+    matrixMock.mockRejectedValue(new Error("GitHub rate limit reached"));
+    renderPage();
+    await loadReposByHand();
+    fireEvent.click(screen.getByRole("button", { name: "Load security scores" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't load scores: GitHub rate limit reached");
   });
 
   it("drops the protection filter when repos are reloaded, so the list is not left empty", async () => {

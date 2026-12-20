@@ -35,7 +35,7 @@ from src.core.config import settings
 from src.core.db import Org, User, get_db, set_session_user
 from src.core.rate_limit import check_account_rate_limit, rate_limit
 from src.repositories import audit_repo, invitation_repo, session_repo, tenant_repo
-from src.services import account_deletion, auth_audit, email_change, github_app, github_oauth, password_reset
+from src.services import account_deletion, auth_audit, email_change, github_app, github_oauth, mfa, password_reset
 from src.services.email import (
     EmailNotConfigured,
     is_configured as smtp_configured,
@@ -167,6 +167,9 @@ class DeleteAccountRequest(BaseModel):
 class LoginRequest(BaseModel):
     email: EmailStr
     password: _Password
+    # An authenticator code or a recovery code, for an account with two-factor on (answered 403 "mfa_required"
+    # when it is on and this is missing).
+    code: str | None = Field(default=None, max_length=32)
 
 
 class PendingInvitationSummary(BaseModel):
@@ -203,6 +206,7 @@ class MeResponse(BaseModel):
     github_login: str | None = None
     # False for a GitHub-only account: change-password / change-email can only fail for it (the UI hides them).
     has_password: bool = True
+    mfa_enabled: bool = False
 
 
 class PatchMeRequest(BaseModel):
@@ -424,11 +428,12 @@ def verify_email(body: VerifyEmailRequest, request: Request, db: Session = Depen
     user.password_hash = _hash_password(body.password)
     user.token_version += 1
     session_repo.forget_all(db, user.id)
+    unlinked = _drop_unproven_github_link(user)
     user.email_verified = True
     user.email_verify_token = None
     user.email_verify_token_expires_at = None
     # Verification gates accepting org invitations, so when an address became verified belongs in the audit view.
-    auth_audit.record(db, user, "auth.email_verified", request=request, commit=False)
+    auth_audit.record(db, user, "auth.email_verified", request=request, extra=unlinked, commit=False)
     db.commit()
     return {"ok": True}
 
@@ -467,6 +472,20 @@ def admin_verify_email(
         db.rollback()
         raise
     return {"ok": True}
+
+
+def _drop_unproven_github_link(user: User) -> dict | None:
+    """Call before an account that was unverified becomes verified through its mailbox (verification link, password
+    reset, email change). Anyone can register someone else's address and link their own GitHub identity to that
+    row (#1383); once the mailbox owner takes the account over, that identity must not keep signing in to it.
+    Returns an audit payload when a link was removed, else None. A verified account keeps its link."""
+    if user.email_verified or user.github_user_id is None:
+        return None
+    dropped = {"github_unlinked": user.github_login}
+    user.github_user_id = None
+    user.github_login = None
+    user.avatar_url = None
+    return dropped
 
 
 def _check_new_password(password: str) -> None:
@@ -517,12 +536,13 @@ def reset_password(body: ResetPasswordRequest, request: Request, db: Session = D
     _check_new_password(body.password)
     user.password_hash = _hash_password(body.password)
     user.token_version += 1
+    unlinked = _drop_unproven_github_link(user)
     user.email_verified = True
     user.email_verify_token = None
     user.email_verify_token_expires_at = None
     session_repo.forget_all(db, user.id)
     # Committed with the change: a reset is never applied without its audit row.
-    auth_audit.record(db, user, "auth.password_reset", request=request, commit=False)
+    auth_audit.record(db, user, "auth.password_reset", request=request, extra=unlinked, commit=False)
     db.commit()
     return {"ok": True}
 
@@ -608,7 +628,10 @@ def request_email_change(
     new_email = body.new_email.lower()
     if new_email == user.email.lower():
         raise HTTPException(status_code=400, detail="That is already your email address")
-    if db.query(User).filter(func.lower(User.email) == new_email).first():
+    holder = db.query(User).filter(func.lower(User.email) == new_email).first()
+    # An unclaimed self-registration does not block the address: whoever opens the link in this mailbox replaces it
+    # (see confirm_email_change). Nothing is deleted here, since the requester has not proven the mailbox yet.
+    if holder is not None and not account_deletion.is_unclaimed_registration(holder):
         raise HTTPException(status_code=409, detail="An account with this email already exists")
     token = email_change.make_token(user, new_email)
     background.add_task(_send_email_change_email, new_email, token)
@@ -630,8 +653,20 @@ def confirm_email_change(
     user = db.query(User).filter(User.id == user_id).with_for_update().first()
     if user is None or not email_change.matches_current_state(fingerprint, user):
         raise invalid
-    if db.query(User).filter(func.lower(User.email) == new_email, User.id != user.id).first():
-        raise HTTPException(status_code=409, detail="An account with this email already exists")
+    replaced_user_id: int | None = None
+    holder = db.query(User).filter(func.lower(User.email) == new_email, User.id != user.id).with_for_update().first()
+    if holder is not None:
+        if not account_deletion.is_unclaimed_registration(holder):
+            raise HTTPException(status_code=409, detail="An account with this email already exists")
+        # The link reached this mailbox, which the unverified registrant never proved, so their row is replaced
+        # (as a GitHub sign-in does): deleting it frees the address and ends its sessions.
+        replaced_user_id = holder.id
+        set_session_user(db, holder.id)
+        try:
+            account_deletion.delete_account(db, holder)
+        except account_deletion.AccountDeletionRefused:
+            db.rollback()
+            raise HTTPException(status_code=409, detail="An account with this email already exists") from None
     old_email = user.email
     user.email = new_email
     user.email_verified = True
@@ -641,8 +676,11 @@ def confirm_email_change(
     session_repo.forget_all(db, user.id)
     # Under the old address, so the account's history is not split at the change (from/to are in the payload).
     auth_audit.record(
-        db, user, "auth.email_changed", request=request, extra={"from": old_email, "to": new_email}, commit=False, email=old_email
+        db, user, "auth.email_changed", request=request,
+        extra={"from": old_email, "to": new_email}, commit=False, email=old_email,
     )
+    if replaced_user_id is not None:
+        auth_audit.record(db, user, "auth.unverified_registration_replaced", extra={"replaced_user_id": replaced_user_id}, commit=False)
     try:
         db.commit()
     except IntegrityError:
@@ -765,6 +803,10 @@ def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
     if not user.email_verified and email_verification_required(db):
         # Only reached with the right password, so this tells nobody anything they could not already do.
         raise HTTPException(status_code=403, detail="Verify your email first: follow the link we sent you")
+    if user.totp_enabled_at is not None:
+        # Only reached with the right password. A password reset or email change never gets around this: both
+        # leave the second factor in place and neither starts a session.
+        mfa.check_second_factor(db, request, user, body.code)
     token = start_session(db, request, user)
     auth_audit.record(db, user, "auth.login", request=request, extra={"method": "password"})
     return {

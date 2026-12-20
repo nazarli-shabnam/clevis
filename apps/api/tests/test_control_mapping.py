@@ -69,3 +69,16 @@ def test_the_endpoint_serves_the_table_to_any_signed_in_user():
     assert [f["id"] for f in body["frameworks"]] == ["soc2", "cis", "iso27001"]
     assert body["checks"]["repository_license_present"] == []
     assert {"framework": "soc2", "id": "CC6.1", "name": "Logical access security"} in body["checks"]["organization_members_mfa_required"]
+
+
+def test_every_check_has_how_to_fix_guidance():
+    """Each check's results carry steps, a docs.github.com link, a role and a scope (the UI's "How to fix" panel)."""
+    from checks.guidance import GUIDANCE
+
+    assert set(GUIDANCE) == _registered_check_ids()
+    for check_id, g in GUIDANCE.items():
+        assert g.steps and all(g.steps), check_id
+        assert g.docs_url.startswith("https://docs.github.com/en/"), check_id
+        assert g.role and g.scope in {"org", "repo"}, check_id
+        if g.settings_path:
+            assert "{owner}" in g.settings_path and (g.scope == "org" or "{repo}" in g.settings_path), check_id

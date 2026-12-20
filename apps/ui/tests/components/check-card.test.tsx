@@ -62,6 +62,33 @@ describe("CheckCard", () => {
     expect(screen.queryByText(/more repositories are affected/)).not.toBeInTheDocument();
   });
 
+  it("shows a How to fix panel with steps, role, docs and a deep link to the first affected repo's settings (#1348)", () => {
+    const guide = {
+      steps: ["Open the repository's Settings -> Branches.", "Add a rule."],
+      docs_url: "https://docs.github.com/en/x",
+      role: "Repository admin",
+      scope: "repo" as const,
+      settings_path: "{owner}/{repo}/settings/branches",
+    };
+    renderWithClient(<CheckCard check={{ ...failingWithRepos(["api", "web"], 9), guide }} owner="acme" />);
+
+    expect(screen.getByText("How to fix")).toBeInTheDocument();
+    expect(screen.getByText("Add a rule.")).toBeInTheDocument();
+    expect(screen.getByText(/Needs: Repository admin \(done per repository\)/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Open in GitHub \(api\)/ })).toHaveAttribute("href", "https://github.com/acme/api/settings/branches");
+    expect(screen.getByRole("link", { name: /GitHub docs/ })).toHaveAttribute("href", guide.docs_url);
+  });
+
+  it("offers no settings link for a repo-level check that names no repo, and no panel without guidance (#1348)", () => {
+    const guide = { steps: ["Do it."], docs_url: "https://docs.github.com/en/x", role: "Write access", scope: "repo" as const, settings_path: "{owner}/{repo}/settings/branches" };
+    renderWithClient(<CheckCard check={{ ...failingWithRepos([], 9), guide }} owner="acme" />);
+    expect(screen.queryByRole("link", { name: /Open in GitHub/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /GitHub docs/ })).toBeInTheDocument();
+    cleanup();
+    renderWithClient(<CheckCard check={failingWithRepos(["api"], 9)} owner="acme" />);
+    expect(screen.queryByText("How to fix")).not.toBeInTheDocument();
+  });
+
   it("says when the server-side cap hid some of the failing repos (#832)", () => {
     const names = Array.from({ length: 25 }, (_, i) => `repo-${String(i).padStart(2, "0")}`);
     renderWithClient(<CheckCard check={failingWithRepos(names, 100)} owner="acme" />);

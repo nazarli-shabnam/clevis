@@ -1,4 +1,5 @@
 import fnmatch
+from dataclasses import asdict
 import logging
 
 import httpx
@@ -149,6 +150,7 @@ def _run_checks(
             "severity": check.metadata.severity,
             "remediation": check.metadata.remediation,
             "informational": check.metadata.informational,
+            "guide": asdict(check.metadata.guidance) if check.metadata.guidance else None,
             "status": output["status"],
             "value": output["value"],
         })

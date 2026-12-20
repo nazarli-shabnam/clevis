@@ -45,6 +45,8 @@ export default function LoginPage() {
 
   const [email, setEmail] = useState("")
   const [password, setPassword] = useState("")
+  const [code, setCode] = useState("")
+  const [needsCode, setNeedsCode] = useState(false)
   const [error, setError] = useState(() => githubErrorMessage(searchParams.get("error")))
   // Set by the 401 handler: the session died (expired, or signed out elsewhere / revoked), so say so.
   const [sessionEnded] = useState(() => searchParams.get("reason") === "expired")
@@ -88,10 +90,13 @@ export default function LoginPage() {
     clearLogoutWarning()
     setIsSubmitting(true)
     try {
-      await login(email, password)
+      await login(email, password, needsCode ? code : undefined)
       router.replace(next)
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Login failed")
+      const message = err instanceof Error ? err.message : "Login failed"
+      // The password was right and the account has two-factor on: ask for the code, then submit again.
+      if (message === "mfa_required") setNeedsCode(true)
+      else setError(message)
     } finally {
       setIsSubmitting(false)
     }
@@ -146,6 +151,21 @@ export default function LoginPage() {
               autoComplete="current-password"
             />
           </Field>
+
+          {needsCode && (
+            <Field>
+              <FieldLabel>Authentication code</FieldLabel>
+              <Input
+                inputMode="numeric"
+                placeholder="123456 or a recovery code"
+                value={code}
+                onChange={(e) => setCode(e.target.value)}
+                required
+                autoFocus
+                autoComplete="one-time-code"
+              />
+            </Field>
+          )}
 
           {error && (
             <p role="alert" className="text-xs text-destructive">{error}</p>
