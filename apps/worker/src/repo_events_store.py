@@ -82,6 +82,11 @@ def adopt_backfilled_twin(
     return cur.fetchone() is not None
 
 
+def is_bot_login(login: str) -> bool:
+    """GitHub names every bot account "<name>[bot]" (dependabot[bot], renovate[bot], github-actions[bot])."""
+    return login.lower().endswith("[bot]")
+
+
 def insert_event_and_upsert_daily_count(
     cur: psycopg.Cursor,
     *,
@@ -123,12 +128,14 @@ def insert_event_and_upsert_daily_count(
     if inserted:
         cur.execute(
             """
-            INSERT INTO repo_event_daily_counts (tenant_id, repo, event_type, day, count)
-            VALUES (%(tenant_id)s, %(repo)s, %(event_type)s, %(day)s, 1)
+            INSERT INTO repo_event_daily_counts (tenant_id, repo, event_type, day, count, bot_count)
+            VALUES (%(tenant_id)s, %(repo)s, %(event_type)s, %(day)s, 1, %(bot)s)
             ON CONFLICT (tenant_id, repo, event_type, day)
-            DO UPDATE SET count = repo_event_daily_counts.count + 1
+            DO UPDATE SET count = repo_event_daily_counts.count + 1,
+                          bot_count = repo_event_daily_counts.bot_count + %(bot)s
             """,
             {
+                "bot": 1 if is_bot_login(actor) else 0,
                 "tenant_id": tenant_id,
                 "repo": repo,
                 "event_type": event_type,

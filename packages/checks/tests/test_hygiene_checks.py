@@ -30,7 +30,7 @@ def _run(check, repos, get):
 def test_all_hygiene_checks_are_informational_with_unique_ids():
     metas = [c.metadata for c in h.HYGIENE_CHECKS]
     assert all(m.informational for m in metas)
-    assert len({m.check_id for m in metas}) == len(metas) == 8
+    assert len({m.check_id for m in metas}) == len(metas) == 9
 
 
 def test_codeowners_pass_fail_and_empty_repo():
@@ -410,6 +410,28 @@ def test_required_review_is_unknown_when_protection_cannot_be_read_and_skips_emp
     assert out["status"] == "error" and out["value"]["unknown"] == 1
     empty = _run_review([_repo(default_branch=None)], protection_status=403)
     assert empty["status"] == "pass"
+
+
+def _wf(default="read", approve=False):
+    return {"default_workflow_permissions": default, "can_approve_pull_request_reviews": approve}
+
+
+def test_workflow_token_check_passes_only_read_only_without_pr_approval():
+    check = h.OrgWorkflowTokenPermissions()
+    assert _run(check, [], lambda u, t: _wf())["status"] == "pass"
+    write = _run(check, [], lambda u, t: _wf("write"))
+    assert write["status"] == "fail" and write["value"]["default_workflow_permissions"] == "write"
+    assert _run(check, [], lambda u, t: _wf("read", True))["status"] == "fail"
+
+
+def test_workflow_token_check_is_error_when_unreadable_and_not_applicable_for_a_user():
+    check = h.OrgWorkflowTokenPermissions()
+    for code in (403, 404):
+        out = _run(check, [], lambda u, t, code=code: (_ for _ in ()).throw(_status_error(code)))
+        assert out["status"] == "error"
+    assert _run(check, [], lambda u, t: {})["status"] == "error"  # no default reported
+    with patch("checks.github_checks._get", side_effect=AssertionError("no call for a personal account")):
+        assert check.run("octocat", "t", account_type="User")["status"] == "not_applicable"
 
 
 def test_a_malformed_branch_entry_makes_one_repo_unknown_not_the_whole_check_error():

@@ -97,4 +97,9 @@ GUIDANCE: dict[str, Guidance] = {
         _D + "repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches#require-pull-request-reviews-before-merging",
         "Repository admin", "repo", "{owner}/{repo}/settings/branches",
     ),
+    "organization_workflow_token_read_only": Guidance(
+        ("Open the organization's Settings -> Actions -> General.", "Under Workflow permissions choose Read repository contents and packages permissions.", "Let individual workflows request more with an explicit permissions: block.",),
+        _D + "actions/security-for-github-actions/security-guides/automatic-token-authentication#modifying-the-permissions-for-the-github_token",
+        "Organization owner", "org", "organizations/{owner}/settings/actions",
+    ),
 }

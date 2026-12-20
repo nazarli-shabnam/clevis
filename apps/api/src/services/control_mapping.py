@@ -73,6 +73,9 @@ CHECK_CONTROLS: dict[str, dict[str, list[str]]] = {
     "repository_default_branch_requires_review": {
         "soc2": ["CC8.1"], "cis": ["16.1"], "iso27001": ["A.8.32", "A.8.4"],
     },
+    "organization_workflow_token_read_only": {
+        "soc2": ["CC6.3"], "cis": ["6.8"], "iso27001": ["A.8.2"],
+    },
     "repository_default_branch_ruleset_required": {
         "soc2": ["CC8.1"], "cis": ["16.1"], "iso27001": ["A.8.32", "A.8.4"],
     },

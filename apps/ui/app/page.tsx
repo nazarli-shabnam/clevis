@@ -7,6 +7,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { PageHeader } from "@/components/page-header"
 import { SinceLastVisitCard } from "@/components/since-last-visit-card"
 import { StatCard } from "@/components/stat-card"
+import { StaleScanBanner } from "@/components/stale-scan-banner"
 import { TargetScoreBanner } from "@/components/target-score-banner"
 import { EventActivityList } from "@/components/event-activity-list"
 import { ActivityByRepoCard } from "@/components/activity-by-repo-card"
@@ -307,6 +308,7 @@ export default function OverviewPage() {
       </div>
 
       <TargetScoreBanner score={cockpit?.latest_score ?? null} target={target} />
+      <StaleScanBanner scannedAt={scannedAt} staleAfterDays={latestScanQuery.data?.stale_after_days} scanHref="/security" />
 
       {org && (scannedAt || cockpitQuery.dataUpdatedAt > 0) && (
         <p className="-mt-4 mb-6 text-xs text-muted-foreground">
