@@ -90,6 +90,7 @@ import type {
   RepoSecurityRow,
   SecurityMatrixResponse,
   UserSessionOut,
+  GithubInstallationHealth,
   AdminUserOut,
   SyncInstallationsResponse,
   WorkflowLintResponse,
@@ -1099,6 +1100,7 @@ export const api = {
   },
   githubApp: {
     status: () => get<GithubAppStatus>("/github-app"),
+    installations: () => get<GithubInstallationHealth[]>("/github-app/installations"),
     manifest: (body: { ui_origin: string; organization?: string; read_only?: boolean; name?: string; replace?: boolean }) =>
       post<GithubAppManifest>("/github-app/manifest", body),
     convert: (body: { code: string; state: string }) =>
