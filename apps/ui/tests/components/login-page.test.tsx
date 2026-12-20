@@ -144,3 +144,76 @@ describe("LoginPage GitHub OAuth button", () => {
     await waitFor(() => expect(window.location.href).toBe("http://localhost:8080/auth/github/login"));
   });
 });
+
+describe("LoginPage two-factor step (#1509)", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    replace.mockClear();
+    searchParams = new URLSearchParams();
+  });
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it("asks for the code after the password, then signs in with it", async () => {
+    const bodies: unknown[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/auth/me")) return Promise.resolve(new Response(null, { status: 401 }));
+        if (url.endsWith("/auth/setup-required")) return Promise.resolve(jsonResponse({ setup_required: false }));
+        if (url.endsWith("/auth/login")) {
+          const body = JSON.parse(String(init?.body));
+          bodies.push(body);
+          return Promise.resolve(
+            body.code
+              ? jsonResponse({ access_token: "tok", user: { id: 1, email: "a@b.c", name: null, is_workspace_admin: false } })
+              : jsonResponse({ detail: "mfa_required" }, 403),
+          );
+        }
+        return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+      }),
+    );
+    renderPage();
+
+    fireEvent.change(await screen.findByPlaceholderText("you@example.com"), { target: { value: "a@b.c" } });
+    fireEvent.change(screen.getByPlaceholderText("Password"), { target: { value: "pw-123456789" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+    const codeField = await screen.findByPlaceholderText("123456 or a recovery code");
+    expect(screen.queryByRole("alert")).toBeNull(); // asking for the code is not an error
+    fireEvent.change(codeField, { target: { value: "123456" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+    await waitFor(() => expect(replace).toHaveBeenCalled());
+    expect(bodies).toEqual([
+      { email: "a@b.c", password: "pw-123456789" },
+      { email: "a@b.c", password: "pw-123456789", code: "123456" },
+    ]);
+  });
+  it("shows the server's message when the second-factor code is wrong", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        if (url.endsWith("/auth/login")) {
+          const body = JSON.parse(String(init?.body));
+          return Promise.resolve(
+            body.code ? jsonResponse({ detail: "Invalid authentication code" }, 401) : jsonResponse({ detail: "mfa_required" }, 403),
+          );
+        }
+        return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+      }),
+    );
+    renderPage();
+    fireEvent.change(await screen.findByPlaceholderText("you@example.com"), { target: { value: "a@b.c" } });
+    fireEvent.change(screen.getByPlaceholderText("Password"), { target: { value: "pw-123456789" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    fireEvent.change(await screen.findByPlaceholderText("123456 or a recovery code"), { target: { value: "000000" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Invalid authentication code");
+  });
+});
+

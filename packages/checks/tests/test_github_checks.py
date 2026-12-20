@@ -1209,3 +1209,14 @@ def test_per_repo_checks_address_the_repo_by_full_name():
             check.run(owner="acme", token="t", repos=repos)
 
     assert urls and all("moved-owner/api" in u for u in urls)
+
+
+def test_get_retries_a_headerless_403_whose_body_names_the_secondary_limit():
+    # GitHub sometimes sends the secondary limit as a 403 with neither Retry-After nor an exhausted quota.
+    request = httpx.Request("GET", "https://x/y")
+    body = {"message": "You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}
+    responses = iter([httpx.Response(403, json=body, request=request), httpx.Response(200, json={"ok": 1}, request=request)])
+
+    with patch("time.sleep") as mock_sleep, patch("httpx.Client.get", side_effect=lambda url, headers: next(responses)):
+        assert _get("https://x/y", "tok") == {"ok": 1}
+    mock_sleep.assert_called_once_with(60)
