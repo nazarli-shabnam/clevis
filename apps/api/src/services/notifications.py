@@ -44,6 +44,7 @@ EVENT_NEW_CRITICAL_ALERT = "new_critical_alert"
 EVENT_STALE_PR_SUMMARY = "stale_pr_summary"
 EVENT_AUTOMATION_FAILED = "automation_failed"
 EVENT_SLA_BREACH = "sla_breach"
+EVENT_MEMBERSHIP_CHANGED = "membership_changed"
 EVENTS = (
     EVENT_SCORE_DROP,
     EVENT_WAIVER_EXPIRED,
@@ -52,6 +53,7 @@ EVENTS = (
     EVENT_STALE_PR_SUMMARY,
     EVENT_AUTOMATION_FAILED,
     EVENT_SLA_BREACH,
+    EVENT_MEMBERSHIP_CHANGED,
 )
 _TIMEOUT_SECONDS = 5
 # httpx's timeout bounds each socket operation, not the whole request: an endpoint that drips its response
@@ -231,6 +233,7 @@ _EMAIL_SUBJECTS = {
     "stale_pr_summary": "Clevis: stale PR summary for {org}",
     "automation_failed": "Clevis: automation failed for {org}",
     "sla_breach": "Clevis: Dependabot SLA breached for {org}",
+    "membership_changed": "Clevis: membership changes in {org}",
     "test": "Clevis: test message for {org}",
 }
 
@@ -558,6 +561,36 @@ def notify_new_critical_alerts(
     chat, plain, data = build(alerts)
     _notify_event(
         db, tenant_id, org_login, EVENT_NEW_CRITICAL_ALERT, chat, data, actor=actor, plain_text=plain, items=alerts, rebuild=build
+    )
+
+
+def notify_membership_changes(
+    db: Session, tenant_id: int, org_login: str, changes: list[dict], *, actor: str = "system"
+) -> None:
+    """``changes`` is a list of ``{"subject", "by", "detail", "action", ...}`` dicts, one per removed, demoted,
+    GitHub-revoked or refused-last-admin membership change since the last sweep tick."""
+    if not changes:
+        return
+
+    def context(c: dict, safe) -> str:
+        # The role move and where the membership came from, so "had their role changed" is not all a reader gets.
+        bits = []
+        if c.get("previous_role") and c.get("role") and c["previous_role"] != c["role"]:
+            bits.append(f"role {safe(str(c['previous_role']))} to {safe(str(c['role']))}")
+        elif c.get("previous_role"):
+            bits.append(f"was {safe(str(c['previous_role']))}")
+        if c.get("source"):
+            bits.append(f"{safe(str(c['source']))} membership")
+        return f" [{', '.join(bits)}]" if bits else ""
+
+    def render(safe) -> str:
+        shown = "; ".join(f"{safe(c['subject'])} {c['detail']} (by {safe(c['by'])}){context(c, safe)}" for c in changes[:5])
+        more = f" and {len(changes) - 5} more" if len(changes) > 5 else ""
+        return f"Clevis: {len(changes)} membership change{'s' if len(changes) != 1 else ''} in {org_login}: {shown}{more}."
+
+    _notify_event(
+        db, tenant_id, org_login, EVENT_MEMBERSHIP_CHANGED, render(_chat_safe),
+        {"org": org_login, "changes": changes}, actor=actor, plain_text=render(_plain_safe),
     )
 
 

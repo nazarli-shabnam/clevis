@@ -42,6 +42,7 @@ from src.services.email import (
     send_email_change_email,
     send_email_changed_notice,
     send_password_reset_email,
+    send_password_setup_email,
     send_verification_email,
 )
 
@@ -162,6 +163,10 @@ class DeleteAccountRequest(BaseModel):
     # account has one) proves it is really the owner.
     confirm_email: str = Field(max_length=320)
     password: _Password | None = None
+
+
+class UnlinkGithubRequest(BaseModel):
+    password: _Password
 
 
 class LoginRequest(BaseModel):
@@ -525,13 +530,24 @@ def reset_password(body: ResetPasswordRequest, request: Request, db: Session = D
     was issued against has changed), every existing session is signed out, and, because the link reached the
     mailbox, the email is marked verified."""
     invalid = HTTPException(status_code=400, detail="This reset link is invalid or has expired")
+    # A first-password link (POST /me/password-setup) is the same page and endpoint; it is good only while the
+    # account still has no password, a reset link only while it has the one it was issued against.
+    first_password = False
     parsed = password_reset.user_id_from_token(body.token)
+    if parsed is None:
+        parsed = password_reset.user_id_from_setup_token(body.token)
+        first_password = parsed is not None
     if parsed is None:
         raise invalid
     user_id, fingerprint = parsed
     # Locked so an overlapping password change cannot leave a session that survives this reset.
     user = db.query(User).filter(User.id == user_id).with_for_update().first()
-    if user is None or not password_reset.matches_current_password(fingerprint, user.password_hash, user.email):
+    if user is None:
+        raise invalid
+    if first_password:
+        if not password_reset.matches_no_password(fingerprint, user.password_hash, user.email):
+            raise invalid
+    elif not password_reset.matches_current_password(fingerprint, user.password_hash, user.email):
         raise invalid
     _check_new_password(body.password)
     user.password_hash = _hash_password(body.password)
@@ -542,9 +558,113 @@ def reset_password(body: ResetPasswordRequest, request: Request, db: Session = D
     user.email_verify_token_expires_at = None
     session_repo.forget_all(db, user.id)
     # Committed with the change: a reset is never applied without its audit row.
-    auth_audit.record(db, user, "auth.password_reset", request=request, extra=unlinked, commit=False)
+    auth_audit.record(
+        db, user, "auth.password_set" if first_password else "auth.password_reset",
+        request=request, extra=unlinked, commit=False,
+    )
     db.commit()
     return {"ok": True}
+
+
+@router.post("/me/password-setup", response_model=VerifyEmailResponse, dependencies=[Depends(rate_limit())])
+def request_password_setup(
+    current_user: UserOut = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
+    """Email the caller a link to set a first password, for an account that signs in with GitHub only. The link
+    goes to the account's verified address, so a stolen session alone cannot set a password it then knows."""
+    check_account_rate_limit(f"password-setup:{current_user.id}")
+    user = db.query(User).filter(User.id == current_user.id).first()
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    if user.password_hash:
+        raise HTTPException(status_code=409, detail="This account already has a password")
+    if not user.email_verified:
+        raise HTTPException(status_code=409, detail="Verify your email address first")
+    token = password_reset.make_setup_token(user.id, user.email)
+    try:
+        send_password_setup_email(user.email, f"{settings.cors_origins[0]}/reset-password?token={token}")
+    except EmailNotConfigured:
+        raise HTTPException(
+            status_code=409, detail="This server can't send email, so the link can't be sent. Ask an admin to configure SMTP."
+        ) from None
+    except Exception:
+        logger.exception("failed to send a password setup email to %s", user.email)
+        raise HTTPException(status_code=502, detail="The email couldn't be sent. Try again.") from None
+    return {"ok": True}
+
+
+@router.post("/github/unlink", response_model=TokenResponse, dependencies=[Depends(rate_limit())])
+def unlink_github(
+    body: UnlinkGithubRequest,
+    request: Request,
+    current_user: UserOut = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
+    """Remove the GitHub identity from the caller's account. Needs the account password (so the account keeps
+    another way in) and refuses when the account has none. Organization memberships that GitHub granted
+    (``source="github"``) go with the identity: nothing can verify or revoke them any more. Refused when that would
+    leave an organization with no admin. Every other session is signed out; the caller gets a fresh token.
+    A POST with a body, like ``/me/delete``, so every client can send it."""
+    check_account_rate_limit(f"github-unlink:{current_user.id}")
+    user = db.query(User).filter(User.id == current_user.id).with_for_update().populate_existing().first()
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    if user.github_user_id is None:
+        raise HTTPException(status_code=409, detail="No GitHub account is linked")
+    if not user.password_hash:
+        raise HTTPException(status_code=409, detail="Set a password first, so you can still sign in after unlinking")
+    if not _verify_password(body.password, user.password_hash):
+        raise HTTPException(status_code=400, detail="Password is incorrect")
+
+    github_login = user.github_login
+    granted = [
+        (org, membership)
+        for org, membership in tenant_repo.list_org_memberships_for_user(db, user.id)
+        if membership.source == "github"
+    ]
+    blocked = []
+    for org, membership in granted:
+        if membership.role == "admin":
+            # Admin rows are only visible under the org's tenant context (RLS), as in account deletion.
+            db.execute(text(f"SET LOCAL app.tenant_id = {int(org.tenant_id)}"))
+            if tenant_repo.count_admins_locked(db, org.tenant_id) <= 1:
+                blocked.append(org.github_login)
+    if blocked:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail=f"You are the only admin of {', '.join(blocked)}; make someone else an admin first",
+        )
+    removed = []
+    for org, membership in granted:
+        db.execute(text(f"SET LOCAL app.tenant_id = {int(org.tenant_id)}"))
+        tenant_repo.delete_membership(db, org.tenant_id, user.id, commit=False)
+        audit_repo.write(
+            db, user.email, "membership.github_unlinked", org.github_login,
+            {"user_id": user.id, "previous_role": membership.role, "source": "github"},
+            tenant_id=org.tenant_id, commit=False,
+        )
+        removed.append(org.github_login)
+
+    user.github_user_id = None
+    user.github_login = None
+    user.avatar_url = None
+    user.token_version += 1
+    session_repo.forget_all(db, user.id)
+    # Last: it sets the session's tenant to the user's personal one for its own insert.
+    auth_audit.record(
+        db, user, "auth.github_unlinked", request=request,
+        extra={"github_login": github_login, "memberships_removed": removed}, commit=False,
+    )
+    db.commit()
+    db.refresh(user)
+    token = start_session(db, request, user)
+    return {
+        "access_token": token,
+        "user": UserOut(id=user.id, email=user.email, name=user.name, is_workspace_admin=user.is_workspace_admin),
+        "pending_invitations": [],
+    }
 
 
 @router.post("/me/password", response_model=TokenResponse, dependencies=[Depends(rate_limit())])
