@@ -209,6 +209,9 @@ class RepoEventDailyCount(Base):
     event_type: Mapped[str] = mapped_column(String, nullable=False)
     day: Mapped[date] = mapped_column(Date, nullable=False)
     count: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    # How many of `count` came from bot actors (login ending in "[bot]"); migration 0116. Human activity is
+    # count - bot_count. Days older than repo_events' retention before 0116 are not attributed (0).
+    bot_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
 
 
 class SecurityAlert(Base):

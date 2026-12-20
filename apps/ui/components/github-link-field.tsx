@@ -1,10 +1,13 @@
 "use client"
 
-import { useMutation, useQuery } from "@tanstack/react-query"
+import { useState } from "react"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { CircleNotch, GithubLogo } from "@phosphor-icons/react"
 import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
+import { Input } from "@/components/ui/input"
 import { api } from "@/lib/api/client"
+import { useAuth } from "@/lib/auth-context"
 import { isHttpUrl } from "@/lib/safe-url"
 
 /** What each `?github_link_error=` code from the API's link callback means for the person who just came back. */
@@ -26,7 +29,23 @@ export function githubLinkErrorMessage(code: string): string {
  * the flow with the caller's own credentials and answers with GitHub's authorize URL, which this opens.
  */
 export function GithubLinkField() {
+  const { setSession } = useAuth()
+  const queryClient = useQueryClient()
+  const [confirming, setConfirming] = useState(false)
+  const [password, setPassword] = useState("")
   const me = useQuery({ queryKey: ["me"], queryFn: () => api.auth.me(), retry: false })
+  const unlink = useMutation({
+    mutationFn: () => api.auth.unlinkGithub(password),
+    onSuccess: (data) => {
+      // Other sessions were signed out and this one replaced; the GitHub-granted org memberships are gone too.
+      setSession(data.access_token, data.user, data.pending_invitations)
+      setConfirming(false)
+      setPassword("")
+      queryClient.invalidateQueries({ queryKey: ["me"] })
+      queryClient.invalidateQueries({ queryKey: ["my-orgs"] })
+      queryClient.invalidateQueries({ queryKey: ["auth.sessions"] })
+    },
+  })
   const link = useMutation({
     mutationFn: async () => {
       const res = await api.auth.linkGithub()
@@ -46,9 +65,52 @@ export function GithubLinkField() {
     <Field>
       <FieldLabel>GitHub account</FieldLabel>
       {login ? (
-        <p className="text-xs text-foreground/80">
-          Linked as <span className="font-mono">@{login}</span>
-        </p>
+        <>
+          <p className="text-xs text-foreground/80">
+            Linked as <span className="font-mono">@{login}</span>
+          </p>
+          {me.data.has_password === false ? (
+            <FieldDescription>Set a password (see Password and email below) to be able to unlink GitHub.</FieldDescription>
+          ) : confirming ? (
+            <form
+              className="flex flex-col gap-2"
+              onSubmit={(e) => {
+                e.preventDefault()
+                unlink.mutate()
+              }}
+            >
+              <FieldDescription>
+                Unlinking signs you out of your other sessions and removes the organization access GitHub gave you. Enter
+                your password to confirm.
+              </FieldDescription>
+              <Input
+                type="password"
+                autoComplete="current-password"
+                aria-label="Password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                required
+              />
+              <div className="flex gap-2">
+                <Button type="submit" variant="destructive" disabled={unlink.isPending || !password}>
+                  {unlink.isPending ? "Unlinking…" : "Unlink GitHub account"}
+                </Button>
+                <Button type="button" variant="outline" onClick={() => { setConfirming(false); setPassword(""); unlink.reset() }}>
+                  Cancel
+                </Button>
+              </div>
+              {unlink.isError && (
+                <p role="alert" className="text-xs text-destructive">
+                  {unlink.error.message}
+                </p>
+              )}
+            </form>
+          ) : (
+            <Button type="button" variant="outline" className="w-fit" onClick={() => setConfirming(true)}>
+              Unlink GitHub account
+            </Button>
+          )}
+        </>
       ) : (
         <>
           <Button

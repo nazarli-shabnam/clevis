@@ -25,6 +25,7 @@ import type {
   NotificationFeed,
   NotificationKind,
   NotificationPreferences,
+  OwnedReposResponse,
   NotificationSnooze,
   ActionsUsageResponse,
   CacheSizePoint,
@@ -90,6 +91,7 @@ import type {
   RepoSecurityRow,
   SecurityMatrixResponse,
   UserSessionOut,
+  GithubInstallationHealth,
   AdminUserOut,
   SyncInstallationsResponse,
   WorkflowLintResponse,
@@ -666,6 +668,8 @@ export const api = {
       post<RepoListResponse>(`/me/repos/${encodeURIComponent(owner)}`, { token: token || undefined }),
     // repo name -> owners read from its CODEOWNERS (org members only; a repo not yet looked at is absent).
     owners: (org: string) => get<Record<string, string[]>>(`/orgs/${encodeURIComponent(org)}/repo-owners`),
+    // Repos whose CODEOWNERS name the caller by GitHub login, with their open critical/high alerts.
+    ownedByMe: (org: string) => get<OwnedReposResponse>(`/orgs/${encodeURIComponent(org)}/repos/owned-by-me`),
     // The per-repo routes are /me too, for the same reason: the org-scoped ones 404 for a personal account.
     stats: (owner: string, repo: string, token: string) =>
       post<RepoStatsResponse>(`/me/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/stats`, { token: token || undefined }),
@@ -1101,6 +1105,7 @@ export const api = {
   },
   githubApp: {
     status: () => get<GithubAppStatus>("/github-app"),
+    installations: () => get<GithubInstallationHealth[]>("/github-app/installations"),
     manifest: (body: { ui_origin: string; organization?: string; read_only?: boolean; name?: string; replace?: boolean }) =>
       post<GithubAppManifest>("/github-app/manifest", body),
     convert: (body: { code: string; state: string }) =>
@@ -1144,9 +1149,20 @@ export const api = {
         email_verified: boolean
         /** The linked GitHub account, once there is one. */
         github_login?: string | null
+        /** False for a GitHub-only account: it can't unlink GitHub until it has set a password. */
+        has_password?: boolean
       }>("/auth/me"),
     /** Start linking a GitHub account to the signed-in user; resolves with the GitHub authorize URL to open. */
     linkGithub: () => post<{ url: string }>("/auth/github/link", {}),
+    /** Remove the linked GitHub identity (needs the password). Other sessions end; the response carries a fresh token. */
+    unlinkGithub: (password: string) =>
+      post<{
+        access_token: string
+        user: { id: number; email: string; name: string | null; is_workspace_admin: boolean }
+        pending_invitations: PendingInvitationSummary[]
+      }>("/auth/github/unlink", { password }),
+    /** Email the signed-in GitHub-only account a link to set its first password. */
+    requestPasswordSetup: () => post<{ ok: boolean }>("/auth/me/password-setup", {}),
     patchMe: (name: string) =>
       patch<{ id: number; email: string; name: string | null; is_workspace_admin: boolean }>("/auth/me", { name }),
     revokeSessions: () => post<{ ok: boolean }>("/auth/me/revoke-sessions", {}),

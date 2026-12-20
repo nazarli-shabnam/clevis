@@ -250,6 +250,43 @@ def test_a_branch_deleting_push_is_acked_without_an_event(pg_conn, tenant_id, de
         assert cur.fetchone()[0] == "processed"
 
 
+@pytest.mark.parametrize(
+    "login, bots",
+    [("octocat", 0), ("dependabot[bot]", 1), ("Renovate[BOT]", 1), ("bot-lover", 0)],
+)
+def test_the_daily_rollup_counts_bot_pushes_separately(pg_conn, tenant_id, login, bots):
+    conn, state = pg_conn
+    repo = f"acme/bots-{uuid.uuid4().hex[:8]}"  # unique per run: rows persist
+    payload = {
+        "ref": "refs/heads/main", "commits": [{}], "repository": {"full_name": repo},
+        "sender": {"login": login, "avatar_url": ""},
+    }
+    row_id = _make_delivery(conn, state, tenant_id=tenant_id, delivery_id=f"d-bot-{repo}", event_type="push", payload=payload)
+
+    event_consumer._process_entry(conn, _FakeRedis(), "1-0", _entry_fields(row_id, "push", tenant_id))
+
+    with conn.cursor() as cur:
+        cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
+        cur.execute("SELECT count, bot_count FROM repo_event_daily_counts WHERE repo = %s AND event_type = 'push'", (repo,))
+        assert cur.fetchone() == (1, bots)
+
+
+def test_a_second_push_on_the_same_day_adds_to_both_counters(pg_conn, tenant_id):
+    conn, _state = pg_conn
+    repo = f"acme/mixed-{uuid.uuid4().hex[:8]}"
+    at = datetime(2026, 8, 21, 9, 0, tzinfo=timezone.utc)
+    with conn.cursor() as cur:
+        cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
+        for i, actor in enumerate(["octocat", "dependabot[bot]", "github-actions[bot]"]):
+            repo_events_store.insert_event_and_upsert_daily_count(
+                cur, tenant_id=tenant_id, delivery_id=f"d-mixed-{repo}-{i}", event_type="push", actor=actor,
+                actor_avatar="", repo=repo, summary="pushed", occurred_at=at,
+            )
+        cur.execute("SELECT count, bot_count FROM repo_event_daily_counts WHERE repo = %s AND event_type = 'push'", (repo,))
+        assert cur.fetchone() == (3, 2)
+    conn.commit()
+
+
 def _consume_push_after_backfill(pg_conn, tenant_id, *, backfilled: int, webhooks: int):
     """Store `backfilled` backfill rows for one push at the delivery's receive time, then consume `webhooks`
     webhook deliveries of it. Returns (repo_events rows, daily count) for the repo."""
