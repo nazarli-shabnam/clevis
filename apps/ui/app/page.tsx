@@ -27,6 +27,7 @@ import { CompareCard } from "@/components/compare-card"
 import { SectionError } from "@/components/section-error"
 import { EmptyStateNoAccount } from "@/components/empty-state"
 import { FirstRunChecklist } from "@/components/first-run-checklist"
+import { useNonMemberOrg } from "@/lib/use-scope-membership"
 import type { MyOrgMembership, MyViewIssueSummary, MyViewPRSummary } from "@/lib/api/types"
 
 const MY_VIEW_TABS = [
@@ -102,6 +103,8 @@ export default function OverviewPage() {
     queryFn: () => api.orgs.mine(),
   })
   const membersUrl = membershipsLoading ? "/settings" : membersHref(memberships, scope)
+  // A saved-token scope with no membership: the checklist's installations read is member-only and would 403.
+  const nonMemberOrg = useNonMemberOrg()
   const [orgChecked, setOrgChecked] = useState(false)
   useEffect(() => {
     setOrgChecked(true)
@@ -259,7 +262,7 @@ export default function OverviewPage() {
       )}
 
       {/* Role-dependent steps: hold the checklist back until membership is known (and skip it if the lookup failed). */}
-      {org && (scope?.kind !== "org" || membershipsLoaded) && (
+      {org && (scope?.kind !== "org" || membershipsLoaded) && nonMemberOrg === null && (
         <FirstRunChecklist
           scope={scope}
           userId={user?.id ?? null}
