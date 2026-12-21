@@ -30,6 +30,9 @@ class DigestContent:
     latest_score: int | None
     previous_score: int | None
     scanned_at: datetime | None
+    # False when the previous scan had an errored check or scored a different set of checks: the two scores are
+    # not on the same basis, so no delta is shown (same rule as the score-drop alert).
+    scores_comparable: bool = True
     failing_checks: list[str] = field(default_factory=list)
     # Checks that newly failed / recovered since the previous scan (empty when the two scans are not comparable).
     newly_failing: list[str] = field(default_factory=list)
@@ -43,7 +46,7 @@ class DigestContent:
 
     @property
     def score_delta(self) -> int | None:
-        if self.latest_score is None or self.previous_score is None:
+        if self.latest_score is None or self.previous_score is None or not self.scores_comparable:
             return None
         return self.latest_score - self.previous_score
 
@@ -86,7 +89,8 @@ def build_digest(db: Session, *, tenant_id: int, org_login: str, period_label: s
                 and c.get("scored", not c.get("informational"))
             ][:_MAX_RISK_ITEMS]
 
-    newly_failing, recovered = _check_changes(previous, latest)
+    comparable = _comparable(previous, latest)
+    newly_failing, recovered = _check_changes(previous, latest) if comparable else ([], [])
 
     # Inclusive lower bound: the window is _ACTIVITY_WINDOW_DAYS days counting today --
     # subtracting the full 7 would span 8 daily buckets and overreport.
@@ -116,6 +120,7 @@ def build_digest(db: Session, *, tenant_id: int, org_login: str, period_label: s
         period_label=period_label,
         latest_score=latest.score if latest else None,
         previous_score=previous.score if previous else None,
+        scores_comparable=comparable,
         scanned_at=latest.created_at if latest else None,
         failing_checks=failing,
         newly_failing=newly_failing,
@@ -132,16 +137,23 @@ def build_digest(db: Session, *, tenant_id: int, org_login: str, period_label: s
     )
 
 
+def _checks(scan: ScanResult) -> list[dict]:
+    return [c for c in scan_results_repo._parse_checks(scan.checks_json) if isinstance(c, dict)]
+
+
+def _comparable(previous: ScanResult | None, latest: ScanResult | None) -> bool:
+    """Whether the movement between two scans is real (no errored check, same set of scored checks), the rule the
+    score-drop alert uses. Without a previous or latest scan there is nothing to compare, which is not a mismatch."""
+    if previous is None or latest is None:
+        return True
+    return comparable_scans({"checks": _checks(previous)}, {"checks": _checks(latest)})
+
+
 def _check_changes(previous: ScanResult | None, latest: ScanResult | None) -> tuple[list[str], list[str]]:
-    """Titles of the checks that newly failed and that recovered between two scans. Like the score-drop alert it
-    says nothing when the scans are not comparable (an errored check, or a different set of scored checks), since
-    the movement would then be noise."""
+    """Titles of the checks that newly failed and that recovered between two comparable scans."""
     if previous is None or latest is None:
         return [], []
-    old = [c for c in scan_results_repo._parse_checks(previous.checks_json) if isinstance(c, dict)]
-    new = [c for c in scan_results_repo._parse_checks(latest.checks_json) if isinstance(c, dict)]
-    if not comparable_scans({"checks": old}, {"checks": new}):
-        return [], []
+    old, new = _checks(previous), _checks(latest)
     old_by_id = {c.get("id"): c for c in old}
     out: dict[str, list[str]] = {"newly_failing": [], "newly_passing": []}
     for check in new:
@@ -163,7 +175,9 @@ def render_text(content: DigestContent) -> str:
     ]
     if content.latest_score is not None:
         delta = content.score_delta
-        if delta is None:
+        if not content.scores_comparable:
+            trend = " (not comparable with the previous scan: it had an errored check or scored different checks)"
+        elif delta is None:
             trend = " (first recorded scan)"
         elif delta > 0:
             trend = f" (up {delta} since the previous scan)"
