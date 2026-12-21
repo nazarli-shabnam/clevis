@@ -56,14 +56,19 @@ def _send(to_email: str, event: str, when: str, ip: str | None, agent: str | Non
 def queue(background: BackgroundTasks, user: User, event: str, request: Request) -> None:
     """Send the ``event`` notice to ``user`` once the response is out. Values are read here, so the task does not
     touch the database session. ``new_device`` also honours the account's opt-out."""
-    if event not in _EVENTS or not is_configured() or not user.email_verified:
-        return
-    if event == "new_device" and not user.notify_new_device:
-        return
-    when = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    ip = request.client.host if request.client else None
-    agent = (request.headers.get("user-agent") or "")[:200] or None
-    background.add_task(_send, user.email, event, when, ip, agent)
+    try:
+        # Reading these attributes can hit the database once the commit expired them; the action this notice
+        # follows already succeeded, so a failure here must not turn into an error for the caller.
+        if event not in _EVENTS or not is_configured() or not user.email_verified:
+            return
+        if event == "new_device" and not user.notify_new_device:
+            return
+        when = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        ip = request.client.host if request.client else None
+        agent = (request.headers.get("user-agent") or "")[:200] or None
+        background.add_task(_send, user.email, event, when, ip, agent)
+    except Exception:
+        logger.exception("could not prepare a %s notice", event)
 
 
 def queue_if_new_device(db: Session, background: BackgroundTasks, user: User, request: Request) -> None:

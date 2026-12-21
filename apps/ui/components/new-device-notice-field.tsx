@@ -11,7 +11,11 @@ export function NewDeviceNoticeField() {
   const me = useQuery({ queryKey: ["me"], queryFn: () => api.auth.me(), retry: false })
   const save = useMutation({
     mutationFn: (on: boolean) => api.auth.setNewDeviceNotice(on),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["me"] }),
+    onSuccess: (saved) => {
+      // Show the saved value now: a failed refetch of /auth/me must not leave the old one on screen.
+      queryClient.setQueryData(["me"], (old: typeof me.data) => (old ? { ...old, notify_new_device: saved.notify_new_device } : old))
+      queryClient.invalidateQueries({ queryKey: ["me"] })
+    },
   })
 
   // Older servers do not send the field: show nothing rather than a switch that cannot work.

@@ -159,3 +159,18 @@ def test_a_failed_device_lookup_does_not_roll_back_the_callers_transaction(db, m
     assert auth_audit.is_new_device(db, user, request) is False
     assert user.name == "pending change"
     assert db.query(User.name).filter(User.id == user.id).scalar() == "pending change"
+
+
+def test_a_failure_while_preparing_a_notice_never_reaches_the_caller(monkeypatch):
+    from fastapi import BackgroundTasks
+
+    from src.services import security_notice
+
+    monkeypatch.setattr(security_notice, "is_configured", lambda: True)
+    broken = MagicMock()
+    type(broken).email_verified = property(lambda self: (_ for _ in ()).throw(RuntimeError("db gone")))
+    tasks = BackgroundTasks()
+
+    security_notice.queue(tasks, broken, "password_changed", MagicMock())  # must not raise
+
+    assert tasks.tasks == []
