@@ -462,7 +462,7 @@ def test_outside_collaborators_fails_when_every_repo_is_unreadable(admin_collab_
     ) as mock_client:
         mock_client.return_value.request_paginated.side_effect = _outside_with_failing_repos({"api", "secret", "worker"})
         resp = admin_collab_client.get("/github/orgs/acme/outside_collaborators")
-    assert resp.status_code >= 400
+    assert resp.status_code == 400
 
 
 def test_outside_collaborators_caps_repo_scan_and_reports_totals(admin_collab_client):

@@ -233,7 +233,8 @@ def list_outside_collaborators(
                 collabs = future.result()
             except (httpx.HTTPStatusError, httpx.RequestError) as exc:
                 repos_failed.append(repo_name)
-                last_error = exc
+                if last_error is None:  # report the first failure, as before the per-repo tolerance
+                    last_error = exc
                 continue
             for collab in collabs:
                 if collab["login"] in repos_by_login:
