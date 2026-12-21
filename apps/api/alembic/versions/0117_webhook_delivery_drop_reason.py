@@ -11,7 +11,7 @@ NULL (shown as "reason not recorded"). Downgrade drops both columns, which only 
 
 Numbering: off ``0112``, the head on main when this was written. Open PRs claim the numbers after it off the same head; whichever lands later renumbers and re-points ``down_revision``.
 
-Revision ID: 0115
+Revision ID: 0117
 Revises: 0112
 Create Date: 2026-12-20
 """
@@ -19,8 +19,8 @@ Create Date: 2026-12-20
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0115"
-down_revision = "0112"
+revision = "0117"
+down_revision = "0116"
 branch_labels = None
 depends_on = None
 
