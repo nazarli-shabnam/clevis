@@ -83,3 +83,41 @@ def test_a_one_day_lifetime_owes_no_reminder(db):
         invitation = invitation_repo.create(db, org.id, "x@example.com", inviter.id)
 
     assert invitation.reminder_sent_at is not None
+
+
+def test_a_tenant_whose_slot_another_replica_holds_is_skipped(db, invitation):
+    _expires_in(db, invitation, timedelta(hours=12))
+
+    with patch.object(sweep, "try_acquire_sweep_slot", return_value=False):
+        assert not _run(db).called
+
+    db.refresh(invitation)
+    assert invitation.reminder_sent_at is None
+
+
+def test_a_failing_email_does_not_stop_the_sweep_and_the_marker_stays(db, invitation):
+    _expires_in(db, invitation, timedelta(hours=12))
+
+    with patch.object(sweep.email, "is_configured", return_value=True), patch.object(
+        sweep.email, "send_invitation_reminder_email", side_effect=RuntimeError("smtp down")
+    ) as send:
+        sweep.run_invitation_reminder_sweep(db)
+
+    send.assert_called_once()
+    db.refresh(invitation)
+    assert invitation.reminder_sent_at is not None  # best effort: never mailed twice
+
+
+def test_an_error_in_one_tenant_is_logged_and_does_not_escape(db, invitation):
+    with patch.object(sweep.email, "is_configured", return_value=True), patch.object(
+        sweep, "try_acquire_sweep_slot", side_effect=RuntimeError("boom")
+    ):
+        sweep.run_invitation_reminder_sweep(db)  # must not raise
+
+
+def test_the_reminder_email_names_the_org_and_carries_the_link():
+    with patch.object(sweep.email, "send_email") as send:
+        sweep.email.send_invitation_reminder_email("new@example.com", "acme", "https://x.example/invite/t")
+
+    to, subject, body = send.call_args.args
+    assert to == "new@example.com" and "acme" in subject and "https://x.example/invite/t" in body
