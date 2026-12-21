@@ -100,6 +100,7 @@ Owner and repo are joined with `~` in URL dynamic segments (e.g., `/repos/octoca
 ```bash
 # One-time setup
 cp .env.example .env           # fill in ALL variables — none have defaults
+npm ci                         # root dev tooling: installs husky/commitlint and registers the hooks
 pip install -r apps/api/requirements.txt
 pip install -r requirements-test.txt
 pip install -e packages/checks
@@ -254,7 +255,7 @@ A bug fix doesn't need surrounding cleanup. Don't touch files outside what was a
 
 ### 5. Complete setup before your first commit or push
 
-**Mandatory:** before touching this repo, run the full One-time setup block (see Development setup above) — `pip install -r apps/api/requirements.txt`, `pip install -r requirements-test.txt`, `pip install -e packages/checks`, `cd apps/ui && bun install`. The `pre-commit` hook shells out to `bun run typecheck && bun run lint && bun run build`; without `bun install` first it fails with confusing "command not found" / missing-`node_modules` errors rather than a real typecheck/lint/build result. Before your first `git push`, also make sure a local Postgres is reachable (`docker compose up db`, with `DB_*`/`DATABASE_URL` set) — `pre-push` runs `pytest -q`, which hits a real database.
+**Mandatory:** before touching this repo, run the full One-time setup block (see Development setup above) — `npm ci` at the repository root, `pip install -r apps/api/requirements.txt`, `pip install -r requirements-test.txt`, `pip install -e packages/checks`, `cd apps/ui && bun install`. The `pre-commit` hook shells out to `bun run typecheck && bun run lint && bun run build`; without `bun install` first it fails with confusing "command not found" / missing-`node_modules` errors rather than a real typecheck/lint/build result. Before your first `git push`, also make sure a local Postgres is reachable (`docker compose up db`, with `DB_*`/`DATABASE_URL` set) — `pre-push` runs `pytest -q`, which hits a real database.
 
 Never bypass a failing hook with `--no-verify`, `HUSKY=0`, or by editing/deleting files under `.husky/` — fix the underlying failure (usually a missing dependency or a real lint/type/test error) instead.
 
