@@ -465,7 +465,7 @@ def test_the_expiring_alert_event_reaches_subscribed_destinations_only(db, world
         )
     with patch("src.services.notifications.send", return_value=(True, "ok")) as send, patch(
         "src.services.notifications.allowed_emails_for", return_value=set()
-    ):
+    ), patch("src.services.notifications.settings.cors_origins", ["https://clevis.example"]):
         notifications.notify_waiver_expiring(
             db, tenant, "acme-w", [{"waiver_id": 1, "check_id": BP, "expires_at": "x", "days_left": 7}]
         )
