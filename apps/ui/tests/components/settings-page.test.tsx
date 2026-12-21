@@ -48,6 +48,7 @@ vi.mock("@/lib/api/client", () => ({
     },
     githubApp: { status: (...args: unknown[]) => githubAppStatusMock(...args) },
     adminUsers: { list: () => Promise.resolve([]) },
+    instanceStatus: { get: () => Promise.resolve({ checked_at: 1, rows: [], recent_failures: [] }) },
     config: {
       getAll: (...args: unknown[]) => configGetAllMock(...args),
       update: (...args: unknown[]) => configUpdateMock(...args),
