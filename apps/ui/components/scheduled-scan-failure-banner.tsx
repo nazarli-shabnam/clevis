@@ -17,7 +17,8 @@ export function ScheduledScanFailureBanner({
   scanning?: boolean
 }) {
   const { data } = useQuery({
-    queryKey: ["scheduled-scans-status", orgLogin],
+    // Prefix invalidated by invalidateScanData, so a successful scan clears the banner at once.
+    queryKey: ["analytics.scheduled-scan-status", orgLogin],
     queryFn: () => api.orgs.scheduledScanStatus(orgLogin),
     retry: false,
   })

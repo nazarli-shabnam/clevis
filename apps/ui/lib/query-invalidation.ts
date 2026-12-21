@@ -25,6 +25,7 @@ export function invalidateScanData(queryClient: QueryClient, owner: string) {
     "analytics.changes",
     "analytics.scans",
     "analytics.cockpit",
+    "analytics.scheduled-scan-status",
   ]) {
     queryClient.invalidateQueries({ queryKey: [key, owner] })
   }
