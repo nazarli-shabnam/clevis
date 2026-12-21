@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const jobsListMock = vi.fn();
+const jobsMineMock = vi.fn();
 const tokensResolveMock = vi.fn();
 const githubEventsMock = vi.fn();
 const githubFailedRunsMock = vi.fn();
@@ -22,6 +23,7 @@ vi.mock("@/lib/api/client", () => ({
   api: {
     jobs: {
       list: (...args: unknown[]) => jobsListMock(...args),
+      mine: (...args: unknown[]) => jobsMineMock(...args),
     },
     tokens: {
       resolve: (...args: unknown[]) => tokensResolveMock(...args),
@@ -67,6 +69,7 @@ describe("ActivityPage", () => {
   beforeEach(() => {
     localStorage.clear();
     jobsListMock.mockReset();
+    jobsMineMock.mockReset();
     tokensResolveMock.mockReset();
     githubEventsMock.mockReset();
     githubFailedRunsMock.mockReset();
@@ -77,6 +80,7 @@ describe("ActivityPage", () => {
     activitySummaryMock.mockReset();
     activitySummaryMock.mockResolvedValue({ org: "acme", days: 7, connected: false, generated_at: "2026-01-01T00:00:00Z", totals: [] });
     jobsListMock.mockResolvedValue([]);
+    jobsMineMock.mockResolvedValue([]);
     tokensResolveMock.mockRejectedValue(new Error("no saved token"));
     githubFailedRunsMock.mockResolvedValue({ org: "acme", runs: [] });
     githubReleaseTimelineMock.mockResolvedValue({ org: "acme", releases: [] });
@@ -322,6 +326,35 @@ describe("ActivityPage", () => {
     expect(githubEventsMock).toHaveBeenCalledWith("acme", "");
     expect(githubEventsMock.mock.calls.every((c) => c.length === 2)).toBe(true);
     window.history.replaceState(null, "", "/activity");
+  });
+
+  it("lists the member's own recent jobs with the reason a failed one failed (#1418)", async () => {
+    localStorage.setItem("default_org", "acme");
+    tokensResolveMock.mockResolvedValue({ token: "ghp_test" });
+    githubEventsMock.mockResolvedValue({ org: "acme", events: [] });
+    jobsMineMock.mockResolvedValue([
+      { id: 9, job_type: "api.analytics_overview", status: "failed", target: "acme", error: "GitHub rate limit reached", created_at: "2026-12-19T10:00:00Z", updated_at: "2026-12-19T10:01:00Z" },
+      { id: 8, job_type: "github.clear_actions_cache", status: "done", target: "acme/api", error: null, created_at: "2026-12-18T10:00:00Z", updated_at: "2026-12-18T10:01:00Z" },
+    ]);
+
+    renderPage();
+
+    expect(await screen.findByText("My recent jobs")).toBeInTheDocument();
+    expect(await screen.findByText("Security scan")).toBeInTheDocument();
+    expect(screen.getByText("GitHub rate limit reached")).toBeInTheDocument();
+    expect(screen.getByText(/Cache clear/)).toBeInTheDocument();
+    expect(screen.getByText(/acme\/api/)).toBeInTheDocument();
+    expect(jobsMineMock).toHaveBeenCalledWith("acme");
+  });
+
+  it("says so when the member has not started any job lately (#1418)", async () => {
+    localStorage.setItem("default_org", "acme");
+    tokensResolveMock.mockResolvedValue({ token: "ghp_test" });
+    githubEventsMock.mockResolvedValue({ org: "acme", events: [] });
+
+    renderPage();
+
+    expect(await screen.findByText(/haven't started any scans, fixes or cache clears/)).toBeInTheDocument();
   });
 
   it("renders the commit heatmap from the cockpit endpoint", async () => {
