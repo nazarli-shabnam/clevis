@@ -36,8 +36,9 @@ GRANDFATHERED_REVISIONS: frozenset[str] = frozenset(
 )
 
 
-def _extract_revision_id(path: Path) -> str | None:
+def _extract_revision_assignments(path: Path) -> list[str | None]:
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    assignments: list[str | None] = []
     for node in tree.body:
         if isinstance(node, ast.Assign):
             for target in node.targets:
@@ -45,16 +46,18 @@ def _extract_revision_id(path: Path) -> str | None:
                     if isinstance(node.value, ast.Constant) and isinstance(
                         node.value.value, str
                     ):
-                        return node.value.value
+                        assignments.append(node.value.value)
+                    else:
+                        assignments.append(None)
         elif isinstance(node, ast.AnnAssign):
-            if (
-                isinstance(node.target, ast.Name)
-                and node.target.id == "revision"
-                and isinstance(node.value, ast.Constant)
-                and isinstance(node.value.value, str)
-            ):
-                return node.value.value
-    return None
+            if isinstance(node.target, ast.Name) and node.target.id == "revision":
+                if isinstance(node.value, ast.Constant) and isinstance(
+                    node.value.value, str
+                ):
+                    assignments.append(node.value.value)
+                else:
+                    assignments.append(None)
+    return assignments
 
 
 def find_invalid_revisions(
@@ -66,7 +69,16 @@ def find_invalid_revisions(
     for path in sorted(versions_dir.glob("*.py")):
         if path.name == "__init__.py":
             continue
-        rev = _extract_revision_id(path)
+        assignments = _extract_revision_assignments(path)
+        if len(assignments) == 0:
+            violations.append(f"{path.name}: missing string `revision` assignment")
+            continue
+        if len(assignments) > 1:
+            violations.append(
+                f"{path.name}: multiple top-level `revision` assignments ({len(assignments)})"
+            )
+            continue
+        rev = assignments[0]
         if rev is None:
             violations.append(f"{path.name}: missing string `revision` assignment")
             continue
@@ -113,6 +125,17 @@ def test_invalid_revision_id_is_rejected(tmp_path: Path) -> None:
     violations = find_invalid_revisions(tmp_path)
     assert violations, "Expected 0200a to be rejected"
     assert any("revision '0200a'" in v for v in violations)
+
+
+def test_repeated_revision_assignment_is_rejected(tmp_path: Path) -> None:
+    bad = tmp_path / "0200_repeated_revision.py"
+    bad.write_text(
+        'revision = "0200"\nrevision = "0200a"\ndown_revision = "0199"\n',
+        encoding="utf-8",
+    )
+    violations = find_invalid_revisions(tmp_path)
+    assert violations, "Expected repeated revision assignment to be rejected"
+    assert any("multiple top-level" in v for v in violations)
 
 
 def test_multiple_heads_are_rejected(tmp_path: Path) -> None:
