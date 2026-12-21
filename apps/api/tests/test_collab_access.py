@@ -630,3 +630,10 @@ def test_member_access_survives_two_roster_rows_that_differ_only_by_case(admin_c
     resp = admin_client.get("/github/orgs/acme/members/octo/access")
     assert resp.status_code == 200
     assert resp.json()["role"] == "admin"  # the exact-case row wins
+
+
+@pytest.mark.parametrize("days", [0, -1, 3651])
+def test_inactive_members_rejects_out_of_range_days(client, days):
+    resp = client.get(f"/github/orgs/acme/inactive-members?days={days}")
+
+    assert resp.status_code == 422

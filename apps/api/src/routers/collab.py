@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 import httpx
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 from typing import Literal
@@ -533,7 +533,7 @@ def _inactive_members_from_ingested(db: Session, ctx: OrgContext, org_login: str
 @router.get("/github/orgs/{org_login}/inactive-members", response_model=InactiveMembersResponse)
 def inactive_members(
     org_login: str,
-    days: int = 30,
+    days: int = Query(30, ge=1, le=3650),
     ctx: OrgContext = Depends(require_org_role(min_role="member")),
     db: Session = Depends(get_db),
     x_github_token: str | None = Header(default=None),
