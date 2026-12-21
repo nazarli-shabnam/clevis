@@ -72,6 +72,19 @@ describe("del() 401 handling", () => {
   });
 });
 
+describe("revokeOtherSessions (#1603)", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("posts to the other-sessions route", async () => {
+    const fetchMock = vi.fn(() => Promise.resolve(new Response(JSON.stringify({ access_token: "t", signed_out: 1 }), { status: 200 })));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await api.auth.revokeOtherSessions();
+
+    expect(String((fetchMock.mock.calls[0] as unknown[])[0])).toMatch(/\/auth\/me\/revoke-other-sessions$/);
+  });
+});
+
 describe("openActivityStream() 401 handling (#904)", () => {
   afterEach(() => {
     vi.unstubAllGlobals();

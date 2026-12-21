@@ -860,6 +860,28 @@ describe("SettingsPage", () => {
     expect(localStorage.getItem(TOKEN_KEY)).not.toBeNull();
   });
 
+  it("shows progress, then the none-recorded wording, and a generic retry hint for a non-Error failure (#1603)", async () => {
+    orgsMineMock.mockResolvedValue([]);
+    installationsListMock.mockResolvedValue([]);
+    tokensListMock.mockResolvedValue([]);
+    configGetAllMock.mockResolvedValue({ worker_poll_seconds: "5", registration_enabled: "true" });
+    let finish: (v: unknown) => void = () => {};
+    revokeOthersMock.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Sign out of all other devices" }));
+    fireEvent.click(await screen.findByRole("button", { name: /click again to confirm/i }));
+    expect(await screen.findByRole("button", { name: /signing out/i })).toBeDisabled();
+    finish({ access_token: "fresh.token.value", user: { id: 1, email: "owner@example.com", name: null, is_workspace_admin: true }, pending_invitations: [], signed_out: 0 });
+    expect(await screen.findByText(/No other recorded device was signed in/)).toBeInTheDocument();
+
+    revokeOthersMock.mockRejectedValueOnce("nope");
+    fireEvent.click(screen.getByRole("button", { name: "Sign out of all other devices" }));
+    fireEvent.click(await screen.findByRole("button", { name: /click again to confirm/i }));
+    expect(await screen.findByText(/Please try again\./)).toBeInTheDocument();
+  });
+
   it("shows an unconfigured message instead of the install button when the App slug isn't set", async () => {
     orgsMineMock.mockResolvedValue([]);
     installationsListMock.mockResolvedValue([]);
