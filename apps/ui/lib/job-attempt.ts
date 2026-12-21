@@ -6,7 +6,11 @@ export function jobAttemptLabel(job: Pick<JobOut, "status" | "retry_count" | "ma
   const done = job.retry_count ?? 0
   if (done <= 0) return null
   const max = job.max_retries ?? done
-  if (job.status === "failed") return `gave up after ${done} ${done === 1 ? "retry" : "retries"}`
+  if (job.status === "failed") {
+    // The worker bumps retry_count past the cap when it gives up, so show at most the retries that really ran.
+    const ran = Math.min(done, max)
+    return `gave up after ${ran} ${ran === 1 ? "retry" : "retries"}`
+  }
   if (job.status !== "queued") return `retry ${Math.min(done, max)} of ${max}`
   const at = job.next_attempt_at ? new Date(job.next_attempt_at) : null
   const when = at && !Number.isNaN(at.getTime()) ? `, next attempt ${at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""
