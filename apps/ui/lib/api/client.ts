@@ -23,6 +23,7 @@ import type {
   WaiverRequestInput,
   NotificationFeed,
   NotificationKind,
+  InstanceStatus,
   NotificationPreferences,
   OwnedReposResponse,
   NotificationSnooze,
@@ -63,6 +64,7 @@ import type {
   InvitationPreview,
   JobOut,
   PausedSync,
+  MyJobOut,
   HygieneScoringSettings,
   TargetScore,
   ControlMapping,
@@ -697,6 +699,8 @@ export const api = {
     retry: (org: string, jobId: number) => post<JobOut>(`/orgs/${encodeURIComponent(org)}/jobs/${jobId}/retry`, {}),
     /** Org admin: background syncs waiting out a failure, with when their sweep tries again. */
     syncStatus: (org: string) => get<PausedSync[]>(`/orgs/${encodeURIComponent(org)}/sync-status`),
+    // The caller's own scans, bulk fixes and cache clears in this org over the last 7 days (any org member).
+    mine: (org: string) => get<MyJobOut[]>(`/orgs/${encodeURIComponent(org)}/jobs/mine`),
   },
   automation: {
     // token is optional (App-or-PAT fallback), sent via header since these are GETs.
@@ -1094,6 +1098,10 @@ export const api = {
     resolve: (org: string) =>
       post<{ token: string }>("/tokens/resolve", { org }),
     delete: (org: string) => del(`/tokens/${encodeURIComponent(org)}`),
+  },
+  // Workspace admin only: worker, queue, webhooks, Redis, SMTP and GitHub reachability in one read.
+  instanceStatus: {
+    get: () => get<InstanceStatus>("/internal/status"),
   },
   adminUsers: {
     list: (q: string, beforeId?: number) =>

@@ -1,4 +1,5 @@
 import json
+from datetime import datetime
 
 from sqlalchemy import and_, cast, func, or_, text
 from sqlalchemy.dialects.postgresql import JSONB
@@ -67,6 +68,34 @@ def list_for_tenant(db: Session, tenant_id: int, *, limit: int = 50, before_id: 
     if before_id is not None:
         q = q.filter(Job.id < before_id)
     return q.order_by(Job.id.desc()).limit(limit).all()
+
+
+def list_started_by(
+    db: Session, tenant_id: int, actor_user_id: int, actor: str, job_types: frozenset[str] | set[str], *, since: datetime, limit: int = 20
+) -> list[tuple[Job, str | None]]:
+    """The newest jobs `actor_user_id` (rows written before the id was recorded
+    match on `actor`, the email in the payload, instead) started for `tenant_id` since `since`, with the
+    repo each ran against ("owner/repo", None when the payload names none). Only the two payload fields it
+    needs are read, so the encrypted token never leaves the database."""
+    payload = cast(Job.payload, JSONB)
+    owner, repo = payload["owner"].astext, payload["repo"].astext
+    rows = (
+        db.query(Job, owner, repo)
+        .options(defer(Job.payload))
+        .filter(
+            Job.tenant_id == tenant_id,
+            Job.job_type.in_(job_types),
+            or_(
+                payload["actor_user_id"].astext == str(actor_user_id),
+                and_(payload["actor_user_id"].astext.is_(None), payload["actor"].astext == actor),
+            ),
+            Job.created_at >= since,
+        )
+        .order_by(Job.id.desc())
+        .limit(limit)
+        .all()
+    )
+    return [(job, f"{o}/{r}" if o and r else None) for job, o, r in rows]
 
 
 def get_job(db: Session, job_id: int) -> Job | None:

@@ -475,14 +475,14 @@ def acme_org_with_installation(db, mock_user):
     return org
 
 
-def _insert_daily_count(db, tenant_id, *, repo, event_type, day, count):
+def _insert_daily_count(db, tenant_id, *, repo, event_type, day, count, bot_count=0):
     db.execute(text(f"SET app.tenant_id = {int(tenant_id)}"))
     db.execute(
         text(
-            "INSERT INTO repo_event_daily_counts (tenant_id, repo, event_type, day, count) "
-            "VALUES (:tenant_id, :repo, :event_type, :day, :count)"
+            "INSERT INTO repo_event_daily_counts (tenant_id, repo, event_type, day, count, bot_count) "
+            "VALUES (:tenant_id, :repo, :event_type, :day, :count, :bot_count)"
         ),
-        {"tenant_id": tenant_id, "repo": repo, "event_type": event_type, "day": day, "count": count},
+        {"tenant_id": tenant_id, "repo": repo, "event_type": event_type, "day": day, "count": count, "bot_count": bot_count},
     )
     db.commit()
 
@@ -1512,3 +1512,21 @@ def test_cockpit_degraded_response_is_not_cached(http, monkeypatch):
 
     assert degraded.json()["degraded"] is True
     assert healthy.json()["degraded"] is False
+
+
+def test_cockpit_also_returns_the_heatmap_without_bot_pushes(http, db, mock_user, acme_org_with_installation):
+    today = datetime.now(timezone.utc).date()
+    tenant = acme_org_with_installation.tenant_id
+    _insert_daily_count(db, tenant, repo="acme/demo", event_type="push", day=today, count=5, bot_count=3)
+    _insert_daily_count(db, tenant, repo="acme/bots-only", event_type="push", day=today, count=2, bot_count=2)
+
+    patchers = [patch(target, **kwargs) for target, kwargs in _CONNECTED_SAFE_MOCKS.items()]
+    _start_all(patchers)
+    try:
+        with patch("src.routers.analytics.resolve_owner_token", return_value="ghp_test"):
+            body = http.get("/me/analytics/cockpit/acme").json()
+    finally:
+        _stop_all(patchers)
+
+    assert body["commit_heatmap_52w"][-1] == 7  # every push, as before
+    assert len(body["commit_heatmap_52w_human"]) == 52 and body["commit_heatmap_52w_human"][-1] == 2

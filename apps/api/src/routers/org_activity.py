@@ -14,7 +14,7 @@ read the same data, scoped to the org's tenant, behind ``require_org_role("admin
 """
 
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel
@@ -27,8 +27,10 @@ from src.core.rate_limit import check_account_rate_limit
 from src.core.rbac import OrgContext, require_org_role
 from src.repositories import audit_repo, job_repo
 from src.schemas.audit import AuditLogOut
-from src.schemas.job import JobOut
 from src.services import job_retry
+from src.schemas.job import JobOut, MyJobOut
+from src.routers.jobs import SELF_READABLE_JOB_TYPES
+from src.services.api_job_runner import API_JOB_TYPES
 from src.services.evidence_bundle import to_csv
 from src.services.sweep_lock import CANCELLED_PREFIX
 
@@ -145,6 +147,39 @@ def export_org_audit_log(
             "X-Audit-Truncated": "true" if truncated else "false",
         },
     )
+
+
+# "My recent jobs": the last few days' worth, capped.
+MY_JOBS_DAYS = 7
+MY_JOBS_LIMIT = 20
+
+
+@router.get("/orgs/{org_login}/jobs/mine", response_model=list[MyJobOut])
+def my_org_jobs(
+    ctx: OrgContext = Depends(require_org_role(min_role="member")),
+    user: UserOut = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
+    """The jobs the caller started in this org (scans, bulk fixes, cache clears) over the last 7 days, newest
+    first, so a plain member can see how one ended after reloading or leaving the page that started it. Scoped
+    to the org's tenant and to the caller's own email, so nobody sees another member's jobs (the org-wide list
+    above stays admin-only)."""
+    # Plain value: the repo call below must not reload the ORM org after a commit.
+    org_login = ctx.org.github_login
+    since = datetime.now(timezone.utc) - timedelta(days=MY_JOBS_DAYS)
+    rows = job_repo.list_started_by(db, ctx.org.tenant_id, user.id, user.email, SELF_READABLE_JOB_TYPES, since=since, limit=MY_JOBS_LIMIT)
+    return [
+        MyJobOut(
+            id=job.id,
+            job_type=job.job_type,
+            status=job.status,
+            target=target or (org_login if job.job_type in API_JOB_TYPES else None),
+            error=job.result if job.status == "failed" else None,
+            created_at=job.created_at,
+            updated_at=job.updated_at,
+        )
+        for job, target in rows
+    ]
 
 
 @router.get("/orgs/{org_login}/jobs", response_model=list[JobOut])

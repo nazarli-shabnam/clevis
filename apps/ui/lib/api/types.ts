@@ -443,6 +443,9 @@ export interface CommitActivityWeek {
   week: number
   total: number
   days: number[]
+  /** The same week without pushes by bot accounts; only the stored aggregate has them (not GitHub's own stats). */
+  human_total?: number
+  human_days?: number[]
 }
 
 export interface LatestRelease {
@@ -608,6 +611,17 @@ export interface PausedSync {
   error: string | null
   next_automatic_retry_at: string
   can_retry: boolean
+}
+
+/** One of the caller's own jobs ("My recent jobs"). `error` is set only for a failed job. */
+export interface MyJobOut {
+  id: number
+  job_type: string
+  status: JobOut["status"]
+  target: string | null
+  error: string | null
+  created_at: string
+  updated_at: string
 }
 
 // Filters for GET /orgs/{org}/audit; all optional, combined with AND.
@@ -908,6 +922,8 @@ export interface CockpitResponse {
   total_cache_size_bytes: number
   cache_job_success_rate: number | null
   commit_heatmap_52w: number[]
+  /** The same weeks without pushes by bot accounts; empty when the heatmap is live GitHub data. */
+  commit_heatmap_52w_human?: number[]
   at_risk_repos: AtRiskRepo[]
   milestones: MilestoneSummary[]
   pr_cycle_time_8w: PrCycleTimeWeek[]
@@ -1215,6 +1231,21 @@ export type NotificationKind =
   | "sla_breach"
   | "api_token_expiring"
   | "saved_token_health"
+
+export interface InstanceStatusRow {
+  id: string
+  label: string
+  status: "ok" | "warn" | "error" | "info"
+  detail: string
+  /** A path in the repository to read for a non-ok row. */
+  doc: string
+}
+
+export interface InstanceStatus {
+  checked_at: number
+  rows: InstanceStatusRow[]
+  recent_failures: string[]
+}
 
 export interface OwnedRepo {
   repo: string
