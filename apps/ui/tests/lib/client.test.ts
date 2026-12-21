@@ -72,6 +72,24 @@ describe("del() 401 handling", () => {
   });
 });
 
+describe("workspace-admin health reads", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("reads the background loops and the signature rejections from the admin routes (#1600, #1602)", async () => {
+    const fetchMock = vi.fn((url: string) =>
+      Promise.resolve(new Response(JSON.stringify(url.endsWith("/admin/background-loops") ? [] : { rejected: 0 }), { status: 200 })),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(api.backgroundLoops()).resolves.toEqual([]);
+    await expect(api.webhookRejections()).resolves.toEqual({ rejected: 0 });
+    expect(fetchMock.mock.calls.map((c) => String(c[0]).replace(/^.*(?=\/admin)/, ""))).toEqual([
+      "/admin/background-loops",
+      "/admin/webhook-rejections",
+    ]);
+  });
+});
+
 describe("openActivityStream() 401 handling (#904)", () => {
   afterEach(() => {
     vi.unstubAllGlobals();

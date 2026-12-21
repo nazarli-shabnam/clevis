@@ -211,4 +211,21 @@ describe("IngestionHealthCard", () => {
     await waitFor(() => expect(rejectionsMock).toHaveBeenCalled())
     expect(screen.queryByText(/rejected by signature/)).not.toBeInTheDocument()
   })
+
+  it("handles no loops yet, one failing loop that had succeeded before, and a single rejected delivery", async () => {
+    healthMock.mockResolvedValue(health())
+    loopsMock.mockResolvedValue([])
+    rejectionsMock.mockResolvedValue({ window_hours: 24, rejected: 1, by_hour: [], last_accepted_at: null })
+    renderCard()
+    expect(await screen.findByText("No background loop has reported yet.")).toBeInTheDocument()
+    expect(await screen.findByText(/1 webhook delivery was rejected by signature/)).toBeInTheDocument()
+    cleanup()
+
+    loopsMock.mockResolvedValue([
+      { label: "retention", last_tick_at: ago(30_000), last_ok_at: ago(3_600_000), last_error: "boom", interval_seconds: 900, stale: false },
+    ])
+    renderCard()
+    expect(await screen.findByText("1 background loop needs attention.")).toBeInTheDocument()
+    expect(screen.getByText(/Failing since last success 1 hour ago: boom/)).toBeInTheDocument()
+  })
 })
