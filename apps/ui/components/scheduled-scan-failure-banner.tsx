@@ -16,13 +16,16 @@ export function ScheduledScanFailureBanner({
   onScanNow: () => void
   scanning?: boolean
 }) {
-  const { data } = useQuery({
+  const { data, isError } = useQuery({
     // Prefix invalidated by invalidateScanData, so a successful scan clears the banner at once.
-    queryKey: ["analytics.scheduled-scan-status", orgLogin],
+    queryKey: ["analytics.scheduled-scan-status", orgLogin.toLowerCase()],
     queryFn: () => api.orgs.scheduledScanStatus(orgLogin),
     retry: false,
+    // A scheduled scan finishes without any UI action, so look again now and then while the page stays open.
+    refetchInterval: 5 * 60_000,
   })
-  if (!data?.last_failure_at) return null
+  // A failed refetch keeps the last data; do not keep showing a failure we can no longer confirm.
+  if (isError || !data?.last_failure_at) return null
   if (data.last_scan_at && Date.parse(data.last_failure_at) <= Date.parse(data.last_scan_at)) return null
   return (
     <div role="status" className="mb-3 flex flex-wrap items-center gap-3 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-foreground">

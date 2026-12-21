@@ -71,3 +71,21 @@ describe("ScheduledScanFailureBanner (#1598)", () => {
     expect(screen.getByRole("button", { name: "Scanning…" })).toBeDisabled();
   });
 });
+
+describe("ScheduledScanFailureBanner refresh (#1598)", () => {
+  it("hides the failure once a later read of the status fails", async () => {
+    statusMock.mockResolvedValueOnce(status({}));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <ScheduledScanFailureBanner orgLogin="Acme" onScanNow={vi.fn()} />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByRole("status")).toBeInTheDocument();
+
+    statusMock.mockRejectedValueOnce(new Error("503"));
+    await client.invalidateQueries({ queryKey: ["analytics.scheduled-scan-status", "acme"] });
+
+    await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+  });
+});
