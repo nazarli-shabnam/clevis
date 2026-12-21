@@ -209,15 +209,7 @@ def lint(wf: WorkflowFile) -> LintResult:
                         "This lets a PR author run code with your secrets.",
                     )
                 )
-        # Auto-fix: flip `pull_request_target` -> `pull_request`, but only in the narrow
-        # case where that's provably safe as a blind text substitution:
-        #   - the file doesn't rely on the elevated token (no secrets, no github.token,
-        #     no write-level permissions), AND
-        #   - `pull_request` isn't already a trigger (else we'd create a duplicate), AND
-        #   - the token "pull_request_target" appears exactly once in the file (so it can't
-        #     be sitting in a comment, a step name, or an `if: github.event_name ==` guard
-        #     that a blind replace would corrupt).
-        # Anything more complex is reported only — the finding still stands.
+        # Auto-fix (flip to `pull_request`) only where a blind text substitution is provably safe.
         if (
             result.findings
             and not _file_relies_on_elevated_token(wf.text)
