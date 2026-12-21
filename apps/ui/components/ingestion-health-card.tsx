@@ -6,7 +6,7 @@ import { CircleNotch } from "@phosphor-icons/react"
 import { api } from "@/lib/api/client"
 import { relativeTime } from "@/lib/format"
 import { SectionError } from "@/components/section-error"
-import type { IngestionHealth } from "@/lib/api/types"
+import type { BackgroundLoopStatus, IngestionHealth } from "@/lib/api/types"
 
 const BACKLOG_STALE_MS = 15 * 60_000
 
@@ -39,6 +39,48 @@ export function ingestionProblem(h: IngestionHealth): string | null {
   }
   if (problems.length > 0) return problems.join(" ")
   return null
+}
+
+/** The API's own background loops, for a workspace admin. Renders nothing for anyone else (the endpoint answers 403). */
+function BackgroundLoops() {
+  const query = useQuery<BackgroundLoopStatus[]>({
+    queryKey: ["background-loops"],
+    queryFn: () => api.backgroundLoops(),
+    retry: false,
+  })
+  const status = (query.error as { status?: number } | null)?.status
+  if (query.isLoading || status === 401 || status === 403 || !query.data) return null
+  const loops = query.data
+  const failing = (l: BackgroundLoopStatus) => l.last_error !== null
+  const problems = loops.filter((l) => l.stale || failing(l)).length
+
+  return (
+    <div className="border-t border-border p-4 flex flex-col gap-2 text-xs">
+      <p role="status" className={problems ? "text-warning" : "text-muted-foreground"}>
+        {loops.length === 0
+          ? "No background loop has reported yet."
+          : problems
+            ? `${problems} background loop${problems === 1 ? " needs" : "s need"} attention.`
+            : "Background loops are ticking."}
+      </p>
+      <dl className="grid grid-cols-[max-content_1fr] gap-x-6 gap-y-1">
+        {loops.map((l) => (
+          <div key={l.label} className="contents">
+            <dt className="text-muted-foreground">{l.label}</dt>
+            <dd>
+              Last tick {when(l.last_tick_at)}
+              {l.stale && <span className="ml-2 text-warning">stale</span>}
+              {failing(l) && (
+                <span className="block text-warning">
+                  Failing since {l.last_ok_at ? `last success ${relativeTime(l.last_ok_at)}` : "its first tick"}: {l.last_error}
+                </span>
+              )}
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  )
 }
 
 /** Is GitHub data reaching Clevis? Lets an admin tell a quiet org from broken ingestion when a
@@ -98,6 +140,7 @@ export function IngestionHealthCard({ orgLogin }: { orgLogin: string }) {
           </dl>
         </div>
       )}
+      <BackgroundLoops />
     </div>
   )
 }

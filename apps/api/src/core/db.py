@@ -340,6 +340,20 @@ class ActivitySyncCursor(Base):
     )
 
 
+class BackgroundLoopStatus(Base):
+    """Last tick of each API background loop (migration 0117), written by ``run_sweep_loop`` and read by the
+    workspace-admin Ingestion health view. Instance-wide, not tenant data: no RLS. ``last_ok_at`` is the last tick
+    that did not raise; ``last_error`` is the newest failure (cleared by the next good tick)."""
+
+    __tablename__ = "background_loop_status"
+
+    label: Mapped[str] = mapped_column(String, primary_key=True)
+    last_tick_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_ok_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(String, nullable=True)
+    interval_seconds: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
 class OrgMembershipSyncCursor(Base):
     """Per-org-tenant watermark for the membership reconciliation poll; mirrors ActivitySyncCursor.
 

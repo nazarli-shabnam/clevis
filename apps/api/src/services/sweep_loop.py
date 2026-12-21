@@ -11,12 +11,15 @@ reset, the pool would hand the next checkout a connection with a leftover tenant
 import asyncio
 import logging
 from collections.abc import Callable
+from datetime import datetime, timezone
 
 from sqlalchemy import text
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from src.core.app_config import get_config
-from src.core.db import SessionLocal
+from src.core._sanitize import sanitize_error
+from src.core.db import BackgroundLoopStatus, SessionLocal
 
 log = logging.getLogger(__name__)
 
@@ -41,6 +44,22 @@ def _run_sweep(sweep_fn: Callable[[Session], None]) -> None:
             db.commit()
 
 
+def _record_tick(label: str, interval_seconds: int, error: BaseException | None) -> None:
+    """Upsert the loop's row in background_loop_status. Best effort: a failure here is logged and never stops the loop."""
+    now = datetime.now(timezone.utc)
+    message = None if error is None else sanitize_error(f"{type(error).__name__}: {error}")
+    values = {"label": label, "last_tick_at": now, "interval_seconds": interval_seconds, "last_error": message}
+    if error is None:
+        values["last_ok_at"] = now
+    try:
+        with SessionLocal() as db:
+            stmt = insert(BackgroundLoopStatus).values(**values)
+            db.execute(stmt.on_conflict_do_update(index_elements=["label"], set_={k: v for k, v in values.items() if k != "label"}))
+            db.commit()
+    except Exception:
+        log.exception("%s sweep loop could not record its tick", label)
+
+
 async def run_sweep_loop(
     *,
     label: str,
@@ -54,9 +73,11 @@ async def run_sweep_loop(
     kills the loop -- it's logged and the loop keeps ticking on the next cycle."""
     log.info("%s sweep loop started", label)
     while True:
+        error: Exception | None = None
         try:
             await asyncio.to_thread(_run_sweep, sweep_fn)
-        except Exception:
+        except Exception as exc:
+            error = exc
             log.exception("%s sweep iteration failed", label)
         # get_config is a synchronous DB read on a cache miss, so keep it off the event loop too.
         poll_seconds = await asyncio.to_thread(
@@ -66,4 +87,5 @@ async def run_sweep_loop(
             min_seconds=min_seconds,
             max_seconds=max_seconds,
         )
+        await asyncio.to_thread(_record_tick, label, poll_seconds, error)
         await asyncio.sleep(poll_seconds)

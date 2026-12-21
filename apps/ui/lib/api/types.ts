@@ -363,6 +363,16 @@ export interface IngestionHealth {
   last_membership_reconcile_at: string | null
 }
 
+/** GET /admin/background-loops (workspace admin): the last tick of each API background loop. */
+export interface BackgroundLoopStatus {
+  label: string
+  last_tick_at: string
+  last_ok_at: string | null
+  last_error: string | null
+  interval_seconds: number
+  stale: boolean
+}
+
 export interface ScanHistoryEntry {
   id: number
   owner: string

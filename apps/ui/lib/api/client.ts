@@ -33,6 +33,7 @@ import type {
   LatestScanResponse,
   OrgMembership,
   IngestionHealth,
+  BackgroundLoopStatus,
   AdminAuditFilters,
   AuditLogOut,
   OrgAuditFilters,
@@ -1018,6 +1019,7 @@ export const api = {
     leave: (orgLogin: string) => del(`/orgs/${encodeURIComponent(orgLogin)}/members/me`),
   },
   ingestionHealth: (orgLogin: string) => get<IngestionHealth>(`/orgs/${encodeURIComponent(orgLogin)}/ingestion-health`),
+  backgroundLoops: () => get<BackgroundLoopStatus[]>("/admin/background-loops"),
   invitations: {
     // The caller's own pending invitations (empty until their email is verified).
     mine: () => get<MyInvitation[]>(`/invitations/mine`),

@@ -1,9 +1,12 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 const healthMock = vi.fn()
-vi.mock("@/lib/api/client", () => ({ api: { ingestionHealth: (...a: unknown[]) => healthMock(...a) } }))
+const loopsMock = vi.fn()
+vi.mock("@/lib/api/client", () => ({
+  api: { ingestionHealth: (...a: unknown[]) => healthMock(...a), backgroundLoops: () => loopsMock() },
+}))
 
 import { IngestionHealthCard } from "@/components/ingestion-health-card"
 
@@ -37,7 +40,11 @@ function renderCard() {
   )
 }
 
-beforeEach(() => healthMock.mockReset())
+beforeEach(() => {
+  healthMock.mockReset()
+  // A non-admin: the endpoint answers 403 and the loops section stays out of the card.
+  loopsMock.mockReset().mockRejectedValue(Object.assign(new Error("Workspace admin access required"), { status: 403 }))
+})
 afterEach(cleanup)
 
 describe("IngestionHealthCard", () => {
@@ -132,5 +139,39 @@ describe("IngestionHealthCard", () => {
     expect(await screen.findByText(/Couldn't load ingestion health: nope/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole("button", { name: /retry/i }))
     expect(await screen.findByText("Webhook deliveries are arriving and being processed.")).toBeInTheDocument()
+  })
+
+  it("lists the background loops for a workspace admin and flags a stale or failing one (#1600)", async () => {
+    healthMock.mockResolvedValue(health())
+    loopsMock.mockResolvedValue([
+      { label: "gap-heal", last_tick_at: ago(60_000), last_ok_at: ago(60_000), last_error: null, interval_seconds: 900, stale: false },
+      { label: "retention", last_tick_at: ago(5 * 3_600_000), last_ok_at: ago(5 * 3_600_000), last_error: null, interval_seconds: 900, stale: true },
+      { label: "security-alert", last_tick_at: ago(30_000), last_ok_at: null, last_error: "RuntimeError: boom", interval_seconds: 300, stale: false },
+    ])
+    renderCard()
+
+    expect(await screen.findByText("2 background loops need attention.")).toBeInTheDocument()
+    expect(screen.getByText("gap-heal")).toBeInTheDocument()
+    expect(screen.getByText("stale")).toBeInTheDocument()
+    expect(screen.getByText(/Failing since its first tick: RuntimeError: boom/)).toBeInTheDocument()
+  })
+
+  it("says the loops are ticking when none is stale or failing", async () => {
+    healthMock.mockResolvedValue(health())
+    loopsMock.mockResolvedValue([
+      { label: "gap-heal", last_tick_at: ago(60_000), last_ok_at: ago(60_000), last_error: null, interval_seconds: 900, stale: false },
+    ])
+    renderCard()
+
+    expect(await screen.findByText("Background loops are ticking.")).toBeInTheDocument()
+  })
+
+  it("shows no loops section to someone who is not a workspace admin", async () => {
+    healthMock.mockResolvedValue(health())
+    renderCard()
+
+    await screen.findByText("Webhook deliveries are arriving and being processed.")
+    await waitFor(() => expect(loopsMock).toHaveBeenCalled())
+    expect(screen.queryByText(/background loop/i)).not.toBeInTheDocument()
   })
 })
