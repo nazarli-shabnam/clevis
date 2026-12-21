@@ -1,0 +1,135 @@
+"""Enforce Alembic migration naming and single-head conventions (#2039).
+
+`AGENTS.md` asks contributors to use zero-padded 4-digit revision prefixes and
+avoid parallel-PR head collisions. This test enforces both rules automatically
+without requiring a running PostgreSQL instance:
+
+1. Every revision ID (and filename prefix) in `apps/api/alembic/versions/`
+   matches `^\\d{4}$` or `^\\d{4}_`, except grandfathered revisions listed in
+   `GRANDFATHERED_REVISIONS`.
+2. Alembic reports exactly one head revision.
+"""
+
+from __future__ import annotations
+
+import ast
+import re
+from pathlib import Path
+
+import pytest
+from alembic.config import Config
+from alembic.script import ScriptDirectory
+
+API_DIR = Path(__file__).resolve().parents[1]
+ALEMBIC_INI = API_DIR / "alembic.ini"
+VERSIONS_DIR = API_DIR / "alembic" / "versions"
+
+REVISION_ID_RE = re.compile(r"^\d{4}(?:_|$)")
+
+# Grandfathered non-4-digit revisions already applied in deployed environments.
+# Do not add new entries here; renumber conflicting parallel migrations instead.
+GRANDFATHERED_REVISIONS: frozenset[str] = frozenset(
+    {
+        # Split from a 0103 collision between #1857 and #1385 (see file docstring).
+        "0103a",
+    }
+)
+
+
+def _extract_revision_id(path: Path) -> str | None:
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id == "revision":
+                    if isinstance(node.value, ast.Constant) and isinstance(
+                        node.value.value, str
+                    ):
+                        return node.value.value
+        elif isinstance(node, ast.AnnAssign):
+            if (
+                isinstance(node.target, ast.Name)
+                and node.target.id == "revision"
+                and isinstance(node.value, ast.Constant)
+                and isinstance(node.value.value, str)
+            ):
+                return node.value.value
+    return None
+
+
+def find_invalid_revisions(
+    versions_dir: Path,
+    allowlist: frozenset[str] = GRANDFATHERED_REVISIONS,
+) -> list[str]:
+    """Return human-readable violations for non-conforming migration files."""
+    violations: list[str] = []
+    for path in sorted(versions_dir.glob("*.py")):
+        if path.name == "__init__.py":
+            continue
+        rev = _extract_revision_id(path)
+        if rev is None:
+            violations.append(f"{path.name}: missing string `revision` assignment")
+            continue
+        if rev in allowlist:
+            continue
+        if not REVISION_ID_RE.match(rev):
+            violations.append(
+                f"{path.name}: revision {rev!r} does not match ^\\d{{4}}(?:_|$)"
+            )
+        if not REVISION_ID_RE.match(path.stem):
+            violations.append(
+                f"{path.name}: filename stem {path.stem!r} does not match ^\\d{{4}}(?:_|$)"
+            )
+    return violations
+
+
+def find_alembic_heads(script_location: Path) -> tuple[str, ...]:
+    """Return Alembic head revisions for `script_location` without a DB connection."""
+    cfg = Config()
+    cfg.set_main_option("script_location", str(script_location))
+    script = ScriptDirectory.from_config(cfg)
+    return script.get_heads()
+
+
+def test_migration_revision_ids_use_four_digit_prefixes() -> None:
+    violations = find_invalid_revisions(VERSIONS_DIR)
+    assert not violations, "Invalid Alembic revision IDs:\n" + "\n".join(violations)
+
+
+def test_alembic_has_single_head() -> None:
+    heads = find_alembic_heads(API_DIR / "alembic")
+    assert len(heads) == 1, f"Expected exactly 1 Alembic head, found {len(heads)}: {heads}"
+
+
+def test_invalid_revision_id_is_rejected(tmp_path: Path) -> None:
+    bad = tmp_path / "0200a_bad_example.py"
+    bad.write_text(
+        'revision = "0200a"\ndown_revision = "0199"\n',
+        encoding="utf-8",
+    )
+    violations = find_invalid_revisions(tmp_path)
+    assert violations, "Expected 0200a to be rejected"
+    assert any("0200a" in v for v in violations)
+
+
+def test_multiple_heads_are_rejected(tmp_path: Path) -> None:
+    alembic_dir = tmp_path / "alembic"
+    versions = alembic_dir / "versions"
+    versions.mkdir(parents=True)
+    (versions / "0001_base.py").write_text(
+        'revision = "0001"\ndown_revision = None\n',
+        encoding="utf-8",
+    )
+    (versions / "0002_branch_a.py").write_text(
+        'revision = "0002"\ndown_revision = "0001"\n',
+        encoding="utf-8",
+    )
+    (versions / "0003_branch_b.py").write_text(
+        'revision = "0003"\ndown_revision = "0001"\n',
+        encoding="utf-8",
+    )
+
+    heads = find_alembic_heads(alembic_dir)
+    assert len(heads) == 2
+    with pytest.raises(AssertionError, match="Expected exactly 1 Alembic head"):
+        assert len(heads) == 1, f"Expected exactly 1 Alembic head, found {len(heads)}: {heads}"
