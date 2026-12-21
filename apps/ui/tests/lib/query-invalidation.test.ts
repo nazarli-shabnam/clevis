@@ -1,7 +1,7 @@
 import { QueryClient } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
 
-import { invalidateInstallations, invalidateTokens } from "@/lib/query-invalidation";
+import { invalidateInstallations, invalidateScanData, invalidateTokens } from "@/lib/query-invalidation";
 import { hasOrgLogin } from "@/lib/token-resolve";
 
 describe("query invalidation helpers", () => {
@@ -32,6 +32,32 @@ describe("query invalidation helpers", () => {
     for (const key of [["installations"], ["installations.org", "acme"], ["installations.permissions", "org", "acme"]]) {
       expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
     }
+  });
+
+  it("invalidateScanData marks the org's scan families and notification feed stale, leaving another org's feed fresh", async () => {
+    const qc = new QueryClient();
+    const scanKeys = [
+      ["analytics.latest-scan", "acme"],
+      ["analytics.history", "acme"],
+      ["analytics.changes", "acme"],
+      ["analytics.scans", "acme"],
+      ["analytics.cockpit", "acme"],
+    ];
+    const notificationKeys = [
+      ["notifications", "acme"],
+      ["notifications", "acme", "full"],
+    ];
+    const otherOrgKey = ["notifications", "other"];
+    for (const key of [...scanKeys, ...notificationKeys, otherOrgKey]) {
+      qc.setQueryData(key, []);
+    }
+
+    await invalidateScanData(qc, "acme");
+
+    for (const key of [...scanKeys, ...notificationKeys]) {
+      expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
+    }
+    expect(qc.getQueryState(otherOrgKey)?.isInvalidated ?? false).toBe(false);
   });
 });
 
