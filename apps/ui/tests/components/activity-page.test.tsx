@@ -405,11 +405,11 @@ describe("ActivityPage", () => {
 
     renderPage();
 
-    expect(await screen.findByRole("img", { name: /52 weeks, 7 in total/ })).toBeInTheDocument();
+    expect(await screen.findByRole("group", { name: /52 weeks, 7 in total/ })).toBeInTheDocument();
     fireEvent.click(await screen.findByLabelText("Human activity only"));
-    expect(await screen.findByRole("img", { name: /52 weeks, 2 in total/ })).toBeInTheDocument();
+    expect(await screen.findByRole("group", { name: /52 weeks, 2 in total/ })).toBeInTheDocument();
     fireEvent.click(screen.getByLabelText("Human activity only"));
-    expect(await screen.findByRole("img", { name: /52 weeks, 7 in total/ })).toBeInTheDocument();
+    expect(await screen.findByRole("group", { name: /52 weeks, 7 in total/ })).toBeInTheDocument();
   });
 
   it("does not offer the human-only toggle when the heatmap is live GitHub data", async () => {
