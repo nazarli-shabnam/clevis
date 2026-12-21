@@ -50,7 +50,7 @@ export function SignInActivityCard() {
         Sign-ins, failed attempts and changes to your password or email, with where they came from. If something here
         is not you, change your password and use &ldquo;Sign out of all devices&rdquo;.
       </p>
-      {query.isError ? (
+      {query.isError && rows.length === 0 ? (
         <SectionError message={query.error.message} onRetry={() => query.refetch()} retrying={query.isFetching} />
       ) : query.isLoading ? (
         <div className="p-4 flex flex-col gap-2">
@@ -63,7 +63,7 @@ export function SignInActivityCard() {
         <ul className="divide-y divide-border">
           {rows.map((r) => (
             <li key={r.id} className="px-4 py-2 text-xs">
-              <p className={r.event === "auth.login_failed" ? "font-medium text-destructive" : "font-medium text-foreground"}>
+              <p className={r.event === "auth.login_failed" || r.event === "auth.mfa_failed" ? "font-medium text-destructive" : "font-medium text-foreground"}>
                 {eventLabel(r.event)}
               </p>
               <p className="text-muted-foreground">
@@ -73,6 +73,11 @@ export function SignInActivityCard() {
             </li>
           ))}
         </ul>
+      )}
+      {query.isError && rows.length > 0 && (
+        <p role="alert" className="px-4 py-2 text-xs text-destructive">
+          Older activity could not be loaded: {query.error.message}
+        </p>
       )}
       {query.hasNextPage && (
         <div className="px-4 py-3 border-t border-border">

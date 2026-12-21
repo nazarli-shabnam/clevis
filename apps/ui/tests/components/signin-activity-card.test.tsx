@@ -64,6 +64,18 @@ describe("SignInActivityCard (#1511)", () => {
     expect(await screen.findByText(/Unknown time · Unknown IP/)).toBeInTheDocument()
   })
 
+  it("keeps the loaded rows and says so when an older page fails, and flags a failed second factor", async () => {
+    const full = [row(101, "auth.mfa_failed"), ...Array.from({ length: 19 }, (_, i) => row(100 - i, "auth.login"))]
+    activityMock.mockResolvedValueOnce(full).mockRejectedValueOnce(new Error("Server unavailable"))
+    renderCard()
+
+    expect(await screen.findByText("auth.mfa_failed".replace(/^auth\./, "").replace(/_/g, " "))).toHaveClass("text-destructive")
+    fireEvent.click(await screen.findByRole("button", { name: "Show older" }))
+
+    expect(await screen.findByText(/Older activity could not be loaded: Server unavailable/)).toBeInTheDocument()
+    expect(screen.getAllByText("Signed in").length).toBeGreaterThan(0)
+  })
+
   it("shows Loading while the next page is fetched", async () => {
     const full = Array.from({ length: 20 }, (_, i) => row(100 - i, "auth.login"))
     activityMock.mockResolvedValueOnce(full).mockReturnValueOnce(new Promise(() => {}))
