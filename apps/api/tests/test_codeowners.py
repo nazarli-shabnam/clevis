@@ -21,3 +21,10 @@ def test_an_empty_or_ownerless_file_has_no_owners_and_the_list_is_capped():
     assert parse_owners("# only a comment\n") == []
     many = "* " + " ".join(f"@u{i}" for i in range(20))
     assert len(parse_owners(many)) == MAX_OWNERS
+
+
+def test_a_later_ownerless_catch_all_clears_ownership():
+    assert parse_owners("* @alice\n*\n") == []
+    assert parse_owners("/docs/ @alice\n*\n") == []
+    assert parse_owners("* @a\n* @b\n") == ["@b"]
+    assert parse_owners("*\n* @b\n") == ["@b"]

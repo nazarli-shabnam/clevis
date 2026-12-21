@@ -23,6 +23,7 @@ let searchParams = new URLSearchParams();
 // AuthProvider calls the real global `fetch` for /auth/me; unmocked, each failure waits a real
 // 2s before retrying, making `waitFor` timing-dependent. Stub it to resolve immediately.
 const fetchMock = vi.fn();
+const requestPasswordSetupMock = vi.fn();
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ replace: routerReplace }),
@@ -46,6 +47,7 @@ vi.mock("@/lib/api/client", () => ({
     },
     githubApp: { status: (...args: unknown[]) => githubAppStatusMock(...args) },
     adminUsers: { list: () => Promise.resolve([]) },
+    instanceStatus: { get: () => Promise.resolve({ checked_at: 1, rows: [], recent_failures: [] }) },
     config: {
       getAll: (...args: unknown[]) => configGetAllMock(...args),
       update: (...args: unknown[]) => configUpdateMock(...args),
@@ -57,6 +59,7 @@ vi.mock("@/lib/api/client", () => ({
       mfaStatus: () => Promise.resolve({ enabled: false, recovery_codes_remaining: 0 }),
       me: (...args: unknown[]) => meMock(...args),
       linkGithub: vi.fn(),
+      requestPasswordSetup: (...args: unknown[]) => requestPasswordSetupMock(...args),
     },
   },
 }));
@@ -232,8 +235,32 @@ describe("SettingsPage", () => {
 
     fetchMock.mockResolvedValue(me({ has_password: false }));
     renderPage();
-    expect(await screen.findByText(/You sign in with GitHub; your email and password are managed there/)).toBeInTheDocument();
+    expect(await screen.findByText(/You sign in with GitHub\. Add a password/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Email me a link to set a password" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Change password" })).not.toBeInTheDocument();
+  });
+
+  it("emails a GitHub-only account a link to set its first password, or shows why it could not (#1403)", async () => {
+    orgsMineMock.mockResolvedValue([]);
+    installationsListMock.mockResolvedValue([]);
+    tokensListMock.mockResolvedValue([]);
+    configGetAllMock.mockResolvedValue({});
+    fetchMock.mockImplementation(() =>
+      Promise.resolve(new Response(JSON.stringify({ id: 1, email: "admin@example.com", name: "Admin", is_workspace_admin: true, has_password: false }), { status: 200 })),
+    );
+    requestPasswordSetupMock.mockResolvedValueOnce({ ok: true });
+
+    renderPage();
+    await screen.findByText(/You sign in with GitHub\. Add a password/);
+    fireEvent.click(screen.getByRole("button", { name: "Email me a link to set a password" }));
+    expect(await screen.findByText(/Check your email for the link/)).toBeInTheDocument();
+    cleanup();
+
+    requestPasswordSetupMock.mockRejectedValueOnce(new Error("Email is not configured"));
+    renderPage();
+    await screen.findByText(/You sign in with GitHub\. Add a password/);
+    fireEvent.click(screen.getByRole("button", { name: "Email me a link to set a password" }));
+    expect(await screen.findByText("Email is not configured")).toBeInTheDocument();
   });
 
   it("lets a plain member open the roster from their org row ('View members'), admins get 'Manage members' (#663)", async () => {

@@ -13,8 +13,8 @@ from src.services.api_job_runner import API_JOB_TYPES
 router = APIRouter()
 
 # Job types a non-admin caller is allowed to poll by id, and which record the enqueuing
-# user's email in their payload (`actor`) so we can scope the read to its owner.
-_SELF_READABLE_JOB_TYPES = {"github.clear_actions_cache"} | API_JOB_TYPES
+# user in their payload (`actor_user_id`, plus the email as `actor`) so we can scope the read to its owner.
+SELF_READABLE_JOB_TYPES = {"github.clear_actions_cache"} | API_JOB_TYPES
 
 
 @router.get("", response_model=list[JobOut])
@@ -28,12 +28,18 @@ def job(job_id: RowId, db: Session = Depends(get_db), user: UserOut = Depends(re
     # `jobs` table has no owner/tenant column, so to avoid cross-tenant id enumeration this
     # is scoped to the job's own `actor` and to job types that record one.
     row = job_repo.get_job(db, job_id)
-    if row is None or row.job_type not in _SELF_READABLE_JOB_TYPES:
+    if row is None or row.job_type not in SELF_READABLE_JOB_TYPES:
         raise HTTPException(status_code=404, detail="Unknown job")
     try:
-        actor = json.loads(row.payload or "{}").get("actor")
+        payload = json.loads(row.payload or "{}")
     except (ValueError, TypeError):
-        actor = None
-    if actor != user.email:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    actor_user_id = payload.get("actor_user_id")
+    # An email is released when its owner changes it or deletes the account, so rows that carry the
+    # user id match on that alone; only rows written before the id was recorded fall back to the email.
+    owned = actor_user_id == user.id if isinstance(actor_user_id, int) else payload.get("actor") == user.email
+    if not owned:
         raise HTTPException(status_code=404, detail="Unknown job")
     return row

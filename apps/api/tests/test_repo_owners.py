@@ -118,3 +118,44 @@ def test_owners_endpoint_returns_the_orgs_map_to_members_only(db):
 
     assert client(member).get("/orgs/owners-e/repo-owners").json() == {"api": ["@bob"]}
     assert client(outsider).get("/orgs/owners-e/repo-owners").status_code == 404
+
+
+def test_owned_by_me_lists_repos_naming_my_login_with_open_critical_and_high_alerts(db):
+    org = _org(db, "owners-f", installed=False)
+    me = User(email="me@owners.com", name=None, password_hash=None, is_workspace_admin=False, github_login="Alice")
+    db.add(me)
+    db.commit()
+    org_membership_repo.get_or_create(db, org_id=org.id, user_id=me.id, role="member")
+    t = org.tenant_id
+    db.add_all([
+        RepoOwner(tenant_id=t, repo="api", owners=["@alice", "@acme/platform"]),
+        RepoOwner(tenant_id=t, repo="web", owners=["@bob"]),
+        RepoOwner(tenant_id=t, repo="docs", owners=["@ALICE"]),
+        RepoOwner(tenant_id=t, repo="teamonly", owners=["@acme/platform"]),
+    ])
+    db.commit()
+    db.execute(text(f"SET app.tenant_id = {int(t)}"))
+    for n, (repo, sev, state) in enumerate([
+        ("owners-f/api", "critical", "open"), ("owners-f/api", "high", "open"), ("owners-f/api", "critical", "fixed"),
+        ("owners-f/docs", "high", "open"), ("owners-f/web", "critical", "open"),
+    ]):
+        db.execute(
+            text("INSERT INTO security_alerts (tenant_id, repo, kind, number, state, severity, details, created_at, updated_at) VALUES (:t, :r, 'dependabot', :n, :s, :v, '{}', now(), now())"),
+            {"t": t, "r": repo, "n": n, "s": state, "v": sev},
+        )
+    db.commit()
+
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[require_auth] = lambda: UserOut(id=me.id, email=me.email, name=None, is_workspace_admin=False, github_login="Alice")
+    app.dependency_overrides[get_db] = lambda: db
+    db.execute(text(f"SET app.user_id = {me.id}"))
+    body = TestClient(app).get("/orgs/owners-f/repos/owned-by-me").json()
+
+    assert body == {"github_login": "Alice", "repos": [
+        {"repo": "api", "critical": 1, "high": 1},
+        {"repo": "docs", "critical": 0, "high": 1},
+    ]}
+
+    app.dependency_overrides[require_auth] = lambda: UserOut(id=me.id, email=me.email, name=None, is_workspace_admin=False)
+    assert TestClient(app).get("/orgs/owners-f/repos/owned-by-me").json() == {"github_login": None, "repos": []}

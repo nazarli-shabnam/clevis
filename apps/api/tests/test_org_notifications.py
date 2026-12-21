@@ -1,7 +1,6 @@
 """Tests for GET/POST /orgs/{org}/notifications (derived feed + per-user read marker)."""
 
 import json
-import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -502,7 +501,16 @@ def test_sla_breach_can_be_dismissed_by_members_but_only_for_real_sla_tracked_al
     assert member.post("/orgs/acme/notifications/waiver_expired:1/dismiss").status_code == 404
 
 
-def test_dismissing_a_drift_again_after_it_changed_marks_it_read_again(db, world):
+def test_dismissing_a_drift_again_after_it_changed_marks_it_read_again(db, world, monkeypatch):
+    # The dismissal time is the app's clock, so drive it explicitly instead of sleeping between the three instants.
+    clock = {"now": NOW - timedelta(days=1)}
+
+    class _Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock["now"]
+
+    monkeypatch.setattr("src.repositories.notification_dismissal_repo.datetime", _Clock)
     db.execute(text(f"SET app.tenant_id = {world['acme'].tenant_id}"))
     inst = installation_repo.create(
         db, account_login="acme", account_type="Organization", auth_mode="app", installation_id=7, org_id=world["acme"].id
@@ -513,12 +521,11 @@ def test_dismissing_a_drift_again_after_it_changed_marks_it_read_again(db, world
     admin = _client(db, world["users"]["admin"])
     item_id = admin.get("/orgs/acme/notifications").json()["items"][0]["id"]
     admin.post(f"/orgs/acme/notifications/{item_id}/dismiss")
-    time.sleep(0.05)  # Windows' clock ticks in ~15 ms steps; keep the three instants strictly ordered
-    inst.permissions_synced_at = inst.permissions_changed_at = datetime.now(timezone.utc)
+    inst.permissions_synced_at = inst.permissions_changed_at = NOW - timedelta(hours=12)
     db.commit()
     assert admin.get("/orgs/acme/notifications").json()["unread_count"] == 1
 
-    time.sleep(0.05)
+    clock["now"] = NOW - timedelta(hours=1)
     admin.post(f"/orgs/acme/notifications/{item_id}/dismiss")
 
     assert admin.get("/orgs/acme/notifications").json()["unread_count"] == 0
@@ -751,3 +758,56 @@ def test_score_drop_after_an_errored_scan_is_compared_with_the_last_clean_scan(d
 
     assert [(d["id"], d["title"]) for d in drops] == [(f"score_drop:{s3}", "Security score dropped from 90 to 70")]
     assert drops[0]["href"].endswith(f"compare={s1}")
+
+
+def test_snoozing_a_kind_hides_it_until_cancelled_and_only_for_the_caller(db, world):
+    t = world["acme"].tenant_id
+    _alert(db, t, number=1)
+    _scan(db, t, 90, age_days=2)
+    _scan(db, t, 70, age_days=1)
+    admin, member = _client(db, world["users"]["admin"]), _client(db, world["users"]["member"])
+
+    resp = admin.put("/orgs/acme/notifications/snoozes", json={"scope": "kind", "target": "critical_alert", "days": 3})
+    assert resp.status_code == 200 and resp.json()["target"] == "critical_alert"
+    feed = admin.get("/orgs/acme/notifications").json()
+    assert {i["kind"] for i in feed["items"]} == {"score_drop"} and feed["unread_count"] == 1
+    assert "critical_alert" in _kinds(member.get("/orgs/acme/notifications"))  # per user
+    assert [s["target"] for s in admin.get("/orgs/acme/notifications/snoozes").json()] == ["critical_alert"]
+
+    assert admin.delete("/orgs/acme/notifications/snoozes?scope=kind&target=critical_alert").status_code == 204
+    assert "critical_alert" in _kinds(admin.get("/orgs/acme/notifications"))
+    assert admin.get("/orgs/acme/notifications/snoozes").json() == []
+
+
+def test_snoozing_a_repo_hides_only_its_alerts_and_counts_agree_past_the_limit(db, world):
+    t = world["acme"].tenant_id
+    for n in range(45):  # past the per-source limit, so the beyond-limit count is exercised too
+        _alert(db, t, number=n, repo="acme/noisy")
+    _alert(db, t, number=100, repo="acme/quiet")
+    admin = _client(db, world["users"]["admin"])
+    assert admin.get("/orgs/acme/notifications").json()["unread_count"] == 46
+
+    assert admin.put("/orgs/acme/notifications/snoozes", json={"scope": "repo", "target": "acme/noisy", "days": 7}).status_code == 200
+    feed = admin.get("/orgs/acme/notifications").json()
+    assert feed["unread_count"] == 1
+    assert [i["title"] for i in feed["items"]] == ["New critical Dependabot alert in acme/quiet"]
+
+
+def test_an_ended_snooze_no_longer_applies_and_a_bad_snooze_is_refused(db, world):
+    t = world["acme"].tenant_id
+    _alert(db, t, number=1)
+    admin = _client(db, world["users"]["admin"])
+    admin.put("/orgs/acme/notifications/snoozes", json={"scope": "kind", "target": "critical_alert", "days": 1})
+    db.execute(text("UPDATE notification_snoozes SET until = now() - interval '1 minute'"))
+    db.commit()
+    assert "critical_alert" in _kinds(admin.get("/orgs/acme/notifications"))
+    assert admin.get("/orgs/acme/notifications/snoozes").json() == []
+
+    for body in (
+        {"scope": "kind", "target": "nope", "days": 1},
+        {"scope": "repo", "target": "not-a-repo", "days": 1},
+        {"scope": "kind", "target": "score_drop", "days": 0},
+        {"scope": "kind", "target": "score_drop", "days": 91},
+    ):
+        assert admin.put("/orgs/acme/notifications/snoozes", json=body).status_code == 422
+

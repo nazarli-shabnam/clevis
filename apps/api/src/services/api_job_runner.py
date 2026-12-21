@@ -147,8 +147,9 @@ def submit(
             on_finish()
 
     try:
-        # The payload keeps only the actor: GET /jobs/{id} scopes a non-admin read to it, and no token.
-        job_id = job_repo.enqueue(db, job_type, {"actor": actor}, tenant_id, status="running")
+        # The payload keeps only the actor (id for the access check, email for display): GET /jobs/{id}
+        # scopes a non-admin read to it, and no token.
+        job_id = job_repo.enqueue(db, job_type, {"actor": actor, "actor_user_id": user_id}, tenant_id, status="running")
         pool.executor.submit(_run, job_id, tenant_id, user_id, work, finish)
     except BaseException:
         finish()

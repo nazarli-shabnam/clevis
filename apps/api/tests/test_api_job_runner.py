@@ -165,6 +165,34 @@ def test_job_is_only_readable_by_the_user_who_started_it(db, acme, inline_jobs):
     assert _client(db, acme["other"]).get(f"/jobs/{job_id}").status_code == 404
 
 
+def _job_with_payload(db, payload: dict) -> int:
+    row = Job(job_type=api_job_runner.JOB_TYPE_BRANCH_PROTECTION, payload=json.dumps(payload), status="done")
+    db.add(row)
+    db.commit()
+    return row.id
+
+
+def test_job_is_not_readable_by_a_new_account_that_reuses_the_starters_email(db, acme):
+    # The starter's id is recorded: another account holding the same email string must not read it.
+    job_id = _job_with_payload(db, {"actor": acme["other"].email, "actor_user_id": acme["admin"].id})
+
+    assert _client(db, acme["other"]).get(f"/jobs/{job_id}").status_code == 404
+    assert _client(db, acme["admin"]).get(f"/jobs/{job_id}").status_code == 200
+
+
+def test_job_written_before_the_user_id_was_recorded_still_matches_on_email(db, acme):
+    job_id = _job_with_payload(db, {"actor": acme["admin"].email})
+
+    assert _client(db, acme["admin"]).get(f"/jobs/{job_id}").status_code == 200
+    assert _client(db, acme["other"]).get(f"/jobs/{job_id}").status_code == 404
+
+
+def test_job_stays_readable_after_the_starter_changes_their_email(db, acme):
+    job_id = _job_with_payload(db, {"actor": "old@e.com", "actor_user_id": acme["admin"].id})
+
+    assert _client(db, acme["admin"]).get(f"/jobs/{job_id}").status_code == 200
+
+
 def test_sync_call_without_the_flag_is_unchanged(db, acme):
     client = _client(db, acme["admin"])
     with patch("src.routers.remediation_bulk.GitHubClient", return_value=_GitHub()):

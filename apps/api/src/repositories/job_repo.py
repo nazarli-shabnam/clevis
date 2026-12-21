@@ -1,6 +1,7 @@
 import json
+from datetime import datetime
 
-from sqlalchemy import cast, func
+from sqlalchemy import and_, cast, func, or_
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session, defer
 
@@ -68,20 +69,52 @@ def list_for_tenant(db: Session, tenant_id: int, *, limit: int = 50, before_id: 
     return q.order_by(Job.id.desc()).limit(limit).all()
 
 
+def list_started_by(
+    db: Session, tenant_id: int, actor_user_id: int, actor: str, job_types: frozenset[str] | set[str], *, since: datetime, limit: int = 20
+) -> list[tuple[Job, str | None]]:
+    """The newest jobs `actor_user_id` (rows written before the id was recorded
+    match on `actor`, the email in the payload, instead) started for `tenant_id` since `since`, with the
+    repo each ran against ("owner/repo", None when the payload names none). Only the two payload fields it
+    needs are read, so the encrypted token never leaves the database."""
+    payload = cast(Job.payload, JSONB)
+    owner, repo = payload["owner"].astext, payload["repo"].astext
+    rows = (
+        db.query(Job, owner, repo)
+        .options(defer(Job.payload))
+        .filter(
+            Job.tenant_id == tenant_id,
+            Job.job_type.in_(job_types),
+            or_(
+                payload["actor_user_id"].astext == str(actor_user_id),
+                and_(payload["actor_user_id"].astext.is_(None), payload["actor"].astext == actor),
+            ),
+            Job.created_at >= since,
+        )
+        .order_by(Job.id.desc())
+        .limit(limit)
+        .all()
+    )
+    return [(job, f"{o}/{r}" if o and r else None) for job, o, r in rows]
+
+
 def get_job(db: Session, job_id: int) -> Job | None:
     return db.query(Job).filter(Job.id == job_id).one_or_none()
 
 
 def list_recent_by_type(
-    db: Session, job_type: str, *, owner: str, actor: str | None = None, tenant_id: int | None = None, limit: int = 20
+    db: Session, job_type: str, *, owner: str, actor_user_id: int | None = None, actor_email: str | None = None, tenant_id: int | None = None, limit: int = 20
 ) -> list[dict]:
     """Newest jobs of a type for one GitHub owner (login, matched case-insensitively against the
-    payload's `owner`), optionally only those enqueued by `actor` and/or belonging to `tenant_id`.
+    payload's `owner`), optionally only those enqueued by `actor_user_id` (rows written before the id was recorded
+    match on `actor_email` instead) and/or belonging to `tenant_id`.
     jobs has no RLS, so an unscoped read would mix other orgs' and users' jobs."""
     payload = cast(Job.payload, JSONB)
     query = db.query(Job).filter(Job.job_type == job_type, func.lower(payload["owner"].astext) == owner.lower())
-    if actor is not None:
-        query = query.filter(payload["actor"].astext == actor)
+    if actor_user_id is not None:
+        by_id = payload["actor_user_id"].astext == str(actor_user_id)
+        query = query.filter(
+            or_(by_id, and_(payload["actor_user_id"].astext.is_(None), payload["actor"].astext == actor_email))
+        )
     if tenant_id is not None:
         query = query.filter(Job.tenant_id == tenant_id)
     rows = (
