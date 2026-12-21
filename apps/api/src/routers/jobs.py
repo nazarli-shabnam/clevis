@@ -14,7 +14,7 @@ router = APIRouter()
 
 # Job types a non-admin caller is allowed to poll by id, and which record the enqueuing
 # user in their payload (`actor_user_id`, plus the email as `actor`) so we can scope the read to its owner.
-_SELF_READABLE_JOB_TYPES = {"github.clear_actions_cache"} | API_JOB_TYPES
+SELF_READABLE_JOB_TYPES = {"github.clear_actions_cache"} | API_JOB_TYPES
 
 
 @router.get("", response_model=list[JobOut])
@@ -28,7 +28,7 @@ def job(job_id: RowId, db: Session = Depends(get_db), user: UserOut = Depends(re
     # `jobs` table has no owner/tenant column, so to avoid cross-tenant id enumeration this
     # is scoped to the job's own `actor` and to job types that record one.
     row = job_repo.get_job(db, job_id)
-    if row is None or row.job_type not in _SELF_READABLE_JOB_TYPES:
+    if row is None or row.job_type not in SELF_READABLE_JOB_TYPES:
         raise HTTPException(status_code=404, detail="Unknown job")
     try:
         payload = json.loads(row.payload or "{}")
