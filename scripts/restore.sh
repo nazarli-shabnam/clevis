@@ -1,0 +1,67 @@
+#!/usr/bin/env sh
+# Restores an archive written by scripts/backup.sh onto a fresh Compose stack: both secret volumes first (so
+# init-secrets finds them instead of generating new ones), then the database.
+#
+#   sh scripts/restore.sh <archive.tgz> [--force]     # set COMPOSE_FILE for override files
+#
+# Use it on a host where the stack has not run yet (or after `docker compose down -v`), with the same .env as the
+# backup. It refuses to overwrite: if a secret volume already holds a different secret or the database already has
+# tables it stops, unless --force. It starts only the db service; start the rest afterwards with `docker compose up -d`.
+set -eu
+cd "$(dirname "$0")/.."
+
+archive=${1:-}
+force=${2:-}
+[ -n "$archive" ] && [ -f "$archive" ] || { echo "usage: sh scripts/restore.sh <archive.tgz> [--force]" >&2; exit 2; }
+[ -z "$force" ] || [ "$force" = "--force" ] || { echo "restore: unknown option $force" >&2; exit 2; }
+HELPER_IMAGE=${BACKUP_HELPER_IMAGE:-busybox:1.38}
+# $archive may be relative: make it absolute before the working directory changes below.
+case "$archive" in /*) ;; *) archive="$PWD/$archive" ;; esac
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT INT TERM
+umask 077
+tar xzf "$archive" -C "$work"
+for f in MANIFEST.txt clevis.sql job-secret.tar auth-secret.tar; do
+  [ -s "$work/$f" ] || { echo "restore: $archive is not a clevis backup (missing $f)" >&2; exit 1; }
+done
+
+project=$(docker compose config | sed -n 's/^name: *//p' | head -n 1)
+[ -n "$project" ] || { echo "restore: could not read the Compose project name" >&2; exit 1; }
+
+# Creates the stack's volumes with Compose's labels (so Compose adopts them), without starting anything.
+docker compose up --no-start init-secrets >/dev/null
+
+for v in job-secret auth-secret; do
+  name="${project}_$v"
+  existing=$(docker run --rm -v "$name:/v:ro" "$HELPER_IMAGE" sh -c 'cat /v/* 2>/dev/null || true')
+  incoming=$(tar xOf "$work/$v.tar" 2>/dev/null || true)
+  if [ -n "$existing" ] && [ "$existing" != "$incoming" ] && [ "$force" != "--force" ]; then
+    echo "restore: volume $name already holds a different secret; refusing to replace it (use --force to overwrite)" >&2
+    exit 1
+  fi
+done
+for v in job-secret auth-secret; do
+  docker run --rm -i -v "${project}_$v:/v" "$HELPER_IMAGE" sh -c 'rm -rf /v/* /v/.[!.]* 2>/dev/null; tar xf - -C /v' < "$work/$v.tar"
+done
+echo "restore: secret volumes restored"
+
+docker compose up -d db
+# The image runs a temporary server (unix socket only) while it initializes a new volume, and the healthcheck can
+# pass against it; the real server is the one that accepts TCP connections.
+i=0
+until docker compose exec -T db sh -c 'pg_isready -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' >/dev/null 2>&1; do
+  i=$((i + 1))
+  [ "$i" -le 60 ] || { echo "restore: the database did not become ready" >&2; exit 1; }
+  sleep 2
+done
+
+tables=$(echo "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'" | docker compose exec -T db sh -c 'psql -At -U "$POSTGRES_USER" "$POSTGRES_DB"')
+if [ "${tables:-0}" != "0" ] && [ "$force" != "--force" ]; then
+  echo "restore: the database already has $tables tables; refusing to load into it (use --force, or start from an empty volume)" >&2
+  exit 1
+fi
+
+docker compose exec -T db sh -c 'psql -v ON_ERROR_STOP=1 -q -U "$POSTGRES_USER" "$POSTGRES_DB"' < "$work/clevis.sql"
+echo "restore: database loaded from $archive"
+echo "restore: now start the stack: docker compose up -d"

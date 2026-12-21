@@ -302,7 +302,7 @@ class DefaultBranchRulesetRequired(_PerRepoCheck):
         if not branch:
             return True, 0  # empty repository: no branch to protect
         try:
-            rules = _gh._get_all_pages(base_url, f"/repos/{owner}/{repo['name']}/rules/branches/{_gh._q(branch)}", token)
+            rules = _gh._get_all_pages(base_url, f"/repos/{_gh._repo_api_path(owner, repo)}/rules/branches/{_gh._q(branch)}", token)
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code == 404:
                 return True, 0  # the branch does not exist yet (empty repository)
@@ -366,7 +366,7 @@ class ProductionEnvironmentProtected(_PerRepoCheck):
     def _inspect(self, base_url, owner, repo, token):
         try:
             environments = _gh._get_all_pages(
-                base_url, f"/repos/{owner}/{repo['name']}/environments", token, items_key="environments"
+                base_url, f"/repos/{_gh._repo_api_path(owner, repo)}/environments", token, items_key="environments"
             )
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code == 404:

@@ -319,3 +319,64 @@ def test_export_is_admin_only_tenant_scoped_validated_and_rate_limited(db, world
     inverted = admin.get("/orgs/acme/audit/export", params={"since": "2026-02-01T00:00:00Z", "until": "2026-01-01T00:00:00Z"})
     assert inverted.status_code == 422
     assert [admin.get("/orgs/acme/audit/export").status_code for _ in range(6)] == [200] * 5 + [429]
+
+
+# --- GET /orgs/{org}/jobs/mine: a member's own recent jobs ------------------
+
+
+def _own_job(db, tenant_id, actor, *, job_type="github.clear_actions_cache", status="done", result=None, days_ago=0, extra=None):
+    payload = {"actor": actor, "token": "ENCRYPTED-SECRET", **(extra or {})}
+    jid = job_repo.enqueue(db, job_type, payload, tenant_id=tenant_id)
+    db.query(Job).filter(Job.id == jid).update(
+        {"status": status, "result": result, "created_at": datetime.now(timezone.utc) - timedelta(days=days_ago)}
+    )
+    db.commit()
+    return jid
+
+
+def test_my_jobs_lists_only_the_callers_own_jobs_of_this_org(db, world):
+    acme, member = world["acme"], world["users"]["acme_member"]
+    mine = _own_job(db, acme.tenant_id, member.email, extra={"owner": "acme", "repo": "api"})
+    _own_job(db, acme.tenant_id, world["users"]["acme_admin"].email, extra={"owner": "acme", "repo": "api"})  # someone else's
+    _own_job(db, world["globex"].tenant_id, member.email)  # another org's
+    _own_job(db, acme.tenant_id, member.email, job_type="github.backfill_repo_events")  # not a user-started type
+
+    resp = _client(db, member).get("/orgs/acme/jobs/mine")
+
+    assert resp.status_code == 200
+    assert [j["id"] for j in resp.json()] == [mine]
+    assert resp.json()[0]["target"] == "acme/api" and resp.json()[0]["error"] is None
+
+
+def test_my_jobs_never_returns_the_payload_or_a_finished_scans_result(db, world):
+    acme, member = world["acme"], world["users"]["acme_member"]
+    _own_job(db, acme.tenant_id, member.email, job_type="api.analytics_overview", result='{"score": 80, "big": "scan"}')
+
+    body = _client(db, member).get("/orgs/acme/jobs/mine").json()
+
+    assert body[0]["job_type"] == "api.analytics_overview" and body[0]["target"] == "acme"
+    assert set(body[0]) == {"id", "job_type", "status", "target", "error", "created_at", "updated_at"}
+    assert "ENCRYPTED-SECRET" not in str(body) and "scan" not in str(body[0]["error"])
+
+
+def test_my_jobs_shows_why_a_failed_one_failed(db, world):
+    acme, member = world["acme"], world["users"]["acme_member"]
+    _own_job(db, acme.tenant_id, member.email, status="failed", result="GitHub rate limit reached")
+
+    assert _client(db, member).get("/orgs/acme/jobs/mine").json()[0]["error"] == "GitHub rate limit reached"
+
+
+def test_my_jobs_covers_a_week_and_twenty_jobs_newest_first(db, world):
+    acme, member = world["acme"], world["users"]["acme_member"]
+    _own_job(db, acme.tenant_id, member.email, days_ago=8)  # too old
+    ids = [_own_job(db, acme.tenant_id, member.email, days_ago=1) for _ in range(22)]
+
+    got = [j["id"] for j in _client(db, member).get("/orgs/acme/jobs/mine").json()]
+
+    assert got == ids[::-1][:20]
+
+
+def test_my_jobs_is_for_members_of_the_org_only(db, world):
+    assert _client(db, world["users"]["globex_admin"]).get("/orgs/acme/jobs/mine").status_code == 404
+    assert _client(db, world["users"]["acme_admin"]).get("/orgs/acme/jobs/mine").status_code == 200
+
