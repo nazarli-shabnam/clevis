@@ -216,6 +216,6 @@ def render_text(content: DigestContent) -> str:
             else "."
         ),
         "",
-        "— Clevis. Adjust or disable this digest under Settings → Instance Configuration.",
+        "— Clevis. Org admins can adjust or disable this digest under Settings → Organization settings.",
     ]
     return "\n".join(lines)
