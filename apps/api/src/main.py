@@ -11,6 +11,7 @@ from src.core.db import engine
 from src.core.logging import setup_logging
 from src.core.middleware import CookieOriginMiddleware, RequestIdMiddleware, SecurityHeadersMiddleware
 from src.core.key_posture import warn_if_job_secret_key_short
+from src.core.grants_posture import warn_if_grants_missing
 from src.core.rls_posture import warn_if_rls_bypassed
 from src.core.coded_errors import CodedHTTPException, coded_http_exception_handler
 from src.core.validation_errors import validation_error_handler
@@ -93,6 +94,8 @@ async def lifespan(_: FastAPI):
         # One-time, best-effort notice when the DB role bypasses RLS (the default deployment); see
         # core/rls_posture.py. Not awaited: an unreachable DB must not delay startup.
         asyncio.create_task(asyncio.to_thread(warn_if_rls_bypassed, engine)),
+        # Same idea for the restricted clevis_api role: names any table it was never granted (core/grants_posture.py).
+        asyncio.create_task(asyncio.to_thread(warn_if_grants_missing, engine)),
         asyncio.create_task(gap_heal_loop()),
         asyncio.create_task(membership_reconcile_loop()),
         # No-op unless digest_cadence is configured.
