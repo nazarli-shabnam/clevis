@@ -1,5 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query"
 
+import { notificationsKey } from "@/lib/use-notifications"
+
 // A saved or removed token changes the saved-token list (Settings and the sidebar's scope picker share the
 // ["tokens"] key) and, because saving a PAT also connects the org server-side, the user's org memberships.
 export function invalidateTokens(queryClient: QueryClient) {
@@ -16,8 +18,10 @@ export function invalidateInstallations(queryClient: QueryClient) {
 }
 
 // Everything a finished scan makes stale for an org: the stored scan, its history, the "what changed" diff, the
-// scan list and the cockpit (Overview's score card and the sidebar health dot read the cockpit's latest score,
-// which otherwise lags by its 30 s refetch interval). One list for every place that runs a scan.
+// scan list, the cockpit (Overview's score card and the sidebar health dot read the cockpit's latest score,
+// which otherwise lags by its 30 s refetch interval) and the notification feed (score-drop and below-target
+// items are derived from the newest scan, so the bell would otherwise wait for its next refetch). One list for
+// every place that runs a scan.
 export function invalidateScanData(queryClient: QueryClient, owner: string) {
   for (const key of [
     "analytics.latest-scan",
@@ -29,4 +33,5 @@ export function invalidateScanData(queryClient: QueryClient, owner: string) {
   ]) {
     queryClient.invalidateQueries({ queryKey: [key, owner] })
   }
+  queryClient.invalidateQueries({ queryKey: notificationsKey(owner) })
 }
