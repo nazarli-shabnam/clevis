@@ -255,7 +255,7 @@ export default function DependabotBurndownPage() {
           </div>
 
           <p className="text-xs text-muted-foreground">
-            Based on alerts received by webhook since the GitHub App was connected (older alerts aren&rsquo;t backfilled).
+            Based on alerts received by webhook since the GitHub App was connected (open alerts are also read from GitHub when the App is installed and again about monthly, but alerts that were already closed before that are not).
             Closed alerts use their last update as the close date. SLA days are set in Settings &rarr; Instance Configuration.
           </p>
         </div>

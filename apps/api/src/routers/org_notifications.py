@@ -116,6 +116,12 @@ def _alert_detail(row) -> str:
     return str((details.get("security_advisory") or {}).get("summary") or "")
 
 
+def _burndown_href(repo: str, kind: str) -> str:
+    """Link to the burn-down view for an alert's kind; the page defaults to Dependabot without ``kind``."""
+    href = f"/security/burndown?repo={quote(repo, safe='')}"
+    return href + ("&kind=code_scanning" if kind == "code_scanning" else "")
+
+
 def _critical_alert_items(
     db: Session, tenant_id: int, since: datetime, per_source: int, cursor: Cursor | None = None, skip_repos: Sequence[str] = ()
 ) -> list[dict]:
@@ -132,9 +138,7 @@ def _critical_alert_items(
             "at": r.ingested_at,
             "title": f"New critical {dependabot_burndown.KIND_LABELS[r.kind]} alert in {r.repo}",
             "detail": _alert_detail(r),
-            # The burn-down page shows Dependabot unless told otherwise, so a code-scanning alert must say so.
-            "href": f"/security/burndown?repo={quote(r.repo, safe='')}"
-            + ("&kind=code_scanning" if r.kind == "code_scanning" else ""),
+            "href": _burndown_href(r.repo, r.kind),
         }
         for r in rows
     ]
@@ -498,7 +502,7 @@ def _sla_breach_items(
                 "at": _aware(r.created_at) + window,
                 "title": f"{severity.capitalize()} {dependabot_burndown.KIND_LABELS[kind]} alert past its {days}-day SLA in {r.repo}",
                 "detail": f"Alert #{r.number}",
-                "href": f"/security/burndown?repo={quote(r.repo, safe='')}",
+                "href": _burndown_href(r.repo, r.kind),
             }
             for r in rows
         ]

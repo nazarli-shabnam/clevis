@@ -1,7 +1,6 @@
 """Tests for GET/POST /orgs/{org}/notifications (derived feed + per-user read marker)."""
 
 import json
-import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -502,7 +501,16 @@ def test_sla_breach_can_be_dismissed_by_members_but_only_for_real_sla_tracked_al
     assert member.post("/orgs/acme/notifications/waiver_expired:1/dismiss").status_code == 404
 
 
-def test_dismissing_a_drift_again_after_it_changed_marks_it_read_again(db, world):
+def test_dismissing_a_drift_again_after_it_changed_marks_it_read_again(db, world, monkeypatch):
+    # The dismissal time is the app's clock, so drive it explicitly instead of sleeping between the three instants.
+    clock = {"now": NOW - timedelta(days=1)}
+
+    class _Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock["now"]
+
+    monkeypatch.setattr("src.repositories.notification_dismissal_repo.datetime", _Clock)
     db.execute(text(f"SET app.tenant_id = {world['acme'].tenant_id}"))
     inst = installation_repo.create(
         db, account_login="acme", account_type="Organization", auth_mode="app", installation_id=7, org_id=world["acme"].id
@@ -513,12 +521,11 @@ def test_dismissing_a_drift_again_after_it_changed_marks_it_read_again(db, world
     admin = _client(db, world["users"]["admin"])
     item_id = admin.get("/orgs/acme/notifications").json()["items"][0]["id"]
     admin.post(f"/orgs/acme/notifications/{item_id}/dismiss")
-    time.sleep(0.05)  # Windows' clock ticks in ~15 ms steps; keep the three instants strictly ordered
-    inst.permissions_synced_at = inst.permissions_changed_at = datetime.now(timezone.utc)
+    inst.permissions_synced_at = inst.permissions_changed_at = NOW - timedelta(hours=12)
     db.commit()
     assert admin.get("/orgs/acme/notifications").json()["unread_count"] == 1
 
-    time.sleep(0.05)
+    clock["now"] = NOW - timedelta(hours=1)
     admin.post(f"/orgs/acme/notifications/{item_id}/dismiss")
 
     assert admin.get("/orgs/acme/notifications").json()["unread_count"] == 0
