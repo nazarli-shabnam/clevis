@@ -96,20 +96,23 @@ def test_migration_revision_ids_use_four_digit_prefixes() -> None:
     assert not violations, "Invalid Alembic revision IDs:\n" + "\n".join(violations)
 
 
-def test_alembic_has_single_head() -> None:
-    heads = find_alembic_heads(API_DIR / "alembic")
+def assert_single_head(heads: tuple[str, ...]) -> None:
     assert len(heads) == 1, f"Expected exactly 1 Alembic head, found {len(heads)}: {heads}"
 
 
+def test_alembic_has_single_head() -> None:
+    assert_single_head(find_alembic_heads(API_DIR / "alembic"))
+
+
 def test_invalid_revision_id_is_rejected(tmp_path: Path) -> None:
-    bad = tmp_path / "0200a_bad_example.py"
+    bad = tmp_path / "0200_bad_example.py"
     bad.write_text(
         'revision = "0200a"\ndown_revision = "0199"\n',
         encoding="utf-8",
     )
     violations = find_invalid_revisions(tmp_path)
     assert violations, "Expected 0200a to be rejected"
-    assert any("0200a" in v for v in violations)
+    assert any("revision '0200a'" in v for v in violations)
 
 
 def test_multiple_heads_are_rejected(tmp_path: Path) -> None:
@@ -132,4 +135,4 @@ def test_multiple_heads_are_rejected(tmp_path: Path) -> None:
     heads = find_alembic_heads(alembic_dir)
     assert len(heads) == 2
     with pytest.raises(AssertionError, match="Expected exactly 1 Alembic head"):
-        assert len(heads) == 1, f"Expected exactly 1 Alembic head, found {len(heads)}: {heads}"
+        assert_single_head(heads)
