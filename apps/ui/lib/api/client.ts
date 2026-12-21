@@ -33,6 +33,7 @@ import type {
   LatestScanResponse,
   OrgMembership,
   IngestionHealth,
+  WebhookRejections,
   AdminAuditFilters,
   AuditLogOut,
   OrgAuditFilters,
@@ -1018,6 +1019,7 @@ export const api = {
     leave: (orgLogin: string) => del(`/orgs/${encodeURIComponent(orgLogin)}/members/me`),
   },
   ingestionHealth: (orgLogin: string) => get<IngestionHealth>(`/orgs/${encodeURIComponent(orgLogin)}/ingestion-health`),
+  webhookRejections: () => get<WebhookRejections>("/admin/webhook-rejections"),
   invitations: {
     // The caller's own pending invitations (empty until their email is verified).
     mine: () => get<MyInvitation[]>(`/invitations/mine`),

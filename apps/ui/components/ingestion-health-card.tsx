@@ -6,7 +6,7 @@ import { CircleNotch } from "@phosphor-icons/react"
 import { api } from "@/lib/api/client"
 import { relativeTime } from "@/lib/format"
 import { SectionError } from "@/components/section-error"
-import type { IngestionHealth } from "@/lib/api/types"
+import type { IngestionHealth, WebhookRejections } from "@/lib/api/types"
 
 const BACKLOG_STALE_MS = 15 * 60_000
 
@@ -39,6 +39,32 @@ export function ingestionProblem(h: IngestionHealth): string | null {
   }
   if (problems.length > 0) return problems.join(" ")
   return null
+}
+
+/** Deliveries GitHub sent that failed signature verification, for a workspace admin (the secret is instance-wide, so
+ * this is not per org). Renders nothing for anyone else: the endpoint answers 403. */
+function SignatureRejections() {
+  const query = useQuery<WebhookRejections>({
+    queryKey: ["webhook-rejections"],
+    queryFn: () => api.webhookRejections(),
+    retry: false,
+  })
+  const status = (query.error as { status?: number } | null)?.status
+  if (query.isLoading || status === 401 || status === 403 || !query.data) return null
+  const r = query.data
+
+  return (
+    <div className="border-t border-border p-4 flex flex-col gap-1 text-xs">
+      <p role="status" className={r.rejected ? "text-warning" : "text-muted-foreground"}>
+        {r.rejected === null
+          ? "Rejected webhook deliveries could not be counted right now."
+          : r.rejected > 0
+            ? `${r.rejected} webhook deliver${r.rejected === 1 ? "y was" : "ies were"} rejected by signature in the last ${r.window_hours} hours. Check that the webhook secret in Clevis matches the GitHub App's.`
+            : `No webhook delivery was rejected by signature in the last ${r.window_hours} hours.`}
+      </p>
+      <p className="text-muted-foreground">Last accepted delivery: {when(r.last_accepted_at)}</p>
+    </div>
+  )
 }
 
 /** Is GitHub data reaching Clevis? Lets an admin tell a quiet org from broken ingestion when a
@@ -98,6 +124,7 @@ export function IngestionHealthCard({ orgLogin }: { orgLogin: string }) {
           </dl>
         </div>
       )}
+      <SignatureRejections />
     </div>
   )
 }

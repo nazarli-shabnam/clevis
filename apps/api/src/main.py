@@ -56,6 +56,7 @@ from src.routers import (
     webhooks,
     internal_jobs,
     operator_health,
+    webhook_health,
     github_app_setup,
     workflow_lint,
 )
@@ -211,4 +212,5 @@ app.include_router(config.router, prefix="/config", tags=["config"])
 app.include_router(webhooks.router, tags=["webhooks"])
 app.include_router(internal_jobs.router)
 app.include_router(operator_health.router)
+app.include_router(webhook_health.router, tags=["admin"])
 app.include_router(github_app_setup.router)

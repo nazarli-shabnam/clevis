@@ -363,6 +363,15 @@ export interface IngestionHealth {
   last_membership_reconcile_at: string | null
 }
 
+/** GET /admin/webhook-rejections (workspace admin): deliveries rejected by signature in the last 24 hours. */
+export interface WebhookRejections {
+  window_hours: number
+  /** null: the counters could not be read, which is not the same as zero. */
+  rejected: number | null
+  by_hour: { hour: string; count: number }[] | null
+  last_accepted_at: string | null
+}
+
 export interface ScanHistoryEntry {
   id: number
   owner: string
