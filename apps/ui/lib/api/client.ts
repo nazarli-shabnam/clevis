@@ -34,6 +34,7 @@ import type {
   OrgMembership,
   IngestionHealth,
   BackgroundLoopStatus,
+  WebhookRejections,
   AdminAuditFilters,
   AuditLogOut,
   OrgAuditFilters,
@@ -1020,6 +1021,7 @@ export const api = {
   },
   ingestionHealth: (orgLogin: string) => get<IngestionHealth>(`/orgs/${encodeURIComponent(orgLogin)}/ingestion-health`),
   backgroundLoops: () => get<BackgroundLoopStatus[]>("/admin/background-loops"),
+  webhookRejections: () => get<WebhookRejections>("/admin/webhook-rejections"),
   invitations: {
     // The caller's own pending invitations (empty until their email is verified).
     mine: () => get<MyInvitation[]>(`/invitations/mine`),

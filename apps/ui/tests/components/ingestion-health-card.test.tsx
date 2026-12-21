@@ -4,8 +4,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 const healthMock = vi.fn()
 const loopsMock = vi.fn()
+const rejectionsMock = vi.fn()
 vi.mock("@/lib/api/client", () => ({
-  api: { ingestionHealth: (...a: unknown[]) => healthMock(...a), backgroundLoops: () => loopsMock() },
+  api: {
+    ingestionHealth: (...a: unknown[]) => healthMock(...a),
+    backgroundLoops: () => loopsMock(),
+    webhookRejections: () => rejectionsMock(),
+  },
 }))
 
 import { IngestionHealthCard } from "@/components/ingestion-health-card"
@@ -44,6 +49,7 @@ beforeEach(() => {
   healthMock.mockReset()
   // A non-admin: the endpoint answers 403 and the loops section stays out of the card.
   loopsMock.mockReset().mockRejectedValue(Object.assign(new Error("Workspace admin access required"), { status: 403 }))
+  rejectionsMock.mockReset().mockRejectedValue(Object.assign(new Error("Workspace admin access required"), { status: 403 }))
 })
 afterEach(cleanup)
 
@@ -173,5 +179,36 @@ describe("IngestionHealthCard", () => {
     await screen.findByText("Webhook deliveries are arriving and being processed.")
     await waitFor(() => expect(loopsMock).toHaveBeenCalled())
     expect(screen.queryByText(/background loop/i)).not.toBeInTheDocument()
+  })
+
+  it("tells a workspace admin how many deliveries failed signature verification (#1602)", async () => {
+    healthMock.mockResolvedValue(health())
+    rejectionsMock.mockResolvedValue({ window_hours: 24, rejected: 12, by_hour: [], last_accepted_at: ago(3 * 3_600_000) })
+    renderCard()
+
+    expect(await screen.findByText(/12 webhook deliveries were rejected by signature in the last 24 hours/)).toBeInTheDocument()
+    expect(screen.getByText(/webhook secret in Clevis matches/)).toBeInTheDocument()
+    expect(screen.getByText(/Last accepted delivery:/)).toBeInTheDocument()
+  })
+
+  it("says nothing was rejected when the count is zero, and that it is unknown when it could not be read", async () => {
+    healthMock.mockResolvedValue(health())
+    rejectionsMock.mockResolvedValue({ window_hours: 24, rejected: 0, by_hour: [], last_accepted_at: null })
+    renderCard()
+    expect(await screen.findByText("No webhook delivery was rejected by signature in the last 24 hours.")).toBeInTheDocument()
+    cleanup()
+
+    rejectionsMock.mockResolvedValue({ window_hours: 24, rejected: null, by_hour: null, last_accepted_at: null })
+    renderCard()
+    expect(await screen.findByText("Rejected webhook deliveries could not be counted right now.")).toBeInTheDocument()
+  })
+
+  it("shows no rejections line to someone who is not a workspace admin", async () => {
+    healthMock.mockResolvedValue(health())
+    renderCard()
+
+    await screen.findByText("Webhook deliveries are arriving and being processed.")
+    await waitFor(() => expect(rejectionsMock).toHaveBeenCalled())
+    expect(screen.queryByText(/rejected by signature/)).not.toBeInTheDocument()
   })
 })
