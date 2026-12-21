@@ -123,6 +123,15 @@ describe("formatBytes", () => {
   it("KB",      () => expect(formatBytes(1536)).toBe("1.5 KB"))
   it("MB",      () => expect(formatBytes(2.5 * 1024 * 1024)).toBe("2.5 MB"))
   it("GB",      () => expect(formatBytes(1.1 * 1024 ** 3)).toBe("1.1 GB"))
+  it("exact powers of 1024", () => {
+    expect(formatBytes(1024)).toBe("1.0 KB")
+    expect(formatBytes(1024 ** 2)).toBe("1.0 MB")
+    expect(formatBytes(1024 ** 3)).toBe("1.0 GB")
+  })
+  it("promotes unit when rounding reaches 1024", () => {
+    expect(formatBytes(1024 ** 2 - 1)).toBe("1.0 MB")
+    expect(formatBytes(1024 ** 3 - 1)).toBe("1.0 GB")
+  })
 })
 
 describe("jobTypeLabel", () => {

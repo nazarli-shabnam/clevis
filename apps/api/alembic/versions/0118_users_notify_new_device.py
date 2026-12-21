@@ -6,18 +6,18 @@ One NOT NULL boolean, defaulting to true, so every existing account keeps receiv
 Data risk: none. The server default fills every existing row with true in one statement; no row is rewritten by
 the application. Downgrade drops the column, so a user's opt-out is forgotten.
 
-Numbering: off ``0112``, the head on main when this was written. Open PRs claim the numbers after it off the same head; whichever lands later renumbers and re-points ``down_revision``.
+Numbering: off ``0116``, the head on main when this was written. Open PRs claim the numbers after it off the same head; whichever lands later renumbers and re-points ``down_revision``.
 
-Revision ID: 0114
-Revises: 0112
+Revision ID: 0118
+Revises: 0116
 Create Date: 2026-12-20
 """
 
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0114"
-down_revision = "0112"
+revision = "0118"
+down_revision = "0116"
 branch_labels = None
 depends_on = None
 

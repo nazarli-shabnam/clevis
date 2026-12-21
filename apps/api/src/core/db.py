@@ -204,6 +204,9 @@ class RepoEventDailyCount(Base):
     event_type: Mapped[str] = mapped_column(String, nullable=False)
     day: Mapped[date] = mapped_column(Date, nullable=False)
     count: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    # How many of `count` came from bot actors (login ending in "[bot]"); migration 0116. Human activity is
+    # count - bot_count. Days older than repo_events' retention before 0116 are not attributed (0).
+    bot_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
 
 
 class SecurityAlert(Base):
@@ -408,7 +411,7 @@ class User(Base):
     email_verify_token_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # Set by a workspace admin (migration 0106): the account cannot sign in or use a session until it is cleared.
     disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    # Per-account opt-out of the new-device sign-in email (migration 0114); the other security notices have none.
+    # Per-account opt-out of the new-device sign-in email (migration 0118); the other security notices have none.
     notify_new_device: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=text("true"))
     # TOTP two-factor (migration 0107). The secret is Fernet-encrypted; totp_enabled_at is NULL until the user
     # confirmed a code; totp_last_step blocks replaying an accepted code; recovery codes are stored as hashes.

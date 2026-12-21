@@ -89,7 +89,7 @@ def fetch_org_roster(client: httpx.Client, base: str, headers: dict, org_login: 
     """Return {"members": [...], "two_factor_disabled_logins": set|None, "outside_logins": set|None}.
 
     A member is "admin" iff in the role=admin-filtered call (the plain list has no role).
-    two_factor_disabled_logins is None if the overlay failed (needs org-owner scope), kept
+    two_factor_disabled_logins is None if the overlay is refused (403/404: needs org-owner scope), kept
     distinct from an empty set so callers don't overwrite known-good data. outside_logins is None
     likewise when the outside_collaborators call is refused (403/404: missing App permission).
     """
@@ -112,7 +112,13 @@ def fetch_org_roster(client: httpx.Client, base: str, headers: dict, org_login: 
     try:
         no_2fa_raw = _get_all_pages(client, base, headers, f"/orgs/{org_login}/members", {"filter": "2fa_disabled"})
         two_factor_disabled_logins = {m["login"] for m in no_2fa_raw if "login" in m}
-    except (httpx.HTTPStatusError, httpx.RequestError, RosterIncomplete):
+    except httpx.HTTPStatusError as error:
+        resp = error.response
+        # Only a refusal (an App without org-owner scope) means "no overlay". Rate limits, 5xx,
+        # network errors and an incomplete body stay raised so the job is requeued instead of
+        # skipping revocation and advancing the cursor.
+        if resp.status_code not in (403, 404) or _is_secondary_rate_limit(resp):
+            raise
         two_factor_disabled_logins = None
 
     outside_logins: set[str] | None

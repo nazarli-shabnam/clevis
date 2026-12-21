@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const jobsListMock = vi.fn();
+const jobsMineMock = vi.fn();
 const tokensResolveMock = vi.fn();
 const githubEventsMock = vi.fn();
 const githubFailedRunsMock = vi.fn();
@@ -22,6 +23,7 @@ vi.mock("@/lib/api/client", () => ({
   api: {
     jobs: {
       list: (...args: unknown[]) => jobsListMock(...args),
+      mine: (...args: unknown[]) => jobsMineMock(...args),
     },
     tokens: {
       resolve: (...args: unknown[]) => tokensResolveMock(...args),
@@ -67,6 +69,7 @@ describe("ActivityPage", () => {
   beforeEach(() => {
     localStorage.clear();
     jobsListMock.mockReset();
+    jobsMineMock.mockReset();
     tokensResolveMock.mockReset();
     githubEventsMock.mockReset();
     githubFailedRunsMock.mockReset();
@@ -77,6 +80,7 @@ describe("ActivityPage", () => {
     activitySummaryMock.mockReset();
     activitySummaryMock.mockResolvedValue({ org: "acme", days: 7, connected: false, generated_at: "2026-01-01T00:00:00Z", totals: [] });
     jobsListMock.mockResolvedValue([]);
+    jobsMineMock.mockResolvedValue([]);
     tokensResolveMock.mockRejectedValue(new Error("no saved token"));
     githubFailedRunsMock.mockResolvedValue({ org: "acme", runs: [] });
     githubReleaseTimelineMock.mockResolvedValue({ org: "acme", releases: [] });
@@ -275,6 +279,35 @@ describe("ActivityPage", () => {
     expect(await screen.findByText(/acme\/api · v1.0.0/)).toBeInTheDocument();
   });
 
+  it("lists the member's own recent jobs with the reason a failed one failed (#1418)", async () => {
+    localStorage.setItem("default_org", "acme");
+    tokensResolveMock.mockResolvedValue({ token: "ghp_test" });
+    githubEventsMock.mockResolvedValue({ org: "acme", events: [] });
+    jobsMineMock.mockResolvedValue([
+      { id: 9, job_type: "api.analytics_overview", status: "failed", target: "acme", error: "GitHub rate limit reached", created_at: "2026-12-19T10:00:00Z", updated_at: "2026-12-19T10:01:00Z" },
+      { id: 8, job_type: "github.clear_actions_cache", status: "done", target: "acme/api", error: null, created_at: "2026-12-18T10:00:00Z", updated_at: "2026-12-18T10:01:00Z" },
+    ]);
+
+    renderPage();
+
+    expect(await screen.findByText("My recent jobs")).toBeInTheDocument();
+    expect(await screen.findByText("Security scan")).toBeInTheDocument();
+    expect(screen.getByText("GitHub rate limit reached")).toBeInTheDocument();
+    expect(screen.getByText(/Cache clear/)).toBeInTheDocument();
+    expect(screen.getByText(/acme\/api/)).toBeInTheDocument();
+    expect(jobsMineMock).toHaveBeenCalledWith("acme");
+  });
+
+  it("says so when the member has not started any job lately (#1418)", async () => {
+    localStorage.setItem("default_org", "acme");
+    tokensResolveMock.mockResolvedValue({ token: "ghp_test" });
+    githubEventsMock.mockResolvedValue({ org: "acme", events: [] });
+
+    renderPage();
+
+    expect(await screen.findByText(/haven't started any scans, fixes or cache clears/)).toBeInTheDocument();
+  });
+
   it("renders the commit heatmap from the cockpit endpoint", async () => {
     localStorage.setItem("default_org", "acme");
     tokensResolveMock.mockResolvedValue({ token: "ghp_test" });
@@ -306,6 +339,44 @@ describe("ActivityPage", () => {
     renderPage();
 
     expect(await screen.findByText("(estimated)")).toBeInTheDocument();
+  });
+
+  it("can show the commit heatmap without bot pushes (#1416)", async () => {
+    localStorage.setItem("default_org", "acme");
+    tokensResolveMock.mockResolvedValue({ token: "ghp_test" });
+    githubEventsMock.mockResolvedValue({ org: "acme", events: [] });
+    analyticsCockpitMock.mockResolvedValue({
+      repo_count: 1, member_count: 1, latest_score: null, score_trend: [], recent_events: [],
+      open_pr_count: 0, pr_merge_rate_4w: [], commit_activity_4w: [], total_cache_size_bytes: 0,
+      cache_job_success_rate: 0,
+      commit_heatmap_52w: Array.from({ length: 52 }, (_, i) => (i === 51 ? 7 : 0)),
+      commit_heatmap_52w_human: Array.from({ length: 52 }, (_, i) => (i === 51 ? 2 : 0)),
+      commit_activity_source: "aggregate" as const,
+    });
+
+    renderPage();
+
+    expect(await screen.findByRole("img", { name: /52 weeks, 7 in total/ })).toBeInTheDocument();
+    fireEvent.click(await screen.findByLabelText("Human activity only"));
+    expect(await screen.findByRole("img", { name: /52 weeks, 2 in total/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("Human activity only"));
+    expect(await screen.findByRole("img", { name: /52 weeks, 7 in total/ })).toBeInTheDocument();
+  });
+
+  it("does not offer the human-only toggle when the heatmap is live GitHub data", async () => {
+    localStorage.setItem("default_org", "acme");
+    tokensResolveMock.mockResolvedValue({ token: "ghp_test" });
+    githubEventsMock.mockResolvedValue({ org: "acme", events: [] });
+    analyticsCockpitMock.mockResolvedValue({
+      repo_count: 1, member_count: 1, latest_score: null, score_trend: [], recent_events: [],
+      open_pr_count: 0, pr_merge_rate_4w: [], commit_activity_4w: [], total_cache_size_bytes: 0,
+      cache_job_success_rate: 0, commit_heatmap_52w: Array.from({ length: 52 }, (_, i) => (i === 51 ? 5 : 0)),
+    });
+
+    renderPage();
+
+    await screen.findByText("Commit Heatmap (52w)");
+    expect(screen.queryByLabelText("Human activity only")).not.toBeInTheDocument();
   });
 
   // The PR Board view is a toggle on /pulls; Activity just links there.
