@@ -2069,3 +2069,89 @@ def test_publish_heartbeat_swallows_redis_errors():
     client = MagicMock()
     client.set.side_effect = redis.ConnectionError("down")
     event_consumer._publish_heartbeat(client)  # must not raise: a missing heartbeat is the signal
+
+
+
+def test_normalize_security_alert_secret_scanning_keeps_details_and_no_severity():
+    received_at = datetime(2026, 8, 20, 12, 0, tzinfo=timezone.utc)
+    payload = {
+        "action": "resolved",
+        "alert": {
+            "number": 7,
+            "state": "resolved",
+            "secret_type": "github_personal_access_token",
+            "secret_type_display_name": "GitHub Personal Access Token",
+            "resolution": "revoked",
+            "created_at": "2026-08-19T10:00:00Z",
+            "updated_at": "2026-08-20T11:00:00Z",
+        },
+        "repository": {"full_name": "acme/widgets"},
+    }
+
+    normalized = event_consumer._normalize_security_alert(
+        "secret_scanning_alert", payload, received_at
+    )
+
+    assert normalized == {
+        "repo": "acme/widgets",
+        "kind": "secret_scanning",
+        "number": 7,
+        "state": "resolved",
+        "severity": None,
+        "details": {
+            "action": "resolved",
+            "secret_type": "github_personal_access_token",
+            "secret_type_display_name": "GitHub Personal Access Token",
+            "resolution": "revoked",
+        },
+        "created_at": datetime(2026, 8, 19, 10, 0, tzinfo=timezone.utc),
+        "updated_at": datetime(2026, 8, 20, 11, 0, tzinfo=timezone.utc),
+    }
+
+
+def test_normalize_security_alert_dependabot_null_advisory_has_no_severity():
+    received_at = datetime(2026, 8, 20, 12, 0, tzinfo=timezone.utc)
+    payload = {
+        "action": "created",
+        "alert": {
+            "number": 9,
+            "state": "open",
+            "dependency": {"package": {"ecosystem": "npm", "name": "lodash"}},
+            "security_advisory": None,
+        },
+        "repository": {"full_name": "acme/widgets"},
+    }
+
+    normalized = event_consumer._normalize_security_alert(
+        "dependabot_alert", payload, received_at
+    )
+
+    assert normalized == {
+        "repo": "acme/widgets",
+        "kind": "dependabot",
+        "number": 9,
+        "state": "open",
+        "severity": None,
+        "details": {
+            "action": "created",
+            "dependency": {"package": {"ecosystem": "npm", "name": "lodash"}},
+            "security_advisory": None,
+        },
+        "created_at": received_at,
+        "updated_at": received_at,
+    }
+
+
+def test_normalize_security_alert_without_number_returns_none():
+    received_at = datetime(2026, 8, 20, 12, 0, tzinfo=timezone.utc)
+    payload = {
+        "action": "created",
+        "alert": {"state": "open", "security_advisory": None},
+        "repository": {"full_name": "acme/widgets"},
+    }
+
+    normalized = event_consumer._normalize_security_alert(
+        "dependabot_alert", payload, received_at
+    )
+
+    assert normalized is None

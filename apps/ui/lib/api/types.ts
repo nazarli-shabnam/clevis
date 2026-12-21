@@ -605,6 +605,17 @@ export interface JobOut {
   updated_at: string
 }
 
+/** One of the caller's own jobs ("My recent jobs"). `error` is set only for a failed job. */
+export interface MyJobOut {
+  id: number
+  job_type: string
+  status: JobOut["status"]
+  target: string | null
+  error: string | null
+  created_at: string
+  updated_at: string
+}
+
 // Filters for GET /orgs/{org}/audit; all optional, combined with AND.
 export interface OrgAuditFilters {
   action_prefix?: string
@@ -1212,6 +1223,21 @@ export type NotificationKind =
   | "sla_breach"
   | "api_token_expiring"
   | "saved_token_health"
+
+export interface InstanceStatusRow {
+  id: string
+  label: string
+  status: "ok" | "warn" | "error" | "info"
+  detail: string
+  /** A path in the repository to read for a non-ok row. */
+  doc: string
+}
+
+export interface InstanceStatus {
+  checked_at: number
+  rows: InstanceStatusRow[]
+  recent_failures: string[]
+}
 
 export interface OwnedRepo {
   repo: string

@@ -105,7 +105,7 @@ def bulk_branch_protection(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     try:
-        branch_protection_bulk.normalize_preset(body.preset)
+        preset = branch_protection_bulk.normalize_preset(body.preset)
     except branch_protection_bulk.PresetValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -113,7 +113,13 @@ def bulk_branch_protection(
     action = "branch_protection.bulk_dryrun" if body.dry_run else "branch_protection.bulk_apply"
     audit_repo.write(
         db, user.email, action, owner,
-        {"repos": body.repos, "dry_run": body.dry_run}, tenant_id=ctx.org.tenant_id,
+        {
+            "repos": body.repos,
+            "dry_run": body.dry_run,
+            "preset": preset,
+            "save_preset": body.save_preset,
+        },
+        tenant_id=ctx.org.tenant_id,
     )
 
     tenant_id = ctx.org.tenant_id
@@ -147,12 +153,13 @@ def bulk_branch_protection(
             {
                 "applied": [r.repo for r in results if r.applied],
                 "failed": {r.repo: r.error for r in results if r.error},
+                "preset": preset,
+                "save_preset": body.save_preset,
             },
             tenant_id=tenant_id,
         )
 
         if body.save_preset:
-            preset = branch_protection_bulk.normalize_preset(body.preset)
             for r in results:
                 # A repo that already matched the preset is in scope and compliant: it keeps the preset too.
                 if r.applied or r.unchanged:

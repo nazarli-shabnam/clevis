@@ -18,7 +18,7 @@ and ``clevis_worker`` hold table-level privileges on ``repo_event_daily_counts``
 Numbering: off ``0112``, the head on main when this was written. Open PRs claim the numbers after it off the same head; whichever lands later renumbers and re-points ``down_revision``.
 
 Revision ID: 0116
-Revises: 0112
+Revises: 0113
 Create Date: 2026-12-20
 """
 
@@ -26,7 +26,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "0116"
-down_revision = "0112"
+down_revision = "0113"
 branch_labels = None
 depends_on = None
 
