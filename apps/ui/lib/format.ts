@@ -62,11 +62,16 @@ export function exactTime(iso: string): string {
 
 /** "512 B" | "1.4 KB" | "2.3 MB" | "1.1 GB" */
 export function formatBytes(n: number): string {
-  if (n === 0)              return "0 B"
-  if (n < 1024)             return `${n} B`
-  if (n < 1024 * 1024)      return `${(n / 1024).toFixed(1)} KB`
-  if (n < 1024 ** 3)        return `${(n / (1024 * 1024)).toFixed(1)} MB`
-  return `${(n / 1024 ** 3).toFixed(1)} GB`
+  if (n === 0) return "0 B"
+  if (n < 1024) return `${n} B`
+  const units = ["KB", "MB", "GB"] as const
+  let value = n / 1024
+  let unitIndex = 0
+  while (unitIndex < units.length - 1 && Number(value.toFixed(1)) >= 1024) {
+    value /= 1024
+    unitIndex++
+  }
+  return `${value.toFixed(1)} ${units[unitIndex]}`
 }
 
 /**

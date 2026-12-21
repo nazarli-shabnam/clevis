@@ -105,6 +105,15 @@ def test_feed_item_is_dated_by_the_breach_moment_and_respects_the_window(db, org
     assert _sla_breach_items(db, org.tenant_id, NOW, 40) == []
 
 
+def test_feed_item_links_code_scanning_breach_to_code_scanning_burndown(db, org):
+    _alert(db, org, 7, age_days=8, kind="code_scanning")
+    db.execute(text(f"SET app.tenant_id = {int(org.tenant_id)}"))
+    items = _sla_breach_items(db, org.tenant_id, NOW - timedelta(days=14), 40)
+    assert len(items) == 1
+    assert items[0]["title"] == "Critical Code scanning alert past its 7-day SLA in api"
+    assert items[0]["href"] == "/security/burndown?repo=api&kind=code_scanning"
+
+
 def test_digest_lists_breached_alerts(db, org):
     _seed(db, org)
     db.execute(text(f"SET app.tenant_id = {int(org.tenant_id)}"))
