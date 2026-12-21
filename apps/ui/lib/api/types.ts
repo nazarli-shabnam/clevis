@@ -1317,6 +1317,10 @@ export interface CheckChange {
   previous_status: string | null
   status: string
   repos: string[]
+  /** First scan of the check's current failing streak; null when it is not failing. */
+  failing_since?: string | null
+  /** The streak runs to the oldest scan read, so it began earlier. */
+  failing_since_capped?: boolean
 }
 
 export interface ScanChanges {
