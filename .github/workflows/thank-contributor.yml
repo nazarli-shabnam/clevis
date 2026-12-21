@@ -1,11 +1,13 @@
 name: Thank outside contributors
 
 on:
-  # Not pull_request_target: GitHub blocks that event by default in public repos (since 2026-12-02),
-  # which makes every run fail at startup (see delete-merged-branch.yml). Under pull_request a
-  # same-repo PR gets a write token; a fork PR gets a read-only one, so the comment is best effort
-  # and a refused write is logged as a notice, not a failed run. No PR code is checked out or run.
-  pull_request:
+  # pull_request_target, because under pull_request a fork PR (every outside contributor) gets a read-only
+  # token and the comment is refused. GitHub blocks that event by default in public repos (since 2026-12-02),
+  # so this workflow file is allowed by a repository Actions policy (Settings > Actions > Policies,
+  # "Allow pull_request_target for thank-contributor", restrict_action_events scoped to this file only).
+  # If the policy is removed this workflow fails at startup. It is safe only because no PR code is checked
+  # out or run and PR fields reach the shell through env, never interpolated into the script.
+  pull_request_target:
     types: [closed]
 
 permissions: {}
@@ -55,5 +57,5 @@ jobs:
 
           if ! gh pr comment "$PR" --repo "$REPO" --body "$msg
           $marker"; then
-            echo "::notice::Could not comment on #$PR (a fork PR's token is read-only under pull_request)."
+            echo "::notice::Could not comment on #$PR."
           fi
