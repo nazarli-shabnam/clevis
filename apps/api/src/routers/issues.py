@@ -30,8 +30,8 @@ from src.services.token_resolution import (
 router = APIRouter()
 
 
-# How many open items (pull requests count: the list endpoint returns both) are read looking for the marker: newest first, so a duplicate of something filed recently is
-# always found; an issue buried under more open ones than this is not, and a second one is filed.
+# How many open items (pull requests count: the list endpoint returns both) are read looking for the marker:
+# newest first, so a duplicate of something filed recently is always found; an issue buried under more open ones than this is not, and a second one is filed.
 _MAX_ISSUES_SCANNED = 300
 
 
