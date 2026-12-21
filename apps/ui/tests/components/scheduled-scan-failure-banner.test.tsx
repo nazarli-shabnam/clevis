@@ -19,10 +19,10 @@ const status = (over: Record<string, unknown>) => ({
   ...over,
 });
 
-function renderBanner(onScanNow = vi.fn()) {
+function renderBanner(onScanNow = vi.fn(), scanning = false) {
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <ScheduledScanFailureBanner orgLogin="acme" onScanNow={onScanNow} />
+      <ScheduledScanFailureBanner orgLogin="acme" onScanNow={onScanNow} scanning={scanning} />
     </QueryClientProvider>,
   );
   return onScanNow;
@@ -61,5 +61,13 @@ describe("ScheduledScanFailureBanner (#1598)", () => {
     renderBanner();
     await waitFor(() => expect(statusMock).toHaveBeenCalled());
     expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("omits the reason and retry time when the status has none, and disables Scan now while scanning", async () => {
+    statusMock.mockResolvedValue(status({ last_scan_at: null, last_failure_reason: null, next_due_at: null }));
+    renderBanner(vi.fn(), true);
+
+    expect(await screen.findByRole("status")).not.toHaveTextContent(/\(|retried/);
+    expect(screen.getByRole("button", { name: "Scanning…" })).toBeDisabled();
   });
 });
