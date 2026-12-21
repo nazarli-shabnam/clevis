@@ -473,6 +473,8 @@ def test_the_expiring_alert_event_reaches_subscribed_destinations_only(db, world
     dest, event, text = send.call_args.args[:3]
     assert dest.name == "waiver_expiring" and event == "waiver_expiring"
     assert "within 7 days" in text and BP in text
+    assert "/settings/org/acme-w/settings#waivers" in text
+    assert "/members" not in text
 
 
 def test_waivers_in_their_last_week_show_in_the_admins_bell_only_with_a_renew_link(db, world):

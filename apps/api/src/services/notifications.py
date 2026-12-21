@@ -509,7 +509,7 @@ def notify_waiver_expiring(
         return
     names = ", ".join(sorted({e["check_id"] for e in expiring}))
     soonest = min(e["days_left"] for e in expiring)
-    renew_url = f"{settings.cors_origins[0]}/settings/org/{quote(org_login, safe='')}/members" if settings.cors_origins else ""
+    renew_url = f"{settings.cors_origins[0]}/settings/org/{quote(org_login, safe='')}/settings#waivers" if settings.cors_origins else ""
     # The waivers entered different windows, so only the earliest deadline is stated for a group.
     many = len(expiring) != 1
     deadline = f"within {soonest} day{'s' if soonest != 1 else ''}"
