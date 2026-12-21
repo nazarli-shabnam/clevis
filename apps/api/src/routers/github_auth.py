@@ -81,11 +81,6 @@ def _refresh_profile(user: User, identity: github_oauth.GitHubIdentity) -> None:
         user.name = identity.name
 
 
-def _is_unclaimed_registration(user: User) -> bool:
-    """A self-registered row nobody has proven they own: unverified, no GitHub identity, not an admin."""
-    return not user.email_verified and user.github_user_id is None and not user.is_workspace_admin
-
-
 def find_or_create_user(db: Session, identity: github_oauth.GitHubIdentity) -> User:
     user = db.query(User).filter(User.github_user_id == identity.github_user_id).first()
     if user is not None:
@@ -97,7 +92,7 @@ def find_or_create_user(db: Session, identity: github_oauth.GitHubIdentity) -> U
     squatter = db.query(User).filter(func.lower(User.email) == identity.email.lower()).with_for_update().first()
     replaced_user_id: int | None = None
     if squatter is not None:
-        if not _is_unclaimed_registration(squatter):
+        if not account_deletion.is_unclaimed_registration(squatter):
             raise EmailAlreadyRegistered(identity.email)
         # GitHub vouches for this address (fetch_identity only returns a verified one) and the registrant never
         # proved it, so the row is replaced, not taken over: deleting it removes its sessions and everything the
@@ -308,7 +303,7 @@ def _complete_link(
     if session_jti and db.get(RevokedToken, session_jti) is not None:
         return _ui_settings_redirect("github_link_error=session")
     if user.github_user_id is not None and user.github_user_id != identity.github_user_id:
-        # Unlinking is not offered, so a different GitHub identity cannot replace the linked one.
+        # A different GitHub identity cannot replace the linked one: unlink first (POST /auth/github/unlink).
         return _ui_settings_redirect("github_link_error=other_account")
     taken = db.query(User).filter(User.github_user_id == identity.github_user_id, User.id != uid).first()
     if taken is not None:

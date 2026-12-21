@@ -435,3 +435,71 @@ jobs:
       - name: Tear down stack
         if: always()
         run: docker compose -f docker-compose.yml -f docker-compose.hardened.yml -f docker-compose.local.yml down -v
+
+  # scripts/backup.sh and scripts/restore.sh on a real database and the real secret volumes: back a stack up, destroy
+  # it (`down -v` removes pgdata and both volumes), restore onto the empty host, and require the data and both secrets
+  # to come back. Only db and init-secrets are needed, so nothing is built.
+  backup-restore:
+    name: Backup and restore
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      COMPOSE_FILE: docker-compose.yml:docker-compose.local.yml
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Create .env from .env.example
+        run: |
+          cp .env.example .env
+          sed -i \
+            -e 's|^DB_USER=.*|DB_USER=clevis|' \
+            -e 's|^DB_PASSWORD=.*|DB_PASSWORD=clevis|' \
+            -e 's|^DB_NAME=.*|DB_NAME=clevis|' \
+            -e 's|^REDIS_PASSWORD=.*|REDIS_PASSWORD=ci-backup-redis-password-not-for-production-00|' \
+            .env
+
+      - name: Start the database and generate the secrets
+        run: |
+          docker compose up init-secrets
+          docker compose up -d --wait db
+          docker compose exec -T db psql -U clevis clevis -c "CREATE TABLE backup_smoke (v text); INSERT INTO backup_smoke VALUES ('survives')"
+
+      - name: Back up
+        run: |
+          project=$(docker compose config | sed -n 's/^name: *//p' | head -n 1)
+          docker run --rm -v "${project}_job-secret:/v:ro" busybox:1.38 cat /v/job_secret > "$RUNNER_TEMP/job_secret.before"
+          docker run --rm -v "${project}_auth-secret:/v:ro" busybox:1.38 cat /v/auth_secret > "$RUNNER_TEMP/auth_secret.before"
+          sh scripts/backup.sh "$RUNNER_TEMP/backups"
+          ls -l "$RUNNER_TEMP/backups"
+          test "$(ls "$RUNNER_TEMP/backups" | wc -l)" = 1
+          test "$(stat -c %a "$RUNNER_TEMP/backups"/*.tgz)" = 600
+
+      - name: Restore refuses to overwrite a populated stack
+        run: |
+          if sh scripts/restore.sh "$RUNNER_TEMP"/backups/*.tgz; then
+            echo "restore.sh overwrote a database that already has tables"; exit 1
+          fi
+
+      - name: Destroy the stack and restore it
+        run: |
+          docker compose down -v
+          sh scripts/restore.sh "$RUNNER_TEMP"/backups/*.tgz
+
+      - name: The data and both secrets came back
+        run: |
+          project=$(docker compose config | sed -n 's/^name: *//p' | head -n 1)
+          test "$(docker compose exec -T db psql -At -U clevis clevis -c 'SELECT v FROM backup_smoke')" = survives
+          docker run --rm -v "${project}_job-secret:/v:ro" busybox:1.38 cat /v/job_secret | cmp - "$RUNNER_TEMP/job_secret.before"
+          docker run --rm -v "${project}_auth-secret:/v:ro" busybox:1.38 cat /v/auth_secret | cmp - "$RUNNER_TEMP/auth_secret.before"
+          # init-secrets must keep, not regenerate, the restored values.
+          docker compose up init-secrets
+          docker run --rm -v "${project}_job-secret:/v:ro" busybox:1.38 cat /v/job_secret | cmp - "$RUNNER_TEMP/job_secret.before"
+
+      - name: Logs (on failure)
+        if: failure()
+        run: docker compose logs
+
+      - name: Tear down
+        if: always()
+        run: docker compose down -v

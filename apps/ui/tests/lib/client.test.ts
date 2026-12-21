@@ -1324,6 +1324,27 @@ describe("api.auth email verification (issue #217)", () => {
   });
 });
 
+describe("api.notifications snoozes (#1289)", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("puts the target in the body and encodes it when cancelling", async () => {
+    const fetchMock = vi.fn(() => Promise.resolve(new Response(JSON.stringify({}), { status: 200 })));
+    vi.stubGlobal("fetch", fetchMock);
+    await api.notifications.snooze("ac me", "repo", "acme/api", 7);
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toContain("/orgs/ac%20me/notifications/snoozes");
+    expect(init.method).toBe("PUT");
+    expect(JSON.parse(init.body as string)).toEqual({ scope: "repo", target: "acme/api", days: 7 });
+    fetchMock.mockImplementation(() => Promise.resolve(new Response(null, { status: 204 })));
+    await api.notifications.cancelSnooze("acme", "repo", "acme/api");
+    const [delUrl, delInit] = fetchMock.mock.calls[1] as unknown as [string, RequestInit];
+    expect(delUrl).toContain("/notifications/snoozes?scope=repo&target=acme%2Fapi");
+    expect(delInit.method).toBe("DELETE");
+  });
+});
+
 describe("api.invitations (bulk / regenerate / resend)", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -1571,6 +1592,10 @@ describe("waivers, notification preferences and evidence endpoints", () => {
     await api.githubApp.convert({ code: "c", state: "s" })
     expect(convert()[0]).toMatch(/\/github-app\/manifest\/convert$/)
     expect(JSON.parse(String(convert()[1].body))).toEqual({ code: "c", state: "s" })
+
+    const installations = stub([])
+    await api.githubApp.installations()
+    expect(installations()[0]).toMatch(/\/github-app\/installations$/)
   })
 
   it("the api-token revoke-on-leave policy is read and written per org", async () => {
@@ -1929,5 +1954,20 @@ describe("orgs.scoringPreview", () => {
     expect(url).toContain("/orgs/acme%20corp/scoring-preview");
     expect(init.method).toBe("POST");
     expect(JSON.parse(init.body as string)).toEqual({ hygiene: "off" });
+  });
+});
+
+describe("api.orgMemberships.exportCsv (#1515)", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("requests the org's CSV and falls back to a name when the server sends none", async () => {
+    const fetchMock = vi.fn(() => Promise.resolve(new Response("a,b", { status: 200 })));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const out = await api.orgMemberships.exportCsv("acme");
+
+    expect((fetchMock.mock.calls[0] as unknown as [string])[0]).toMatch(/\/orgs\/acme\/members\/export\.csv$/);
+    expect(out.filename).toBe("clevis-members-acme.csv");
+    expect(out.truncated).toBe(false);
   });
 });

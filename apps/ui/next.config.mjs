@@ -1,3 +1,5 @@
+import { fileURLToPath } from "node:url";
+
 /** @type {import('next').NextConfig} */
 // Response headers every UI page carries even with no proxy in front: no framing (clickjacking on admin
 // actions), no MIME sniffing, a trimmed Referer, and HSTS (ignored by browsers over plain HTTP, so the
@@ -13,7 +15,7 @@ const securityHeaders = [
 const nextConfig = {
   output: "standalone",
   // Pin file tracing to the monorepo root; avoids workspace-root inference issues with multiple lockfiles.
-  outputFileTracingRoot: new URL("..", import.meta.url).pathname,
+  outputFileTracingRoot: fileURLToPath(new URL("..", import.meta.url)),
   async headers() {
     return [{ source: "/:path*", headers: securityHeaders }];
   },

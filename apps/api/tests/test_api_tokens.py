@@ -352,12 +352,45 @@ def test_badge_cache_misses_are_rate_limited_per_ip_not_per_org(db, acme):
     assert public.get("/badges/org-0/score.svg").status_code == 404  # cached answers stay free
 
 
-def test_badge_404s_look_identical_for_unknown_and_never_scanned_orgs(db, acme):
-    admin = _client(db, acme["admin"])
-    admin.put("/orgs/acme/badge", json={"enabled": True})  # enabled but never scanned
+def test_badge_404s_look_identical_for_unknown_and_disabled_orgs(db, acme):
+    _scan(db, acme["org"], score=90)  # scanned, but the badge was never enabled
     a = _client(db).get("/badges/acme/score.svg")
     b = _client(db).get("/badges/does-not-exist/score.svg")
     assert (a.status_code, a.text) == (b.status_code, b.text) == (404, a.text)
+
+
+def test_an_enabled_badge_with_no_scan_is_a_valid_unknown_image(db, acme):
+    _client(db, acme["admin"]).put("/orgs/acme/badge", json={"enabled": True})  # enabled but never scanned
+
+    resp = _client(db).get("/badges/acme/score.svg")
+
+    assert resp.status_code == 200 and resp.headers["content-type"].startswith("image/svg+xml")
+    assert "unknown" in resp.text and "#9f9f9f" in resp.text
+
+
+def test_badge_can_show_how_old_the_score_is(db, acme):
+    _scan(db, acme["org"], score=88)
+    db.execute(text("UPDATE scan_results SET created_at = now() - interval '12 days'"))
+    db.commit()
+    _client(db, acme["admin"]).put("/orgs/acme/badge", json={"enabled": True})
+
+    plain = _client(db).get("/badges/acme/score.svg").text
+    aged = _client(db).get("/badges/acme/score.svg?age=1").text
+
+    assert "88" in plain and "ago" not in plain
+    assert "88 - 12d ago" in aged
+
+
+def test_badge_age_label_units():
+    from datetime import datetime, timedelta, timezone
+
+    from src.routers import api_tokens
+
+    now = datetime(2026, 12, 20, 12, tzinfo=timezone.utc)
+    assert api_tokens._age_label(now - timedelta(days=3, hours=5), now) == "3d ago"
+    assert api_tokens._age_label(now - timedelta(hours=7), now) == "7h ago"
+    assert api_tokens._age_label(now - timedelta(minutes=5), now) == "just now"
+    assert api_tokens._age_label(now + timedelta(hours=1), now) == "just now"
 
 
 def test_badge_setting_requires_admin(db, acme):
@@ -668,7 +701,7 @@ def test_an_in_flight_badge_lookup_cannot_repopulate_the_cache_after_an_opt_out(
 
     request = SimpleNamespace(client=SimpleNamespace(host="203.0.113.9"))
 
-    assert api_tokens._badge_score(_SlowDb(), request, "Acme") == 80  # this request still gets its read
+    assert api_tokens._badge_state(_SlowDb(), request, "Acme") == (80, None)  # this request still gets its read
     assert "acme" not in api_tokens._badge_cache  # but the stale answer is not cached
 
 
@@ -687,8 +720,8 @@ def test_an_undisturbed_badge_lookup_is_still_cached(db):
 
     request = SimpleNamespace(client=SimpleNamespace(host="203.0.113.10"))
 
-    assert api_tokens._badge_score(_Db(), request, "Quiet") == 91
-    assert api_tokens._badge_score(_Db(), request, "Quiet") == 91
+    assert api_tokens._badge_state(_Db(), request, "Quiet") == (91, None)
+    assert api_tokens._badge_state(_Db(), request, "Quiet") == (91, None)
     assert len(calls) == 1
 
 

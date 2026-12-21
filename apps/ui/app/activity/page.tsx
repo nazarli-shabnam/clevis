@@ -10,6 +10,8 @@ import { ActivityByRepoCard, DEFAULT_ACTIVITY_DAYS } from "@/components/activity
 import { ActivityList } from "@/components/activity-list"
 import { EventFeed } from "@/components/event-feed"
 import { HeatmapCalendar } from "@/components/charts/heatmap-calendar"
+import { MyRecentJobsCard } from "@/components/my-recent-jobs-card"
+import { HumanOnlyToggle } from "@/components/human-only-toggle"
 import { SectionError } from "@/components/section-error"
 import { EmptyStateNoAccount } from "@/components/empty-state"
 import { ArrowRight } from "@phosphor-icons/react"
@@ -41,6 +43,7 @@ function ActivityView() {
   // search params change, so a same-route navigation (Back/Forward, a link to /activity) moves the selector too.
   const [days, setDays] = useState<number>(DEFAULT_ACTIVITY_DAYS)
   const [daysRestored, setDaysRestored] = useState(false)
+  const [humanOnly, setHumanOnly] = useState(false)
   const searchParams = useSearchParams()
   const daysParam = searchParams?.get("days") ?? null
   // The params update that follows our own replaceState lags behind state; skip a value we wrote ourselves.
@@ -110,6 +113,9 @@ function ActivityView() {
     enabled: queriesEnabled,
     retry: false,
   })
+  const humanHeatmap = cockpitQuery.data?.commit_heatmap_52w_human ?? []
+  const heatmapWeeks =
+    humanOnly && humanHeatmap.length > 0 ? humanHeatmap : (cockpitQuery.data?.commit_heatmap_52w ?? [])
 
   const failedRunsQuery = useQuery({
     queryKey: ["github.failed-runs", org],
@@ -186,6 +192,9 @@ function ActivityView() {
                   (estimated)
                 </span>
               )}
+              {(cockpitQuery.data?.commit_heatmap_52w_human?.length ?? 0) > 0 && (
+                <HumanOnlyToggle id="heatmap-human-only" checked={humanOnly} onChange={setHumanOnly} />
+              )}
             </div>
             <div className="p-4">
               {cockpitQuery.isError && !cockpitQuery.data ? (
@@ -194,15 +203,18 @@ function ActivityView() {
                   onRetry={() => cockpitQuery.refetch()}
                   retrying={cockpitQuery.isFetching}
                 />
-              ) : (cockpitQuery.data?.commit_heatmap_52w ?? []).some((n) => n > 0) ? (
-                <HeatmapCalendar data={cockpitQuery.data!.commit_heatmap_52w} colorScale={HEATMAP_COLOR_SCALE} />
+              ) : heatmapWeeks.some((n) => n > 0) ? (
+                <HeatmapCalendar data={heatmapWeeks} colorScale={HEATMAP_COLOR_SCALE} />
               ) : (
-                <p className="text-sm text-muted-foreground">No commit activity in the last year</p>
+                <p className="text-sm text-muted-foreground">
+                  {humanOnly ? "No human commit activity in the last year" : "No commit activity in the last year"}
+                </p>
               )}
             </div>
           </div>
 
           {isOrg && (<>
+          <MyRecentJobsCard org={org} />
           <div className="lg:col-span-2">
             <div className="flex items-center justify-end gap-1.5 mb-2" role="group" aria-label="Activity window">
               {WINDOW_OPTIONS.map((o) => (

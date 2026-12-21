@@ -815,16 +815,19 @@ def test_the_email_cap_is_per_org_and_does_not_apply_without_send_email(db, acme
 
 
 def test_a_slow_mail_server_cannot_hold_a_bulk_request_past_its_delivery_budget(db, acme_org, monkeypatch):
+    import threading
     import time
 
     monkeypatch.setattr("src.routers.invitations._EMAIL_BUDGET_SECONDS", 0.1)
     monkeypatch.setattr("src.routers.invitations._EMAIL_PARALLEL_SENDS", 2)
     calls = []
+    release, finished = threading.Event(), threading.Semaphore(0)
 
     def slow_send(to, *_a, **_k):
         calls.append(to)
-        if len(calls) > 1:  # the first (the probe) answers at once; the rest are slow
-            time.sleep(0.6)
+        if len(calls) > 1:  # the first (the probe) answers at once; the rest hang until released
+            release.wait(10)
+            finished.release()
 
     admin = _client(db, acme_org["admin"])
     started = time.monotonic()
@@ -838,7 +841,8 @@ def test_a_slow_mail_server_cannot_hold_a_bulk_request_past_its_delivery_budget(
     assert [r["status"] for r in results] == ["created"] * 5 and all(r["invite_link"] for r in results)
     # a: sent alone; b, c: running when time ran out; d, e: never started.
     assert [r["email_status"] for r in results] == ["sent", "unconfirmed", "unconfirmed", "limited", "limited"]
-    time.sleep(0.8)  # let the abandoned sends finish before the patch is removed
+    release.set()  # let the abandoned sends (b and c) finish before the patch is removed
+    assert all(finished.acquire(timeout=10) for _ in range(2))
 
 
 def test_a_transport_failure_mid_bulk_stops_the_queued_sends(db, acme_org, monkeypatch):
@@ -873,12 +877,15 @@ def test_an_unexpected_error_while_emailing_still_returns_the_invitation_and_lin
 
 
 def test_a_slow_first_send_counts_against_the_same_bulk_budget(db, acme_org, monkeypatch):
+    import threading
     import time
 
     monkeypatch.setattr("src.routers.invitations._EMAIL_BUDGET_SECONDS", 0.1)
+    release, finished = threading.Event(), threading.Semaphore(0)
 
     def slow_send(*_a, **_k):
-        time.sleep(0.6)
+        release.wait(10)
+        finished.release()
 
     admin = _client(db, acme_org["admin"])
     started = time.monotonic()
@@ -890,7 +897,8 @@ def test_a_slow_first_send_counts_against_the_same_bulk_budget(db, acme_org, mon
     results = resp.json()["results"]
     assert all(r["invite_link"] for r in results)
     assert [r["email_status"] for r in results] == ["unconfirmed", "limited", "limited"]
-    time.sleep(0.8)  # let the abandoned send finish before the patch is removed
+    release.set()  # let the abandoned send finish before the patch is removed
+    assert finished.acquire(timeout=10)
 
 
 # --- GET /invitations/mine (#1023) ---

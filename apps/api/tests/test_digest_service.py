@@ -27,7 +27,7 @@ def test_build_digest_is_empty_without_any_scan(db):
 
 def test_build_digest_reports_score_delta_and_failing_checks(db):
     org = org_repo.get_or_create(db, github_login="digest-org")
-    scan_results_repo.insert(db, owner="digest-org", score=60, total_checks=3, failed_checks=2, checks=[], tenant_id=org.tenant_id)
+    scan_results_repo.insert(db, owner="digest-org", score=60, total_checks=3, failed_checks=2, checks=CHECKS, tenant_id=org.tenant_id)
     scan_results_repo.insert(db, owner="digest-org", score=75, total_checks=3, failed_checks=2, checks=CHECKS, tenant_id=org.tenant_id)
     _set_tenant(db, org.tenant_id)
     db.execute(
@@ -194,3 +194,60 @@ def test_digest_leaves_out_changes_between_scans_that_are_not_comparable(db):
 
     assert content.newly_failing == [] and content.recovered == []
     assert "Changed since" not in digest_service.render_text(content)
+
+
+def test_digest_shows_no_score_delta_against_an_errored_previous_scan(db):
+    org = org_repo.get_or_create(db, github_login="digest-delta-errored")
+    before = [_chk("a", "error"), _chk("b", "pass")]  # rate-limited scan: score depressed to 50
+    after = [_chk("a", "pass"), _chk("b", "pass")]
+    scan_results_repo.insert(db, owner="digest-delta-errored", score=50, total_checks=2, failed_checks=1, checks=before, tenant_id=org.tenant_id)
+    scan_results_repo.insert(db, owner="digest-delta-errored", score=100, total_checks=2, failed_checks=0, checks=after, tenant_id=org.tenant_id)
+    _set_tenant(db, org.tenant_id)
+
+    content = digest_service.build_digest(db, tenant_id=org.tenant_id, org_login="digest-delta-errored", period_label="weekly")
+
+    assert content.score_delta is None
+    body = digest_service.render_text(content)
+    assert "Security score: 100/100 (not comparable with the previous scan" in body
+    assert "up 50" not in body
+
+
+def test_digest_explains_a_missing_delta_when_the_previous_scan_had_no_score(db):
+    org = org_repo.get_or_create(db, github_login="digest-delta-unscored")
+    # Nothing was assessed in the previous scan, so it stored no score and scored a different set of checks.
+    scan_results_repo.insert(db, owner="digest-delta-unscored", score=None, total_checks=0, failed_checks=0, checks=[], tenant_id=org.tenant_id)
+    scan_results_repo.insert(db, owner="digest-delta-unscored", score=100, total_checks=1, failed_checks=0, checks=[_chk("a", "pass")], tenant_id=org.tenant_id)
+    _set_tenant(db, org.tenant_id)
+
+    content = digest_service.build_digest(db, tenant_id=org.tenant_id, org_login="digest-delta-unscored", period_label="weekly")
+
+    body = digest_service.render_text(content)
+    assert "not comparable with the previous scan" in body
+    assert "first recorded scan" not in body
+
+
+def test_the_digest_splits_push_events_into_people_and_bots(db):
+    org = org_repo.get_or_create(db, github_login="digest-bots")
+    scan_results_repo.insert(db, owner="digest-bots", score=80, total_checks=1, failed_checks=0, checks=[], tenant_id=org.tenant_id)
+    _set_tenant(db, org.tenant_id)
+    db.execute(
+        text(
+            "INSERT INTO repo_event_daily_counts (tenant_id, repo, event_type, day, count, bot_count) "
+            "VALUES (:t, 'digest-bots/api', 'push', :day, 10, 7), (:t, 'digest-bots/ui', 'pull_request', :day, 5, 5)"
+        ),
+        {"t": org.tenant_id, "day": date.today()},
+    )
+    db.commit()
+    _set_tenant(db, org.tenant_id)
+
+    content = digest_service.build_digest(db, tenant_id=org.tenant_id, org_login="digest-bots", period_label="weekly")
+
+    assert (content.push_events_7d, content.push_events_7d_bots) == (10, 7)  # only push events count
+    assert "10 push events in the last 7 days (3 by people, 7 by bots)." in digest_service.render_text(content)
+
+
+def test_the_digest_says_nothing_about_bots_when_there_are_none(db):
+    content = digest_service.DigestContent(
+        org_login="o", period_label="weekly", latest_score=80, previous_score=None, scanned_at=None, push_events_7d=4
+    )
+    assert "4 push events in the last 7 days." in digest_service.render_text(content)

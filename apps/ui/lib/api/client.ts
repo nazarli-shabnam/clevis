@@ -23,7 +23,10 @@ import type {
   WaiverRequestInput,
   NotificationFeed,
   NotificationKind,
+  InstanceStatus,
   NotificationPreferences,
+  OwnedReposResponse,
+  NotificationSnooze,
   ActionsUsageResponse,
   CacheSizePoint,
   AnalyticsHistoryResponse,
@@ -61,6 +64,7 @@ import type {
   InvitationPreview,
   DiagnosticCheck,
   JobOut,
+  MyJobOut,
   HygieneScoringSettings,
   TargetScore,
   ControlMapping,
@@ -89,6 +93,7 @@ import type {
   RepoSecurityRow,
   SecurityMatrixResponse,
   UserSessionOut,
+  GithubInstallationHealth,
   AdminUserOut,
   SyncInstallationsResponse,
   WorkflowLintResponse,
@@ -506,6 +511,14 @@ export const api = {
       get<NotificationPreferences>(`/orgs/${encodeURIComponent(org)}/notifications/preferences`),
     setPreferences: (org: string, muted_kinds: NotificationPreferences["muted_kinds"]) =>
       put<NotificationPreferences>(`/orgs/${encodeURIComponent(org)}/notifications/preferences`, { muted_kinds }),
+    // Snooze a kind, or one repository's alert items, for 1-90 days (per user); ending early is a DELETE.
+    snoozes: (org: string) => get<NotificationSnooze[]>(`/orgs/${encodeURIComponent(org)}/notifications/snoozes`),
+    snooze: (org: string, scope: NotificationSnooze["scope"], target: string, days: number) =>
+      put<NotificationSnooze>(`/orgs/${encodeURIComponent(org)}/notifications/snoozes`, { scope, target, days }),
+    cancelSnooze: (org: string, scope: NotificationSnooze["scope"], target: string) =>
+      del(
+        `/orgs/${encodeURIComponent(org)}/notifications/snoozes?scope=${scope}&target=${encodeURIComponent(target)}`,
+      ),
   },
   analytics: {
     // The org's newest stored scan with every check (404 = never scanned), so results show without a rescan.
@@ -657,6 +670,8 @@ export const api = {
       post<RepoListResponse>(`/me/repos/${encodeURIComponent(owner)}`, { token: token || undefined }),
     // repo name -> owners read from its CODEOWNERS (org members only; a repo not yet looked at is absent).
     owners: (org: string) => get<Record<string, string[]>>(`/orgs/${encodeURIComponent(org)}/repo-owners`),
+    // Repos whose CODEOWNERS name the caller by GitHub login, with their open critical/high alerts.
+    ownedByMe: (org: string) => get<OwnedReposResponse>(`/orgs/${encodeURIComponent(org)}/repos/owned-by-me`),
     // The per-repo routes are /me too, for the same reason: the org-scoped ones 404 for a personal account.
     stats: (owner: string, repo: string, token: string) =>
       post<RepoStatsResponse>(`/me/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/stats`, { token: token || undefined }),
@@ -678,6 +693,8 @@ export const api = {
       return get<JobOut[]>(`/orgs/${encodeURIComponent(org)}/jobs${suffix ? `?${suffix}` : ""}`)
     },
     get: (jobId: number) => get<JobOut>(`/jobs/${jobId}`),
+    // The caller's own scans, bulk fixes and cache clears in this org over the last 7 days (any org member).
+    mine: (org: string) => get<MyJobOut[]>(`/orgs/${encodeURIComponent(org)}/jobs/mine`),
   },
   automation: {
     // token is optional (App-or-PAT fallback), sent via header since these are GETs.
@@ -995,6 +1012,13 @@ export const api = {
     setRole: (orgLogin: string, userId: number, role: "member" | "admin") =>
       put<OrgMembership>(`/orgs/${encodeURIComponent(orgLogin)}/members/${userId}`, { role }),
     remove: (orgLogin: string, userId: number) => del(`/orgs/${encodeURIComponent(orgLogin)}/members/${userId}`),
+    /** Access-review CSV of everyone with access (role, source, joined, last sign-in, 2FA). Org-admin only. */
+    exportCsv: (orgLogin: string) =>
+      downloadFile(`/orgs/${encodeURIComponent(orgLogin)}/members/export.csv`, new URLSearchParams(), {
+        fallbackName: `clevis-members-${orgLogin}.csv`,
+        truncatedHeader: "X-Members-Truncated",
+        timeoutMessage: "The members export timed out — try again.",
+      }),
     /** Leave an organization yourself (invite-sourced memberships only). */
     leave: (orgLogin: string) => del(`/orgs/${encodeURIComponent(orgLogin)}/members/me`),
   },
@@ -1069,6 +1093,10 @@ export const api = {
       post<{ token: string }>("/tokens/resolve", { org }),
     delete: (org: string) => del(`/tokens/${encodeURIComponent(org)}`),
   },
+  // Workspace admin only: worker, queue, webhooks, Redis, SMTP and GitHub reachability in one read.
+  instanceStatus: {
+    get: () => get<InstanceStatus>("/internal/status"),
+  },
   adminUsers: {
     list: (q: string, beforeId?: number) =>
       get<AdminUserOut[]>(
@@ -1084,6 +1112,7 @@ export const api = {
   },
   githubApp: {
     status: () => get<GithubAppStatus>("/github-app"),
+    installations: () => get<GithubInstallationHealth[]>("/github-app/installations"),
     manifest: (body: { ui_origin: string; organization?: string; read_only?: boolean; name?: string; replace?: boolean }) =>
       post<GithubAppManifest>("/github-app/manifest", body),
     convert: (body: { code: string; state: string }) =>
@@ -1127,9 +1156,20 @@ export const api = {
         email_verified: boolean
         /** The linked GitHub account, once there is one. */
         github_login?: string | null
+        /** False for a GitHub-only account: it can't unlink GitHub until it has set a password. */
+        has_password?: boolean
       }>("/auth/me"),
     /** Start linking a GitHub account to the signed-in user; resolves with the GitHub authorize URL to open. */
     linkGithub: () => post<{ url: string }>("/auth/github/link", {}),
+    /** Remove the linked GitHub identity (needs the password). Other sessions end; the response carries a fresh token. */
+    unlinkGithub: (password: string) =>
+      post<{
+        access_token: string
+        user: { id: number; email: string; name: string | null; is_workspace_admin: boolean }
+        pending_invitations: PendingInvitationSummary[]
+      }>("/auth/github/unlink", { password }),
+    /** Email the signed-in GitHub-only account a link to set its first password. */
+    requestPasswordSetup: () => post<{ ok: boolean }>("/auth/me/password-setup", {}),
     patchMe: (name: string) =>
       patch<{ id: number; email: string; name: string | null; is_workspace_admin: boolean }>("/auth/me", { name }),
     revokeSessions: () => post<{ ok: boolean }>("/auth/me/revoke-sessions", {}),

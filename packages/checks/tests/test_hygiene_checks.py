@@ -30,7 +30,7 @@ def _run(check, repos, get):
 def test_all_hygiene_checks_are_informational_with_unique_ids():
     metas = [c.metadata for c in h.HYGIENE_CHECKS]
     assert all(m.informational for m in metas)
-    assert len({m.check_id for m in metas}) == len(metas) == 7
+    assert len({m.check_id for m in metas}) == len(metas) == 8
 
 
 def test_codeowners_pass_fail_and_empty_repo():
@@ -321,6 +321,23 @@ def _run_pages(check, repos, pages):
         return check.run(owner="acme", token="t", repos=repos)
 
 
+def test_ruleset_and_environment_checks_use_repo_full_name():
+    repo = _repo("api", full_name="new-owner/renamed", default_branch="release/v1")
+    paths = []
+
+    def pages(base_url, path, token, items_key=None):
+        paths.append(path)
+        return []
+
+    _run_pages(h.DefaultBranchRulesetRequired(), [repo], pages)
+    _run_pages(h.ProductionEnvironmentProtected(), [repo], pages)
+
+    assert paths == [
+        "/repos/new-owner/renamed/rules/branches/release%2Fv1",
+        "/repos/new-owner/renamed/environments",
+    ]
+
+
 def test_ruleset_check_passes_with_a_review_or_status_rule_and_fails_without():
     pages = _rules_get(
         {
@@ -371,3 +388,50 @@ def test_production_environment_check():
     res = _run_pages(check, [_repo("ok"), _repo("noreview"), _repo("nobranch")], pages)
     assert res["status"] == "fail"
     assert res["value"]["missing"] == 2 and res["value"]["unprotected_environments"] == 2
+
+
+def _wf(default="read", approve=False):
+    return {"default_workflow_permissions": default, "can_approve_pull_request_reviews": approve}
+
+
+def test_workflow_token_check_passes_only_read_only_without_pr_approval():
+    check = h.OrgWorkflowTokenPermissions()
+    assert _run(check, [], lambda u, t: _wf())["status"] == "pass"
+    write = _run(check, [], lambda u, t: _wf("write"))
+    assert write["status"] == "fail" and write["value"]["default_workflow_permissions"] == "write"
+    assert _run(check, [], lambda u, t: _wf("read", True))["status"] == "fail"
+
+
+def test_workflow_token_check_is_error_when_unreadable_and_not_applicable_for_a_user():
+    check = h.OrgWorkflowTokenPermissions()
+    for code in (403, 404):
+        out = _run(check, [], lambda u, t, code=code: (_ for _ in ()).throw(_status_error(code)))
+        assert out["status"] == "error"
+    assert _run(check, [], lambda u, t: {})["status"] == "error"  # no default reported
+    with patch("checks.github_checks._get", side_effect=AssertionError("no call for a personal account")):
+        assert check.run("octocat", "t", account_type="User")["status"] == "not_applicable"
+
+
+def test_a_malformed_branch_entry_makes_one_repo_unknown_not_the_whole_check_error():
+    def get(url, token):
+        if "/bad/branches" in url:
+            return [{"name": "x", "protected": False, "commit": {}}]  # no commit.sha
+        if "/branches" in url:
+            return [_branch("a")]
+        return {"commit": {"committer": {"date": "2026-09-30T00:00:00Z"}}}
+
+    with patch.object(h, "_now", return_value=NOW):
+        out = _run(h.StaleBranches(), [_repo("good"), _repo("bad")], get)
+    # Clean-but-partial is `error` (as for any unreachable repo), yet the per-repo counts survive.
+    assert out["status"] == "error"
+    assert out["value"]["checked"] == 1 and out["value"]["unknown"] == 1
+
+
+def test_invalid_base64_in_a_workflow_file_makes_one_repo_unknown():
+    def get(url, token):
+        if "/git/trees" in url:
+            return _tree(".github/workflows/ci.yml")
+        return {"content": "A"}  # incorrect padding -> binascii.Error (a ValueError)
+
+    out = _run(h.UnpinnedActions(), [_repo()], get)
+    assert out["status"] == "error" and out["value"]["unknown"] == 1

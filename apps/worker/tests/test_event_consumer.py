@@ -244,6 +244,43 @@ def test_a_branch_deleting_push_is_acked_without_an_event(pg_conn, tenant_id, de
         assert cur.fetchone()[0] == "processed"
 
 
+@pytest.mark.parametrize(
+    "login, bots",
+    [("octocat", 0), ("dependabot[bot]", 1), ("Renovate[BOT]", 1), ("bot-lover", 0)],
+)
+def test_the_daily_rollup_counts_bot_pushes_separately(pg_conn, tenant_id, login, bots):
+    conn, state = pg_conn
+    repo = f"acme/bots-{uuid.uuid4().hex[:8]}"  # unique per run: rows persist
+    payload = {
+        "ref": "refs/heads/main", "commits": [{}], "repository": {"full_name": repo},
+        "sender": {"login": login, "avatar_url": ""},
+    }
+    row_id = _make_delivery(conn, state, tenant_id=tenant_id, delivery_id=f"d-bot-{repo}", event_type="push", payload=payload)
+
+    event_consumer._process_entry(conn, _FakeRedis(), "1-0", _entry_fields(row_id, "push", tenant_id))
+
+    with conn.cursor() as cur:
+        cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
+        cur.execute("SELECT count, bot_count FROM repo_event_daily_counts WHERE repo = %s AND event_type = 'push'", (repo,))
+        assert cur.fetchone() == (1, bots)
+
+
+def test_a_second_push_on_the_same_day_adds_to_both_counters(pg_conn, tenant_id):
+    conn, _state = pg_conn
+    repo = f"acme/mixed-{uuid.uuid4().hex[:8]}"
+    at = datetime(2026, 8, 21, 9, 0, tzinfo=timezone.utc)
+    with conn.cursor() as cur:
+        cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
+        for i, actor in enumerate(["octocat", "dependabot[bot]", "github-actions[bot]"]):
+            repo_events_store.insert_event_and_upsert_daily_count(
+                cur, tenant_id=tenant_id, delivery_id=f"d-mixed-{repo}-{i}", event_type="push", actor=actor,
+                actor_avatar="", repo=repo, summary="pushed", occurred_at=at,
+            )
+        cur.execute("SELECT count, bot_count FROM repo_event_daily_counts WHERE repo = %s AND event_type = 'push'", (repo,))
+        assert cur.fetchone() == (3, 2)
+    conn.commit()
+
+
 def _consume_push_after_backfill(pg_conn, tenant_id, *, backfilled: int, webhooks: int):
     """Store `backfilled` backfill rows for one push at the delivery's receive time, then consume `webhooks`
     webhook deliveries of it. Returns (repo_events rows, daily count) for the repo."""
@@ -2020,3 +2057,89 @@ def test_publish_heartbeat_swallows_redis_errors():
     client = MagicMock()
     client.set.side_effect = redis.ConnectionError("down")
     event_consumer._publish_heartbeat(client)  # must not raise: a missing heartbeat is the signal
+
+
+
+def test_normalize_security_alert_secret_scanning_keeps_details_and_no_severity():
+    received_at = datetime(2026, 8, 20, 12, 0, tzinfo=timezone.utc)
+    payload = {
+        "action": "resolved",
+        "alert": {
+            "number": 7,
+            "state": "resolved",
+            "secret_type": "github_personal_access_token",
+            "secret_type_display_name": "GitHub Personal Access Token",
+            "resolution": "revoked",
+            "created_at": "2026-08-19T10:00:00Z",
+            "updated_at": "2026-08-20T11:00:00Z",
+        },
+        "repository": {"full_name": "acme/widgets"},
+    }
+
+    normalized = event_consumer._normalize_security_alert(
+        "secret_scanning_alert", payload, received_at
+    )
+
+    assert normalized == {
+        "repo": "acme/widgets",
+        "kind": "secret_scanning",
+        "number": 7,
+        "state": "resolved",
+        "severity": None,
+        "details": {
+            "action": "resolved",
+            "secret_type": "github_personal_access_token",
+            "secret_type_display_name": "GitHub Personal Access Token",
+            "resolution": "revoked",
+        },
+        "created_at": datetime(2026, 8, 19, 10, 0, tzinfo=timezone.utc),
+        "updated_at": datetime(2026, 8, 20, 11, 0, tzinfo=timezone.utc),
+    }
+
+
+def test_normalize_security_alert_dependabot_null_advisory_has_no_severity():
+    received_at = datetime(2026, 8, 20, 12, 0, tzinfo=timezone.utc)
+    payload = {
+        "action": "created",
+        "alert": {
+            "number": 9,
+            "state": "open",
+            "dependency": {"package": {"ecosystem": "npm", "name": "lodash"}},
+            "security_advisory": None,
+        },
+        "repository": {"full_name": "acme/widgets"},
+    }
+
+    normalized = event_consumer._normalize_security_alert(
+        "dependabot_alert", payload, received_at
+    )
+
+    assert normalized == {
+        "repo": "acme/widgets",
+        "kind": "dependabot",
+        "number": 9,
+        "state": "open",
+        "severity": None,
+        "details": {
+            "action": "created",
+            "dependency": {"package": {"ecosystem": "npm", "name": "lodash"}},
+            "security_advisory": None,
+        },
+        "created_at": received_at,
+        "updated_at": received_at,
+    }
+
+
+def test_normalize_security_alert_without_number_returns_none():
+    received_at = datetime(2026, 8, 20, 12, 0, tzinfo=timezone.utc)
+    payload = {
+        "action": "created",
+        "alert": {"state": "open", "security_advisory": None},
+        "repository": {"full_name": "acme/widgets"},
+    }
+
+    normalized = event_consumer._normalize_security_alert(
+        "dependabot_alert", payload, received_at
+    )
+
+    assert normalized is None

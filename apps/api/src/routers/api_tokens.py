@@ -359,9 +359,25 @@ _BADGE = (
 )
 
 
-def _badge_svg(score: int) -> str:
-    label = str(score)
-    color = "#4c1" if score >= 90 else "#dfb317" if score >= 70 else "#e05d44"
+def _age_label(scanned_at: datetime, now: datetime | None = None) -> str:
+    if scanned_at.tzinfo is None:
+        scanned_at = scanned_at.replace(tzinfo=timezone.utc)
+    seconds = max(0, int(((now or datetime.now(timezone.utc)) - scanned_at).total_seconds()))
+    if seconds >= 86400:
+        return f"{seconds // 86400}d ago"
+    if seconds >= 3600:
+        return f"{seconds // 3600}h ago"
+    return "just now"
+
+
+def _badge_svg(score: int | None, scanned_at: datetime | None = None, *, with_age: bool = False) -> str:
+    """The badge image. No score (enabled but never scanned, or the newest scan assessed nothing) is a grey
+    "unknown" badge, still a valid image; ``with_age`` appends how long ago the shown score was produced."""
+    if score is None:
+        label, color = "unknown", "#9f9f9f"
+    else:
+        label = f"{score} - {_age_label(scanned_at)}" if with_age and scanned_at is not None else str(score)
+        color = "#4c1" if score >= 90 else "#dfb317" if score >= 70 else "#e05d44"
     lw, vw = 62, 14 + 7 * len(label)
     return _BADGE.format(w=lw + vw, lw=lw, vw=vw, color=color, label=label, lx=lw // 2, vx=lw + vw // 2)
 
@@ -372,7 +388,9 @@ def _badge_svg(score: int) -> str:
 _BADGE_CACHE_TTL_SECONDS = 60
 _BADGE_CACHE_MAX_ENTRIES = 1024
 _BADGE_MISS_LIMIT_PER_MINUTE = 60
-_badge_cache: dict[str, tuple[float, int | None]] = {}
+# (score or None for "enabled, nothing scored", when the shown scan was taken), or None for "no badge".
+_BadgeState = tuple[int | None, datetime | None]
+_badge_cache: dict[str, tuple[float, "_BadgeState | None"]] = {}
 # Guards the cache and `_badge_epoch`. The epoch is bumped by every invalidation; a lookup records it
 # before reading the database and only stores its answer if it is unchanged afterwards, so a read that
 # started before an opt-out cannot write the pre-opt-out score back after the entry was dropped. One
@@ -405,7 +423,9 @@ def _current_badge_score(db: Session, row) -> int | None:
     return waivers.refresh_lapsed(db, row.tenant_id, scan, score_hygiene=org_scores_hygiene(org))["score"]
 
 
-def _badge_score(db: Session, request: Request, org_login: str) -> int | None:
+def _badge_state(db: Session, request: Request, org_login: str) -> "_BadgeState | None":
+    """``None`` for a disabled badge or an unknown org (404), else the score (``None`` when nothing was scored yet)
+    and when it was scanned."""
     key = org_login.lower()
     with _badge_lock:
         hit = _badge_cache.get(key)
@@ -417,26 +437,29 @@ def _badge_score(db: Session, request: Request, org_login: str) -> int | None:
     ip = request.client.host if request.client else "unknown"
     check_account_rate_limit(f"badge:{ip}", max_requests=_BADGE_MISS_LIMIT_PER_MINUTE)
     row = db.execute(
-        text("SELECT org_id, tenant_id, score, checks_json FROM public_badge_scan(:login)"), {"login": org_login}
+        text("SELECT org_id, tenant_id, score, checks_json, scanned_at FROM public_badge_state(:login)"), {"login": org_login}
     ).first()
-    score = _current_badge_score(db, row)
+    state = None if row is None else (_current_badge_score(db, row), getattr(row, "scanned_at", None))
     with _badge_lock:
         if epoch == _badge_epoch:
             if len(_badge_cache) >= _BADGE_CACHE_MAX_ENTRIES:
                 _badge_cache.clear()
-            _badge_cache[key] = (time.monotonic(), score)
-    return score
+            _badge_cache[key] = (time.monotonic(), state)
+    return state
 
 
 @router.get("/badges/{org_login}/score.svg")
-def score_badge(org_login: str, request: Request, db: Session = Depends(get_db)):
-    # Disabled, unknown and never-scanned orgs all look identical (404), so the badge can't be used
-    # to discover which orgs exist or have opted out. Only the bare score ever leaves this endpoint.
-    score = _badge_score(db, request, org_login)
-    if score is None:
+def score_badge(org_login: str, request: Request, age: bool = False, db: Session = Depends(get_db)):
+    # Disabled and unknown orgs look identical (404), so the badge can't be used to discover which orgs exist or
+    # have opted out. An org that enabled its badge but has no score yet gets a valid "unknown" image instead of a
+    # broken one: it opted in to being public, and the image says nothing but that. ``?age=1`` adds how long ago the
+    # score was produced. Only the bare score and its age ever leave this endpoint.
+    state = _badge_state(db, request, org_login)
+    if state is None:
         raise HTTPException(status_code=404, detail="Not found")
+    score, scanned_at = state
     return Response(
-        content=_badge_svg(int(score)),
+        content=_badge_svg(score, scanned_at, with_age=age),
         media_type="image/svg+xml",
         headers={"Cache-Control": "public, max-age=300"},
     )

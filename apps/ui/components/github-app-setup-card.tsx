@@ -9,7 +9,7 @@ import { SectionError } from "@/components/section-error"
 import { api } from "@/lib/api/client"
 import { githubWebUrl } from "@/lib/github-web"
 import { isHttpUrl } from "@/lib/safe-url"
-import type { GithubAppManifest, GithubAppStatus } from "@/lib/api/types"
+import type { GithubAppManifest, GithubAppStatus, GithubInstallationHealth } from "@/lib/api/types"
 
 /** Hands the manifest to GitHub the way its manifest flow requires: the browser itself POSTs a form whose
  * `manifest` field is the JSON, so the admin only has to click Create on github.com. */
@@ -31,6 +31,41 @@ const SOURCE_TEXT: Record<GithubAppStatus["source"], string> = {
   env: "Configured through environment variables (GITHUB_APP_*). They take precedence over an App created here.",
   database: "Created from Settings; its credentials are stored encrypted.",
   none: "No GitHub App is set up yet.",
+}
+
+const INSTALLATION_STATE: Record<GithubInstallationHealth["state"], string> = {
+  ok: "Connected",
+  suspended: "Suspended by GitHub: Clevis cannot mint tokens for it until it is unsuspended",
+  not_connected: "Installed on GitHub but not connected in Clevis: an org admin connects it from Settings",
+  gone_on_github: "Stored in Clevis but no longer on GitHub (a missed uninstall): reconnect or remove it",
+}
+
+/** The App's installations on GitHub next to Clevis's own records, so an operator can see why an org fell back
+ * to a pasted token or stopped getting installation tokens. Loaded only once an App is configured. */
+function InstallationHealth() {
+  const q = useQuery<GithubInstallationHealth[]>({
+    queryKey: ["github-app-installations"],
+    queryFn: () => api.githubApp.installations(),
+    retry: false,
+  })
+  if (q.isLoading) return <p className="text-muted-foreground">Checking installations…</p>
+  if (q.isError)
+    return <SectionError message={q.error.message} onRetry={() => q.refetch()} retrying={q.isFetching} />
+  const rows = q.data ?? []
+  if (rows.length === 0) return <p className="text-muted-foreground">The App has no installations yet.</p>
+  return (
+    <div className="flex flex-col gap-1.5">
+      <span className="section-label">Installations</span>
+      <ul className="divide-y divide-border border border-border">
+        {rows.map((r) => (
+          <li key={r.installation_id} className="px-3 py-2">
+            <p className={r.state === "ok" ? "font-medium" : "font-medium text-warning"}>{r.account_login || `#${r.installation_id}`}</p>
+            <p className="text-muted-foreground">{INSTALLATION_STATE[r.state]}</p>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
 }
 
 /** Workspace-admin card: create the GitHub App from Clevis (GitHub's manifest flow), or see exactly which
@@ -124,6 +159,7 @@ export function GithubAppSetupCard() {
             </div>
           )}
           {s.app_check_error && <p className="text-muted-foreground">{s.app_check_error}</p>}
+          {s.configured && <InstallationHealth />}
 
           {s.source !== "env" && (
             <div className="flex flex-col gap-2">

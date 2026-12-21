@@ -11,6 +11,7 @@ from src.core.db import engine
 from src.core.logging import setup_logging
 from src.core.middleware import CookieOriginMiddleware, RequestIdMiddleware, SecurityHeadersMiddleware
 from src.core.key_posture import warn_if_job_secret_key_short
+from src.core.grants_posture import warn_if_grants_missing
 from src.core.rls_posture import warn_if_rls_bypassed
 from src.core.coded_errors import CodedHTTPException, coded_http_exception_handler
 from src.core.validation_errors import validation_error_handler
@@ -56,6 +57,7 @@ from src.routers import (
     waivers,
     webhooks,
     internal_jobs,
+    instance_status,
     operator_health,
     github_app_setup,
     workflow_lint,
@@ -68,6 +70,7 @@ from src.services.membership_reconcile_loop import membership_reconcile_loop
 from src.services.scheduled_scan_loop import scheduled_scan_loop
 from src.services.retention_loop import retention_loop
 from src.services.scan_service import ScanAllErrored
+from src.services.membership_alert_loop import membership_alert_loop
 from src.services.security_alert_loop import security_alert_loop
 from src.services import api_job_runner, retention_sweep
 from src.services.repo_owner_loop import repo_owner_loop
@@ -92,6 +95,8 @@ async def lifespan(_: FastAPI):
         # One-time, best-effort notice when the DB role bypasses RLS (the default deployment); see
         # core/rls_posture.py. Not awaited: an unreachable DB must not delay startup.
         asyncio.create_task(asyncio.to_thread(warn_if_rls_bypassed, engine)),
+        # Same idea for the restricted clevis_api role: names any table it was never granted (core/grants_posture.py).
+        asyncio.create_task(asyncio.to_thread(warn_if_grants_missing, engine)),
         asyncio.create_task(gap_heal_loop()),
         asyncio.create_task(membership_reconcile_loop()),
         # No-op unless digest_cadence is configured.
@@ -111,6 +116,8 @@ async def lifespan(_: FastAPI):
         asyncio.create_task(repo_owner_loop()),
         # Announces newly ingested critical/high security alerts once to alert destinations.
         asyncio.create_task(security_alert_loop()),
+        # Announces removed, demoted, GitHub-revoked and refused-last-admin membership changes once.
+        asyncio.create_task(membership_alert_loop()),
     ]
     try:
         yield
@@ -210,4 +217,5 @@ app.include_router(config.router, prefix="/config", tags=["config"])
 app.include_router(webhooks.router, tags=["webhooks"])
 app.include_router(internal_jobs.router)
 app.include_router(operator_health.router)
+app.include_router(instance_status.router)
 app.include_router(github_app_setup.router)
