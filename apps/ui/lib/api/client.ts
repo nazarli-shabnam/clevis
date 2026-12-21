@@ -1161,6 +1161,14 @@ export const api = {
     patchMe: (name: string) =>
       patch<{ id: number; email: string; name: string | null; is_workspace_admin: boolean }>("/auth/me", { name }),
     revokeSessions: () => post<{ ok: boolean }>("/auth/me/revoke-sessions", {}),
+    // Signs out every other device and returns a fresh token for this one (the old one ends with the rest).
+    revokeOtherSessions: () =>
+      post<{
+        access_token: string
+        user: { id: number; email: string; name: string | null; is_workspace_admin: boolean }
+        pending_invitations: PendingInvitationSummary[]
+        signed_out: number
+      }>("/auth/me/revoke-other-sessions", {}),
     // Sessions Clevis has a record of, most recently used first.
     sessions: () => get<UserSessionOut[]>("/auth/me/sessions"),
     // Ends one other session; 204. The current session is refused (use logout).

@@ -29,6 +29,7 @@ from src.core.auth import (
     require_auth,
     require_workspace_admin,
     revoke_presented_tokens,
+    set_session_cookie,
     start_session,
 )
 from src.core.config import settings
@@ -984,6 +985,46 @@ def revoke_sessions(
     auth_audit.record(db, user, "auth.sessions_revoked_all", request=request, commit=False)
     db.commit()
     return {"ok": True}
+
+
+class RevokeOthersResponse(TokenResponse):
+    # Sessions Clevis had a record of, other than this one, that were ended. Sessions started before sessions were
+    # recorded are ended too but cannot be counted.
+    signed_out: int
+
+
+@router.post("/me/revoke-other-sessions", response_model=RevokeOthersResponse, dependencies=[Depends(rate_limit())])
+def revoke_other_sessions(
+    request: Request,
+    response: Response,
+    current_user: UserOut = Depends(require_auth),
+    current_id: str | None = Depends(current_session_id),
+    db: Session = Depends(get_db),
+):
+    """Sign out every device except this one (#1603). Like a password change, it bumps ``token_version`` so every
+    token ends, including sessions that were never recorded, and hands the caller a fresh token so this device stays
+    signed in. Revoking the listed sessions one by one would leave unrecorded ones valid."""
+    # Locked and refreshed for the same reason as revoke_sessions: the bump is read-modify-write.
+    user = db.query(User).filter(User.id == current_user.id).with_for_update().populate_existing().first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    others = sum(1 for s in session_repo.list_active(db, user.id) if s.jti != current_id)
+    user.token_version += 1
+    session_repo.forget_all(db, user.id)
+    auth_audit.record(
+        db, user, "auth.sessions_revoked_others", request=request, extra={"count": others}, commit=False
+    )
+    db.commit()
+    db.refresh(user)
+    token = start_session(db, request, user)
+    if request.cookies.get(SESSION_COOKIE_NAME):
+        # A browser signed in through GitHub holds its token in a cookie, which the bump just ended.
+        set_session_cookie(response, token)
+    return RevokeOthersResponse(
+        access_token=token,
+        user=UserOut(id=user.id, email=user.email, name=user.name, is_workspace_admin=user.is_workspace_admin),
+        signed_out=others,
+    )
 
 
 class SessionOut(BaseModel):

@@ -13,6 +13,7 @@ const tokensDeleteMock = vi.fn();
 const configGetAllMock = vi.fn();
 const patchMeMock = vi.fn();
 const revokeSessionsMock = vi.fn();
+const revokeOthersMock = vi.fn();
 const sessionsMock = vi.fn();
 const configUpdateMock = vi.fn();
 const githubAppStatusMock = vi.fn();
@@ -54,6 +55,7 @@ vi.mock("@/lib/api/client", () => ({
     auth: {
       patchMe: (...args: unknown[]) => patchMeMock(...args),
       revokeSessions: (...args: unknown[]) => revokeSessionsMock(...args),
+      revokeOtherSessions: (...args: unknown[]) => revokeOthersMock(...args),
       sessions: (...args: unknown[]) => sessionsMock(...args),
       mfaStatus: () => Promise.resolve({ enabled: false, recovery_codes_remaining: 0 }),
       me: (...args: unknown[]) => meMock(...args),
@@ -122,6 +124,7 @@ describe("SettingsPage", () => {
     configGetAllMock.mockReset();
     patchMeMock.mockReset();
     revokeSessionsMock.mockReset();
+    revokeOthersMock.mockReset();
     sessionsMock.mockReset();
     sessionsMock.mockResolvedValue([]);
     meMock.mockReset();
@@ -815,6 +818,46 @@ describe("SettingsPage", () => {
     await waitFor(() => expect(localStorage.getItem(TOKEN_KEY)).toBeNull());
   });
 
+
+  it("signs out other devices after a second click and keeps this one signed in with the fresh token (#1603)", async () => {
+    orgsMineMock.mockResolvedValue([]);
+    installationsListMock.mockResolvedValue([]);
+    tokensListMock.mockResolvedValue([]);
+    configGetAllMock.mockResolvedValue({ worker_poll_seconds: "5", registration_enabled: "true" });
+    revokeOthersMock.mockResolvedValue({
+      access_token: "fresh.token.value",
+      user: { id: 1, email: "owner@example.com", name: null, is_workspace_admin: true },
+      pending_invitations: [],
+      signed_out: 2,
+    });
+
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Sign out of all other devices" }));
+    expect(revokeOthersMock).not.toHaveBeenCalled(); // asks first
+    fireEvent.click(await screen.findByRole("button", { name: /click again to confirm/i }));
+
+    await waitFor(() => expect(revokeOthersMock).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText("Signed out 2 other devices.")).toBeInTheDocument();
+    expect(localStorage.getItem(TOKEN_KEY)).toBe("fresh.token.value"); // still signed in, on the new token
+    expect(revokeSessionsMock).not.toHaveBeenCalled();
+  });
+
+  it("says the other sessions were not revoked when the request fails, and stays signed in (#1603)", async () => {
+    orgsMineMock.mockResolvedValue([]);
+    installationsListMock.mockResolvedValue([]);
+    tokensListMock.mockResolvedValue([]);
+    configGetAllMock.mockResolvedValue({ worker_poll_seconds: "5", registration_enabled: "true" });
+    revokeOthersMock.mockRejectedValue(new Error("Server unavailable"));
+
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Sign out of all other devices" }));
+    fireEvent.click(await screen.findByRole("button", { name: /click again to confirm/i }));
+
+    expect(await screen.findByText(/Your other sessions were not revoked/)).toBeInTheDocument();
+    expect(localStorage.getItem(TOKEN_KEY)).not.toBeNull();
+  });
 
   it("shows an unconfigured message instead of the install button when the App slug isn't set", async () => {
     orgsMineMock.mockResolvedValue([]);
