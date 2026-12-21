@@ -33,6 +33,8 @@ class OutsideCollaboratorsResponse(BaseModel):
     repos_total: int
     # True when the org has more repos than the listing reads (`repos_total` is then "at least").
     repos_total_capped: bool = False
+    # Scanned repos whose collaborators could not be read; their outside collaborators may be missing `repos`.
+    repos_failed: list[str] = []
 
 
 class OrgInvitation(BaseModel):

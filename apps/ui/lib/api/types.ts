@@ -757,6 +757,8 @@ export interface GithubOutsideCollaboratorsResponse {
   repos_total: number
   /** The org has more repos than the listing reads, so `repos_total` is "at least". */
   repos_total_capped?: boolean
+  /** Scanned repos whose collaborators could not be read. */
+  repos_failed?: string[]
 }
 
 export interface GithubOrgInvitation {

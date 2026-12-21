@@ -215,22 +215,31 @@ def list_outside_collaborators(
     repos_scanned = len(scanned_repos)
 
     repos_by_login: dict[str, list[str]] = {c["login"]: [] for c in outside_raw}
-    try:
-        with ThreadPoolExecutor(max_workers=5) as pool:
-            futures = {
-                pool.submit(
-                    client.request_paginated,
-                    f"/repos/{org_login}/{repo['name']}/collaborators",
-                    params={"affiliation": "outside"},
-                ): repo["name"]
-                for repo in scanned_repos
-            }
-            for future, repo_name in futures.items():
-                for collab in future.result():
-                    if collab["login"] in repos_by_login:
-                        repos_by_login[collab["login"]].append(f"{org_login}/{repo_name}")
-    except (httpx.HTTPStatusError, httpx.RequestError) as exc:
-        raise _github_error(exc) from exc
+    # One repo the token cannot read must not hide the whole list: like permission_audit, record the repo in
+    # repos_failed and fail only when none could be read.
+    repos_failed: list[str] = []
+    last_error: httpx.HTTPStatusError | httpx.RequestError | None = None
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        futures = {
+            pool.submit(
+                client.request_paginated,
+                f"/repos/{org_login}/{repo['name']}/collaborators",
+                params={"affiliation": "outside"},
+            ): repo["name"]
+            for repo in scanned_repos
+        }
+        for future, repo_name in futures.items():
+            try:
+                collabs = future.result()
+            except (httpx.HTTPStatusError, httpx.RequestError) as exc:
+                repos_failed.append(repo_name)
+                last_error = exc
+                continue
+            for collab in collabs:
+                if collab["login"] in repos_by_login:
+                    repos_by_login[collab["login"]].append(f"{org_login}/{repo_name}")
+    if last_error is not None and len(repos_failed) == len(scanned_repos):
+        raise _github_error(last_error) from last_error
 
     collaborators = [
         OutsideCollaborator(
@@ -247,6 +256,7 @@ def list_outside_collaborators(
         repos_scanned=repos_scanned,
         repos_total=repos_total,
         repos_total_capped=repos_total >= _MAX_REPOS_LISTED,
+        repos_failed=repos_failed,
     )
 
 

@@ -354,6 +354,13 @@ function GithubRoster({ orgLogin, canReview }: { orgLogin: string; canReview: bo
                 </span>
               </div>
             )}
+            {!!outsideQuery.data?.repos_failed?.length && (
+              <div className="px-4 py-2.5 border-t border-border">
+                <span className="text-xs text-muted-foreground" role="status">
+                  {outsideQuery.data.repos_failed.length} repos could not be scanned ({outsideQuery.data.repos_failed.join(", ")}), so their outside collaborators may be missing
+                </span>
+              </div>
+            )}
           </>
         )
       ) : tab === "pending" ? ((pendingQuery.data?.invitations.length ?? 0) === 0 ? (
