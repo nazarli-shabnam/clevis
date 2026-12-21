@@ -313,7 +313,45 @@ def test_apply_audits_which_repos_were_changed_and_which_failed(db, acme):
     assert json.loads(row.payload) == {
         "applied": ["a"],
         "failed": {"b": "GitHub API error: 403", "c": "GitHub API error: 500"},
+        "preset": {},
+        "save_preset": False,
     }
+
+
+def test_bulk_audit_rows_record_the_normalized_preset_and_save_preset(db, acme):
+    client = _client(db, acme["admin"].id)
+    with patch("src.routers.branch_protection.GitHubClient") as mock:
+        _fake_github(mock, protection_404=True)
+        resp = _post(
+            client,
+            {
+                "repos": ["api"],
+                "dry_run": False,
+                "save_preset": True,
+                "preset": {
+                    "required_pull_request_reviews": {"required_approving_review_count": 2},
+                    "enforce_admins": False,
+                    "allow_force_pushes": True,
+                    "not_a_preset_knob": "ignored",
+                },
+            },
+        )
+    assert resp.status_code == 200
+    expected_preset = {
+        "required_approving_review_count": 2,
+        "enforce_admins": False,
+        "allow_force_pushes": True,
+    }
+    rows = {
+        r.action: json.loads(r.payload)
+        for r in db.query(AuditLog)
+        .filter(AuditLog.action.in_(["branch_protection.bulk_apply", "branch_protection.bulk_result"]))
+        .all()
+    }
+    assert rows["branch_protection.bulk_apply"]["preset"] == expected_preset
+    assert rows["branch_protection.bulk_apply"]["save_preset"] is True
+    assert rows["branch_protection.bulk_result"]["preset"] == expected_preset
+    assert rows["branch_protection.bulk_result"]["save_preset"] is True
 
 
 def test_every_repo_403_becomes_a_400_with_the_permission_hint(db, acme):
