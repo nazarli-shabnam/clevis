@@ -321,6 +321,23 @@ def _run_pages(check, repos, pages):
         return check.run(owner="acme", token="t", repos=repos)
 
 
+def test_ruleset_and_environment_checks_use_repo_full_name():
+    repo = _repo("api", full_name="new-owner/renamed", default_branch="release/v1")
+    paths = []
+
+    def pages(base_url, path, token, items_key=None):
+        paths.append(path)
+        return []
+
+    _run_pages(h.DefaultBranchRulesetRequired(), [repo], pages)
+    _run_pages(h.ProductionEnvironmentProtected(), [repo], pages)
+
+    assert paths == [
+        "/repos/new-owner/renamed/rules/branches/release%2Fv1",
+        "/repos/new-owner/renamed/environments",
+    ]
+
+
 def test_ruleset_check_passes_with_a_review_or_status_rule_and_fails_without():
     pages = _rules_get(
         {
