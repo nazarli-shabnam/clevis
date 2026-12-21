@@ -267,7 +267,7 @@ export default function SecurityPage() {
   const changesQuery = useQuery({
     queryKey: scanChangesKey(scopeOrgLogin),
     queryFn: () => api.analytics.changes(scopeOrgLogin),
-    enabled: scopeOrgLogin !== "" && owner === scopeOrgLogin,
+    enabled: scopeOrgLogin !== "" && owner.toLowerCase() === scopeOrgLogin.toLowerCase(),
     retry: false,
   })
 
@@ -592,7 +592,7 @@ export default function SecurityPage() {
           </div>
         </div>
 
-        {scopeOrgLogin !== "" && owner === scopeOrgLogin && <ScanChangesCard org={scopeOrgLogin} />}
+        {scopeOrgLogin !== "" && owner.toLowerCase() === scopeOrgLogin.toLowerCase() && <ScanChangesCard org={scopeOrgLogin} />}
         {((historyQuery.data?.length ?? 0) > 0 || scanId !== null) && hasOrgLogin(lookupOwner) && (
           <ScanExplorer owner={lookupOwner} scanId={scanId} compareId={compareId} onChange={selectScans} />
         )}
