@@ -357,6 +357,15 @@ To roll back after step 4, keep both keys available: put the old key back in `JO
 
 Back up three things together: the Postgres database, your `.env` (the `DB_*` values, the GitHub App values, and `JOB_SECRET_KEY` / `AUTH_SECRET` if you set them there), and, if **either** of those two is empty in `.env`, the `clevis_job-secret` and `clevis_auth-secret` volumes (a restore from `.env` and the database alone would generate a new key for the empty one and could not read what the old one encrypted). A database backup without `JOB_SECRET_KEY` restores fine but leaves the encrypted values unreadable, as above, and a fresh host generates new keys rather than reusing the old ones. Redis holds only the webhook queue (every delivery is also stored in `webhook_deliveries`, and the re-enqueue sweep recovers rows that missed the queue), so it does not need a backup.
 
+**The scripts.** `scripts/backup.sh` and `scripts/restore.sh` do all of this in one step, for the Compose deployment:
+
+```bash
+sh scripts/backup.sh [output-dir]              # default ./backups; writes clevis-backup-<UTC timestamp>.tgz (0600)
+sh scripts/restore.sh backups/clevis-backup-20260101T000000Z.tgz   # onto a fresh host, with the same .env
+```
+
+The archive holds the `pg_dump` and the `job-secret` and `auth-secret` volumes together (so it contains both secrets: store it like a password, next to your `.env`, which is not included). `backup.sh` refuses to overwrite an existing archive and prints what it saved. `restore.sh` restores the two volumes before anything starts (so `init-secrets` keeps them instead of generating new ones), starts only `db`, waits for it to accept connections, then loads the dump, and stops if a secret volume already holds a different secret or the database already has tables (`--force` overrides both). Afterwards run `docker compose up -d`. If you start the stack with override files, export `COMPOSE_FILE` (for example `COMPOSE_FILE=docker-compose.yml:docker-compose.local.yml`) before running them. CI backs a stack up, destroys it with `docker compose down -v`, restores it and checks the data and both secrets came back. The manual commands the scripts replace:
+
 ```bash
 # Backup (run on the host; writes a plain-SQL dump)
 docker compose exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > clevis-$(date +%F).sql
@@ -382,6 +391,10 @@ To restore onto a fresh volume: set the same `.env` (the same `DB_*`, `API_DB_PA
 
 - The API has request-ID-tagged logs and a health endpoint at `/healthz`.
 - The worker logs each job's outcome (done/failed) as it processes the queue.
+
+### System status page
+
+Settings → System status (workspace admins only, backed by `GET /internal/status`) shows in one place whether the database is reachable, how many jobs are queued and how long the oldest has waited, whether a running job's heartbeat is stale, the jobs that failed in the last 24 hours with their error text, the webhook backlog, whether Redis is up and the event consumer is reporting in, whether SMTP is configured, whether the GitHub App credentials are set and whether the API container can reach GitHub. A row that is not green links back here. Typical causes: a growing queue or no consumer heartbeat means the worker container is down or stuck (`docker compose logs worker`, then `docker compose restart worker`); a webhook backlog with Redis down means Redis needs attention first; "GitHub API not reachable" is the API container's outbound network or `GITHUB_API_BASE`.
 
 ### Operator metrics (`/internal/metrics`)
 

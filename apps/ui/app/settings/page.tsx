@@ -14,6 +14,7 @@ import { PermissionDriftNotice } from "@/components/permission-drift-notice"
 import { PendingInstallationsCard } from "@/components/pending-installations-card"
 import { GithubAppSetupCard } from "@/components/github-app-setup-card"
 import { AdminUsersCard } from "@/components/admin-users-card"
+import { InstanceStatusCard } from "@/components/instance-status-card"
 import { GithubLinkField, githubLinkErrorMessage } from "@/components/github-link-field"
 import { SessionsCard } from "@/components/sessions-card"
 import { SignInActivityCard } from "@/components/signin-activity-card"
@@ -1054,6 +1055,11 @@ export default function SettingsPage() {
         {admin && (
           <SectionAnchor id="github-app">
             <GithubAppSetupCard />
+          </SectionAnchor>
+        )}
+        {admin && (
+          <SectionAnchor id="system-status">
+            <InstanceStatusCard />
           </SectionAnchor>
         )}
         {admin && (
