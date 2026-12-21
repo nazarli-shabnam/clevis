@@ -73,6 +73,7 @@ from src.services import api_job_runner, retention_sweep
 from src.services.repo_owner_loop import repo_owner_loop
 from src.services.saved_token_health_loop import saved_token_health_loop
 from src.services.waiver_expiry_loop import waiver_expiry_loop
+from src.services.invitation_reminder_loop import invitation_reminder_loop
 from src.services.webhook_requeue_loop import webhook_requeue_loop
 
 # CORS allowed origins are a deploy-time security boundary, set via the CORS_ORIGINS env var.
@@ -104,6 +105,8 @@ async def lifespan(_: FastAPI):
         asyncio.create_task(webhook_requeue_loop()),
         # Announces lapsed check waivers once (audit row + alert destinations).
         asyncio.create_task(waiver_expiry_loop()),
+        # Emails invitees a reminder once, a day before their invitation lapses (only when SMTP is configured).
+        asyncio.create_task(invitation_reminder_loop()),
         asyncio.create_task(retention_loop()),
         # Re-checks each saved GitHub PAT against GitHub so an expiring or revoked one is flagged early.
         asyncio.create_task(saved_token_health_loop()),

@@ -27,6 +27,12 @@ def _expiry() -> datetime:
     return datetime.now(timezone.utc) + timedelta(days=lifetime_days())
 
 
+def _reminder_owed() -> datetime | None:
+    """The initial ``reminder_sent_at`` of a new or reissued invitation: NULL (a reminder is owed), except that with
+    a lifetime of one day or less the 24 h before expiry is the whole lifetime, so none is owed."""
+    return datetime.now(timezone.utc) if lifetime_days() <= 1 else None
+
+
 class DuplicatePendingInvitation(Exception):
     """Raised by create() when an active pending invitation already exists for this (org, email).
 
@@ -69,6 +75,7 @@ def create(
         status="pending",
         invited_by_user_id=invited_by_user_id,
         expires_at=_expiry(),
+        reminder_sent_at=_reminder_owed(),
         tenant_id=tenant.id,
     )
     db.add(invitation)
@@ -97,6 +104,7 @@ def reissue(db: Session, invitation: Invitation) -> Invitation:
     _expire_lapsed(db, invitation.org_id, invitation.email, exclude_id=invitation.id)
     invitation.token = secrets.token_urlsafe(32)
     invitation.expires_at = _expiry()
+    invitation.reminder_sent_at = _reminder_owed()
     invitation.status = "pending"
     try:
         db.flush()
