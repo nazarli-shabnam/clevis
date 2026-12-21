@@ -31,7 +31,6 @@ def _make_user(db, email: str) -> UserOut:
     return UserOut(id=user.id, email=user.email, name=user.name, is_workspace_admin=False)
 
 
-
 def _set_repos(mock_client, repos):
     """Make the mocked client's request_paginated return `repos` for the repo listing and delegate the
     per-repo Dependabot alert listing to the test's own `request` side effect, as one call returns it all."""

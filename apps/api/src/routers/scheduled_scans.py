@@ -29,7 +29,6 @@ from src.services.scan_service import classify_check_change, comparable_scans
 router = APIRouter()
 
 
-
 def _settings(org) -> ScheduledScanSettings:
     instance = instance_cadence()
     cadence = effective_cadence(org.scheduled_scans, instance)

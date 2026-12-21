@@ -10,7 +10,6 @@ from src.core.db import SessionLocal, engine, get_db, session_user_id, set_sessi
 from src.core.rbac import set_tenant_session_context
 
 
-
 @pytest.fixture(autouse=True)
 def _fresh_pool():
     # These tests deliberately warm several idle connections; other tests (test_db_get_db) assume a

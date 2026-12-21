@@ -156,7 +156,6 @@ def test_does_not_auto_fix_when_the_workflow_declares_write_permissions():
     assert result.findings and not result.fixable
 
 
-
 def _alias_bomb(levels=9, width=9):
     """YAML anchors where each level lists the previous one `width` times: a few hundred bytes that
     stand for width**levels elements once something expands them (str() of the parsed value does)."""
