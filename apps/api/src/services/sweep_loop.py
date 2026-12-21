@@ -53,8 +53,19 @@ def _record_tick(label: str, interval_seconds: int, error: BaseException | None)
         values["last_ok_at"] = now
     try:
         with SessionLocal() as db:
+            # Bound the write: a status row locked by another transaction must fail this best-effort record fast
+            # instead of holding the loop back from its next sweep.
+            db.execute(text("SET LOCAL lock_timeout = '2s'"))
+            db.execute(text("SET LOCAL statement_timeout = '5s'"))
             stmt = insert(BackgroundLoopStatus).values(**values)
-            db.execute(stmt.on_conflict_do_update(index_elements=["label"], set_={k: v for k, v in values.items() if k != "label"}))
+            db.execute(
+                stmt.on_conflict_do_update(
+                    index_elements=["label"],
+                    set_={k: v for k, v in values.items() if k != "label"},
+                    # A replica's delayed write must not replace a newer tick another replica already recorded.
+                    where=BackgroundLoopStatus.last_tick_at <= now,
+                )
+            )
             db.commit()
     except Exception:
         log.exception("%s sweep loop could not record its tick", label)

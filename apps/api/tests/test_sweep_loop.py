@@ -216,6 +216,20 @@ def test_the_next_good_tick_clears_the_error(db):
     assert row.last_ok_at is not None
 
 
+def test_a_delayed_write_does_not_replace_a_newer_tick(db):
+    from datetime import datetime, timedelta, timezone
+
+    newer = datetime.now(timezone.utc) + timedelta(minutes=5)
+    db.add(BackgroundLoopStatus(label="unit-loop", last_tick_at=newer, last_ok_at=None, last_error="newer failure", interval_seconds=900))
+    db.commit()
+
+    _record(db, "unit-loop", 900, None)  # stamped "now", i.e. older than the row above
+
+    row = _status(db, "unit-loop")
+    assert row.last_error == "newer failure"
+    assert row.last_tick_at == newer
+
+
 def test_record_tick_never_raises():
     with patch("src.services.sweep_loop.SessionLocal", side_effect=RuntimeError("db down")):
         sweep_loop._record_tick("unit-loop", 900, None)
