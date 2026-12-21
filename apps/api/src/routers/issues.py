@@ -30,7 +30,7 @@ from src.services.token_resolution import (
 router = APIRouter()
 
 
-# How many open issues are read looking for the marker: newest first, so a duplicate of something filed recently is
+# How many open items (pull requests count: the list endpoint returns both) are read looking for the marker: newest first, so a duplicate of something filed recently is
 # always found; an issue buried under more open ones than this is not, and a second one is filed.
 _MAX_ISSUES_SCANNED = 300
 
@@ -51,7 +51,8 @@ class CreateIssueResponse(BaseModel):
 
 
 def finding_marker(check_id: str, repo: str) -> str:
-    return f"<!-- clevis:finding={check_id}:{repo} -->"
+    # GitHub repository names are case-insensitive, so `API` and `api` must produce the same marker.
+    return f"<!-- clevis:finding={check_id}:{repo.lower()} -->"
 
 
 @router.post("/me/repos/{owner}/{repo}/issues", response_model=CreateIssueResponse, status_code=201)

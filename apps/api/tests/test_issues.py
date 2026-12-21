@@ -229,3 +229,9 @@ def test_a_check_id_that_could_break_out_of_the_comment_is_refused(client, db, u
         "/me/repos/acme/api/issues", json={"title": "x", "token": "ghp_admin", "check_id": "a --> <script>"}
     )
     assert resp.status_code == 422
+
+
+def test_the_finding_marker_ignores_the_repository_name_case():
+    from src.routers.issues import finding_marker
+
+    assert finding_marker("check", "API") == finding_marker("check", "api")
