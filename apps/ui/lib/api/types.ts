@@ -1,4 +1,13 @@
 /** One of the caller's signed-in sessions (`GET /auth/me/sessions`). */
+export interface SignInActivityOut {
+  id: number
+  created_at: string | null
+  /** The audit action, e.g. "auth.login" or "auth.login_failed". */
+  event: string
+  ip: string | null
+  user_agent: string | null
+}
+
 export interface AdminUserOut {
   id: number
   email: string
