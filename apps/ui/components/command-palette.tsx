@@ -11,10 +11,11 @@ import { toast } from "@/components/ui/toast"
 import { notificationsKey } from "@/lib/use-notifications"
 import { useActiveScope } from "@/lib/active-scope"
 import { useAuth } from "@/lib/auth-context"
-import { membersHref, orgSettingsHref } from "@/lib/members-href"
+import { adminOrgLogin, membersHref, orgSettingsHref } from "@/lib/members-href"
 import { NAV_GROUPS } from "@/lib/nav-items"
 import { chordFor } from "@/lib/shortcuts"
 import { rankCommands, type Command } from "@/lib/command-palette"
+import { settingsCommands } from "@/lib/settings-palette"
 import type { InstallationMeta, MyOrgMembership } from "@/lib/api/types"
 
 const MAX_RESULTS = 50
@@ -143,7 +144,12 @@ export function CommandPalette() {
         href: `/repos/${encodeURIComponent(owner)}~${encodeURIComponent(name)}`,
       }
     })
-    return [...pages, ...actions, ...scopes, ...repos]
+    // Settings sections: the caller's own, the instance ones for a workspace admin, the active org's for an admin of it.
+    const settings = settingsCommands({
+      isWorkspaceAdmin: Boolean(user?.is_workspace_admin),
+      org: adminOrgLogin(memberships, scope),
+    })
+    return [...pages, ...settings, ...actions, ...scopes, ...repos]
   }, [user?.is_workspace_admin, user?.email, memberships, installs, scope, org, reposQuery.data])
 
   const ranked = useMemo(() => rankCommands(commands, query), [commands, query])

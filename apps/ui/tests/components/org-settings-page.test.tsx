@@ -47,6 +47,7 @@ vi.mock("@/lib/api/client", () => ({
 }));
 vi.mock("@/lib/use-digest-settings", () => ({ useDigestSettings: () => ({ data: undefined }) }));
 
+import { settingsCommands } from "@/lib/settings-palette";
 import OrgSettingsPage from "@/app/settings/org/[login]/settings/page";
 import OrgMembersPage from "@/app/settings/org/[login]/members/page";
 
@@ -80,6 +81,16 @@ describe("org Settings page (#1130)", () => {
       for (const c of cards) expect(section.querySelector(`[data-testid="${c}"]`)).not.toBeNull();
       expect(screen.getByRole("link", { name: new RegExp(`^${section.querySelector("h2")!.textContent}$`) })).toHaveAttribute("href", `#${id}`);
     }
+  });
+
+  it("has an anchor for every org Settings entry the command palette offers (#2055)", async () => {
+    renderWith(<OrgSettingsPage />);
+    await screen.findByTestId("hygiene");
+    const orgEntries = settingsCommands({ isWorkspaceAdmin: false, org: "acme" }).filter((c) =>
+      c.href?.startsWith("/settings/org/"),
+    );
+    expect(orgEntries.length).toBe(6);
+    for (const cmd of orgEntries) expect(document.getElementById(String(cmd.href).split("#")[1]), String(cmd.href)).not.toBeNull();
   });
 
   it("explains to a plain member that settings are admin-only, mounting no card", async () => {

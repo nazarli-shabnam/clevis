@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { inviteMembersHref, membersHref, orgRoleFor, orgSettingsHref } from "@/lib/members-href"
+import { adminOrgLogin, inviteMembersHref, membersHref, orgRoleFor, orgSettingsHref } from "@/lib/members-href"
 import type { MyOrgMembership } from "@/lib/api/types"
 
 const admin = (org_login: string): MyOrgMembership => ({ org_login, role: "admin" })
@@ -91,5 +91,13 @@ describe("orgSettingsHref (#2050)", () => {
   it("is null for a plain member or someone with no org, who could only read 'limited to admins'", () => {
     expect(orgSettingsHref([member("acme")], { kind: "org", login: "acme" })).toBeNull()
     expect(orgSettingsHref([], { kind: "personal", login: "octocat" })).toBeNull()
+  })
+})
+
+describe("adminOrgLogin (#2055)", () => {
+  it("names the active org when administered, else the first administered, else null", () => {
+    expect(adminOrgLogin([admin("acme"), admin("widgets")], { kind: "org", login: "widgets" })).toBe("widgets")
+    expect(adminOrgLogin([member("acme"), admin("widgets")], { kind: "org", login: "acme" })).toBe("widgets")
+    expect(adminOrgLogin([member("acme")], { kind: "org", login: "acme" })).toBeNull()
   })
 })
