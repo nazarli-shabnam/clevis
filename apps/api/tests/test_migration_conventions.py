@@ -51,21 +51,30 @@ def _target_binds_name(target: ast.AST, name: str) -> bool:
     return False
 
 
+def _pattern_binds_name(pattern: ast.pattern, name: str) -> bool:
+    if isinstance(pattern, ast.MatchAs):
+        return pattern.name == name or (
+            pattern.pattern is not None and _pattern_binds_name(pattern.pattern, name)
+        )
+    if isinstance(pattern, ast.MatchStar):
+        return pattern.name == name
+    if isinstance(pattern, ast.MatchMapping):
+        return pattern.rest == name or any(
+            _pattern_binds_name(sub, name) for sub in pattern.patterns
+        )
+    if isinstance(pattern, (ast.MatchSequence, ast.MatchOr)):
+        return any(_pattern_binds_name(sub, name) for sub in pattern.patterns)
+    if isinstance(pattern, ast.MatchClass):
+        return any(_pattern_binds_name(sub, name) for sub in pattern.patterns) or any(
+            _pattern_binds_name(sub, name) for sub in pattern.kwd_patterns
+        )
+    return False
+
+
 def _expr_has_named_binding(node: ast.AST, name: str) -> bool:
-    # Do not descend into nested scopes (functions, classes, lambdas, comprehensions).
-    if isinstance(
-        node,
-        (
-            ast.FunctionDef,
-            ast.AsyncFunctionDef,
-            ast.ClassDef,
-            ast.Lambda,
-            ast.ListComp,
-            ast.SetComp,
-            ast.DictComp,
-            ast.GeneratorExp,
-        ),
-    ):
+    # Do not descend into nested function/class/lambda scopes.
+    # Comprehensions intentionally stay traversed because `:=` binds in the enclosing scope.
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
         return False
     if isinstance(node, ast.NamedExpr) and node.target.id == name:
         return True
@@ -157,6 +166,12 @@ def _extract_revision_assignments(path: Path) -> list[str | None]:
                 if _expr_has_named_binding(node.subject, "revision"):
                     assignments.append(None)
                 for case in node.cases:
+                    if _pattern_binds_name(case.pattern, "revision"):
+                        assignments.append(None)
+                    if case.guard is not None and _expr_has_named_binding(
+                        case.guard, "revision"
+                    ):
+                        assignments.append(None)
                     _visit_statements(case.body, conditional=True)
             elif isinstance(node, ast.Expr):
                 if _expr_has_named_binding(node.value, "revision"):
@@ -272,6 +287,9 @@ def test_conditional_revision_assignment_is_rejected(tmp_path: Path) -> None:
         ("for_target", 'for revision in ("0200a",):\n    pass\n'),
         ("with_alias", 'with object() as revision:\n    pass\n'),
         ("walrus", 'if (revision := "0200a"):\n    pass\n'),
+        ("comp_walrus", '[(revision := "0200a") for _ in range(1)]\n'),
+        ("match_capture", 'match "0200a":\n    case revision:\n        pass\n'),
+        ("match_guard", 'match 1:\n    case _ if (revision := "0200a"):\n        pass\n'),
         ("import_alias", "from os import name as revision\n"),
     ],
 )
