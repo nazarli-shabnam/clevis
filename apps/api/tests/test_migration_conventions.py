@@ -39,24 +39,56 @@ GRANDFATHERED_REVISIONS: frozenset[str] = frozenset(
 def _extract_revision_assignments(path: Path) -> list[str | None]:
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     assignments: list[str | None] = []
-    for node in tree.body:
-        if isinstance(node, ast.Assign):
-            for target in node.targets:
-                if isinstance(target, ast.Name) and target.id == "revision":
-                    if isinstance(node.value, ast.Constant) and isinstance(
-                        node.value.value, str
+
+    def _visit_statements(stmts: list[ast.stmt], conditional: bool) -> None:
+        for node in stmts:
+            # Never descend into function/class bodies: local bindings do not
+            # set the Alembic module-level `revision` attribute.
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+            if isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name) and target.id == "revision":
+                        if (
+                            not conditional
+                            and isinstance(node.value, ast.Constant)
+                            and isinstance(node.value.value, str)
+                        ):
+                            assignments.append(node.value.value)
+                        else:
+                            assignments.append(None)
+            elif isinstance(node, ast.AnnAssign):
+                if isinstance(node.target, ast.Name) and node.target.id == "revision":
+                    if (
+                        not conditional
+                        and isinstance(node.value, ast.Constant)
+                        and isinstance(node.value.value, str)
                     ):
                         assignments.append(node.value.value)
                     else:
                         assignments.append(None)
-        elif isinstance(node, ast.AnnAssign):
-            if isinstance(node.target, ast.Name) and node.target.id == "revision":
-                if isinstance(node.value, ast.Constant) and isinstance(
-                    node.value.value, str
-                ):
-                    assignments.append(node.value.value)
-                else:
+            elif isinstance(node, ast.AugAssign):
+                if isinstance(node.target, ast.Name) and node.target.id == "revision":
                     assignments.append(None)
+            elif isinstance(node, ast.If):
+                _visit_statements(node.body, conditional=True)
+                _visit_statements(node.orelse, conditional=True)
+            elif isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
+                _visit_statements(node.body, conditional=True)
+                _visit_statements(node.orelse, conditional=True)
+            elif isinstance(node, (ast.With, ast.AsyncWith)):
+                _visit_statements(node.body, conditional=True)
+            elif isinstance(node, (ast.Try, ast.TryStar)):
+                _visit_statements(node.body, conditional=True)
+                for handler in node.handlers:
+                    _visit_statements(handler.body, conditional=True)
+                _visit_statements(node.orelse, conditional=True)
+                _visit_statements(node.finalbody, conditional=True)
+            elif isinstance(node, ast.Match):
+                for case in node.cases:
+                    _visit_statements(case.body, conditional=True)
+
+    _visit_statements(tree.body, conditional=False)
     return assignments
 
 
@@ -136,6 +168,38 @@ def test_repeated_revision_assignment_is_rejected(tmp_path: Path) -> None:
     violations = find_invalid_revisions(tmp_path)
     assert violations, "Expected repeated revision assignment to be rejected"
     assert any("multiple top-level" in v for v in violations)
+
+
+def test_augmented_revision_assignment_is_rejected(tmp_path: Path) -> None:
+    bad = tmp_path / "0200_augmented_revision.py"
+    bad.write_text(
+        'revision = "0200"\nrevision += "a"\ndown_revision = "0199"\n',
+        encoding="utf-8",
+    )
+    violations = find_invalid_revisions(tmp_path)
+    assert violations, "Expected augmented revision assignment to be rejected"
+    assert any("multiple top-level" in v for v in violations)
+
+
+def test_conditional_revision_assignment_is_rejected(tmp_path: Path) -> None:
+    bad = tmp_path / "0200_conditional_revision.py"
+    bad.write_text(
+        'if True:\n    revision = "0200a"\ndown_revision = "0199"\n',
+        encoding="utf-8",
+    )
+    violations = find_invalid_revisions(tmp_path)
+    assert violations, "Expected conditional revision assignment to be rejected"
+    assert any("missing string" in v for v in violations)
+
+
+def test_function_local_revision_is_ignored(tmp_path: Path) -> None:
+    good = tmp_path / "0200_valid_with_helper.py"
+    good.write_text(
+        'revision = "0200"\ndown_revision = "0199"\n\ndef helper():\n    revision = "bad"\n    return revision\n',
+        encoding="utf-8",
+    )
+    violations = find_invalid_revisions(tmp_path)
+    assert not violations, f"Unexpected violations: {violations}"
 
 
 def test_multiple_heads_are_rejected(tmp_path: Path) -> None:
