@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect } from "react"
+import { useEffect, useState } from "react"
 
 export interface NavSection {
   id: string
@@ -20,18 +20,43 @@ function hashTarget(ids: readonly string[]): string | null {
   return ids.includes(id) ? id : null
 }
 
+// The section last in view on this page, kept for the browser session so coming back to a long page lands where you were.
+const rememberKey = () => `clevis.section:${window.location.pathname}`
+
+function remembered(ids: readonly string[]): string | null {
+  try {
+    const id = window.sessionStorage.getItem(rememberKey())
+    return id !== null && ids.includes(id) ? id : null
+  } catch {
+    return null // storage blocked
+  }
+}
+
+// The first section is the top of the page, where a visit starts anyway: remember nothing rather than scroll back to it.
+function remember(id: string, first: boolean) {
+  try {
+    if (first) window.sessionStorage.removeItem(rememberKey())
+    else window.sessionStorage.setItem(rememberKey(), id)
+  } catch {
+    // storage blocked or full: remembering is a convenience only
+  }
+}
+
 // How long a deep link keeps following the section while the cards above it load and grow.
 const SETTLE_MS = 4000
 
 /** A sticky row of in-page links, one per section; the ids are the anchors (`/settings#sessions`). */
 export function SectionNav({ sections, label = "Settings sections" }: { sections: readonly NavSection[]; label?: string }) {
   const idsKey = sections.map((s) => s.id).join(",")
+  const [active, setActive] = useState<string | null>(null)
 
   // The anchors are in the first render, but the cards above them fill in later, and the browser's own jump on load
   // ran before there was anything to land on. So scroll to the section named in the URL, then keep it in view
   // while the page's height changes, until it has settled or the person scrolls themselves.
   useEffect(() => {
-    const id = hashTarget(idsKey.split(","))
+    // The address bar's #fragment wins over the remembered section.
+    const ids = idsKey.split(",")
+    const id = hashTarget(ids) ?? remembered(ids)
     const el = id ? document.getElementById(id) : null
     if (!el) return
     let following = true
@@ -55,10 +80,41 @@ export function SectionNav({ sections, label = "Settings sections" }: { sections
     }
   }, [idsKey])
 
+  // Highlight the section in view: the first one (in nav order) crossing a band near the top of the viewport.
+  useEffect(() => {
+    if (typeof IntersectionObserver === "undefined") return
+    const ids = idsKey.split(",")
+    const inView = new Set<string>()
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) inView.add(entry.target.id)
+          else inView.delete(entry.target.id)
+        }
+        const current = ids.find((id) => inView.has(id))
+        if (current) {
+          setActive(current)
+          remember(current, current === ids[0])
+        }
+      },
+      { rootMargin: "-15% 0px -70% 0px" },
+    )
+    for (const id of ids) {
+      const el = document.getElementById(id)
+      if (el) observer.observe(el)
+    }
+    return () => observer.disconnect()
+  }, [idsKey])
+
   const linkClass =
     "text-xs font-medium px-2.5 py-1 rounded-md border border-transparent text-muted-foreground hover:bg-elevated hover:text-foreground transition-colors"
   const link = (s: NavSection) => (
-    <a key={s.id} href={`#${s.id}`} className={linkClass}>
+    <a
+      key={s.id}
+      href={`#${s.id}`}
+      aria-current={active === s.id ? "location" : undefined}
+      className={active === s.id ? `${linkClass} bg-elevated text-foreground` : linkClass}
+    >
       {s.label}
     </a>
   )
