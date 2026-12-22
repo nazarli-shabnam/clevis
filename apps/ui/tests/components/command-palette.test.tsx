@@ -138,6 +138,16 @@ describe("CommandPalette", () => {
     expect(push).toHaveBeenCalledWith("/settings/org/acme/members");
   });
 
+  it("offers Org settings for an org the caller administers (#2050)", async () => {
+    renderPalette();
+    openWithKey();
+    const input = await screen.findByRole("combobox");
+    fireEvent.change(input, { target: { value: "org settings" } });
+    await waitFor(() => expect(screen.getByRole("option", { name: /Org settings/ })).toBeInTheDocument());
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(push).toHaveBeenCalledWith("/settings/org/acme/settings");
+  });
+
   it("does not fetch repositories for a personal scope", async () => {
     scope = { kind: "personal", login: "octocat" };
     renderPalette();

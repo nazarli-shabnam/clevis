@@ -252,6 +252,48 @@ function useMyOrgMemberships() {
   })
 }
 
+// The org settings sections, as deep links (ids match the sections of /settings/org/<login>/settings).
+const ORG_SETTINGS_LINKS = [
+  ["access", "Members and access"],
+  ["scanning", "Scanning"],
+  ["notifications", "Notifications and digest"],
+  ["automation", "Automation"],
+  ["waivers", "Waivers"],
+  ["health", "Health and evidence"],
+] as const
+
+/** A shortcut to each section of every org the caller administers; org settings are otherwise two clicks away. */
+function OrgSettingsShortcuts() {
+  const { data: memberships = [] } = useMyOrgMemberships()
+  const adminOrgs = memberships.filter((m) => m.role === "admin")
+  if (adminOrgs.length === 0) return null
+  return (
+    <div className="card mb-4">
+      <div className="px-4 py-3 border-b border-border">
+        <span className="section-label">Organization settings</span>
+        <p className="text-xs text-muted-foreground mt-0.5">Scanning, alerts, automation and waivers are set per organization.</p>
+      </div>
+      <ul className="divide-y divide-border">
+        {adminOrgs.map((m) => (
+          <li key={m.org_login} className="px-4 py-2.5 flex flex-wrap items-center gap-x-4 gap-y-1">
+            <span className="font-mono text-xs text-foreground/80 mr-auto">{m.org_login}</span>
+            {ORG_SETTINGS_LINKS.map(([id, label]) => (
+              <Link
+                key={id}
+                href={`/settings/org/${encodeURIComponent(m.org_login)}/settings#${id}`}
+                className="text-xs text-primary hover:underline"
+                aria-label={`${label} for ${m.org_login}`}
+              >
+                {label}
+              </Link>
+            ))}
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
 function OrgMembershipsSection() {
   const queryClient = useQueryClient()
   const { data: memberships = [], isLoading, isError, error, isFetching, refetch } = useMyOrgMemberships()
@@ -1012,6 +1054,7 @@ export default function SettingsPage() {
           {linkResult.text}
         </div>
       )}
+      <OrgSettingsShortcuts />
       <SectionNav sections={sections} />
       <div className="flex flex-col gap-6">
         <SectionAnchor id="profile">
