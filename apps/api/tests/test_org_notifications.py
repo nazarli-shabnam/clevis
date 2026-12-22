@@ -553,7 +553,8 @@ def test_a_wider_window_and_limit_reach_older_and_more_items(db, world):
     # The 40-day-old alert is also past its SLA, which is its own (sla_breach) item.
     alerts = [i for i in wide["items"] if i["kind"] == "critical_alert"]
     assert len(alerts) == 61
-    assert alerts[-1]["at"].startswith((NOW - timedelta(days=40)).strftime("%Y-%m-%d"))
+    # `at` is an instant, rendered in the session zone; compare it as one, not by date prefix.
+    assert abs(datetime.fromisoformat(alerts[-1]["at"]) - (NOW - timedelta(days=40))) < timedelta(seconds=1)
 
 
 def test_window_and_limit_are_bounded(db, world):

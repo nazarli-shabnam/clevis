@@ -261,7 +261,9 @@ def test_a_naive_expiry_is_read_as_utc_not_the_database_timezone(db, world):
     resp = admin.post("/orgs/acme-w/waivers", json=_body(expires_at=naive))
     assert resp.status_code == 201
     stored = db.query(CheckWaiver).one().expires_at
-    assert stored.tzinfo is not None and stored.utcoffset() == timedelta(0)
+    # timestamptz comes back in the session zone, so compare the instant, not the offset.
+    assert stored.tzinfo is not None
+    assert stored.astimezone(timezone.utc) == datetime.fromisoformat(naive).replace(tzinfo=timezone.utc)
 
 
 def test_creating_waivers_takes_the_per_tenant_lock_before_counting(db, world):
