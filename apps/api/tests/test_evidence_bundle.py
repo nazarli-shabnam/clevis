@@ -322,19 +322,28 @@ def test_evidence_reports_confirmed_and_unknown_repo_truncation(db, world):
         (
             "repository_default_branch_protection_enabled",
             {"checked": 63, "protected": 2, "unknown": 1},
-            "true",
+            "unknown",
+        ),
+        (
+            "repository_default_branch_protection_enabled",
+            {"checked": 24, "protected": 0, "unknown": 0},
+            "unknown",
         ),
         (
             "repository_secret_scanning_enabled",
             {"total": 30, "enabled": 5, "unknown": 10},
             "false",
         ),
-        ("repository_default_branch_no_force_push", {"force_push_allowed": 26}, "true"),
-        ("repository_code_scanning_alerts_clear", {"repos_with_alerts": 60}, "true"),
+        (
+            "repository_default_branch_no_force_push",
+            {"force_push_allowed": 26},
+            "unknown",
+        ),
+        ("repository_code_scanning_alerts_clear", {"repos_with_alerts": 60}, "unknown"),
         ("repository_dependabot_alerts_clear", {"high": 60}, "unknown"),
     ],
 )
-def test_evidence_uses_exact_legacy_repo_counts_where_available(
+def test_evidence_treats_legacy_repo_counts_as_upper_bounds(
     db, world, check_id, counters, expected
 ):
     names = [f"repo-{i:02d}" for i in range(25)]
@@ -344,13 +353,52 @@ def test_evidence_uses_exact_legacy_repo_counts_where_available(
     resp = _client(db, world["users"]["admin"]).get("/orgs/acme-ev/evidence")
     z, manifest = _bundle(resp)
     assert _rows(z, "failed_checks.csv")[0]["repos_truncated"] == expected
-    assert manifest["truncated"] is (expected == "true")
-    assert manifest["files"]["failed_checks.csv"]["repos_truncated"] is (
-        expected == "true"
-    )
-    assert manifest["files"]["failed_checks.csv"][
-        "repos_truncation_unknown_rows"
-    ] == int(expected == "unknown")
+    assert resp.headers["x-evidence-truncated"] == "false"
+    assert manifest["truncated"] is False
+    assert manifest["files"]["failed_checks.csv"] == {
+        "rows": 1,
+        "truncated": False,
+        "repos_truncated": False,
+        "repos_truncation_unknown_rows": int(expected == "unknown"),
+    }
+
+
+@pytest.mark.parametrize(
+    "confirmed", [False, True], ids=["legacy-duplicate", "explicit-omission"]
+)
+def test_evidence_distinguishes_legacy_duplicates_from_confirmed_omissions(
+    db, world, confirmed
+):
+    names = [f"r{i:02d}" for i in range(25)]
+    affected = [*names, "r25" if confirmed else "r24"]
+    value = {
+        "repos": sorted(affected)[:25],
+        "checked": len(affected),
+        "protected": 0,
+        "unknown": 0,
+    }
+    if confirmed:
+        value["affected_repo_count"] = len(set(affected))
+    check = {
+        "id": "repository_default_branch_protection_enabled",
+        "status": "fail",
+        "value": value,
+    }
+    _scan(db, world["acme"], 50, checks=[check])
+
+    resp = _client(db, world["users"]["admin"]).get("/orgs/acme-ev/evidence")
+    z, manifest = _bundle(resp)
+    row = _rows(z, "failed_checks.csv")[0]
+    assert row["repos"] == "; ".join(names)
+    assert row["repos_truncated"] == ("true" if confirmed else "unknown")
+    assert resp.headers["x-evidence-truncated"] == ("true" if confirmed else "false")
+    assert manifest["truncated"] is confirmed
+    assert manifest["files"]["failed_checks.csv"] == {
+        "rows": 1,
+        "truncated": confirmed,
+        "repos_truncated": confirmed,
+        "repos_truncation_unknown_rows": int(not confirmed),
+    }
 
 
 @pytest.mark.parametrize(

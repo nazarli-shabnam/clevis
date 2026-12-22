@@ -74,8 +74,8 @@ def _iso(value: datetime | None) -> str:
     return value.isoformat() if value else ""
 
 
-# Historical checks with exact repo counters. Dependabot counters count alerts, not repos.
-# For each tuple, subtract the remaining counters from the first to get affected repos.
+# Historical checks with repo-entry counters. Dependabot counters count alerts, not repo entries.
+# For each tuple, subtract the remaining counters from the first to get affected entries.
 _LEGACY_REPO_COUNTERS = {
     "repository_default_branch_protection_enabled": ("checked", "protected", "unknown"),
     "repository_secret_scanning_enabled": ("total", "enabled"),
@@ -144,7 +144,7 @@ def _repos_truncated(
     if malformed or any(len(retained) > bound for bound in bounds):
         return "unknown"
     if historical is not None:
-        return historical > len(retained)
+        return False if historical == len(retained) else "unknown"
     if len(retained) >= MAX_AFFECTED_REPOS:
         return "unknown"
     if not retained and (fields or check_id == "repository_dependabot_alerts_clear"):
