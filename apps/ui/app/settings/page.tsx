@@ -60,24 +60,17 @@ function ProfileSection() {
   const [isSaving, setIsSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const savedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  const [revokeArmed, setRevokeArmed] = useState(false)
+  const [confirmRevoke, setConfirmRevoke] = useState(false)
 
   const revokeSessions = useMutation({
     mutationFn: () => api.auth.revokeSessions(),
     // Bumping token_version invalidates this device's token too, so log out locally.
     onSuccess: () => logout(),
-    // Back to the first click so the admin can retry; the error is shown below the button.
-    onError: () => setRevokeArmed(false),
+    // The dialog closes either way; a failure is shown below the button so the person can retry.
+    onSettled: () => setConfirmRevoke(false),
   })
 
   useEffect(() => () => clearTimeout(savedTimer.current), [])
-
-  // Auto-disarm if not confirmed within a few seconds (same as the cache-clear confirm).
-  useEffect(() => {
-    if (!revokeArmed) return
-    const timer = setTimeout(() => setRevokeArmed(false), 4000)
-    return () => clearTimeout(timer)
-  }, [revokeArmed])
 
   useEffect(() => {
     setName(user?.name || "")
@@ -148,22 +141,9 @@ function ProfileSection() {
           Invalidates every session on every device, including this one — signs you out
           everywhere. Use this if a device was lost or a session token may have leaked.
         </p>
-        <Button
-          variant="destructive"
-          onClick={() => {
-            if (revokeArmed) {
-              setRevokeArmed(false)
-              revokeSessions.mutate()
-            } else {
-              setRevokeArmed(true)
-            }
-          }}
-          disabled={revokeSessions.isPending}
-        >
+        <Button variant="destructive" onClick={() => setConfirmRevoke(true)} disabled={revokeSessions.isPending}>
           {revokeSessions.isPending ? (
             <><CircleNotch className="size-3.5 animate-spin" />Signing out…</>
-          ) : revokeArmed ? (
-            "Click again to confirm"
           ) : (
             "Sign out of all devices"
           )}
@@ -174,6 +154,15 @@ function ProfileSection() {
             {revokeSessions.error instanceof Error ? revokeSessions.error.message : "Please try again."}
           </p>
         )}
+        <ConfirmDialog
+          open={confirmRevoke}
+          onOpenChange={setConfirmRevoke}
+          title="Sign out of all devices?"
+          description="Every session on every device, including this one, ends now. You will have to sign in again."
+          confirmLabel="Sign out everywhere"
+          pending={revokeSessions.isPending}
+          onConfirm={() => revokeSessions.mutate()}
+        />
       </div>
     </div>
   )
@@ -728,6 +717,7 @@ function SavedTokensSection() {
             : ""
         }
         confirmLabel="Delete token"
+        typeToConfirm={confirmDeleteOrg ?? undefined}
         onConfirm={() => {
           if (confirmDeleteOrg) remove.mutate(confirmDeleteOrg)
           setConfirmDeleteOrg(null)

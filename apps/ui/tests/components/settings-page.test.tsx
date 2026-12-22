@@ -1001,7 +1001,7 @@ describe("SettingsPage", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Linking your GitHub account failed");
   });
 
-  it("requires a second click to confirm revoking all sessions, then calls the endpoint", async () => {
+  it("asks in a dialog before revoking all sessions, can be cancelled with Escape, then calls the endpoint (#2054)", async () => {
     orgsMineMock.mockResolvedValue([]);
     installationsListMock.mockResolvedValue([]);
     tokensListMock.mockResolvedValue([]);
@@ -1011,17 +1011,24 @@ describe("SettingsPage", () => {
     renderPage();
 
     const revokeButton = await screen.findByRole("button", { name: /sign out of all devices/i });
+    revokeButton.focus();
     fireEvent.click(revokeButton);
     expect(revokeSessionsMock).not.toHaveBeenCalled();
-    expect(await screen.findByRole("button", { name: /click again to confirm/i })).toBeInTheDocument();
+    expect(await screen.findByText("Sign out of all devices?")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /click again to confirm/i }));
+    // Escape cancels without calling the endpoint, and focus goes back to the button that opened it.
+    fireEvent.keyDown(screen.getByRole("alertdialog"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByText("Sign out of all devices?")).not.toBeInTheDocument());
+    expect(revokeSessionsMock).not.toHaveBeenCalled();
+    await waitFor(() => expect(revokeButton).toHaveFocus());
+
+    fireEvent.click(revokeButton);
+    fireEvent.click(await screen.findByRole("button", { name: "Sign out everywhere" }));
 
     await waitFor(() => expect(revokeSessionsMock).toHaveBeenCalledTimes(1));
     // logout() clears the token, which removes the authenticated Settings page entirely.
     await waitFor(() => expect(localStorage.getItem(TOKEN_KEY)).toBeNull());
   });
-
 
   it("shows an unconfigured message instead of the install button when the App slug isn't set", async () => {
     orgsMineMock.mockResolvedValue([]);
@@ -1341,11 +1348,11 @@ describe("SettingsPage", () => {
     renderPage();
 
     fireEvent.click(await screen.findByRole("button", { name: /sign out of all devices/i }));
-    fireEvent.click(await screen.findByRole("button", { name: /click again to confirm/i }));
+    fireEvent.click(await screen.findByRole("button", { name: "Sign out everywhere" }));
 
     const alert = await screen.findByText(/Your sessions were not revoked/);
     expect(alert).toHaveTextContent("Server unavailable");
-    // Not logged out locally, and back to the first click so it can be retried.
+    // Not logged out locally, and the button is usable again so it can be retried.
     expect(localStorage.getItem(TOKEN_KEY)).not.toBeNull();
     expect(screen.getByRole("button", { name: /sign out of all devices/i })).toBeEnabled();
   });
@@ -1370,7 +1377,14 @@ describe("SettingsPage", () => {
     expect(tokensDeleteMock).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: "Delete token for acme" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Delete token" }));
+    // Irreversible, so the org name has to be typed: an empty or wrong box leaves the button off (#2054).
+    const confirmButton = await screen.findByRole("button", { name: "Delete token" });
+    expect(confirmButton).toBeDisabled();
+    fireEvent.change(screen.getByLabelText(/Type acme to confirm/), { target: { value: "acm" } });
+    expect(confirmButton).toBeDisabled();
+    fireEvent.change(screen.getByLabelText(/Type acme to confirm/), { target: { value: " ACME " } });
+    expect(confirmButton).toBeEnabled();
+    fireEvent.click(confirmButton);
     await waitFor(() => expect(tokensDeleteMock).toHaveBeenCalledWith("acme"));
   });
 
@@ -1391,10 +1405,12 @@ describe("SettingsPage", () => {
     const deleteAcme = await screen.findByRole("button", { name: "Delete token for acme" });
     const deleteBeta = screen.getByRole("button", { name: "Delete token for beta" });
     fireEvent.click(deleteAcme);
+    fireEvent.change(await screen.findByLabelText(/Type acme to confirm/), { target: { value: "acme" } });
     fireEvent.click(await screen.findByRole("button", { name: "Delete token" }));
     await waitFor(() => expect(deleteAcme).toBeDisabled());
     await waitFor(() => expect(screen.queryByRole("button", { name: "Delete token" })).not.toBeInTheDocument());
     fireEvent.click(deleteBeta);
+    fireEvent.change(await screen.findByLabelText(/Type beta to confirm/), { target: { value: "beta" } });
     fireEvent.click(await screen.findByRole("button", { name: "Delete token" }));
     await waitFor(() => expect(deleteAcme).toBeDisabled());
     expect(deleteBeta).toBeDisabled();
