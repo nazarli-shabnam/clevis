@@ -50,7 +50,8 @@ vi.mock("@/lib/auth-context", () => ({
   useAuth: () => ({ user: { is_workspace_admin: mockIsWorkspaceAdmin } }),
 }))
 
-vi.mock("@/lib/api/client", () => ({
+vi.mock("@/lib/api/client", async (importOriginal) => ({
+  normalizeCheckValue: (await importOriginal<typeof import("@/lib/api/client")>()).normalizeCheckValue,
   api: {
     tokens: {
       resolve: (...args: unknown[]) => tokensResolveMock(...args),
@@ -852,7 +853,7 @@ describe("SecurityPage", () => {
     expect(screen.queryByRole("button", { name: /export history/i })).not.toBeInTheDocument();
   });
 
-  it("downloads a CSV built from the export endpoint", async () => {
+  it("distinguishes waived and scored failures in the scan history CSV", async () => {
     analyticsHistoryMock.mockResolvedValue([
       { id: 1, owner: "acme", score: 70, total_checks: 2, failed_checks: 1, created_at: "2026-07-10T00:00:00Z" },
     ]);
@@ -868,7 +869,12 @@ describe("SecurityPage", () => {
           failed_checks: 1,
           created_at: "2026-07-10T00:00:00Z",
           checks: [
-            { id: "organization_members_mfa_required", title: "Org 2FA", severity: "high", status: "fail" },
+            { id: "organization_members_mfa_required", title: "Org 2FA", severity: "high", status: "fail", scored: true },
+            {
+              id: "branch_protection", title: "Protected branches", severity: "medium", status: "fail", scored: false,
+              value: { protected: 0, checked: 2, repos: ["api", "web"] },
+              waived: { waiver_ids: [1], until: "2026-08-01T00:00:00Z", reason: "=pending, review", owner: "ops", repos: null },
+            },
           ],
         },
       ],
@@ -885,8 +891,11 @@ describe("SecurityPage", () => {
     const [filename, csv, mime] = downloadTextFileMock.mock.calls[0];
     expect(filename).toMatch(/^clevis-scan-history-acme-\d{4}-\d{2}-\d{2}\.csv$/);
     expect(mime).toBe("text/csv");
-    expect(csv).toContain("scanned_at,owner,score,total_checks,failed_checks,check_id,check_title,severity,status");
-    expect(csv).toContain("organization_members_mfa_required");
+    expect(csv.split("\r\n")).toEqual([
+      "scanned_at,owner,score,total_checks,failed_checks,check_id,check_title,severity,status,scored,waived,waived_until,waived_reason,repos",
+      "2026-07-10T00:00:00Z,acme,70,2,1,organization_members_mfa_required,Org 2FA,high,fail,true,false,,,",
+      `2026-07-10T00:00:00Z,acme,70,2,1,branch_protection,Protected branches,medium,fail,false,true,2026-08-01T00:00:00Z,"'=pending, review","api; web"`,
+    ]);
   });
 
   it("passes the chosen date window to the export and tolerates entries without checks", async () => {
@@ -916,7 +925,7 @@ describe("SecurityPage", () => {
     const [, csv] = downloadTextFileMock.mock.calls[0];
     // One data row, all check columns empty.
     expect(csv.trim().split("\r\n")).toHaveLength(2);
-    expect(csv).toContain("2026-07-10T00:00:00Z,acme,70,2,1,,,,");
+    expect(csv.split("\r\n")[1]).toBe("2026-07-10T00:00:00Z,acme,70,2,1,,,,,,,,,");
   });
 
   it("shows an inline error when the export request fails", async () => {

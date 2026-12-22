@@ -318,6 +318,19 @@ export default function SecurityPage() {
         { header: "check_title", value: ({ check }) => check?.title ?? "" },
         { header: "severity", value: ({ check }) => check?.severity ?? "" },
         { header: "status", value: ({ check }) => check?.status ?? "" },
+        { header: "scored", value: ({ check }) => check?.scored ?? "" },
+        { header: "waived", value: ({ check }) => check ? !!check.waived : "" },
+        { header: "waived_until", value: ({ check }) => check?.waived?.until ?? "" },
+        { header: "waived_reason", value: ({ check }) => check?.waived?.reason ?? "" },
+        {
+          header: "repos",
+          value: ({ check }) => {
+            // The check lists affected repos. A waiver can cover the entire organization.
+            const value = check?.value
+            const repos = value && typeof value === "object" && "repos" in value ? value.repos : undefined
+            return Array.isArray(repos) ? repos.filter((repo) => typeof repo === "string").join("; ") : ""
+          },
+        },
       ])
       const stamp = new Date().toISOString().slice(0, 10)
       downloadTextFile(`clevis-scan-history-${owner.trim()}-${stamp}.csv`, csv, "text/csv")
