@@ -1106,6 +1106,10 @@ export const api = {
     disable: (id: number) => post<{ ok: boolean }>(`/auth/admin/users/${id}/disable`, {}),
     enable: (id: number) => post<{ ok: boolean }>(`/auth/admin/users/${id}/enable`, {}),
     remove: (id: number) => del(`/auth/admin/users/${id}`),
+    /** Needs the acting admin's password. `demoteSelf` hands the role over instead of adding a second admin. */
+    makeAdmin: (id: number, password: string, demoteSelf: boolean) =>
+      post<{ ok: boolean }>(`/auth/admin/users/${id}/make-admin`, { password, demote_self: demoteSelf }),
+    revokeAdmin: (id: number, password: string) => post<{ ok: boolean }>(`/auth/admin/users/${id}/revoke-admin`, { password }),
   },
   githubApp: {
     status: () => get<GithubAppStatus>("/github-app"),

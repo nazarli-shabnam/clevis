@@ -36,6 +36,19 @@ describe("api.adminUsers (#1510)", () => {
   });
 });
 
+describe("api.adminUsers workspace-admin role (#1404)", () => {
+  it("grants with the password and whether the caller steps down, and revokes with the password", async () => {
+    const m = stubFetch();
+    await api.adminUsers.makeAdmin(7, "pw", true);
+    await api.adminUsers.revokeAdmin(7, "pw");
+    const calls = m.mock.calls as unknown as [string, RequestInit][];
+    expect(calls.map(([url, init]) => [url.replace(/^https?:\/\/[^/]+/, ""), init.method, init.body])).toEqual([
+      ["/auth/admin/users/7/make-admin", "POST", JSON.stringify({ password: "pw", demote_self: true })],
+      ["/auth/admin/users/7/revoke-admin", "POST", JSON.stringify({ password: "pw" })],
+    ]);
+  });
+});
+
 describe("api.auth two-factor (#1509)", () => {
   it.each([
     ["mfaStatus", [], "GET", "/auth/me/mfa"],
