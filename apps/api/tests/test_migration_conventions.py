@@ -34,6 +34,42 @@ GRANDFATHERED_REVISIONS: frozenset[str] = frozenset(
         "0103a",
     }
 )
+GRANDFATHERED_FILES: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("0103a_worker_update_repo_events_delivery_id.py", "0103a"),
+    }
+)
+
+
+def _target_binds_name(target: ast.AST, name: str) -> bool:
+    if isinstance(target, ast.Name):
+        return target.id == name
+    if isinstance(target, (ast.Tuple, ast.List)):
+        return any(_target_binds_name(elt, name) for elt in target.elts)
+    if isinstance(target, ast.Starred):
+        return _target_binds_name(target.value, name)
+    return False
+
+
+def _expr_has_named_binding(node: ast.AST, name: str) -> bool:
+    # Do not descend into nested scopes (functions, classes, lambdas, comprehensions).
+    if isinstance(
+        node,
+        (
+            ast.FunctionDef,
+            ast.AsyncFunctionDef,
+            ast.ClassDef,
+            ast.Lambda,
+            ast.ListComp,
+            ast.SetComp,
+            ast.DictComp,
+            ast.GeneratorExp,
+        ),
+    ):
+        return False
+    if isinstance(node, ast.NamedExpr) and node.target.id == name:
+        return True
+    return any(_expr_has_named_binding(child, name) for child in ast.iter_child_nodes(node))
 
 
 def _extract_revision_assignments(path: Path) -> list[str | None]:
@@ -47,6 +83,8 @@ def _extract_revision_assignments(path: Path) -> list[str | None]:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 continue
             if isinstance(node, ast.Assign):
+                if _expr_has_named_binding(node.value, "revision"):
+                    assignments.append(None)
                 for target in node.targets:
                     if isinstance(target, ast.Name) and target.id == "revision":
                         if (
@@ -57,7 +95,11 @@ def _extract_revision_assignments(path: Path) -> list[str | None]:
                             assignments.append(node.value.value)
                         else:
                             assignments.append(None)
+                    elif _target_binds_name(target, "revision"):
+                        assignments.append(None)
             elif isinstance(node, ast.AnnAssign):
+                if node.value is not None and _expr_has_named_binding(node.value, "revision"):
+                    assignments.append(None)
                 if isinstance(node.target, ast.Name) and node.target.id == "revision":
                     if (
                         not conditional
@@ -68,25 +110,57 @@ def _extract_revision_assignments(path: Path) -> list[str | None]:
                     else:
                         assignments.append(None)
             elif isinstance(node, ast.AugAssign):
+                if _expr_has_named_binding(node.value, "revision"):
+                    assignments.append(None)
                 if isinstance(node.target, ast.Name) and node.target.id == "revision":
                     assignments.append(None)
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                for alias in node.names:
+                    bound = alias.asname or alias.name.split(".")[0]
+                    if bound == "revision":
+                        assignments.append(None)
             elif isinstance(node, ast.If):
+                if _expr_has_named_binding(node.test, "revision"):
+                    assignments.append(None)
                 _visit_statements(node.body, conditional=True)
                 _visit_statements(node.orelse, conditional=True)
-            elif isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
+            elif isinstance(node, (ast.For, ast.AsyncFor)):
+                if _expr_has_named_binding(node.iter, "revision"):
+                    assignments.append(None)
+                if _target_binds_name(node.target, "revision"):
+                    assignments.append(None)
+                _visit_statements(node.body, conditional=True)
+                _visit_statements(node.orelse, conditional=True)
+            elif isinstance(node, ast.While):
+                if _expr_has_named_binding(node.test, "revision"):
+                    assignments.append(None)
                 _visit_statements(node.body, conditional=True)
                 _visit_statements(node.orelse, conditional=True)
             elif isinstance(node, (ast.With, ast.AsyncWith)):
+                for item in node.items:
+                    if _expr_has_named_binding(item.context_expr, "revision"):
+                        assignments.append(None)
+                    if item.optional_vars is not None and _target_binds_name(
+                        item.optional_vars, "revision"
+                    ):
+                        assignments.append(None)
                 _visit_statements(node.body, conditional=True)
             elif isinstance(node, (ast.Try, ast.TryStar)):
                 _visit_statements(node.body, conditional=True)
                 for handler in node.handlers:
+                    if handler.name == "revision":
+                        assignments.append(None)
                     _visit_statements(handler.body, conditional=True)
                 _visit_statements(node.orelse, conditional=True)
                 _visit_statements(node.finalbody, conditional=True)
             elif isinstance(node, ast.Match):
+                if _expr_has_named_binding(node.subject, "revision"):
+                    assignments.append(None)
                 for case in node.cases:
                     _visit_statements(case.body, conditional=True)
+            elif isinstance(node, ast.Expr):
+                if _expr_has_named_binding(node.value, "revision"):
+                    assignments.append(None)
 
     _visit_statements(tree.body, conditional=False)
     return assignments
@@ -95,6 +169,7 @@ def _extract_revision_assignments(path: Path) -> list[str | None]:
 def find_invalid_revisions(
     versions_dir: Path,
     allowlist: frozenset[str] = GRANDFATHERED_REVISIONS,
+    allowed_files: frozenset[tuple[str, str]] = GRANDFATHERED_FILES,
 ) -> list[str]:
     """Return human-readable violations for non-conforming migration files."""
     violations: list[str] = []
@@ -114,13 +189,11 @@ def find_invalid_revisions(
         if rev is None:
             violations.append(f"{path.name}: missing string `revision` assignment")
             continue
-        if rev in allowlist:
-            continue
-        if not REVISION_ID_RE.match(rev):
+        if rev not in allowlist and not REVISION_ID_RE.match(rev):
             violations.append(
                 f"{path.name}: revision {rev!r} does not match ^\\d{{4}}(?:_|$)"
             )
-        if not REVISION_ID_RE.match(path.stem):
+        if (path.name, rev) not in allowed_files and not REVISION_ID_RE.match(path.stem):
             violations.append(
                 f"{path.name}: filename stem {path.stem!r} does not match ^\\d{{4}}(?:_|$)"
             )
@@ -184,12 +257,42 @@ def test_augmented_revision_assignment_is_rejected(tmp_path: Path) -> None:
 def test_conditional_revision_assignment_is_rejected(tmp_path: Path) -> None:
     bad = tmp_path / "0200_conditional_revision.py"
     bad.write_text(
-        'if True:\n    revision = "0200a"\ndown_revision = "0199"\n',
+        'revision = "0200"\nif True:\n    revision = "0200a"\ndown_revision = "0199"\n',
         encoding="utf-8",
     )
     violations = find_invalid_revisions(tmp_path)
     assert violations, "Expected conditional revision assignment to be rejected"
-    assert any("missing string" in v for v in violations)
+    assert any("multiple top-level" in v for v in violations)
+
+
+@pytest.mark.parametrize(
+    "label,extra",
+    [
+        ("tuple", 'revision, down_revision = "0200a", "0199"\n'),
+        ("for_target", 'for revision in ("0200a",):\n    pass\n'),
+        ("with_alias", 'with object() as revision:\n    pass\n'),
+        ("walrus", 'if (revision := "0200a"):\n    pass\n'),
+        ("import_alias", "from os import name as revision\n"),
+    ],
+)
+def test_other_module_level_rebindings_are_rejected(
+    tmp_path: Path, label: str, extra: str
+) -> None:
+    bad = tmp_path / f"0200_{label}_rebinding.py"
+    bad.write_text(f'revision = "0200"\ndown_revision = "0199"\n{extra}', encoding="utf-8")
+    violations = find_invalid_revisions(tmp_path)
+    assert violations, f"Expected {label} rebinding to be rejected"
+    assert any("multiple top-level" in v for v in violations)
+
+
+def test_non_grandfathered_filename_cannot_borrow_allowlisted_revision(
+    tmp_path: Path,
+) -> None:
+    bad = tmp_path / "0200a_foo.py"
+    bad.write_text('revision = "0103a"\ndown_revision = "0102"\n', encoding="utf-8")
+    violations = find_invalid_revisions(tmp_path)
+    assert violations, "Expected non-grandfathered filename with allowlisted revision to fail"
+    assert any("filename stem" in v for v in violations)
 
 
 def test_function_local_revision_is_ignored(tmp_path: Path) -> None:
