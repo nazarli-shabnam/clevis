@@ -111,6 +111,11 @@ function renderPage() {
   );
 }
 
+// Timing and retention settings sit behind each group's "Show advanced" fold (#2048); open them all.
+async function showAdvanced() {
+  for (const button of await screen.findAllByRole("button", { name: /^Show advanced/ })) fireEvent.click(button);
+}
+
 describe("SettingsPage", () => {
   beforeEach(() => {
     orgsMineMock.mockReset();
@@ -159,6 +164,7 @@ describe("SettingsPage", () => {
     configGetAllMock.mockResolvedValue({ worker_poll_seconds: "5", registration_enabled: "true" });
 
     renderPage();
+    await showAdvanced();
 
     expect(screen.getByRole("button", { name: "Save profile" })).toBeInTheDocument();
 
@@ -343,6 +349,7 @@ describe("SettingsPage", () => {
     configUpdateMock.mockReturnValue(updateGate.promise);
 
     renderPage();
+    await showAdvanced();
 
     await waitFor(() => {
       expect(screen.getByText("Instance configuration", { selector: "span.section-label" })).toBeInTheDocument();
@@ -370,6 +377,7 @@ describe("SettingsPage", () => {
     configUpdateMock.mockResolvedValueOnce({ worker_poll_seconds: "9", registration_enabled: "true" });
 
     renderPage();
+    await showAdvanced();
 
     const input = await screen.findByLabelText("Worker Poll Interval");
     const save = screen.getByRole("button", { name: "Save Worker Poll Interval" });
@@ -399,6 +407,7 @@ describe("SettingsPage", () => {
     configGetAllMock.mockResolvedValue({ worker_poll_seconds: "9", registration_enabled: "false" });
 
     renderPage();
+    await showAdvanced();
 
     const input = await screen.findByLabelText("Worker Poll Interval");
     expect(screen.getByText(/Default: 5\./)).toBeInTheDocument();
@@ -418,6 +427,61 @@ describe("SettingsPage", () => {
     expect(configUpdateMock).not.toHaveBeenCalled();
   });
 
+  describe("instance configuration filter and advanced fold (#2048)", () => {
+    function arrange() {
+      orgsMineMock.mockResolvedValue([]);
+      installationsListMock.mockResolvedValue([]);
+      tokensListMock.mockResolvedValue([]);
+      configGetAllMock.mockResolvedValue({ worker_poll_seconds: "5", registration_enabled: "true" });
+      renderPage();
+    }
+
+    it("keeps timing and retention settings behind a Show advanced fold, closed by default", async () => {
+      arrange();
+      expect(await screen.findByLabelText("Self-Registration")).toBeInTheDocument();
+      expect(screen.queryByLabelText("Worker Poll Interval")).not.toBeInTheDocument();
+      const toggles = screen.getAllByRole("button", { name: /^Show advanced/ });
+      expect(toggles.length).toBeGreaterThan(0);
+      expect(toggles[0]).toHaveAttribute("aria-expanded", "false");
+    });
+
+    it("opens the fold and shows the field on demand", async () => {
+      arrange();
+      await showAdvanced();
+      expect(await screen.findByLabelText("Worker Poll Interval")).toBeInTheDocument();
+      expect(screen.getAllByRole("button", { name: /^Hide advanced/ })[0]).toHaveAttribute("aria-expanded", "true");
+    });
+
+    it("filters by label, key or description, reveals matching advanced fields, and reports the count", async () => {
+      arrange();
+      const box = await screen.findByLabelText("Filter settings");
+      fireEvent.change(box, { target: { value: "retention" } });
+
+      expect(await screen.findByLabelText("Keep Finished Jobs (days)")).toBeInTheDocument();
+      expect(screen.queryByLabelText("Self-Registration")).not.toBeInTheDocument();
+      expect(screen.getByText(/settings? match\./)).toBeInTheDocument();
+
+      fireEvent.change(box, { target: { value: "zzz-no-such-setting" } });
+      expect(screen.getByText("No settings match.")).toBeInTheDocument();
+    });
+
+    it("never hides a field with an unsaved edit, and keeps the edit when the filter changes", async () => {
+      arrange();
+      await showAdvanced();
+      const input = await screen.findByLabelText("Worker Poll Interval");
+      fireEvent.change(input, { target: { value: "9" } });
+
+      const box = screen.getByLabelText("Filter settings");
+      fireEvent.change(box, { target: { value: "registration" } });
+      expect(screen.queryByLabelText("Worker Poll Interval")).not.toBeInTheDocument();
+      fireEvent.change(box, { target: { value: "" } });
+
+      expect((await screen.findByLabelText("Worker Poll Interval")) as HTMLInputElement).toHaveValue(9);
+      // The edited field's group fold cannot be closed while the edit is unsaved.
+      expect(document.querySelector('[aria-controls="cfg-advanced-sync"]')).toBeDisabled();
+    });
+  });
+
   describe("instance configuration form (#1282)", () => {
     function arrange(config: Record<string, string> = { worker_poll_seconds: "5", registration_enabled: "true" }) {
       orgsMineMock.mockResolvedValue([]);
@@ -429,6 +493,7 @@ describe("SettingsPage", () => {
 
     it("groups the fields under headings", async () => {
       arrange();
+      await showAdvanced();
 
       await screen.findByLabelText("Worker Poll Interval");
       const headings = screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
@@ -440,6 +505,7 @@ describe("SettingsPage", () => {
 
     it("marks an edited field as an unsaved change until it is saved or put back", async () => {
       arrange();
+      await showAdvanced();
       const input = await screen.findByLabelText("Worker Poll Interval");
       expect(screen.queryByText("Unsaved change")).not.toBeInTheDocument();
 
@@ -452,6 +518,7 @@ describe("SettingsPage", () => {
 
     it("keeps a Saved note on each row that was saved, not just the last one", async () => {
       arrange({ worker_poll_seconds: "5", registration_enabled: "true", pr_nudge_stale_days: "3" });
+      await showAdvanced();
       configUpdateMock
         .mockResolvedValueOnce({ worker_poll_seconds: "9", registration_enabled: "true", pr_nudge_stale_days: "3" })
         .mockResolvedValueOnce({ worker_poll_seconds: "9", registration_enabled: "true", pr_nudge_stale_days: "7" });
@@ -475,6 +542,7 @@ describe("SettingsPage", () => {
       ["pr_nudge_stale_days", "Stale-PR Threshold", "400", /Use 1 to 365/],
     ])("refuses a %s value the server would silently change", async (_key, label, value, message) => {
       arrange({ worker_poll_seconds: "5", registration_enabled: "true" });
+      await showAdvanced();
       const input = await screen.findByLabelText(label);
 
       fireEvent.change(input, { target: { value } });
@@ -487,6 +555,7 @@ describe("SettingsPage", () => {
 
     it("accepts 0 (keep forever) and the minimum for a retention window, and shows the allowed range", async () => {
       arrange();
+      await showAdvanced();
       configUpdateMock.mockResolvedValue({ retention_jobs_days: "0" });
       const input = await screen.findByLabelText("Keep Finished Jobs (days)");
       expect(screen.getByText(/Allowed: 0 \(keep forever\) or 8 to 3650\./)).toBeInTheDocument();
@@ -502,6 +571,7 @@ describe("SettingsPage", () => {
 
     it("asks for a whole number when the field is empty or not an integer", async () => {
       arrange();
+      await showAdvanced();
       const input = await screen.findByLabelText("Worker Poll Interval");
 
       fireEvent.change(input, { target: { value: "" } });
@@ -511,6 +581,7 @@ describe("SettingsPage", () => {
 
     it("ties the field's description, with its allowed range, to the input for screen readers", async () => {
       arrange();
+      await showAdvanced();
       const input = await screen.findByLabelText("Keep Finished Jobs (days)");
 
       const descId = input.getAttribute("aria-describedby")!.split(" ").pop()!;
@@ -519,6 +590,7 @@ describe("SettingsPage", () => {
 
     it("does not complain about a number field nobody has touched that the server has never stored", async () => {
       arrange(); // gap_heal_poll_seconds is not in the stored config, so it shows the server's default (#2047)
+      await showAdvanced();
       const input = await screen.findByLabelText("Activity Gap-Heal Interval");
 
       expect(input).toHaveValue(900);
@@ -551,6 +623,7 @@ describe("SettingsPage", () => {
 
     it("links to every section of an admin's page, each anchor present", async () => {
       arrange(true);
+      await showAdvanced();
 
       await screen.findByLabelText("Worker Poll Interval");
       expect(navLinks()).toEqual([
