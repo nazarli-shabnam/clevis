@@ -29,9 +29,12 @@ def test_dockerfiles_compile_script_and_ci_agree_on_python_minor():
         (_ROOT / "scripts" / "compile-requirements.sh").read_text(encoding="utf-8"),
         "scripts/compile-requirements.sh",
     )
-    versions[".github/workflows/ci.yml"] = _one(
-        r'python-version: "(3\.\d+)"',
-        (_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"),
-        ".github/workflows/ci.yml",
-    )
+    ci = (_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    # Every `python-version` input counts: one this cannot read must fail, not be skipped.
+    inputs = re.findall(r"^\s*python-version:(.*)$", ci, re.MULTILINE)
+    assert inputs, "ci.yml: no python-version input found"
+    for index, raw in enumerate(inputs):
+        match = re.fullmatch(r"""\s*(["']?)(3\.\d+)(?:\.\d+)?\1\s*(?:#.*)?""", raw)
+        assert match, f"ci.yml: cannot read python-version input {raw.strip()!r}"
+        versions[f".github/workflows/ci.yml #{index + 1}"] = match.group(2)
     assert len(set(versions.values())) == 1, versions
