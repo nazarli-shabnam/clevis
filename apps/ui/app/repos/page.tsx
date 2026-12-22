@@ -418,11 +418,7 @@ function ReposView() {
 
   const allRepos = useMemo(() => listMutation.data?.repos ?? [], [listMutation.data])
   const languages = useMemo(() => repoLanguages(allRepos), [allRepos])
-  // A language picked for one org may not exist in the next org's list; fall back to "any".
-  const effectiveFilters: RepoFilters = languages.includes(filters.language)
-    ? filters
-    : { ...filters, language: "" }
-  // ...and forget it for good, so it can't silently re-apply when a later org has that language.
+  // Forget a language missing from the next org so it can't silently re-apply later.
   useEffect(() => {
     if (filters.language && listMutation.data && !languages.includes(filters.language)) {
       setFilters((f) => ({ ...f, language: "" }))
@@ -438,21 +434,19 @@ function ReposView() {
   })
   const ownerMap = useMemo(() => Object.assign(Object.create(null) as Record<string, string[]>, ownersQuery.data), [ownersQuery.data]) // no prototype: a repo named "constructor" must not find an inherited member
   const ownerNames = useMemo(() => [...new Set(Object.values(ownerMap).flat())].sort(), [ownerMap])
-  const [ownerFilter, setOwnerFilter] = useState("")
-  const activeOwner = ownerNames.includes(ownerFilter) ? ownerFilter : ""
-  const filteredRepos = filterRepos(
-    allRepos.filter(
-      (r) =>
-        r.name.toLowerCase().includes(search.toLowerCase()) && (!activeOwner || (ownerMap[r.name] ?? []).includes(activeOwner)),
-    ),
-    effectiveFilters,
-    Date.now(),
-    protection,
-  )
+  const effectiveFilters: RepoFilters = {
+    ...filters,
+    language: languages.includes(filters.language) ? filters.language : "",
+    owner: ownerNames.includes(filters.owner) ? filters.owner : "",
+  }
+  const searchMatches = allRepos.filter((r) => r.name.toLowerCase().includes(search.toLowerCase()))
+  const filteredRepos = filterRepos(searchMatches, effectiveFilters, Date.now(), protection, ownerMap)
   const scoresLoaded = scoredCounts !== null
   // "Worst 10" keeps the lowest-scoring of whatever the other filters leave.
   const repos = sortRepos(worstOnly && scoresLoaded ? worstRepos(filteredRepos, scores) : filteredRepos, sort, scores)
-  const filtersActive = hasActiveRepoFilters(effectiveFilters)
+  // A shared owner filter can arrive before CODEOWNERS. Never turn that into an org-wide check.
+  const ownerUnavailable = filters.owner !== "" && !effectiveFilters.owner
+  const filtersActive = ownerUnavailable || hasActiveRepoFilters(effectiveFilters)
 
   // Protection is one GitHub call per repo, so it is fetched only on request, for the repos the
   // other filters currently leave, in batches of PROTECTION_BATCH_SIZE.
@@ -461,10 +455,7 @@ function ReposView() {
   loadedOrgRef.current = loadedOrg
   async function checkProtection() {
     const org = loadedOrg
-    const targets = filterRepos(
-      allRepos.filter((r) => r.name.toLowerCase().includes(search.toLowerCase())),
-      { ...effectiveFilters, protection: "all" },
-    )
+    const targets = filterRepos(searchMatches, { ...effectiveFilters, protection: "all" }, Date.now(), protection, ownerMap)
       .map((r) => r.name)
       .filter((name) => (protection.get(name) ?? "unknown") === "unknown")
     setProtectionProgress({ done: 0, total: targets.length })
@@ -656,8 +647,8 @@ function ReposView() {
                 {ownerNames.length > 0 && (
                   <select
                     aria-label="Filter by owner"
-                    value={activeOwner}
-                    onChange={(e) => setOwnerFilter(e.target.value)}
+                    value={effectiveFilters.owner}
+                    onChange={(e) => setFilters((f) => ({ ...f, owner: e.target.value }))}
                     className="card text-muted-foreground px-2 py-1 focus:outline-none focus:ring-1 focus:ring-ring"
                   >
                     <option value="">Any owner</option>
@@ -698,7 +689,13 @@ function ReposView() {
                   <option value="unprotected">Unprotected only</option>
                   <option value="protected">Protected only</option>
                 </select>
-                <Button size="sm" variant="outline" disabled={checkingProtection} onClick={checkProtection}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={checkingProtection || ownerUnavailable}
+                  title={ownerUnavailable ? "Waiting for a matching owner. Clear filters to check all owners." : undefined}
+                  onClick={checkProtection}
+                >
                   {protectionProgress
                     ? `Checking ${protectionProgress.done}/${protectionProgress.total}…`
                     : "Check protection"}

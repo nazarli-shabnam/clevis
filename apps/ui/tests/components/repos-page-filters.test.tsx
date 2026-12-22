@@ -140,6 +140,41 @@ describe("ReposPage filters", () => {
     await waitFor(() => expect(visibleNames()).toEqual(["web"]));
   });
 
+  it("checks protection only for the selected owner and clears the owner with the other filters (#2079)", async () => {
+    reposOwnersMock.mockResolvedValue({ api: ["@acme/platform"], web: ["@acme/web", "@carol"] });
+    securityMock.mockReset();
+    securityMock.mockResolvedValue({ branch_protection: "protected" });
+    renderPage();
+    await loadReposByHand();
+    const owner = await screen.findByLabelText("Filter by owner");
+    fireEvent.change(owner, { target: { value: "@acme/web" } });
+    expect(visibleNames()).toEqual(["web"]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Check protection" }));
+    await waitFor(() => expect(screen.getByLabelText("Filter by branch protection")).toBeEnabled());
+    expect(securityMock.mock.calls.map((call) => call[1])).toEqual(["web"]);
+    expect(new URLSearchParams(window.location.search).get("owner")).toBe("@acme/web");
+
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(owner).toHaveValue("");
+    expect(visibleNames()).toEqual(["api", "web", "legacy"]);
+    expect(new URLSearchParams(window.location.search).has("owner")).toBe(false);
+  });
+
+  it("restores the owner from a shared URL once the owner list arrives (#2079)", async () => {
+    window.history.replaceState(null, "", "/repos?owner=%40acme%2Fweb");
+    let resolveOwners!: (owners: Record<string, string[]>) => void;
+    reposOwnersMock.mockReturnValue(new Promise((resolve) => { resolveOwners = resolve; }));
+    renderPage();
+    await loadReposByHand();
+    const check = screen.getByRole("button", { name: "Check protection" });
+    expect(check).toBeDisabled();
+    resolveOwners({ web: ["@acme/web"] });
+    expect(await screen.findByLabelText("Filter by owner")).toHaveValue("@acme/web");
+    expect(check).toBeEnabled();
+    expect(visibleNames()).toEqual(["web"]);
+  });
+
   it("offers no owner filter when nothing is known about owners yet (#1351)", async () => {
     renderPage();
     await loadReposByHand();
