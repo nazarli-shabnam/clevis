@@ -29,6 +29,11 @@ updates:
   - package-ecosystem: docker
     directories: [/apps/api, /apps/worker, /apps/ui]
     schedule: { interval: weekly }
+    # The Python images must stay on the minor version CI tests and the lock compiler use
+    # (apps/api/tests/test_python_version.py); a minor bump is a deliberate upgrade.
+    ignore:
+      - dependency-name: "python"
+        update-types: ["version-update:semver-minor"]
     groups:
       docker: { patterns: ["*"] }
 
