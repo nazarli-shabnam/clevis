@@ -76,6 +76,24 @@ class DeliveryTimeout(Exception):
     pass
 
 
+# NAT64 addresses carry an IPv4 destination in the IPv6 address, but Python's ipaddress treats the
+# well-known 64:ff9b::/96 prefix as global even when that IPv4 address is private (for example
+# 64:ff9b::7f00:1 embeds 127.0.0.1). The local-use 64:ff9b:1::/48 prefix is never globally routable.
+_NAT64_WELL_KNOWN_PREFIX = ipaddress.ip_network("64:ff9b::/96")
+_NAT64_LOCAL_USE_PREFIX = ipaddress.ip_network("64:ff9b:1::/48")
+
+
+def _is_public_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Return True only for globally routable unicast addresses, unwrapping NAT64 prefixes."""
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip in _NAT64_LOCAL_USE_PREFIX:
+            return False
+        if ip in _NAT64_WELL_KNOWN_PREFIX:
+            # RFC 6052 puts the IPv4 destination in the low 32 bits of the well-known prefix.
+            return _is_public_ip(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+    return ip.is_global and not ip.is_multicast
+
+
 def _resolve_public_ip(url: str) -> str:
     """Return a public IP the https `url` resolves to, or raise UnsafeDestinationURL.
 
@@ -102,7 +120,7 @@ def _resolve_public_ip(url: str) -> str:
         raise UnsafeDestinationURL("destination host could not be resolved") from exc
     for info in infos:
         ip = ipaddress.ip_address(info[4][0])
-        if not ip.is_global or ip.is_multicast:
+        if not _is_public_ip(ip):
             raise UnsafeDestinationURL("destination host must resolve to a public address")
     # Pin to one address, so prefer IPv4: a host without IPv6 routing can't fall back to another record.
     return next((i[4][0] for i in infos if i[0] == socket.AF_INET), infos[0][4][0])
