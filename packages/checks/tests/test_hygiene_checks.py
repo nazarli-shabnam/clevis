@@ -30,7 +30,7 @@ def _run(check, repos, get):
 def test_all_hygiene_checks_are_informational_with_unique_ids():
     metas = [c.metadata for c in h.HYGIENE_CHECKS]
     assert all(m.informational for m in metas)
-    assert len({m.check_id for m in metas}) == len(metas) == 8
+    assert len({m.check_id for m in metas}) == len(metas) == 9
 
 
 def test_codeowners_pass_fail_and_empty_repo():
@@ -388,6 +388,37 @@ def test_production_environment_check():
     res = _run_pages(check, [_repo("ok"), _repo("noreview"), _repo("nobranch")], pages)
     assert res["status"] == "fail"
     assert res["value"]["missing"] == 2 and res["value"]["unprotected_environments"] == 2
+
+
+def _sec(push=None, **kw):
+    sec = {"secret_scanning": {"status": "enabled"}}
+    if push is not None:
+        sec["secret_scanning_push_protection"] = {"status": push}
+    return _repo(security_and_analysis=sec, **kw)
+
+
+def test_push_protection_passes_fails_and_lists_the_repos_without_it():
+    check = h.SecretScanningPushProtection()
+    ok = check.run("acme", "t", repos=[_sec("enabled", name="a")])
+    assert ok["status"] == "pass" and ok["value"] == {"enabled": 1, "total": 1}
+    bad = check.run("acme", "t", repos=[_sec("enabled", name="a"), _sec("disabled", name="b"), _sec(name="c")])
+    assert bad["status"] == "fail"
+    assert bad["value"]["enabled"] == 1 and bad["value"]["total"] == 3 and bad["value"]["repos"] == ["b", "c"]
+
+
+def test_push_protection_withheld_settings_are_unknown_not_a_pass():
+    check = h.SecretScanningPushProtection()
+    out = check.run("acme", "t", repos=[_sec("enabled", name="a"), _repo("hidden")])  # no security_and_analysis
+    assert out["status"] == "error" and out["value"]["unknown"] == 1
+    assert check.run("acme", "t", repos=[_repo("hidden")])["status"] == "error"
+    still_fails = check.run("acme", "t", repos=[_sec("disabled", name="b"), _repo("hidden")])
+    assert still_fails["status"] == "fail"
+
+
+def test_push_protection_ignores_archived_repos_and_is_not_applicable_without_repos():
+    check = h.SecretScanningPushProtection()
+    assert check.run("acme", "t", repos=[_sec("disabled", archived=True)])["status"] == "not_applicable"
+    assert check.run("acme", "t", repos=[])["status"] == "not_applicable"
 
 
 def _wf(default="read", approve=False):

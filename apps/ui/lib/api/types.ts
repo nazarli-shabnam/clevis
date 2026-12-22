@@ -1,4 +1,13 @@
 /** One of the caller's signed-in sessions (`GET /auth/me/sessions`). */
+export interface SignInActivityOut {
+  id: number
+  created_at: string | null
+  /** The audit action, e.g. "auth.login" or "auth.login_failed". */
+  event: string
+  ip: string | null
+  user_agent: string | null
+}
+
 export interface AdminUserOut {
   id: number
   email: string
@@ -1343,6 +1352,10 @@ export interface CheckChange {
   previous_status: string | null
   status: string
   repos: string[]
+  /** First scan of the check's current failing streak; null when it is not failing. */
+  failing_since?: string | null
+  /** The streak runs to the oldest scan read, so it began earlier. */
+  failing_since_capped?: boolean
 }
 
 export interface ScanChanges {
