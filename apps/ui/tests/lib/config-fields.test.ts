@@ -20,6 +20,15 @@ describe("config field table", () => {
     for (const l of Object.values(CONFIG_LIMITS)) expect(l.min).toBeLessThanOrEqual(l.max)
   })
 
+  it("gives every field the default the server uses, and the default is one the form would accept (#2047)", () => {
+    for (const f of CONFIG_FIELDS) {
+      expect(f.defaultValue, f.key).toBeDefined()
+      if (f.type === "select") expect(f.options?.map((o) => o.value), f.key).toContain(f.defaultValue)
+      if (f.type === "boolean") expect(["true", "false"], f.key).toContain(f.defaultValue)
+      if (f.type === "number") expect(validateConfigValue(f, f.defaultValue as string), f.key).toBeNull()
+    }
+  })
+
   it("describes the retention minimums the sweep enforces", () => {
     expect(CONFIG_LIMITS.retention_webhook_deliveries_days.min).toBe(30)
     expect(CONFIG_LIMITS.retention_jobs_days.min).toBe(8)

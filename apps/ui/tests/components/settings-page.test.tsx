@@ -392,6 +392,32 @@ describe("SettingsPage", () => {
     expect(input.getAttribute("aria-describedby")!.split(" ")).toContain(alert.id);
   });
 
+  it("shows every setting's default and resets an edited one to it without saving (#2047)", async () => {
+    orgsMineMock.mockResolvedValue([]);
+    installationsListMock.mockResolvedValue([]);
+    tokensListMock.mockResolvedValue([]);
+    configGetAllMock.mockResolvedValue({ worker_poll_seconds: "9", registration_enabled: "false" });
+
+    renderPage();
+
+    const input = await screen.findByLabelText("Worker Poll Interval");
+    expect(screen.getByText(/Default: 5\./)).toBeInTheDocument();
+    // A switch announces its state, and a click flips it; the stored value is untouched until Save.
+    const registration = screen.getByLabelText("Self-Registration");
+    expect(registration).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(registration);
+    expect(registration).toHaveAttribute("aria-checked", "true");
+    expect(configUpdateMock).not.toHaveBeenCalled();
+
+    // Reset only appears when the value differs from the default, and fills the form without saving.
+    const reset = screen.getByRole("button", { name: "Reset Worker Poll Interval to its default" });
+    fireEvent.click(reset);
+    expect((input as HTMLInputElement).value).toBe("5");
+    expect(screen.queryByRole("button", { name: "Reset Worker Poll Interval to its default" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save Worker Poll Interval" })).toBeEnabled();
+    expect(configUpdateMock).not.toHaveBeenCalled();
+  });
+
   describe("instance configuration form (#1282)", () => {
     function arrange(config: Record<string, string> = { worker_poll_seconds: "5", registration_enabled: "true" }) {
       orgsMineMock.mockResolvedValue([]);
@@ -492,14 +518,16 @@ describe("SettingsPage", () => {
     });
 
     it("does not complain about a number field nobody has touched that the server has never stored", async () => {
-      arrange(); // gap_heal_poll_seconds is not in the stored config, so it shows empty
+      arrange(); // gap_heal_poll_seconds is not in the stored config, so it shows the server's default (#2047)
       const input = await screen.findByLabelText("Activity Gap-Heal Interval");
 
-      expect(input).toHaveValue(null);
+      expect(input).toHaveValue(900);
       expect(input).not.toHaveAttribute("aria-invalid");
       expect(screen.queryByText("Enter a whole number.")).not.toBeInTheDocument();
       expect(screen.queryByText("Unsaved change")).not.toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "Save Activity Gap-Heal Interval" })).toBeDisabled();
+      // Nothing to reset: the shown value already is the default. Save stays available to pin it.
+      expect(screen.queryByRole("button", { name: "Reset Activity Gap-Heal Interval to its default" })).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Save Activity Gap-Heal Interval" })).toBeEnabled();
     });
   });
 
@@ -713,8 +741,9 @@ describe("SettingsPage", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
 
-    const registration = (await screen.findByLabelText("Self-Registration")) as HTMLSelectElement;
-    expect(registration.value).toBe("false");
+    const registration = await screen.findByLabelText("Self-Registration");
+    expect(registration).toHaveAttribute("role", "switch");
+    expect(registration).toHaveAttribute("aria-checked", "false");
   });
 
   it("shows and saves the documented default for boolean keys that were never persisted", async () => {
@@ -727,10 +756,10 @@ describe("SettingsPage", () => {
 
     renderPage();
 
-    const registration = (await screen.findByLabelText("Self-Registration")) as HTMLSelectElement;
-    const hygiene = screen.getByLabelText("Score Hygiene Checks (default)") as HTMLSelectElement;
-    expect(registration.value).toBe("true");
-    expect(hygiene.value).toBe("false");
+    const registration = await screen.findByLabelText("Self-Registration");
+    const hygiene = screen.getByLabelText("Score Hygiene Checks (default)");
+    expect(registration).toHaveAttribute("aria-checked", "true");
+    expect(hygiene).toHaveAttribute("aria-checked", "false");
 
     fireEvent.click(within(registration.closest("div")!.parentElement!).getByRole("button", { name: /^Save / }));
     // Must send the visible value, not "" (which the API rejects for a boolean key).
