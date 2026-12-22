@@ -950,17 +950,17 @@ function InstanceConfigSection() {
 
 // The page's sections, in order; the admin-only ones are only there (and only linked) for a workspace admin.
 const SECTIONS = [
-  { id: "profile", label: "Profile" },
-  { id: "password-email", label: "Password and email" },
-  { id: "sessions", label: "Sessions" },
-  { id: "appearance", label: "Appearance" },
-  { id: "organizations", label: "Organizations" },
-  { id: "github-app", label: "GitHub App", adminOnly: true },
-  { id: "users", label: "Users", adminOnly: true },
-  { id: "connected", label: "Connected accounts" },
-  { id: "tokens", label: "Saved tokens", adminOnly: true },
-  { id: "instance", label: "Instance configuration", adminOnly: true },
-  { id: "delete-account", label: "Delete account" },
+  { id: "profile", label: "Profile", group: "You" },
+  { id: "password-email", label: "Password and email", group: "You" },
+  { id: "sessions", label: "Sessions", group: "You" },
+  { id: "appearance", label: "Appearance", group: "You" },
+  { id: "delete-account", label: "Delete account", group: "You" },
+  { id: "organizations", label: "Organizations", group: "Your organizations" },
+  { id: "connected", label: "Connected accounts", group: "Your organizations" },
+  { id: "github-app", label: "GitHub App", group: "Instance (admin only)", adminOnly: true },
+  { id: "users", label: "Users", group: "Instance (admin only)", adminOnly: true },
+  { id: "tokens", label: "Saved tokens", group: "Instance (admin only)", adminOnly: true },
+  { id: "instance", label: "Instance configuration", group: "Instance (admin only)", adminOnly: true },
 ] as const
 
 export default function SettingsPage() {
@@ -1048,6 +1048,9 @@ export default function SettingsPage() {
           <OrgMembershipsSection />
           <PendingInstallationsCard />
         </SectionAnchor>
+        <SectionAnchor id="connected">
+          <ConnectedOrgsSection />
+        </SectionAnchor>
         {admin && (
           <SectionAnchor id="github-app">
             <GithubAppSetupCard />
@@ -1063,9 +1066,6 @@ export default function SettingsPage() {
             <AdminUsersCard />
           </SectionAnchor>
         )}
-        <SectionAnchor id="connected">
-          <ConnectedOrgsSection />
-        </SectionAnchor>
         {admin && (
           <SectionAnchor id="tokens">
             <SavedTokensSection />
