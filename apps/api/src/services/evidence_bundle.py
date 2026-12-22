@@ -13,7 +13,9 @@ Contents (all scoped to one org's tenant, over an optional date range):
   ``GET /orgs/{org}/audit`` (not whatever rows a browser happened to load);
 - ``manifest.json``: when, for whom, what range, which Clevis version, row counts and truncation flags.
 
-Every list is capped; a capped list is flagged ``truncated`` in the manifest, never silently partial.
+Known omissions due to a list cap are flagged ``truncated`` in the manifest.
+``failed_checks.csv`` marks repository-list completeness as ``unknown`` when the stored evidence is
+insufficient or contradictory.
 The roster comes from Clevis's ingested copy (webhooks plus the membership reconciliation poll), not a
 live GitHub call, so an export needs no GitHub token; the manifest says how fresh that copy is.
 CSV cells get the same spreadsheet formula-injection defence as ``apps/ui/lib/csv.ts``.
@@ -24,10 +26,14 @@ import io
 import json
 import re
 import zipfile
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 
+from checks.github_checks import MAX_AFFECTED_REPOS
 from sqlalchemy.orm import Session
 
+from src.core.path_params import REPO_NAME_RE
 from src.core.version import VERSION
 from src.core.db import OrgMember, OrgMembershipSyncCursor, RepoCollaborator
 from src.repositories import audit_repo, scan_results_repo, waiver_repo
@@ -68,30 +74,132 @@ def _iso(value: datetime | None) -> str:
     return value.isoformat() if value else ""
 
 
-def _scan_files(scans: list[dict]) -> tuple[str, str, int]:
+# Historical checks with exact repo counters. Dependabot counters count alerts, not repos.
+# For each tuple, subtract the remaining counters from the first to get affected repos.
+_LEGACY_REPO_COUNTERS = {
+    "repository_default_branch_protection_enabled": ("checked", "protected", "unknown"),
+    "repository_secret_scanning_enabled": ("total", "enabled"),
+    "repository_code_scanning_alerts_clear": ("repos_with_alerts",),
+    "repository_default_branch_no_force_push": ("force_push_allowed",),
+}
+
+
+_LEGACY_REPO_UPPER_BOUNDS = {
+    "repository_code_scanning_alerts_clear": ("total_repos", "open"),
+    "repository_default_branch_no_force_push": ("repos_checked",),
+}
+
+
+def _valid_repo_count(count: object) -> bool:
+    return type(count) is int and count >= 0
+
+
+def _normalize_repo_name(name: str) -> str | None:
+    return name.casefold() if REPO_NAME_RE.fullmatch(name) else None
+
+
+def _repos_truncated(
+    check_id: str,
+    value: dict,
+    normalize_name: Callable[[str], str | None] = _normalize_repo_name,
+) -> bool | str:
+    raw_repos = value.get("repos", [])
+    repos = raw_repos if isinstance(raw_repos, list) else []
+    retained = {
+        normalized
+        for name in repos
+        if isinstance(name, str) and (normalized := normalize_name(name)) is not None
+    }
+    malformed = not isinstance(raw_repos, list) or len(retained) != len(repos)
+
+    # Historical counters measure evaluated entries and can overcount duplicates.
+    # They are upper bounds on an explicit count of distinct repositories.
+    fields = _LEGACY_REPO_COUNTERS.get(check_id, ())
+    counters = [value[key] for key in fields if key in value]
+    bounds = [
+        value[key]
+        for key in _LEGACY_REPO_UPPER_BOUNDS.get(check_id, ())
+        if key in value
+    ]
+    if any(not _valid_repo_count(count) for count in (*counters, *bounds)):
+        return "unknown"
+    historical = (
+        counters[0] - sum(counters[1:])
+        if counters and len(counters) == len(fields)
+        else None
+    )
+    if historical is not None:
+        if historical < 0 or any(historical > bound for bound in bounds):
+            return "unknown"
+        bounds.append(historical)
+
+    if "affected_repo_count" in value:
+        affected = value["affected_repo_count"]
+        if not _valid_repo_count(affected) or any(affected > bound for bound in bounds):
+            return "unknown"
+        if affected > len(retained):
+            return True
+        return "unknown" if malformed or affected < len(retained) else False
+
+    if malformed or any(len(retained) > bound for bound in bounds):
+        return "unknown"
+    if historical is not None:
+        return historical > len(retained)
+    if len(retained) >= MAX_AFFECTED_REPOS:
+        return "unknown"
+    if not retained and (fields or check_id == "repository_dependabot_alerts_clear"):
+        return "unknown"
+    return False
+
+
+def _scan_files(scans: list[dict]) -> tuple[str, str, int, bool, int]:
     history, failing = [], []
+    any_repos_truncated = False
+    unknown_rows = 0
+    # Names recur across checks and scans. Keep the cache bounded and local to this export.
+    normalize_name = lru_cache(maxsize=4096)(_normalize_repo_name)
+    control_labels = {
+        check_id: "; ".join(control_mapping.control_label(row) for row in control_mapping.controls_for(check_id))
+        for check_id in control_mapping.CHECK_CONTROLS
+    }
     for s in scans:
         history.append([s["id"], s["created_at"], s["owner"], s["score"], s["total_checks"], s["failed_checks"]])
         for c in s["checks"]:
             if c.get("status") not in ("fail", "error"):
                 continue
-            value = c.get("value")
-            repos = value.get("repos") if isinstance(value, dict) else None
+            check_id = str(c.get("id"))
+            raw_value = c.get("value")
+            value = raw_value if isinstance(raw_value, dict) else {}
+            repos = value.get("repos")
+            if isinstance(repos, list):
+                try:
+                    repo_cell = "; ".join(repos)
+                except TypeError:
+                    # Preserve the existing rendering of unexpected historical values.
+                    repo_cell = "; ".join(str(repo) for repo in repos)
+            else:
+                repo_cell = ""
+            repos_truncated = _repos_truncated(check_id, value, normalize_name)
+            unknown_rows += repos_truncated == "unknown"
+            any_repos_truncated = any_repos_truncated or repos_truncated is True
             waived = c.get("waived") or {}
             failing.append([
                 s["id"], s["created_at"], c.get("id"), c.get("title"), c.get("severity"), c.get("status"),
-                c.get("scored"), "; ".join(str(r) for r in repos) if isinstance(repos, list) else "",
+                c.get("scored"), repo_cell,
                 waived.get("until"), waived.get("owner"), waived.get("reason"),
-                "; ".join(control_mapping.control_label(r) for r in control_mapping.controls_for(str(c.get("id")))),
+                control_labels.get(check_id, ""),
+                repos_truncated,
             ])
     return (
         to_csv(["scan_id", "scanned_at", "owner", "score", "total_checks", "failed_checks"], history),
         to_csv(
             ["scan_id", "scanned_at", "check_id", "title", "severity", "status", "scored", "repos",
-             "waived_until", "waived_owner", "waived_reason", "controls"],
+             "waived_until", "waived_owner", "waived_reason", "controls", "repos_truncated"],
             failing,
         ),
         len(failing),
+        any_repos_truncated,
+        unknown_rows,
     )
 
 
@@ -115,9 +223,16 @@ def build_bundle(
     )
     scans_truncated = len(scans) > SCAN_LIMIT
     scans = scans[:SCAN_LIMIT]
-    contents["scan_history.csv"], contents["failed_checks.csv"], failing_rows = _scan_files(scans)
+    history_csv, failed_csv, failing_rows, repos_truncated, unknown_rows = _scan_files(scans)
+    contents["scan_history.csv"] = history_csv
+    contents["failed_checks.csv"] = failed_csv
     files["scan_history.csv"] = {"rows": len(scans), "truncated": scans_truncated}
-    files["failed_checks.csv"] = {"rows": failing_rows, "truncated": scans_truncated}
+    files["failed_checks.csv"] = {
+        "rows": failing_rows,
+        "truncated": scans_truncated or repos_truncated,
+        "repos_truncated": repos_truncated,
+        "repos_truncation_unknown_rows": unknown_rows,
+    }
 
     mapping_rows = [
         [cid, control_mapping.framework_name(r["framework"]), r["id"], r["name"]]
@@ -185,6 +300,9 @@ def build_bundle(
 
     cursor = db.get(OrgMembershipSyncCursor, tenant_id)
     notes = [
+        "failed_checks.csv repos_truncated marks whether affected repository names are missing from the stored "
+        "list. Rows with insufficient or contradictory evidence show unknown and are counted in "
+        "repos_truncation_unknown_rows. Only confirmed omissions set the manifest truncation flag.",
         "control_mapping.csv is Clevis's static, indicative mapping of checks to SOC 2 (2017 TSC), CIS Controls v8 and "
         "ISO/IEC 27001:2022 Annex A controls: evidence toward a control, not proof that it is met. Checks with no "
         "clear counterpart are not listed.",

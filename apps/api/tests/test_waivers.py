@@ -125,10 +125,17 @@ def test_repo_scoped_waiver_applies_only_when_every_failing_repo_is_covered(db, 
         assert "waived" not in r["checks"][0]
 
 
-def test_repo_scoped_waiver_does_not_apply_to_a_possibly_truncated_repo_list(db, world):
-    names = [f"r{i:02d}" for i in range(25)]  # MAX_AFFECTED_REPOS: the real list may be longer
+@pytest.mark.parametrize("count", [None, 24])
+def test_repo_scoped_waiver_does_not_apply_to_a_possibly_truncated_repo_list(
+    db, world, count
+):
+    # A 24-name list can originate from a larger list that contained duplicates.
+    names = [f"r{i:02d}" for i in range(25 if count is None else count)]
+    value = {"repos": names}
+    if count is not None:
+        value["affected_repo_count"] = count
     _waiver(db, world["org"], BP, repos=names)
-    r = _result({"id": BP, "status": "fail", "value": {"repos": names}})
+    r = _result({"id": BP, "status": "fail", "value": value})
     waiver_service.apply_to_result(db, world["org"].tenant_id, r)
     assert "waived" not in r["checks"][0]
 

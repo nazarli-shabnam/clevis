@@ -1,6 +1,7 @@
 import threading
 import time
 from contextlib import contextmanager
+from heapq import nsmallest
 from urllib.parse import quote
 
 import httpx
@@ -268,11 +269,46 @@ class OrgMFARequired(Check):
 MAX_AFFECTED_REPOS = 25
 
 
-def _with_repos(value: dict, names: list[str]) -> dict:
-    """`value` plus an additive, capped, sorted ``repos`` list when there are any (absent otherwise, so
-    passing results keep their exact shape)."""
-    if names:
-        value["repos"] = sorted(names)[:MAX_AFFECTED_REPOS]
+def _with_repos(value: dict, owner: str, repos: list[dict]) -> dict:
+    """Keep the capped list and count repository identities before dropping names."""
+    if not repos:
+        return value
+    if len(repos) < MAX_AFFECTED_REPOS:
+        # Preserve the names used by existing repo-scoped waivers below the cap.
+        value["repos"] = sorted(repo["name"] for repo in repos)
+        return value
+
+    seen: set[int | str] = set()
+    # A partial record can omit the ID. If a full record names the same path, prefer it.
+    paths_without_id = {
+        _repo_api_path(owner, repo).casefold()
+        for repo in repos
+        if type(repo.get("id")) is not int
+    }
+    identified_paths = (
+        paths_without_id.intersection(
+            _repo_api_path(owner, repo).casefold()
+            for repo in repos
+            if type(repo.get("id")) is int
+        )
+        if paths_without_id
+        else ()
+    )
+
+    def unique_names():
+        for repo in repos:
+            repo_id = repo.get("id")
+            identity = (
+                repo_id
+                if type(repo_id) is int
+                else _repo_api_path(owner, repo).casefold()
+            )
+            if identity not in seen and identity not in identified_paths:
+                seen.add(identity)
+                yield repo["name"]
+
+    value["repos"] = nsmallest(MAX_AFFECTED_REPOS, unique_names())
+    value["affected_repo_count"] = len(seen)
     return value
 
 
@@ -299,7 +335,7 @@ class BranchProtectionEnabled(Check):
         checked = 0
         protected = 0
         unknown = 0
-        unprotected: list[str] = []
+        unprotected: list[dict] = []
         for repo in repos:
             checked += 1
             branch = repo.get("default_branch")
@@ -308,7 +344,7 @@ class BranchProtectionEnabled(Check):
                 if details.get("protected"):
                     protected += 1
                 else:
-                    unprotected.append(repo["name"])
+                    unprotected.append(repo)
             except httpx.HTTPStatusError as exc:
                 if exc.response.status_code == 404:
                     # The branch itself doesn't exist (an empty repository): nothing to protect,
@@ -325,7 +361,7 @@ class BranchProtectionEnabled(Check):
             # Every repo was empty (nothing to protect): not applicable. Unreachable repos stay an error.
             return {"status": "not_applicable" if unknown == 0 else "error", "value": value}
         compliant = protected == evaluable
-        value = _with_repos({"checked": checked, "protected": protected, "unknown": unknown}, unprotected)
+        value = _with_repos({"checked": checked, "protected": protected, "unknown": unknown}, owner, unprotected)
         if compliant and unknown > 0:
             # Same as DependabotAlertsCheck: a clean result from only the reachable repos is not a pass.
             return {"status": "error", "value": value}
@@ -355,7 +391,7 @@ class SecretScanningEnabled(Check):
         enabled = 0
         total = 0
         unknown = 0
-        disabled_repos: list[str] = []
+        disabled_repos: list[dict] = []
         for repo in repos:
             sec = repo.get("security_and_analysis")
             if not sec:
@@ -367,11 +403,11 @@ class SecretScanningEnabled(Check):
             if (sec.get("secret_scanning") or {}).get("status") == "enabled":
                 enabled += 1
             else:
-                disabled_repos.append(repo["name"])
+                disabled_repos.append(repo)
         value = {"enabled": enabled, "total": total}
         if unknown:
             value["unknown"] = unknown
-        value = _with_repos(value, disabled_repos)
+        value = _with_repos(value, owner, disabled_repos)
         compliant = enabled == total
         if total == 0 or (compliant and unknown > 0):
             # Same as the other per-repo checks: a clean result from only the repos we could read
@@ -403,7 +439,7 @@ class DependabotAlertsCheck(Check):
         counts = {"critical": 0, "high": 0, "medium": 0, "low": 0}
         forbidden = 0
         disabled = 0
-        affected: list[str] = []
+        affected: list[dict] = []
         for repo in repos:
             try:
                 # Paginated: GitHub returns 30 alerts per page by default, and counts past page 1
@@ -433,7 +469,7 @@ class DependabotAlertsCheck(Check):
                     counts[severity] += 1
                     urgent = urgent or severity in ("critical", "high")
             if urgent:
-                affected.append(repo["name"])
+                affected.append(repo)
         if disabled == len(repos):
             return {"status": "not_applicable", "value": counts}
         if forbidden and forbidden + disabled == len(repos):
@@ -443,7 +479,7 @@ class DependabotAlertsCheck(Check):
             # A clean result from only the reachable repos must not be reported as "pass";
             # a "fail" from visible repos stays valid.
             return {"status": "error", "value": counts}
-        return {"status": "pass" if compliant else "fail", "value": _with_repos(counts, affected)}
+        return {"status": "pass" if compliant else "fail", "value": _with_repos(counts, owner, affected)}
 
 
 class CodeScanningCheck(Check):
@@ -471,7 +507,7 @@ class CodeScanningCheck(Check):
         repos_with_alerts = 0
         forbidden = 0
         disabled = 0
-        with_alerts: list[str] = []
+        with_alerts: list[dict] = []
         for repo in repos:
             try:
                 alerts = _get_all_pages(
@@ -496,9 +532,9 @@ class CodeScanningCheck(Check):
             if alerts:
                 repos_with_alerts += 1
                 open_count += len(alerts)
-                with_alerts.append(repo["name"])
+                with_alerts.append(repo)
         value = _with_repos(
-            {"open": open_count, "repos_with_alerts": repos_with_alerts, "total_repos": total_repos}, with_alerts
+            {"open": open_count, "repos_with_alerts": repos_with_alerts, "total_repos": total_repos}, owner, with_alerts
         )
         if disabled == total_repos:
             return {"status": "not_applicable", "value": value}
@@ -534,10 +570,9 @@ class DefaultBranchNoForcePushCheck(Check):
         checked = 0
         force_push_allowed = 0
         unknown = 0
-        allowing: list[str] = []
+        allowing: list[dict] = []
         for repo in repos:
             branch = repo.get("default_branch")
-            name = repo["name"]
             repo_owner, repo_name = _repo_api_path(owner, repo).split("/", 1)
             no_classic_protection = False
             try:
@@ -567,7 +602,7 @@ class DefaultBranchNoForcePushCheck(Check):
                     continue
                 if not ruleset_blocks:
                     force_push_allowed += 1
-                    allowing.append(name)
+                    allowing.append(repo)
             checked += 1
         value = {"repos_checked": checked, "force_push_allowed": force_push_allowed, "unknown": unknown}
         if checked == 0:
@@ -576,5 +611,5 @@ class DefaultBranchNoForcePushCheck(Check):
         compliant = force_push_allowed == 0
         if compliant and unknown > 0:
             # Same as DependabotAlertsCheck: a clean result from only the reachable repos is not a pass.
-            return {"status": "error", "value": _with_repos(value, allowing)}
-        return {"status": "pass" if compliant else "fail", "value": _with_repos(value, allowing)}
+            return {"status": "error", "value": _with_repos(value, owner, allowing)}
+        return {"status": "pass" if compliant else "fail", "value": _with_repos(value, owner, allowing)}

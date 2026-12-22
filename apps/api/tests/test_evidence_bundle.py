@@ -228,6 +228,8 @@ def test_lists_are_capped_and_flagged_truncated(db, world, monkeypatch):
     assert manifest["files"]["scan_history.csv"] == {"rows": 2, "truncated": True}
     assert manifest["files"]["members.csv"] == {"rows": 1, "truncated": True}
     assert len(_rows(z, "scan_history.csv")) == 2
+    assert manifest["files"]["failed_checks.csv"]["truncated"] is True
+    assert manifest["files"]["failed_checks.csv"]["repos_truncated"] is False
 
 
 def test_waived_checks_are_reported_with_their_waiver(db, world):
@@ -237,3 +239,210 @@ def test_waived_checks_are_reported_with_their_waiver(db, world):
     z, _ = _bundle(_client(db, world["users"]["admin"]).get("/orgs/acme-ev/evidence"))
     row = _rows(z, "failed_checks.csv")[0]
     assert (row["scored"], row["waived_owner"], row["waived_reason"]) == ("false", "platform", "legacy")
+
+
+def test_evidence_reports_confirmed_and_unknown_repo_truncation(db, world):
+    names = [f"repo-{i:02d}" for i in range(25)]
+
+    def check(check_id, value):
+        return {"id": check_id, "status": "fail", "scored": True, "value": value}
+
+    checks = [
+        check("repository_license_present", {}),
+        check("repository_secret_scanning_enabled", {"repos": ["+repo", "web"]}),
+        check(
+            "repository_default_branch_protection_enabled",
+            {"repos": names, "affected_repo_count": 25},
+        ),
+        check(
+            "repository_default_branch_no_force_push",
+            {"repos": names[:24], "affected_repo_count": 26},
+        ),
+        check(
+            "repository_code_scanning_alerts_clear",
+            {"repos": names, "affected_repo_count": 60},
+        ),
+        check("repository_dependabot_alerts_clear", {"repos": names, "critical": 60}),
+    ]
+    _scan(db, world["acme"], 50, checks=checks)
+
+    resp = _client(db, world["users"]["admin"]).get("/orgs/acme-ev/evidence")
+    z, manifest = _bundle(resp)
+    assert resp.headers["x-evidence-truncated"] == "true"
+    assert manifest["truncated"] is True
+    assert manifest["files"]["scan_history.csv"] == {"rows": 1, "truncated": False}
+    assert manifest["files"]["failed_checks.csv"] == {
+        "rows": 6,
+        "truncated": True,
+        "repos_truncated": True,
+        "repos_truncation_unknown_rows": 2,
+    }
+    assert any(
+        "unknown" in note and "repos_truncated" in note for note in manifest["notes"]
+    )
+
+    rows = _rows(z, "failed_checks.csv")
+    assert list(rows[0]) == [
+        "scan_id",
+        "scanned_at",
+        "check_id",
+        "title",
+        "severity",
+        "status",
+        "scored",
+        "repos",
+        "waived_until",
+        "waived_owner",
+        "waived_reason",
+        "controls",
+        "repos_truncated",
+    ]
+    assert [r["repos_truncated"] for r in rows] == [
+        "false",
+        "unknown",
+        "false",
+        "true",
+        "true",
+        "unknown",
+    ]
+    complete_list = "; ".join(names)
+    assert [r["repos"] for r in rows] == [
+        "",
+        "'+repo; web",
+        complete_list,
+        "; ".join(names[:24]),
+        complete_list,
+        complete_list,
+    ]
+
+
+@pytest.mark.parametrize(
+    ("check_id", "counters", "expected"),
+    [
+        (
+            "repository_default_branch_protection_enabled",
+            {"checked": 63, "protected": 2, "unknown": 1},
+            "true",
+        ),
+        (
+            "repository_secret_scanning_enabled",
+            {"total": 30, "enabled": 5, "unknown": 10},
+            "false",
+        ),
+        ("repository_default_branch_no_force_push", {"force_push_allowed": 26}, "true"),
+        ("repository_code_scanning_alerts_clear", {"repos_with_alerts": 60}, "true"),
+        ("repository_dependabot_alerts_clear", {"high": 60}, "unknown"),
+    ],
+)
+def test_evidence_uses_exact_legacy_repo_counts_where_available(
+    db, world, check_id, counters, expected
+):
+    names = [f"repo-{i:02d}" for i in range(25)]
+    check = {"id": check_id, "status": "fail", "value": {"repos": names, **counters}}
+    _scan(db, world["acme"], 50, checks=[check])
+
+    resp = _client(db, world["users"]["admin"]).get("/orgs/acme-ev/evidence")
+    z, manifest = _bundle(resp)
+    assert _rows(z, "failed_checks.csv")[0]["repos_truncated"] == expected
+    assert manifest["truncated"] is (expected == "true")
+    assert manifest["files"]["failed_checks.csv"]["repos_truncated"] is (
+        expected == "true"
+    )
+    assert manifest["files"]["failed_checks.csv"][
+        "repos_truncation_unknown_rows"
+    ] == int(expected == "unknown")
+
+
+@pytest.mark.parametrize(
+    ("check_id", "value", "expected"),
+    [
+        (
+            "dependabot_alerts_clear",
+            {"repos": ["api"], "affected_repo_count": 60},
+            True,
+        ),
+        (
+            "dependabot_alerts_clear",
+            {"repos": ["api", "API"], "affected_repo_count": 2},
+            True,
+        ),
+        (
+            "dependabot_alerts_clear",
+            {"repos": [None, ""], "affected_repo_count": 25},
+            True,
+        ),
+        ("dependabot_alerts_clear", {"repos": "api", "affected_repo_count": 26}, True),
+        ("dependabot_alerts_clear", {"affected_repo_count": 26}, True),
+        (
+            "dependabot_alerts_clear",
+            {"repos": ["api"], "affected_repo_count": 1},
+            False,
+        ),
+        (
+            "dependabot_alerts_clear",
+            {"repos": ["api"], "affected_repo_count": 0},
+            "unknown",
+        ),
+        (
+            "dependabot_alerts_clear",
+            {"repos": ["api"], "affected_repo_count": True},
+            "unknown",
+        ),
+        (
+            "dependabot_alerts_clear",
+            {"repos": ["api"], "affected_repo_count": -1},
+            "unknown",
+        ),
+        (
+            "dependabot_alerts_clear",
+            {"repos": ["api"], "affected_repo_count": "26"},
+            "unknown",
+        ),
+        (
+            "dependabot_alerts_clear",
+            {"repos": ["api"], "affected_repo_count": 26.5},
+            "unknown",
+        ),
+        (
+            "dependabot_alerts_clear",
+            {"repos": [None], "affected_repo_count": 0},
+            "unknown",
+        ),
+        ("dependabot_alerts_clear", {"repos": ["api", "API"]}, "unknown"),
+        ("dependabot_alerts_clear", {"high": 5}, "unknown"),
+        (
+            "code_scanning_alerts_clear",
+            {"repos": ["api"], "repos_with_alerts": 26, "total_repos": 25},
+            "unknown",
+        ),
+        (
+            "code_scanning_alerts_clear",
+            {"repos": ["api"], "repos_with_alerts": 26, "open": 25},
+            "unknown",
+        ),
+        (
+            "default_branch_no_force_push",
+            {"repos": ["api"], "force_push_allowed": 26, "repos_checked": 25},
+            "unknown",
+        ),
+        (
+            "default_branch_no_force_push",
+            {"repos": ["api"], "affected_repo_count": 26, "repos_checked": 25},
+            "unknown",
+        ),
+        (
+            "default_branch_protection_enabled",
+            {"repos": ["api"], "checked": 25, "protected": 25, "unknown": 1},
+            "unknown",
+        ),
+        (
+            "secret_scanning_enabled",
+            {"repos": ["api"], "total": 25, "enabled": 0, "affected_repo_count": 26},
+            "unknown",
+        ),
+    ],
+)
+def test_evidence_repo_truncation_validates_retained_names_and_counters(
+    check_id, value, expected
+):
+    assert evidence_bundle._repos_truncated(f"repository_{check_id}", value) == expected
