@@ -103,14 +103,16 @@ def _repos_truncated(
     value: dict,
     normalize_name: Callable[[str], str | None] = _normalize_repo_name,
 ) -> bool | str:
-    raw_repos = value.get("repos", [])
-    repos = raw_repos if isinstance(raw_repos, list) else []
+    repos = value.get("repos", [])
+    if not isinstance(repos, list):
+        return "unknown"
     retained = {
-        normalized
-        for name in repos
-        if isinstance(name, str) and (normalized := normalize_name(name)) is not None
+        normalize_name(name) if isinstance(name, str) else None for name in repos
     }
-    malformed = not isinstance(raw_repos, list) or len(retained) != len(repos)
+    # A rejected entry makes the evidence uncertain even when an explicit count is available.
+    if None in retained:
+        return "unknown"
+    has_duplicates = len(retained) != len(repos)
 
     # Historical counters measure evaluated entries and can overcount duplicates.
     # They are upper bounds on an explicit count of distinct repositories.
@@ -139,9 +141,9 @@ def _repos_truncated(
             return "unknown"
         if affected > len(retained):
             return True
-        return "unknown" if malformed or affected < len(retained) else False
+        return "unknown" if has_duplicates or affected < len(retained) else False
 
-    if malformed or any(len(retained) > bound for bound in bounds):
+    if has_duplicates or any(len(retained) > bound for bound in bounds):
         return "unknown"
     if historical is not None:
         return False if historical == len(retained) else "unknown"

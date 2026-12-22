@@ -402,6 +402,38 @@ def test_evidence_distinguishes_legacy_duplicates_from_confirmed_omissions(
 
 
 @pytest.mark.parametrize(
+    ("repos", "repo_cell", "confirmed"),
+    [
+        pytest.param(["+repo", "web"], "'+repo; web", False, id="rejected-name"),
+        pytest.param(["api", "API"], "api; API", True, id="duplicate-name"),
+    ],
+)
+def test_evidence_distinguishes_rejected_names_from_duplicates(
+    db, world, repos, repo_cell, confirmed
+):
+    check = {
+        "id": "repository_default_branch_protection_enabled",
+        "status": "fail",
+        "value": {"repos": repos, "affected_repo_count": 2},
+    }
+    _scan(db, world["acme"], 50, checks=[check])
+
+    resp = _client(db, world["users"]["admin"]).get("/orgs/acme-ev/evidence")
+    z, manifest = _bundle(resp)
+    row = _rows(z, "failed_checks.csv")[0]
+    assert row["repos"] == repo_cell
+    assert row["repos_truncated"] == ("true" if confirmed else "unknown")
+    assert resp.headers["x-evidence-truncated"] == ("true" if confirmed else "false")
+    assert manifest["truncated"] is confirmed
+    assert manifest["files"]["failed_checks.csv"] == {
+        "rows": 1,
+        "truncated": confirmed,
+        "repos_truncated": confirmed,
+        "repos_truncation_unknown_rows": int(not confirmed),
+    }
+
+
+@pytest.mark.parametrize(
     ("check_id", "value", "expected"),
     [
         (
@@ -417,9 +449,24 @@ def test_evidence_distinguishes_legacy_duplicates_from_confirmed_omissions(
         (
             "dependabot_alerts_clear",
             {"repos": [None, ""], "affected_repo_count": 25},
-            True,
+            "unknown",
         ),
-        ("dependabot_alerts_clear", {"repos": "api", "affected_repo_count": 26}, True),
+        (
+            "dependabot_alerts_clear",
+            {"repos": "api", "affected_repo_count": 26},
+            "unknown",
+        ),
+        (
+            "dependabot_alerts_clear",
+            {"repos": None, "affected_repo_count": 26},
+            "unknown",
+        ),
+        ("dependabot_alerts_clear", {"repos": [], "affected_repo_count": 26}, True),
+        (
+            "dependabot_alerts_clear",
+            {"repos": ["api", "API"], "affected_repo_count": 1},
+            "unknown",
+        ),
         ("dependabot_alerts_clear", {"affected_repo_count": 26}, True),
         (
             "dependabot_alerts_clear",
