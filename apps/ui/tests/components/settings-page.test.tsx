@@ -486,6 +486,64 @@ describe("SettingsPage", () => {
     });
   });
 
+  describe("instance configuration Save all and Discard (#2049)", () => {
+    function arrange() {
+      orgsMineMock.mockResolvedValue([]);
+      installationsListMock.mockResolvedValue([]);
+      tokensListMock.mockResolvedValue([]);
+      configGetAllMock.mockResolvedValue({ worker_poll_seconds: "5", registration_enabled: "true", stale_scan_days: "7" });
+      renderPage();
+    }
+
+    it("shows a bar counting unsaved edits, and none before anything is edited", async () => {
+      arrange();
+      const stale = await screen.findByLabelText("Stale Scan After (days)");
+      expect(screen.queryByRole("button", { name: "Save all" })).not.toBeInTheDocument();
+      fireEvent.change(stale, { target: { value: "10" } });
+      fireEvent.click(screen.getByLabelText("Self-Registration"));
+      expect(screen.getByText("2 unsaved changes")).toBeInTheDocument();
+    });
+
+    it("saves every edited field, and keeps a rejected one with its message", async () => {
+      arrange();
+      configUpdateMock.mockImplementation(async (key: string, value: string) => {
+        if (key === "stale_scan_days") throw new Error("Rejected by the server");
+        return { worker_poll_seconds: "5", registration_enabled: value, stale_scan_days: "7" };
+      });
+      const stale = await screen.findByLabelText("Stale Scan After (days)");
+      fireEvent.change(stale, { target: { value: "10" } });
+      fireEvent.click(screen.getByLabelText("Self-Registration"));
+
+      fireEvent.click(screen.getByRole("button", { name: "Save all" }));
+
+      expect(await screen.findByText("Rejected by the server")).toBeInTheDocument();
+      expect(configUpdateMock).toHaveBeenCalledWith("registration_enabled", "false");
+      expect(configUpdateMock).toHaveBeenCalledWith("stale_scan_days", "10");
+      // Only the rejected edit remains unsaved.
+      expect(await screen.findByText(/1 unsaved change/)).toBeInTheDocument();
+      expect(screen.getByText(/1 saved, 1 could not be saved/)).toBeInTheDocument();
+    });
+
+    it("does not send a value the form already refuses, and counts it as not saved", async () => {
+      arrange();
+      const stale = await screen.findByLabelText("Stale Scan After (days)");
+      fireEvent.change(stale, { target: { value: "9999" } });
+      fireEvent.click(screen.getByRole("button", { name: "Save all" }));
+      expect(await screen.findByText(/0 saved, 1 could not be saved/)).toBeInTheDocument();
+      expect(configUpdateMock).not.toHaveBeenCalled();
+    });
+
+    it("Discard restores the server values and removes the bar", async () => {
+      arrange();
+      const stale = (await screen.findByLabelText("Stale Scan After (days)")) as HTMLInputElement;
+      fireEvent.change(stale, { target: { value: "10" } });
+      fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+      expect(stale.value).toBe("7");
+      expect(screen.queryByRole("button", { name: "Save all" })).not.toBeInTheDocument();
+      expect(configUpdateMock).not.toHaveBeenCalled();
+    });
+  });
+
   describe("instance configuration form (#1282)", () => {
     function arrange(config: Record<string, string> = { worker_poll_seconds: "5", registration_enabled: "true" }) {
       orgsMineMock.mockResolvedValue([]);

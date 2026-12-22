@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { initialConfigValues, mergeSavedConfigValue } from "@/lib/config-values";
+import { initialConfigValues, mergeSavedConfigValue, unsavedConfigKeys } from "@/lib/config-values";
 
 describe("initialConfigValues", () => {
   it("seeds the form from the server on first load", () => {
@@ -44,5 +44,19 @@ describe("mergeSavedConfigValue", () => {
       worker_poll_seconds: "60",
       registration_enabled: "true",
     });
+  });
+});
+
+describe("unsavedConfigKeys (#2049)", () => {
+  const keys = ["a", "b", "c"];
+  it("lists only keys edited to something the server does not hold", () => {
+    expect(unsavedConfigKeys({ a: "1", b: "2" }, { a: "1", b: "9" }, keys)).toEqual(["b"]);
+  });
+  it("ignores a key nobody touched, even when the server has no value for it", () => {
+    expect(unsavedConfigKeys({}, { a: "1" }, keys)).toEqual([]);
+    expect(unsavedConfigKeys({}, undefined, keys)).toEqual([]);
+  });
+  it("counts an edit to a key the server never stored", () => {
+    expect(unsavedConfigKeys({ c: "5" }, {}, keys)).toEqual(["c"]);
   });
 });
