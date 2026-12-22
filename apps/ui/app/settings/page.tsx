@@ -24,7 +24,8 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog"
 import { toast } from "@/components/ui/toast"
 import Link from "next/link"
 import { api } from "@/lib/api/client"
-import { initialConfigValues, mergeSavedConfigValue } from "@/lib/config-values"
+import { initialConfigValues, mergeSavedConfigValue, unsavedConfigKeys } from "@/lib/config-values"
+import { useUnsavedGuard } from "@/lib/use-unsaved-guard"
 import { CONFIG_FIELDS, CONFIG_GROUPS, limitsText, matchesConfigFilter, validateConfigValue, type ConfigField } from "@/lib/config-fields"
 import { SectionAnchor, SectionNav } from "@/components/section-nav"
 import { useAuth } from "@/lib/auth-context"
@@ -776,10 +777,16 @@ function InstanceConfigSection() {
   // The filter box and which groups' advanced fold the admin opened. Neither touches the edited values.
   const [filter, setFilter] = useState("")
   const [advancedOpen, setAdvancedOpen] = useState<Record<string, boolean>>({})
+  const [bulkSaving, setBulkSaving] = useState(false)
+  const [bulkResult, setBulkResult] = useState<string | null>(null)
 
   useEffect(() => {
     if (config) setValues((prev) => initialConfigValues(prev, config))
   }, [config])
+
+  // Every edit the server does not hold yet; the leave-page guard and the Save all bar both read it.
+  const unsaved = unsavedConfigKeys(values, config, CONFIG_FIELDS.map((f) => f.key))
+  useUnsavedGuard(unsaved.length > 0)
 
   // The value the field currently shows: the loaded/edited value, else the key's documented default.
   // Display and Save both use it, so what Save writes is always what the admin sees.
@@ -798,9 +805,10 @@ function InstanceConfigSection() {
     setValues((v) => ({ ...v, [key]: value }))
     setErrors((e) => Object.fromEntries(Object.entries(e).filter(([k]) => k !== key)))
     setJustSaved((saved) => withoutKey(saved, key))
+    setBulkResult(null)
   }
 
-  async function saveKey(key: string, value: string) {
+  async function saveKey(key: string, value: string): Promise<boolean> {
     setSaving(key)
     setJustSaved((saved) => withoutKey(saved, key))
     setErrors((prev) => ({ ...prev, [key]: "" }))
@@ -813,11 +821,40 @@ function InstanceConfigSection() {
       qc.setQueryData<Record<string, string>>(["config"], (cached) => mergeSavedConfigValue(cached ?? updated, updated, key))
       setValues((prev) => mergeSavedConfigValue(prev, updated, key))
       setJustSaved((saved) => ({ ...saved, [key]: true }))
+      return true
     } catch (err) {
       setErrors((prev) => ({ ...prev, [key]: err instanceof Error ? err.message : "Save failed" }))
+      return false
     } finally {
       setSaving(null)
     }
+  }
+
+  // Save every edited field one after another through the same per-key path, so the server still validates each
+  // value and a rejected one keeps its message beside the field while the rest are saved.
+  async function saveAll() {
+    setBulkSaving(true)
+    setBulkResult(null)
+    let saved = 0
+    let failed = 0
+    for (const key of unsaved) {
+      const field = CONFIG_FIELDS.find((f) => f.key === key)
+      if (!field || validateConfigValue(field, values[key] ?? "") !== null) {
+        failed += 1
+        continue
+      }
+      if (await saveKey(key, values[key] ?? "")) saved += 1
+      else failed += 1
+    }
+    setBulkSaving(false)
+    setBulkResult(failed === 0 ? `${saved} saved.` : `${saved} saved, ${failed} could not be saved.`)
+  }
+
+  function discardAll() {
+    setValues(config ?? {})
+    setErrors({})
+    setJustSaved({})
+    setBulkResult(null)
   }
 
   function renderField(field: ConfigField) {
@@ -973,6 +1010,9 @@ function InstanceConfigSection() {
           placeholder="Filter settings, e.g. retention or digest"
           className="max-w-sm text-xs"
         />
+        {bulkResult && unsaved.length === 0 && (
+          <p role="status" className="text-xs text-primary mt-1">{bulkResult}</p>
+        )}
         {filtering && (
           <p role="status" className="text-xs text-muted-foreground mt-1">
             {matchCount === 0 ? "No settings match." : `${matchCount} ${matchCount === 1 ? "setting matches" : "settings match"}.`}
@@ -1018,6 +1058,18 @@ function InstanceConfigSection() {
           </section>
         )
       })}
+      {unsaved.length > 0 && (
+        <div className="sticky bottom-0 z-10 flex flex-wrap items-center gap-3 border-t border-border bg-background px-4 py-2">
+          <p role="status" className="text-xs text-foreground mr-auto">
+            {unsaved.length} unsaved {unsaved.length === 1 ? "change" : "changes"}
+            {bulkResult ? ` (${bulkResult})` : ""}
+          </p>
+          <Button size="sm" variant="ghost" onClick={discardAll} disabled={bulkSaving}>Discard</Button>
+          <Button size="sm" onClick={saveAll} disabled={bulkSaving}>
+            {bulkSaving ? <CircleNotch className="size-3 animate-spin" aria-hidden="true" /> : "Save all"}
+          </Button>
+        </div>
+      )}
     </div>
   )
 }
