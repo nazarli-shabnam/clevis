@@ -1046,6 +1046,8 @@ export interface MyIssueListResponse {
 
 export interface DependabotBurndown {
   window_days: number
+  /** Horizon of each severity's `at_risk` count, in days. */
+  forecast_days: number
   severities: {
     severity: string
     open: number
@@ -1053,6 +1055,11 @@ export interface DependabotBurndown {
     oldest_age_days: number | null
     sla_days: number | null
     breaches: number
+    /** Open alerts not yet over their SLA that will be within `forecast_days`. */
+    at_risk: number
+    /** Alerts fixed in the lookback window, and their mean open-to-fixed time. */
+    fixed_count: number
+    mttr_days: number | null
   }[]
   repos: {
     repo: string
@@ -1060,6 +1067,7 @@ export interface DependabotBurndown {
     breaches: number
     oldest_age_days: number
     oldest_alert_number: number
+    oldest_alert_kind: "dependabot" | "code_scanning"
   }[]
   repos_total: number
   trend: { date: string; critical: number; high: number; medium: number; low: number }[]
