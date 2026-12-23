@@ -13,6 +13,7 @@ import type {
   AutomationSchedules,
   DigestPreview,
   DigestSettings,
+  DroppedDelivery,
   NotificationDelivery,
   ScheduledScanSettings,
   ScheduledScanStatus,
@@ -34,6 +35,8 @@ import type {
   LatestScanResponse,
   OrgMembership,
   IngestionHealth,
+  BackgroundLoopStatus,
+  WebhookRejections,
   AdminAuditFilters,
   AuditLogOut,
   OrgAuditFilters,
@@ -1023,19 +1026,28 @@ export const api = {
     leave: (orgLogin: string) => del(`/orgs/${encodeURIComponent(orgLogin)}/members/me`),
   },
   ingestionHealth: (orgLogin: string) => get<IngestionHealth>(`/orgs/${encodeURIComponent(orgLogin)}/ingestion-health`),
+  droppedDeliveries: (orgLogin: string) =>
+    get<DroppedDelivery[]>(`/orgs/${encodeURIComponent(orgLogin)}/webhook-deliveries/dropped`),
+  reprocessDelivery: (orgLogin: string, id: number) =>
+    post<DroppedDelivery>(`/orgs/${encodeURIComponent(orgLogin)}/webhook-deliveries/${id}/reprocess`, {}),
+  backgroundLoops: () => get<BackgroundLoopStatus[]>("/admin/background-loops"),
+  webhookRejections: () => get<WebhookRejections>("/admin/webhook-rejections"),
   invitations: {
     // The caller's own pending invitations (empty until their email is verified).
     mine: () => get<MyInvitation[]>(`/invitations/mine`),
     // sendEmail also emails the link (the server needs SMTP, else it answers 409 and creates nothing).
-    create: (orgLogin: string, email: string, sendEmail = false) =>
+    // role is what accepting grants; omitted means "member", the server's default.
+    create: (orgLogin: string, email: string, sendEmail = false, role: "member" | "admin" = "member") =>
       post<InvitationCreateResponse>(`/orgs/${encodeURIComponent(orgLogin)}/invitations`, {
         email,
         ...(sendEmail ? { send_email: true } : {}),
+        ...(role === "admin" ? { role } : {}),
       }),
-    createMany: (orgLogin: string, emails: string[], sendEmail = false) =>
+    createMany: (orgLogin: string, emails: string[], sendEmail = false, role: "member" | "admin" = "member") =>
       post<InvitationBulkResponse>(`/orgs/${encodeURIComponent(orgLogin)}/invitations/bulk`, {
         emails,
         ...(sendEmail ? { send_email: true } : {}),
+        ...(role === "admin" ? { role } : {}),
       }),
     list: (orgLogin: string) => get<InvitationOut[]>(`/orgs/${encodeURIComponent(orgLogin)}/invitations`),
     regenerate: (orgLogin: string, invitationId: number) =>
@@ -1159,6 +1171,8 @@ export const api = {
         github_login?: string | null
         /** False for a GitHub-only account: it can't unlink GitHub until it has set a password. */
         has_password?: boolean
+        /** Whether a sign-in from a device this account has not used before is emailed to it. */
+        notify_new_device?: boolean
       }>("/auth/me"),
     /** Start linking a GitHub account to the signed-in user; resolves with the GitHub authorize URL to open. */
     linkGithub: () => post<{ url: string }>("/auth/github/link", {}),
@@ -1171,6 +1185,7 @@ export const api = {
       }>("/auth/github/unlink", { password }),
     /** Email the signed-in GitHub-only account a link to set its first password. */
     requestPasswordSetup: () => post<{ ok: boolean }>("/auth/me/password-setup", {}),
+    setNewDeviceNotice: (on: boolean) => patch<{ notify_new_device: boolean }>("/auth/me", { notify_new_device: on }),
     patchMe: (name: string) =>
       patch<{ id: number; email: string; name: string | null; is_workspace_admin: boolean }>("/auth/me", { name }),
     revokeSessions: () => post<{ ok: boolean }>("/auth/me/revoke-sessions", {}),

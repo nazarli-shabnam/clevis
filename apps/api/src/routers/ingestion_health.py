@@ -7,13 +7,29 @@ rollup and the sync cursors); nothing is stored for it."""
 
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends
+import logging
+
+from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
-from src.core.db import ActivitySyncCursor, OrgMembershipSyncCursor, RepoEventDailyCount, WebhookDelivery, get_db
+from src.core.auth import UserOut, require_auth
+from src.core.db import (
+    ActivitySyncCursor,
+    GitHubInstallation,
+    OrgMembershipSyncCursor,
+    RepoEventDailyCount,
+    WebhookDelivery,
+    get_db,
+)
+from src.core.rate_limit import rate_limit
 from src.core.rbac import OrgContext, require_org_role
+from src.core.redis_client import get_redis_client
+from src.repositories import audit_repo, installation_repo
+from src.services import webhook_requeue_sweep
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -125,3 +141,119 @@ def ingestion_health(
         backfill_incomplete_reason=backfill_incomplete,
         last_membership_reconcile_at=reconcile,
     )
+
+
+class DroppedDelivery(BaseModel):
+    id: int
+    event_type: str
+    received_at: datetime
+    # Short code set by the worker (malformed_payload, missing_fields, too_many_failures,
+    # delivery_attempts_exceeded); None for a delivery dropped before the reason was recorded.
+    drop_reason: str | None
+    drop_error: str | None
+    # False for a row dropped before the reason was recorded (it may have been dropped by an uninstall).
+    reprocessable: bool = False
+
+
+_DROPPED_LIST_LIMIT = 50
+# The reasons the worker's event consumer records when it gives up on a delivery. Only those can be reprocessed:
+# a row with no reason predates the column and may have been dropped by an uninstall, and the uninstall purge's own
+# reason (installation_removed) must never bring a disconnected tenant's events back.
+_REPROCESSABLE_REASONS = ("malformed_payload", "missing_fields", "too_many_failures", "delivery_attempts_exceeded")
+
+
+@router.get("/orgs/{org_login}/webhook-deliveries/dropped", response_model=list[DroppedDelivery])
+def list_dropped_deliveries(
+    ctx: OrgContext = Depends(require_org_role(min_role="admin")),
+    db: Session = Depends(get_db),
+):
+    """The org's newest dropped deliveries (within the loss lookback), with why each was dropped."""
+    rows = (
+        db.query(WebhookDelivery)
+        .filter(
+            WebhookDelivery.tenant_id == ctx.org.tenant_id,
+            WebhookDelivery.status == "dropped",
+            WebhookDelivery.received_at >= datetime.now(timezone.utc) - _LOSS_LOOKBACK,
+            # An uninstall is not a loss to investigate (and its rows are never reprocessable).
+            or_(
+                WebhookDelivery.drop_reason.is_(None),
+                WebhookDelivery.drop_reason != installation_repo.INSTALLATION_REMOVED_DROP_REASON,
+            ),
+        )
+        .order_by(WebhookDelivery.id.desc())
+        .limit(_DROPPED_LIST_LIMIT)
+        .all()
+    )
+    return [
+        DroppedDelivery(
+            id=r.id, event_type=r.event_type, received_at=r.received_at, drop_reason=r.drop_reason,
+            drop_error=r.drop_error, reprocessable=r.drop_reason in _REPROCESSABLE_REASONS,
+        )
+        for r in rows
+    ]
+
+
+@router.post(
+    "/orgs/{org_login}/webhook-deliveries/{delivery_row_id}/reprocess",
+    response_model=DroppedDelivery,
+    dependencies=[Depends(rate_limit())],
+)
+def reprocess_dropped_delivery(
+    delivery_row_id: int,
+    ctx: OrgContext = Depends(require_org_role(min_role="admin")),
+    user: UserOut = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
+    """Put a dropped delivery back on the queue, for one dropped because of a since-fixed bug or a transient
+    failure. Only this org's own rows the consumer dropped qualify (anything else is 404, not revealing other
+    tenants' rows); one with no recorded reason or dropped by an uninstall is 409, and so is any reprocess while the
+    org has no GitHub App installation (checked under the same lock as the uninstall purge).
+    The status flips back to ``queued`` and the entry is added to the stream in one transaction: if Redis is
+    down nothing changes and the answer is 503. The consumer is idempotent per delivery (see
+    webhook_requeue_sweep), so a reprocess cannot double-count. Audited as ``webhook_delivery.reprocess``."""
+    row = (
+        db.query(WebhookDelivery)
+        .filter(
+            WebhookDelivery.id == delivery_row_id,
+            WebhookDelivery.tenant_id == ctx.org.tenant_id,
+            WebhookDelivery.status == "dropped",
+        )
+        .with_for_update()
+        .one_or_none()
+    )
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No dropped delivery with that id")
+    if row.drop_reason not in _REPROCESSABLE_REASONS:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This delivery was not dropped because of a processing failure, so it cannot be reprocessed",
+        )
+    installation_repo.lock_tenant_installs(db, ctx.org.tenant_id)
+    if db.query(GitHubInstallation.id).filter(GitHubInstallation.tenant_id == ctx.org.tenant_id).first() is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="The GitHub App is not installed for this organization, so there is nothing to process this into",
+        )
+    previous = {"drop_reason": row.drop_reason, "drop_error": row.drop_error}
+    snapshot = DroppedDelivery(
+        id=row.id, event_type=row.event_type, received_at=row.received_at, **previous
+    )
+    row.status = "queued"
+    row.drop_reason = None
+    row.drop_error = None
+    try:
+        webhook_requeue_sweep.enqueue_delivery(get_redis_client(), row.id, row.event_type, row.tenant_id)
+    except Exception:
+        logger.exception("reprocess of webhook delivery %d could not be queued", row.id)
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="The queue is unavailable; try again shortly"
+        )
+    audit_repo.write(
+        db, actor=user.email, action="webhook_delivery.reprocess", target=ctx.org.github_login,
+        payload={"delivery_row_id": row.id, "event_type": row.event_type, **previous},
+        tenant_id=ctx.org.tenant_id, commit=False,
+    )
+    db.commit()
+    return snapshot
+

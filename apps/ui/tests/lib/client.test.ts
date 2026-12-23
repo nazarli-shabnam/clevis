@@ -72,6 +72,24 @@ describe("del() 401 handling", () => {
   });
 });
 
+describe("workspace-admin health reads", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("reads the background loops and the signature rejections from the admin routes (#1600, #1602)", async () => {
+    const fetchMock = vi.fn((url: string) =>
+      Promise.resolve(new Response(JSON.stringify(url.endsWith("/admin/background-loops") ? [] : { rejected: 0 }), { status: 200 })),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(api.backgroundLoops()).resolves.toEqual([]);
+    await expect(api.webhookRejections()).resolves.toEqual({ rejected: 0 });
+    expect(fetchMock.mock.calls.map((c) => String(c[0]).replace(/^.*(?=\/admin)/, ""))).toEqual([
+      "/admin/background-loops",
+      "/admin/webhook-rejections",
+    ]);
+  });
+});
+
 describe("openActivityStream() 401 handling (#904)", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -1366,6 +1384,18 @@ describe("api.invitations (bulk / regenerate / resend)", () => {
     expect(init.method).toBe("POST");
     expect(JSON.parse(init.body as string)).toEqual({ emails: ["a@x.com", "b@x.com"] });
     expect(result).toEqual({ results: [] });
+  });
+
+  it("sends a role only when it is not the default member (#1417)", async () => {
+    stubOkJson({ invitation: {}, invite_link: "x" });
+    await api.invitations.create("acme", "a@x.com", false, "admin");
+    expect(JSON.parse((fetch as ReturnType<typeof vi.fn>).mock.calls[0][1].body as string)).toEqual({ email: "a@x.com", role: "admin" });
+    stubOkJson({ results: [] });
+    await api.invitations.createMany("acme", ["a@x.com"], false, "admin");
+    expect(JSON.parse((fetch as ReturnType<typeof vi.fn>).mock.calls[0][1].body as string)).toEqual({ emails: ["a@x.com"], role: "admin" });
+    stubOkJson({ invitation: {}, invite_link: "x" });
+    await api.invitations.create("acme", "a@x.com");
+    expect(JSON.parse((fetch as ReturnType<typeof vi.fn>).mock.calls[0][1].body as string)).toEqual({ email: "a@x.com" });
   });
 
   it("asks the server to email the link only when told to (#953)", async () => {

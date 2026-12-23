@@ -155,6 +155,11 @@ class WebhookDelivery(Base):
     # attempts; never re-queued).
     status: Mapped[str] = mapped_column(String, nullable=False, default="queued", server_default=text("'queued'"))
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # Set by the consumer when it drops a delivery (migration 0117): a short code (malformed_payload,
+    # missing_fields, too_many_failures, delivery_attempts_exceeded) and a short redacted detail. NULL on rows
+    # dropped before the columns existed and on every row that was not dropped; a reprocess clears both.
+    drop_reason: Mapped[str | None] = mapped_column(String, nullable=True)
+    drop_error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class RepoEvent(Base):
@@ -340,6 +345,20 @@ class ActivitySyncCursor(Base):
     )
 
 
+class BackgroundLoopStatus(Base):
+    """Last tick of each API background loop (migration 0120), written by ``run_sweep_loop`` and read by the
+    workspace-admin Ingestion health view. Instance-wide, not tenant data: no RLS. ``last_ok_at`` is the last tick
+    that did not raise; ``last_error`` is the newest failure (cleared by the next good tick)."""
+
+    __tablename__ = "background_loop_status"
+
+    label: Mapped[str] = mapped_column(String, primary_key=True)
+    last_tick_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_ok_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(String, nullable=True)
+    interval_seconds: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
 class OrgMembershipSyncCursor(Base):
     """Per-org-tenant watermark for the membership reconciliation poll; mirrors ActivitySyncCursor.
 
@@ -411,6 +430,8 @@ class User(Base):
     email_verify_token_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # Set by a workspace admin (migration 0106): the account cannot sign in or use a session until it is cleared.
     disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Per-account opt-out of the new-device sign-in email (migration 0121); the other security notices have none.
+    notify_new_device: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=text("true"))
     # TOTP two-factor (migration 0107). The secret is Fernet-encrypted; totp_enabled_at is NULL until the user
     # confirmed a code; totp_last_step blocks replaying an accepted code; recovery codes are stored as hashes.
     totp_secret_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -602,9 +623,13 @@ class Invitation(Base):
         String, nullable=False, default="pending", server_default=text("'pending'")
     )  # pending|accepted|revoked
     invited_by_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+    # The role accepting grants ("member" | "admin"); migration 0118. Never changes an existing membership.
+    role: Mapped[str] = mapped_column(Text, nullable=False, default="member", server_default=text("'member'"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # NULL = the pre-expiry reminder email is still owed; the reminder sweep stamps it before sending (migration 0119).
+    reminder_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), nullable=False)
 
 

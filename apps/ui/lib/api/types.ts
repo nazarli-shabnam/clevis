@@ -372,6 +372,36 @@ export interface IngestionHealth {
   last_membership_reconcile_at: string | null
 }
 
+/** A webhook delivery the event consumer gave up on, with why (null reason = dropped before it was recorded). */
+export interface DroppedDelivery {
+  id: number
+  event_type: string
+  received_at: string
+  drop_reason: "malformed_payload" | "missing_fields" | "too_many_failures" | "delivery_attempts_exceeded" | null
+  drop_error: string | null
+  /** False for a delivery dropped before the reason was recorded: it may have been dropped by an uninstall. */
+  reprocessable: boolean
+}
+
+/** GET /admin/background-loops (workspace admin): the last tick of each API background loop. */
+export interface BackgroundLoopStatus {
+  label: string
+  last_tick_at: string
+  last_ok_at: string | null
+  last_error: string | null
+  interval_seconds: number
+  stale: boolean
+}
+
+/** GET /admin/webhook-rejections (workspace admin): deliveries rejected by signature in the last 24 hours. */
+export interface WebhookRejections {
+  window_hours: number
+  /** null: the counters could not be read, which is not the same as zero. */
+  rejected: number | null
+  by_hour: { hour: string; count: number }[] | null
+  last_accepted_at: string | null
+}
+
 export interface ScanHistoryEntry {
   id: number
   owner: string
@@ -717,6 +747,8 @@ export interface InvitationOut {
   org_id: number
   email: string
   status: "pending" | "accepted" | "revoked" | "expired"
+  /** What accepting grants. */
+  role?: "member" | "admin"
   created_at: string
   accepted_at: string | null
   expires_at: string
@@ -733,7 +765,9 @@ export interface InvitationCreateResponse {
 
 export interface InvitationBulkItem {
   email: string
-  status: "created" | "already_pending" | "invalid" | "failed"
+  status: "created" | "already_pending" | "already_member" | "invalid" | "failed"
+  /** For "already_member": who they already are, e.g. "already a member, role admin, access via GitHub". */
+  detail?: string | null
   invitation: InvitationOut | null
   invite_link: string | null
   email_status?: InvitationEmailStatus | null

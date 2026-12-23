@@ -303,6 +303,16 @@ BEGIN
 END
 $do$;
 
+-- background_loop_status (migration 0120): the last tick of each API background loop, upserted by run_sweep_loop.
+-- Text primary key, so no sequence. No RLS (instance-wide, not tenant data).
+DO $do$
+BEGIN
+  IF EXISTS (SELECT FROM pg_tables WHERE schemaname = 'public' AND tablename = 'background_loop_status') THEN
+    GRANT SELECT, INSERT, UPDATE ON background_loop_status TO clevis_api;
+  END IF;
+END
+$do$;
+
 -- revoked_tokens (migration 0050): the per-session logout denylist require_auth reads and the
 -- logout endpoint writes. Natural text primary key, so no sequence. No RLS (not tenant data).
 -- Skipped in CI for the same reason as the tables above.

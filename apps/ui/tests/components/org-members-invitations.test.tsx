@@ -281,12 +281,38 @@ describe("OrgMembersPage invitations", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Send 3 invites" }));
 
-    await waitFor(() => expect(createManyMock).toHaveBeenCalledWith("acme", ["a@example.com", "b@example.com", "nope"], false));
+    await waitFor(() => expect(createManyMock).toHaveBeenCalledWith("acme", ["a@example.com", "b@example.com", "nope"], false, "member"));
     expect(createMock).not.toHaveBeenCalled();
     expect(await screen.findByText("already has a pending invitation")).toBeInTheDocument();
     expect(screen.getByText("not a valid email address")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Copy invitation link for a@example.com" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /copy invitation link for b@/i })).toBeNull();
+  });
+
+  it("sends the chosen role and says when an address is already a member (#1417)", async () => {
+    listMock.mockResolvedValue([]);
+    createManyMock.mockResolvedValue({
+      results: [
+        { email: "a@example.com", status: "already_member", detail: "already a member, role admin, access via GitHub", invitation: null, invite_link: null },
+        { email: "b@example.com", status: "created", invitation: invitation(6, "b@example.com", "pending", inFuture(7 * DAY)), invite_link: "https://clevis.example/invite/tok_b" },
+      ],
+    });
+    renderPage();
+
+    fireEvent.change(await screen.findByLabelText("Role"), { target: { value: "admin" } });
+    expect(screen.getByText(/Admins manage members/)).toBeInTheDocument();
+    fireEvent.change(screen.getByPlaceholderText("teammate@example.com"), { target: { value: "a@example.com, b@example.com" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send 2 invites" }));
+
+    await waitFor(() => expect(createManyMock).toHaveBeenCalledWith("acme", ["a@example.com", "b@example.com"], false, "admin"));
+    expect(await screen.findByText(/is already a member \(already a member, role admin, access via GitHub\)/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /copy invitation link for a@/i })).toBeNull();
+  });
+
+  it("marks a pending admin invitation in the list (#1417)", async () => {
+    listMock.mockResolvedValue([{ ...invitation(7, "boss@example.com", "pending", inFuture(7 * DAY)), role: "admin" }]);
+    renderPage();
+    expect(await screen.findByText(/as admin/)).toBeInTheDocument();
   });
 
   it("shows the pending label while an invitation is being sent", async () => {
@@ -312,7 +338,7 @@ describe("OrgMembersPage invitations", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Send 2 invites" }));
 
-    await waitFor(() => expect(createManyMock).toHaveBeenCalledWith("acme", ["A@example.com", "b@example.com"], false));
+    await waitFor(() => expect(createManyMock).toHaveBeenCalledWith("acme", ["A@example.com", "b@example.com"], false, "member"));
   });
 
   it("sends one address on Enter, but with several only on Ctrl+Enter", async () => {
@@ -329,13 +355,13 @@ describe("OrgMembersPage invitations", () => {
     fireEvent.keyDown(field, { key: "a" });
     expect(createMock).not.toHaveBeenCalled();
     fireEvent.keyDown(field, { key: "Enter" });
-    await waitFor(() => expect(createMock).toHaveBeenCalledWith("acme", "one@example.com", false));
+    await waitFor(() => expect(createMock).toHaveBeenCalledWith("acme", "one@example.com", false, "member"));
 
     fireEvent.change(field, { target: { value: "a@example.com\nb@example.com" } });
     fireEvent.keyDown(field, { key: "Enter" }); // plain Enter just adds a line
     expect(createManyMock).not.toHaveBeenCalled();
     fireEvent.keyDown(field, { key: "Enter", ctrlKey: true });
-    await waitFor(() => expect(createManyMock).toHaveBeenCalledWith("acme", ["a@example.com", "b@example.com"], false));
+    await waitFor(() => expect(createManyMock).toHaveBeenCalledWith("acme", ["a@example.com", "b@example.com"], false, "member"));
   });
 
   it("does not send more than 50 addresses on Ctrl+Enter", async () => {
@@ -486,7 +512,7 @@ describe("OrgMembersPage invitations", () => {
       await typeAddresses("new@example.com");
       expect(screen.queryByLabelText(/Email the invitation link/)).not.toBeInTheDocument();
       fireEvent.click(screen.getByRole("button", { name: /send invite/i }));
-      await waitFor(() => expect(createMock).toHaveBeenCalledWith("acme", "new@example.com", false));
+      await waitFor(() => expect(createMock).toHaveBeenCalledWith("acme", "new@example.com", false, "member"));
       expect(await screen.findByText(/no email is sent automatically/i)).toBeInTheDocument();
     });
 
@@ -502,7 +528,7 @@ describe("OrgMembersPage invitations", () => {
       await typeAddresses("new@example.com");
       expect(await screen.findByLabelText("Email the invitation link to the invitee")).toBeChecked();
       fireEvent.click(screen.getByRole("button", { name: /send invite/i }));
-      await waitFor(() => expect(createMock).toHaveBeenCalledWith("acme", "new@example.com", true));
+      await waitFor(() => expect(createMock).toHaveBeenCalledWith("acme", "new@example.com", true, "member"));
       expect(await screen.findByText(/The invitation was emailed/)).toBeInTheDocument();
       // The link is still there to copy.
       expect(screen.getByText("https://clevis.example/invite/tok_abc")).toBeInTheDocument();
@@ -519,7 +545,7 @@ describe("OrgMembersPage invitations", () => {
       await typeAddresses("new@example.com");
       fireEvent.click(await screen.findByLabelText("Email the invitation link to the invitee"));
       fireEvent.click(screen.getByRole("button", { name: /send invite/i }));
-      await waitFor(() => expect(createMock).toHaveBeenCalledWith("acme", "new@example.com", false));
+      await waitFor(() => expect(createMock).toHaveBeenCalledWith("acme", "new@example.com", false, "member"));
     });
 
     it("tells the admin to share the link themselves when the email could not be sent", async () => {
@@ -570,7 +596,7 @@ describe("OrgMembersPage invitations", () => {
       await typeAddresses("new@example.com")
       await waitFor(() => expect(screen.getByRole("button", { name: /send invite/i })).toBeEnabled())
       fireEvent.click(screen.getByRole("button", { name: /send invite/i }))
-      await waitFor(() => expect(createMock).toHaveBeenCalledWith("acme", "new@example.com", false))
+      await waitFor(() => expect(createMock).toHaveBeenCalledWith("acme", "new@example.com", false, "member"))
     })
 
     it("explains that the hourly email limit was reached and the link must be shared by hand", async () => {
@@ -609,6 +635,7 @@ describe("OrgMembersPage invitations", () => {
           "acme",
           ["a@example.com", "b@example.com", "c@example.com", "d@example.com"],
           true,
+          "member",
         ),
       );
       expect(await screen.findByText(/invited · emailed/)).toBeInTheDocument();
