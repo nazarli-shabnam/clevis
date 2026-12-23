@@ -1,5 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query"
 
+import { scanChangesKey } from "@/components/scan-changes-card"
 import { notificationsKey } from "@/lib/use-notifications"
 
 // A saved or removed token changes the saved-token list (Settings and the sidebar's scope picker share the
@@ -26,11 +27,11 @@ export function invalidateScanData(queryClient: QueryClient, owner: string) {
   for (const key of [
     "analytics.latest-scan",
     "analytics.history",
-    "analytics.changes",
     "analytics.scans",
     "analytics.cockpit",
   ]) {
     queryClient.invalidateQueries({ queryKey: [key, owner] })
   }
+  queryClient.invalidateQueries({ queryKey: scanChangesKey(owner) })
   queryClient.invalidateQueries({ queryKey: notificationsKey(owner) })
 }

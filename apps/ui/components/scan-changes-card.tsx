@@ -6,7 +6,8 @@ import { SectionError } from "@/components/section-error"
 import { api } from "@/lib/api/client"
 import type { CheckChange } from "@/lib/api/types"
 
-export const scanChangesKey = (org: string) => ["analytics.changes", org] as const
+// Logins are case-insensitive, and the scope and the owner field can spell one differently.
+export const scanChangesKey = (org: string) => ["analytics.changes", org.toLowerCase()] as const
 
 const LABEL: Record<CheckChange["change"], string> = {
   newly_failing: "Now failing",
