@@ -390,9 +390,13 @@ def test_production_environment_check():
     assert res["value"]["missing"] == 2 and res["value"]["unprotected_environments"] == 2
 
 
-def _run_review(repos, rules=(), protection=None, protection_status=None):
+def _run_review(repos, rules=(), protection=None, protection_status=None, branch_exists=True):
     """/rules/branches answers `rules`; /branches/<b>/protection answers `protection` or raises `protection_status`."""
     def get(url, token):
+        if not url.endswith("/protection"):
+            if not branch_exists:
+                raise _status_error(404)
+            return {}
         if protection_status is not None:
             raise _status_error(protection_status)
         return protection
@@ -420,6 +424,8 @@ def test_required_review_fails_when_protected_without_a_review_or_not_protected(
     zero = {"required_pull_request_reviews": {"required_approving_review_count": 0}}
     assert _run_review([_repo()], rules=[_pr_rule(0)], protection=zero)["status"] == "fail"
     assert _run_review([_repo()], protection_status=404)["status"] == "fail"  # not protected at all
+    # An empty repository keeps a default_branch name but has no branch to protect.
+    assert _run_review([_repo()], protection_status=404, branch_exists=False)["status"] == "pass"
 
 
 def test_required_review_is_unknown_when_protection_cannot_be_read_and_skips_empty_repos():

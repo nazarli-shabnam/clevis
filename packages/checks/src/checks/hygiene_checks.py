@@ -344,9 +344,17 @@ class DefaultBranchRequiresReview(_PerRepoCheck):
         try:
             protection = _gh._get(f"{base_url}{path}/branches/{_gh._q(branch)}/protection", token)
         except httpx.HTTPStatusError as exc:
-            if exc.response.status_code == 404:
-                return False, 0  # the branch exists (the rules call found it) and has no classic protection
-            raise
+            if exc.response.status_code != 404:
+                raise
+            # No classic protection, or no branch at all: an empty repository keeps a default_branch name, and the
+            # rules endpoint answers for branches that do not exist.
+            try:
+                _gh._get(f"{base_url}{path}/branches/{_gh._q(branch)}", token)
+            except httpx.HTTPStatusError as branch_exc:
+                if branch_exc.response.status_code == 404:
+                    return True, 0
+                raise
+            return False, 0
         reviews = protection.get("required_pull_request_reviews") or {}
         return int(reviews.get("required_approving_review_count") or 0) >= 1, 0
 
