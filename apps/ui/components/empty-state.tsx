@@ -1,14 +1,13 @@
 import Link from "next/link"
-import { useQuery } from "@tanstack/react-query"
 import { buttonVariants } from "@/components/ui/button"
-import { api } from "@/lib/api/client"
+import { useMe } from "@/hooks/use-me"
 import { githubWebUrl } from "@/lib/github-web"
 import { useGithubAppSlug } from "@/lib/use-github-app-slug"
 import { cn } from "@/lib/utils"
 
 /**
- * Empty state variants: Inline (inside a card/table), Page (whole section has no data),
- * NoAccount (no org/personal account selected).
+- Empty state variants: Inline (inside a card/table), Page (whole section has no data),
+- NoAccount (no org/personal account selected).
  */
 
 interface EmptyStateInlineProps {
@@ -72,8 +71,8 @@ function InstallOnOrgLink() {
 }
 
 /** The connect steps for an account with no linked GitHub identity: a password account must link one before it
- * can install the GitHub App on an organization, which the plain "Connect a GitHub account" button does not say.
- * Connecting with a personal access token (Settings) needs no link, so that way stays offered. */
+- can install the GitHub App on an organization, which the plain "Connect a GitHub account" button does not say.
+- Connecting with a personal access token (Settings) needs no link, so that way stays offered. */
 function LinkThenInstall() {
   return (
     <div className="flex flex-col gap-3">
@@ -108,7 +107,7 @@ function LinkThenInstall() {
 export function EmptyStateNoAccount({ bare = false, message: messageOverride, orgOnly = false }: EmptyStateNoAccountProps) {
   // Same query as the Profile section's GitHub field. Only a loaded answer of "no linked account" changes the
   // steps: while it loads, or if it fails, the generic button is still right.
-  const me = useQuery({ queryKey: ["me"], queryFn: () => api.auth.me(), retry: false, staleTime: 60_000, enabled: !orgOnly })
+  const me = useMe({ enabled: !orgOnly })
   // An explicit null only: a response without the field (an older API) must not claim the account is unlinked.
   const needsLink = !orgOnly && me.data?.github_login === null
   const content = (
