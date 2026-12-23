@@ -67,7 +67,7 @@ export function BadgeSettingsCard({ orgLogin }: { orgLogin: string }) {
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img src={badgeUrl(orgLogin)} alt="Clevis security score preview" className="h-5" />
                 <p className="text-xs text-muted-foreground mt-1">
-                  Live preview. If it shows a broken image, the org has not been scanned yet.
+                  Live preview. If it shows a grey "unknown" badge, the org has not been scanned yet.
                 </p>
               </div>
               <Snippet label="Markdown" value={badgeMarkdown(orgLogin)} />
