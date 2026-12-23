@@ -124,7 +124,7 @@ function BackgroundLoops() {
   })
   const status = (query.error as { status?: number } | null)?.status
   if (query.isLoading || status === 401 || status === 403) return null
-  if (!query.data) return <DiagnosticError what="background loop status" query={query} />
+  if (query.isError || !query.data) return <DiagnosticError what="background loop status" query={query} />
   const loops = query.data
   const failing = (l: BackgroundLoopStatus) => l.last_error !== null
   const problems = loops.filter((l) => l.stale || failing(l)).length
@@ -168,7 +168,7 @@ function SignatureRejections() {
   })
   const status = (query.error as { status?: number } | null)?.status
   if (query.isLoading || status === 401 || status === 403) return null
-  if (!query.data) return <DiagnosticError what="rejected webhook deliveries" query={query} />
+  if (query.isError || !query.data) return <DiagnosticError what="rejected webhook deliveries" query={query} />
   const r = query.data
 
   return (

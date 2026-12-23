@@ -94,7 +94,7 @@ def is_new_device(db: Session, user: User, request: Request) -> bool:
             db.execute(text(f"SET LOCAL app.tenant_id = {int(tenant_id)}"))
             rows = (
                 db.query(AuditLog.payload)
-                .filter(AuditLog.tenant_id == tenant_id, AuditLog.actor == user.email, AuditLog.action == "auth.login")
+                .filter(AuditLog.tenant_id == tenant_id, AuditLog.action == "auth.login")
                 .order_by(AuditLog.id.desc())
                 .limit(_DEVICE_LOOKBACK)
                 .all()

@@ -261,3 +261,18 @@ async def test_loop_records_the_sweep_error_with_the_interval_it_sleeps():
     label, interval, error = recorded[0]
     assert (label, interval) == ("lbl", 900)
     assert isinstance(error, RuntimeError)
+
+
+def test_run_sweep_reports_a_failure_the_sweep_logged_and_swallowed():
+    def swallowing_sweep(db):
+        try:
+            raise ValueError("purge refused")
+        except ValueError:
+            sweep_loop.log.exception("retention purge failed for %s", "jobs")
+
+    with patch("src.services.sweep_loop.SessionLocal", return_value=_FakeSession()):
+        reported = sweep_loop._run_sweep(swallowing_sweep)
+        clean = sweep_loop._run_sweep(lambda db: None)
+
+    assert reported == "retention purge failed for jobs (ValueError: purge refused)"
+    assert clean is None

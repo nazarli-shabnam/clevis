@@ -1,6 +1,7 @@
 """Tests for the webhook_events Redis Streams consumer."""
 
 import json
+import threading
 import time
 import uuid
 from datetime import datetime, timezone
@@ -2155,3 +2156,22 @@ def test_normalize_security_alert_without_number_returns_none():
     )
 
     assert normalized is None
+
+
+def test_an_entry_published_before_the_reprocess_commits_is_processed_not_skipped(pg_conn, tenant_id):
+    # The API adds the stream entry while it still holds the row lock and the row still reads 'dropped'.
+    conn, state = pg_conn
+    payload = {"repository": {"full_name": "acme/widgets"}, "sender": {"login": "octocat", "avatar_url": ""}, "ref_type": "tag", "ref": "v1"}
+    row_id = _make_delivery(conn, state, tenant_id=tenant_id, delivery_id=f"d-reprocess-{uuid.uuid4().hex}", event_type="create", payload=payload)
+    with conn.cursor() as cur:
+        cur.execute("UPDATE webhook_deliveries SET status = 'dropped' WHERE id = %s", (row_id,))
+    conn.commit()
+
+    with psycopg.connect(event_consumer._DB_URL) as api_conn:
+        api_conn.execute("UPDATE webhook_deliveries SET status = 'queued' WHERE id = %s", (row_id,))
+        commit = threading.Timer(1.0, api_conn.commit)
+        commit.start()
+        event_consumer._process_entry(conn, _FakeRedis(), "1-0", _entry_fields(row_id, "create", tenant_id))
+        commit.join()
+
+    assert _drop_info(conn, row_id)[0] == "processed"

@@ -174,3 +174,16 @@ def test_a_failure_while_preparing_a_notice_never_reaches_the_caller(monkeypatch
     security_notice.queue(tasks, broken, "password_changed", MagicMock())  # must not raise
 
     assert tasks.tasks == []
+
+
+def test_an_email_change_does_not_forget_the_known_devices(client, db, sent):
+    user = _user(db)
+    assert _login(client).status_code == 200
+    user.email = "renamed@example.com"
+    db.commit()
+
+    assert client.post(
+        "/auth/login", json={"email": "renamed@example.com", "password": PASSWORD}, headers={"user-agent": "Chrome/2"}
+    ).status_code == 200
+
+    assert _subjects(sent) == ["New sign-in to your Clevis account"]

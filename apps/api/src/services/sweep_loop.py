@@ -10,10 +10,11 @@ reset, the pool would hand the next checkout a connection with a leftover tenant
 
 import asyncio
 import logging
+import threading
 from collections.abc import Callable
 from datetime import datetime, timezone
 
-from sqlalchemy import text
+from sqlalchemy import func, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -33,15 +34,39 @@ def _read_poll_seconds(*, config_key: str, default_seconds: int, min_seconds: in
         return default_seconds
 
 
-def _run_sweep(sweep_fn: Callable[[Session], None]) -> None:
+class SweepReportedError(Exception):
+    """A sweep that returned normally but logged a failure it had caught (one tenant, one table, one send)."""
+
+
+class _FirstError(logging.Handler):
+    """Remembers the first ERROR record logged by the thread that created it."""
+
+    def __init__(self):
+        super().__init__(logging.ERROR)
+        self.thread_id = threading.get_ident()
+        self.message: str | None = None
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if record.thread == self.thread_id and self.message is None:
+            cause = record.exc_info[1] if record.exc_info else None
+            self.message = record.getMessage() + (f" ({type(cause).__name__}: {cause})" if cause else "")
+
+
+def _run_sweep(sweep_fn: Callable[[Session], None]) -> str | None:
+    """Run one sweep. Returns the first failure it logged and swallowed, so the loop's health does not report a
+    tick in which the work failed as a good one."""
+    seen = _FirstError()
+    logging.getLogger().addHandler(seen)
     with SessionLocal() as db:
         try:
             sweep_fn(db)
         finally:
+            logging.getLogger().removeHandler(seen)
             db.rollback()
             db.execute(text("RESET app.tenant_id"))
             db.execute(text("RESET app.user_id"))
             db.commit()
+    return seen.message
 
 
 def _record_tick(label: str, interval_seconds: int, error: BaseException | None) -> None:
@@ -66,6 +91,13 @@ def _record_tick(label: str, interval_seconds: int, error: BaseException | None)
                     where=BackgroundLoopStatus.last_tick_at <= now,
                 )
             )
+            if error is None:
+                # Kept even when a newer tick already rejected the row above: the success still happened.
+                db.execute(
+                    update(BackgroundLoopStatus)
+                    .where(BackgroundLoopStatus.label == label)
+                    .values(last_ok_at=func.greatest(BackgroundLoopStatus.last_ok_at, now))
+                )
             db.commit()
     except Exception:
         log.exception("%s sweep loop could not record its tick", label)
@@ -86,7 +118,9 @@ async def run_sweep_loop(
     while True:
         error: Exception | None = None
         try:
-            await asyncio.to_thread(_run_sweep, sweep_fn)
+            reported = await asyncio.to_thread(_run_sweep, sweep_fn)
+            if reported:
+                error = SweepReportedError(reported)
         except Exception as exc:
             error = exc
             log.exception("%s sweep iteration failed", label)

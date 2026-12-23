@@ -121,3 +121,21 @@ def test_the_reminder_email_names_the_org_and_carries_the_link():
 
     to, subject, body = send.call_args.args
     assert to == "new@example.com" and "acme" in subject and "https://x.example/invite/t" in body
+
+
+def test_an_invitation_revoked_after_the_marker_was_committed_is_not_reminded(db, invitation):
+    _expires_in(db, invitation, timedelta(hours=3))
+    second = invitation_repo.create(db, invitation.org_id, "other@example.com", invitation.invited_by_user_id)
+    _expires_in(db, second, timedelta(hours=3))
+    addresses = {invitation.email: second, second.email: invitation}
+
+    def revoke_the_other(address, *_args):
+        addresses[address].status = "revoked"
+        db.commit()
+
+    with patch.object(sweep.email, "is_configured", return_value=True), patch.object(
+        sweep.email, "send_invitation_reminder_email", side_effect=revoke_the_other
+    ) as send:
+        sweep.run_invitation_reminder_sweep(db)
+
+    assert send.call_count == 1

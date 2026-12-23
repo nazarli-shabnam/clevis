@@ -121,14 +121,14 @@ async def github_webhook(request: Request, db: Session = Depends(get_db)):
     signature = request.headers.get("X-Hub-Signature-256")
     if not signature or not signature.startswith("sha256="):
         # Cheap reject before streaming the body: unsigned traffic never costs a 5MB read.
+        _failed_signature_limit(request)  # first: a flood past the limit must not cost Redis I/O
         await anyio.to_thread.run_sync(webhook_rejections.record_rejection)
-        _failed_signature_limit(request)
         raise HTTPException(status_code=401, detail="Invalid webhook signature")
 
     raw_body = await _read_bounded_body(request)
     if not _verify_signature(raw_body, signature, secret):
+        _failed_signature_limit(request)  # first: a flood past the limit must not cost Redis I/O
         await anyio.to_thread.run_sync(webhook_rejections.record_rejection)
-        _failed_signature_limit(request)
         raise HTTPException(status_code=401, detail="Invalid webhook signature")
 
     try:

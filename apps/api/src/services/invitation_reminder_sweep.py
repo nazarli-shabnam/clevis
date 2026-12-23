@@ -52,15 +52,19 @@ def run_invitation_reminder_sweep(db: Session) -> None:
                 .with_for_update(skip_locked=True)
                 .all()
             )
-            reminders = [(i.email, f"{base}/invite/{i.token}", i.expires_at) for i in due]
+            reminders = [(i.email, i.token, i.expires_at) for i in due]
             for invitation in due:
                 invitation.reminder_sent_at = now
             db.commit()  # the markers land first (and release the advisory slot): the emails are best-effort
-            for address, link, expires_at in reminders:
+            for address, token, expires_at in reminders:
                 if expires_at <= datetime.now(timezone.utc):
                     continue  # lapsed while the earlier emails were going out
                 try:
-                    email.send_invitation_reminder_email(address, org_login, link)
+                    still_pending = db.query(Invitation.id).filter(Invitation.token == token, Invitation.status == "pending").first()
+                    db.rollback()  # no transaction held open across the send
+                    if still_pending is None:
+                        continue  # regenerated, revoked or accepted since the marker was committed
+                    email.send_invitation_reminder_email(address, org_login, f"{base}/invite/{token}")
                 except Exception:
                     logger.exception("invitation reminder failed for tenant %d", tenant_id)
         except Exception:

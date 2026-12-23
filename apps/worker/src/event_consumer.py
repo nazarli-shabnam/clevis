@@ -317,6 +317,11 @@ def _mark_dropped(
     pg_conn.commit()
 
 
+# Why each still-unacked entry last failed, so a drop for exhausted attempts can say more than the count.
+# Only the consumer thread touches it; a restart forgets it and the count message is used alone.
+_last_errors: dict[str, str] = {}
+
+
 class TenantLockBusy(Exception):
     """The tenant's membership lock is held elsewhere, so the entry can't be processed yet."""
 
@@ -502,6 +507,13 @@ def _process_entry(
         return
 
     tenant_id, delivery_id, event_type, payload_bytes, received_at, status = row
+    if status == "dropped":
+        # An admin reprocess publishes the entry before it commits: wait on its row lock and look again.
+        with pg_conn.cursor() as cur:
+            cur.execute("SELECT status FROM webhook_deliveries WHERE id = %s FOR UPDATE", (delivery_row_id,))
+            locked = cur.fetchone()
+            status = locked[0] if locked else "dropped"
+        pg_conn.rollback()
     if status in ("dropped", "processed"):
         return _skip_dropped(pg_conn, redis_client, entry_id, delivery_row_id)
     if tenant_id is None:
@@ -708,9 +720,11 @@ def _sweep_pending(pg_conn: psycopg.Connection, redis_client: redis.Redis) -> No
             if row_id is not None:
                 _mark_dropped(
                     pg_conn, row_id, "delivery_attempts_exceeded",
-                    f"Delivered {_MAX_DELIVERY_ATTEMPTS} times without being acknowledged",
+                    f"Delivered {_MAX_DELIVERY_ATTEMPTS} times without being acknowledged"
+                    + (f": {_last_errors[message_id]}" if message_id in _last_errors else ""),
                 )
         redis_client.xack(_STREAM_KEY, _GROUP_NAME, message_id)
+        _last_errors.pop(message_id, None)
 
     if not to_claim:
         return
@@ -720,8 +734,10 @@ def _sweep_pending(pg_conn: psycopg.Connection, redis_client: redis.Redis) -> No
         _refresh_deferred(redis_client)
         try:
             _dispatch(pg_conn, redis_client, entry_id, fields)
-        except Exception:
+            _last_errors.pop(entry_id, None)
+        except Exception as exc:
             log.exception("failed to process reclaimed stream entry %s", entry_id)
+            _last_errors[entry_id] = sanitize_error(exc)
             _rollback_quietly(pg_conn)
 
 
@@ -759,7 +775,8 @@ def run() -> None:
                         _refresh_deferred(redis_client)
                         try:
                             _dispatch(pg_conn, redis_client, entry_id, fields)
-                        except Exception:
+                        except Exception as exc:
+                            _last_errors[entry_id] = sanitize_error(exc)
                             # Left unacked on purpose; _sweep_pending reclaims it later. Roll back first so
                             # an aborted transaction doesn't poison the rest of the batch.
                             log.exception("failed to process stream entry %s", entry_id)
