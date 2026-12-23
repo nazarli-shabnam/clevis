@@ -237,6 +237,30 @@ def test_green_via_classic_status_only_is_eligible():
     assert decisions[0].action == "approved"
 
 
+_NOTES = (
+    "<details>\n<summary>Release notes</summary>\n"
+    "<details open>\n<p>Older</p>\n</details>\n"
+    "Updates the bundled parser from 2.4.0 to 3.0.0\n</details>\n"
+)
+
+
+def test_versions_inside_the_release_notes_do_not_decide_the_bump_level():
+    _c, decisions = _run([_pr(body=f"Bumps foo from 1.0.0 to 1.0.1.\n{_NOTES}<br />")], dry_run=True)
+    assert decisions[0].action == "would_approve"
+
+
+def test_a_minor_update_after_the_release_notes_is_still_rejected():
+    body = f"Updates `foo` from 1.0.0 to 1.0.1\n{_NOTES}Updates `bar` from 2.0.0 to 2.1.0\n{_NOTES}"
+    _c, decisions = _run([_pr(body=body)])
+    assert decisions[0].reason == "not a patch-level bump"
+
+
+def test_an_unclosed_details_block_is_undeterminable():
+    body = "Bumps foo from 1.0.0 to 1.0.1.\n<details>\nUpdates `bar` from 2.0.0 to 2.1.0"
+    _c, decisions = _run([_pr(body=body)])
+    assert decisions[0].action == "skipped" and "could not determine" in decisions[0].reason
+
+
 def test_changes_requested_review_is_skipped():
     _c, decisions = _run([_pr()], reviews=[{"state": "CHANGES_REQUESTED"}])
     assert "human review" in decisions[0].reason

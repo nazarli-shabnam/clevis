@@ -42,6 +42,8 @@ _BUMP_RE = re.compile(
 # classify (pre-release, 4-part, bare Action bumps) -- those must fail closed, not drop.
 _UPDATE_LINE_RE = re.compile(r"\b(?:bumps|updates)\b.+?\bfrom\s+\S+\s+to\s+\S+", re.IGNORECASE)
 
+_DETAILS_TAG_RE = re.compile(r"<(/?)details\b[^>]*>", re.IGNORECASE)
+
 
 @dataclass
 class Decision:
@@ -76,16 +78,33 @@ def audit_decisions(db: Session, actor: str, repo: str, decisions: list[Decision
         )
 
 
+def _without_details(body: str) -> str | None:
+    """``body`` without its ``<details>`` blocks, nested ones included: Dependabot puts the upstream release notes
+    there, and its own bump lines outside. ``None`` when a block is never closed, since anything may be inside it."""
+    kept, depth, end = [], 0, 0
+    for tag in _DETAILS_TAG_RE.finditer(body):
+        if depth == 0:
+            kept.append(body[end : tag.start()])
+        depth = max(depth - 1, 0) if tag[1] else depth + 1
+        end = tag.end()
+    if depth:
+        return None
+    return "\n".join([*kept, body[end:]])
+
+
 def _bump_is_patch(body: str) -> bool | None:
     """``True`` only when every "from X.Y.Z to X.Y.Z" line in the body is a same-major,
-    same-minor, non-decreasing patch bump. ``None`` when the body has no recognisable
-    bump line at all (caller skips — fail closed). A grouped PR that bundles a minor/
+    same-minor, non-decreasing patch bump, release notes left out. ``None`` when the body has no recognisable
+    bump line at all or an unclosed ``<details>`` (caller skips — fail closed). A grouped PR that bundles a minor/
     major bump alongside a patch one returns ``False``, not ``True``."""
     seen_update_line = False
     seen_patch = False
     seen_non_patch = False  # a line we could parse and know is not a patch bump
     seen_unparseable = False  # an update line whose targets we can't classify at all
-    for line in (body or "").splitlines():
+    text = _without_details(body or "")
+    if text is None:
+        return None
+    for line in text.splitlines():
         if not _UPDATE_LINE_RE.search(line):
             continue
         seen_update_line = True
