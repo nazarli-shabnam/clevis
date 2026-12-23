@@ -148,3 +148,16 @@ def test_sla_message_names_the_kind():
     assert "1 code scanning alert in acme" in sent[0]
     assert "1 Dependabot alert in acme" in sent[1]
     assert "2 security alerts in acme" in sent[2]
+
+
+def test_the_sla_message_links_to_the_filtered_notifications_view(db, org):
+    from unittest.mock import patch as _patch
+
+    notification_repo.create(
+        db, tenant_id=org.tenant_id, kind="slack", name="m", encrypted_url="v2:x", events=["sla_breach"], enabled=True
+    )
+    with _patch("src.services.notifications.send", return_value=(True, "HTTP 200")) as send, _patch(
+        "src.services.notifications.settings.cors_origins", ["https://clevis.example"]
+    ):
+        notifications.notify_sla_breaches(db, org.tenant_id, "acme", [{"repo": "api", "number": 1, "severity": "critical", "sla_days": 7}])
+    assert "Review: https://clevis.example/notifications?org=acme&kind=sla_breach&unread=1" in send.call_args.args[2]

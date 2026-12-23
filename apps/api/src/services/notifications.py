@@ -519,6 +519,15 @@ def _notify_event(
         )
 
 
+def notifications_url(org_login: str, *, kind: str | None = None, unread: bool = False) -> str:
+    """Link to the UI's Notifications page for ``org_login`` (``?org=`` switches the scope, see ScopeDeepLink),
+    optionally filtered to one feed ``kind`` and/or unread items; "" when the UI's address is not configured."""
+    if not settings.cors_origins:
+        return ""
+    params = [("org", org_login)] + ([("kind", kind)] if kind else []) + ([("unread", "1")] if unread else [])
+    return f"{settings.cors_origins[0]}/notifications?" + "&".join(f"{k}={quote(v, safe='')}" for k, v in params)
+
+
 def notify_waiver_expired(
     db: Session, tenant_id: int, org_login: str, expired: list[dict], *, actor: str = "system"
 ) -> None:
@@ -574,7 +583,11 @@ def notify_new_critical_alerts(
     def render(alerts: list[dict], safe) -> str:
         shown = "; ".join(f"{safe(a['repo'])} ({safe(a['kind'].replace('_', ' '))} #{int(a['number'])})" for a in alerts[:5])
         more = f" and {len(alerts) - 5} more" if len(alerts) > 5 else ""
-        return f"Clevis: {len(alerts)} new critical/high security alert{'s' if len(alerts) != 1 else ''} in {org_login}: {shown}{more}."
+        link = notifications_url(org_login, kind="critical_alert", unread=True)
+        return (
+            f"Clevis: {len(alerts)} new critical/high security alert{'s' if len(alerts) != 1 else ''} in {org_login}: {shown}{more}."
+            + (f" Review: {link}" if link else "")
+        )
 
     def build(alerts: list[dict]) -> tuple[str, str, dict]:
         return render(alerts, _chat_safe), render(alerts, _plain_safe), {"org": org_login, "alerts": alerts}
@@ -629,9 +642,11 @@ def notify_sla_breaches(
             f"{safe(b['repo'])} #{int(b['number'])} ({safe(str(b['severity']))}, SLA {b['sla_days']}d)" for b in breaches[:5]
         )
         more = f" and {len(breaches) - 5} more" if len(breaches) > 5 else ""
+        link = notifications_url(org_login, kind="sla_breach", unread=True)
         return (
             f"Clevis: {len(breaches)} {noun} alert{'s' if len(breaches) != 1 else ''} in {org_login} "
             f"{'have' if len(breaches) != 1 else 'has'} passed the remediation SLA: {shown}{more}."
+            + (f" Review: {link}" if link else "")
         )
 
     def build(breaches: list[dict]) -> tuple[str, str, dict]:

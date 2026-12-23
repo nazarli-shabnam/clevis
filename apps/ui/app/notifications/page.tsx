@@ -2,7 +2,7 @@
 
 import Link from "next/link"
 import { Time } from "@/components/time"
-import { useState } from "react"
+import { Suspense, useState } from "react"
 import { DownloadSimple } from "@phosphor-icons/react"
 import { PageHeader } from "@/components/page-header"
 import { Button } from "@/components/ui/button"
@@ -15,12 +15,14 @@ import { downloadTextFile } from "@/lib/download"
 import { KIND_LABEL, KIND_ORDER } from "@/lib/notification-kinds"
 import { PreferencesPanel } from "@/components/notification-bell"
 import { useNotifications } from "@/lib/use-notifications"
+import { notificationsViewCodec } from "@/lib/list-views"
+import { useUrlView } from "@/lib/use-url-view"
 import type { NotificationKind } from "@/lib/api/types"
 
 // Mirrors the API's window for the full feed (`days`).
 const FULL_FEED_DAYS = 90
 
-export default function NotificationsPage() {
+function NotificationsView() {
   const { scope } = useActiveScope()
   const { org, notMember, query, markRead, dismiss, markKindRead, items, unread, hasMore, loadingMore, loadMoreFailed, refreshFailed, loadMore } = useNotifications({ full: true })
   const [customizing, setCustomizing] = useState(false)
@@ -28,6 +30,12 @@ export default function NotificationsPage() {
   // mute preferences (in the bell) are what hide a kind server-side.
   const [shown, setShown] = useState<Set<NotificationKind>>(new Set(KIND_ORDER))
   const [unreadOnly, setUnreadOnly] = useState(false)
+  // The filters live in the URL (?kind=sla_breach&unread=1) so a view can be bookmarked and a bell item, digest or
+  // alert email can open it filtered.
+  useUrlView({ kinds: KIND_ORDER.filter((k) => shown.has(k)), unreadOnly }, notificationsViewCodec, (v) => {
+    setShown(new Set(v.kinds))
+    setUnreadOnly(v.unreadOnly)
+  })
 
   const toggle = (kind: NotificationKind) =>
     setShown((prev) => {
@@ -209,3 +217,13 @@ export default function NotificationsPage() {
     </>
   )
 }
+
+// useSearchParams (via useUrlView) must sit under a Suspense boundary or static prerendering bails out.
+export default function NotificationsPage() {
+  return (
+    <Suspense fallback={null}>
+      <NotificationsView />
+    </Suspense>
+  )
+}
+

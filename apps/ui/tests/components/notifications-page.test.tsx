@@ -46,6 +46,8 @@ function renderPage() {
 
 describe("NotificationsPage", () => {
   beforeEach(() => {
+    // The filters live in the URL now, and jsdom keeps it between tests.
+    window.history.replaceState(null, "", "/notifications");
     [feedMock, markReadMock, dismissMock, markKindMock, prefsMock, minesMock].forEach((m) => m.mockReset());
     markReadMock.mockResolvedValue(null);
     dismissMock.mockResolvedValue(null);
@@ -91,6 +93,25 @@ describe("NotificationsPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "SLA breach" }));
     expect(screen.queryByText(/past its 7-day SLA/)).not.toBeInTheDocument();
     expect(screen.getByText("title b")).toBeInTheDocument();
+  });
+
+  it("opens pre-filtered from the URL and writes later changes back (#1419)", async () => {
+    window.history.replaceState(null, "", "/notifications?org=acme&kind=sla_breach&unread=1");
+    feedMock.mockResolvedValue(
+      feed([item("a", "sla_breach"), item("b", "sla_breach", true), item("c", "score_drop")]),
+    );
+    renderPage();
+
+    expect(await screen.findByText("title a")).toBeInTheDocument();
+    expect(screen.queryByText("title b")).not.toBeInTheDocument(); // read
+    expect(screen.queryByText("title c")).not.toBeInTheDocument(); // another kind
+    expect(screen.getByLabelText("Unread only")).toBeChecked();
+
+    fireEvent.click(screen.getByLabelText("Unread only"));
+    await waitFor(() => expect(window.location.search).toBe("?org=acme&kind=sla_breach"));
+    fireEvent.click(screen.getByRole("button", { name: "Score drop" }));
+    await waitFor(() => expect(new URLSearchParams(window.location.search).get("kind")).toBe("score_drop,sla_breach"));
+    expect(new URLSearchParams(window.location.search).get("org")).toBe("acme");
   });
 
   it("announces unread items with text a screen reader reads, not an aria-label on an empty span", async () => {

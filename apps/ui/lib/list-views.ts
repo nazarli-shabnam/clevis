@@ -1,3 +1,5 @@
+import { KIND_ORDER } from "@/lib/notification-kinds"
+import type { NotificationKind } from "@/lib/api/types"
 import { EMPTY_FORM, type FilterForm } from "@/lib/audit-filters"
 import { PULL_SORT_LABELS, type PullSort } from "@/lib/pull-triage"
 
@@ -113,3 +115,34 @@ export const membersViewCodec: UrlViewCodec<MembersView> = {
     twoFaOff: p.get("no2fa") === "1",
   }),
 }
+
+// ── Notifications ──────────────────────────────────────────────────────────────────────────────────────
+export interface NotificationsView {
+  /** The kinds shown, in KIND_ORDER; every kind by default. */
+  kinds: NotificationKind[]
+  unreadOnly: boolean
+}
+
+export const DEFAULT_NOTIFICATIONS_VIEW: NotificationsView = { kinds: [...KIND_ORDER], unreadOnly: false }
+
+/** `?kind=sla_breach,critical_alert` shows only those kinds (`kind=none` shows none), `?unread=1` only unread
+ * items. Unknown kinds are ignored; with none left a malformed value shows every kind, never an empty page. */
+export const notificationsViewCodec: UrlViewCodec<NotificationsView> = {
+  keys: ["kind", "unread"],
+  toParams: ({ kinds, unreadOnly }) => {
+    const p = new URLSearchParams()
+    if (kinds.length === 0) p.set("kind", "none")
+    else if (kinds.length < KIND_ORDER.length) p.set("kind", kinds.join(","))
+    if (unreadOnly) p.set("unread", "1")
+    return p
+  },
+  fromParams: (p) => {
+    const raw = p.get("kind")
+    const wanted = raw === "none" ? [] : KIND_ORDER.filter((k) => raw?.split(",").includes(k))
+    return {
+      kinds: raw === "none" || wanted.length > 0 ? wanted : [...KIND_ORDER],
+      unreadOnly: p.get("unread") === "1",
+    }
+  },
+}
+
