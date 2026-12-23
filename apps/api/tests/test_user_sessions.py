@@ -388,3 +388,25 @@ def test_another_accounts_cookie_is_left_alone(client, owner):
 
     assert resp.status_code == 200
     assert "clevis_session" not in resp.cookies
+
+
+def test_an_unreadable_cookie_is_not_replaced(client, owner):
+    client.cookies.set("clevis_session", "not-a-jwt")
+
+    resp = client.post("/auth/me/revoke-other-sessions", headers=_bearer(owner))
+
+    assert resp.status_code == 200
+    assert "clevis_session" not in resp.cookies
+
+
+def test_revoking_others_for_an_account_that_vanished_is_a_404(client, owner):
+    from src.core.auth import UserOut, require_auth
+
+    gone = UserOut(id=999999, email="gone@example.com", name=None, is_workspace_admin=False, github_login=None)
+    client.app.dependency_overrides[require_auth] = lambda: gone
+    try:
+        resp = client.post("/auth/me/revoke-other-sessions", headers=_bearer(owner))
+    finally:
+        del client.app.dependency_overrides[require_auth]
+
+    assert resp.status_code == 404

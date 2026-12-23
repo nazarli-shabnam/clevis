@@ -138,6 +138,42 @@ describe("CommandPalette", () => {
     expect(push).toHaveBeenCalledWith("/settings/org/acme/members");
   });
 
+  it("offers Org settings for an org the caller administers (#2050)", async () => {
+    renderPalette();
+    openWithKey();
+    const input = await screen.findByRole("combobox");
+    fireEvent.change(input, { target: { value: "org settings" } });
+    await waitFor(() => expect(screen.getByRole("option", { name: /^Org settings(Page)?$/ })).toBeInTheDocument());
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(push).toHaveBeenCalledWith("/settings/org/acme/settings");
+  });
+
+  it("finds Settings sections by what they are for, and offers instance ones only to a workspace admin (#2055)", async () => {
+    renderPalette();
+    openWithKey();
+    const input = await screen.findByRole("combobox");
+    fireEvent.change(input, { target: { value: "slack" } });
+    await waitFor(() => expect(screen.getByRole("option", { name: /Org settings: Notifications and digest \(acme\)/ })).toBeInTheDocument());
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(push).toHaveBeenCalledWith("/settings/org/acme/settings#notifications");
+
+    cleanup();
+    push.mockClear();
+    renderPalette();
+    openWithKey();
+    const again = await screen.findByRole("combobox");
+    fireEvent.change(again, { target: { value: "registration" } });
+    await waitFor(() => expect(screen.getByText("No matches")).toBeInTheDocument());
+
+    cleanup();
+    isAdmin = true;
+    renderPalette();
+    openWithKey();
+    const admin = await screen.findByRole("combobox");
+    fireEvent.change(admin, { target: { value: "registration" } });
+    await waitFor(() => expect(screen.getByRole("option", { name: /Instance configuration/ })).toBeInTheDocument());
+  });
+
   it("does not fetch repositories for a personal scope", async () => {
     scope = { kind: "personal", login: "octocat" };
     renderPalette();
@@ -218,7 +254,7 @@ describe("CommandPalette", () => {
     renderPalette();
     openWithKey();
     const input = await screen.findByRole("combobox");
-    fireEvent.change(input, { target: { value: "scan" } });
+    fireEvent.change(input, { target: { value: "run security scan" } });
     await waitFor(() => expect(screen.getByText("No matches")).toBeInTheDocument());
   });
 

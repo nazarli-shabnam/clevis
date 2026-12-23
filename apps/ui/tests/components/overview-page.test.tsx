@@ -932,6 +932,19 @@ describe("OverviewPage cockpit", () => {
       await waitFor(() => expect(cockpitMock).toHaveBeenCalledTimes(3));
       expect(screen.queryByLabelText("Getting started")).toBeNull();
     });
+
+    it("skips the checklist, and its member-only installations read, for a scope without membership (#1495)", async () => {
+      setUpOrg({ has_automation_run: false });
+      orgsMineMock.mockResolvedValue([{ org_login: "other", role: "admin" }]);
+      installationsListForOrgMock.mockRejectedValue(new Error("403"));
+      renderPage();
+
+      await waitFor(() => expect(orgsMineMock).toHaveBeenCalled());
+      await waitFor(() => expect(cockpitMock).toHaveBeenCalled());
+      expect(installationsListForOrgMock).not.toHaveBeenCalled();
+      expect(screen.queryByLabelText("Getting started")).toBeNull();
+      expect(screen.queryByText(/Couldn.t load your setup progress/)).toBeNull();
+    });
   });
 
   it("shows the score's change since the previous scan on its card (#1285)", async () => {

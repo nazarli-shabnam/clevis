@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { inviteMembersHref, membersHref, orgRoleFor } from "@/lib/members-href"
+import { adminOrgLogin, inviteMembersHref, membersHref, orgRoleFor, orgSettingsHref } from "@/lib/members-href"
 import type { MyOrgMembership } from "@/lib/api/types"
 
 const admin = (org_login: string): MyOrgMembership => ({ org_login, role: "admin" })
@@ -72,5 +72,32 @@ describe("orgRoleFor", () => {
   it("returns null for an owner the caller has no Clevis membership in", () => {
     expect(orgRoleFor([admin("acme")], "octocat")).toBeNull()
     expect(orgRoleFor([], "acme")).toBeNull()
+  })
+})
+
+describe("orgSettingsHref (#2050)", () => {
+  it("opens the active org's settings when the caller administers it, with an optional section", () => {
+    const scope = { kind: "org" as const, login: "widgets-inc" }
+    expect(orgSettingsHref([admin("acme"), admin("widgets-inc")], scope)).toBe("/settings/org/widgets-inc/settings")
+    expect(orgSettingsHref([admin("widgets-inc")], scope, "scanning")).toBe("/settings/org/widgets-inc/settings#scanning")
+  })
+
+  it("falls back to the first org the caller administers", () => {
+    expect(orgSettingsHref([member("acme"), admin("widgets-inc")], { kind: "org", login: "acme" })).toBe(
+      "/settings/org/widgets-inc/settings",
+    )
+  })
+
+  it("is null for a plain member or someone with no org, who could only read 'limited to admins'", () => {
+    expect(orgSettingsHref([member("acme")], { kind: "org", login: "acme" })).toBeNull()
+    expect(orgSettingsHref([], { kind: "personal", login: "octocat" })).toBeNull()
+  })
+})
+
+describe("adminOrgLogin (#2055)", () => {
+  it("names the active org when administered, else the first administered, else null", () => {
+    expect(adminOrgLogin([admin("acme"), admin("widgets")], { kind: "org", login: "widgets" })).toBe("widgets")
+    expect(adminOrgLogin([member("acme"), admin("widgets")], { kind: "org", login: "acme" })).toBe("widgets")
+    expect(adminOrgLogin([member("acme")], { kind: "org", login: "acme" })).toBeNull()
   })
 })
