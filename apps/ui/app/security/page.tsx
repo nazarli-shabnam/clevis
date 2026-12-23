@@ -23,7 +23,7 @@ import { StaleScanBanner } from "@/components/stale-scan-banner"
 import { ScheduledScanFailureBanner } from "@/components/scheduled-scan-failure-banner"
 import { TargetScoreBanner } from "@/components/target-score-banner"
 import { Warning, Key, ShieldWarning, DownloadSimple } from "@phosphor-icons/react"
-import { api } from "@/lib/api/client"
+import { api, describeProgress, type JobProgress } from "@/lib/api/client"
 import { toCsv } from "@/lib/csv"
 import { downloadTextFile } from "@/lib/download"
 import { useActiveScope } from "@/lib/active-scope"
@@ -294,8 +294,12 @@ export default function SecurityPage() {
     retry: false,
   })
 
+  const [scanProgress, setScanProgress] = useState<JobProgress | null>(null)
   const scan = useMutation({
-    mutationFn: (forOwner: string) => api.analytics.overview(forOwner, token),
+    mutationFn: (forOwner: string) => {
+      setScanProgress(null)
+      return api.analytics.overview(forOwner, token, setScanProgress)
+    },
     onSuccess: (_data, forOwner) => {
       invalidateScanData(queryClient, forOwner)
     },
@@ -521,7 +525,13 @@ export default function SecurityPage() {
               disabled={scan.isPending || !owner}
               className="mt-1"
             >
-              {scan.isPending ? "Scanning…" : storedScan ? "Rescan" : "Run scan"}
+              {scan.isPending
+                ? scanProgress
+                  ? `Scanning, ${describeProgress(scanProgress)}…`
+                  : "Scanning…"
+                : storedScan
+                  ? "Rescan"
+                  : "Run scan"}
             </Button>
             {canSaveToken && !tokenSaved && token && owner && (
               <Button

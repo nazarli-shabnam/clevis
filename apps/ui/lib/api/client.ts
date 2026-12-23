@@ -298,17 +298,31 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   })
 }
 
-/** "N of M repos" for a running bulk job: the server keeps `{"progress": {done, total}}` in `result` until it ends. */
+/** "N of M repos" for a running job: the server keeps `{"progress": {done, total}}` in `result` until it ends.
+ * A scan counts its checks (`unit: "checks"`, `label` = the one just finished); a bulk job counts repos. */
 export interface JobProgress {
   done: number
   total: number
+  unit?: "repos" | "checks"
+  label?: string
+}
+
+/** "120 of 340 repos" / "3 of 12 checks" (the unit defaults to repos, as bulk jobs send none). */
+export function describeProgress(p: JobProgress): string {
+  return `${p.done} of ${p.total} ${p.unit === "checks" ? "checks" : "repos"}`
 }
 
 export function parseJobProgress(result: string | null | undefined): JobProgress | null {
   if (!result) return null
   try {
     const p = (JSON.parse(result) as { progress?: Partial<JobProgress> } | null)?.progress
-    return typeof p?.done === "number" && typeof p.total === "number" ? { done: p.done, total: p.total } : null
+    if (typeof p?.done !== "number" || typeof p.total !== "number") return null
+    return {
+      done: p.done,
+      total: p.total,
+      ...(p.unit === "checks" || p.unit === "repos" ? { unit: p.unit } : {}),
+      ...(typeof p.label === "string" ? { label: p.label } : {}),
+    }
   } catch {
     return null
   }
@@ -363,7 +377,11 @@ export async function awaitJob<T>(
 // Starts a long server-side operation as a job and resolves with the same body the synchronous endpoint
 // returns. Validation and permission errors still reject immediately (they answer before the job exists);
 // a job that fails rejects with its message.
-async function postJob<T>(path: string, body: unknown, opts: { signal?: AbortSignal } = {}): Promise<T> {
+async function postJob<T>(
+  path: string,
+  body: unknown,
+  opts: { signal?: AbortSignal; onProgress?: (progress: JobProgress) => void } = {},
+): Promise<T> {
   const generation = jobGeneration()
   const { job_id } = await post<{ job_id: number }>(`${path}?async=1`, body)
   // Remember the job so it can be found again after a reload or navigation (see lib/running-jobs.ts), unless
@@ -539,11 +557,16 @@ export const api = {
     // The org's latest scan compared with the one before it, check by check.
     changes: (orgLogin: string) => get<ScanChanges>(`/orgs/${encodeURIComponent(orgLogin)}/analytics/changes`),
     // token is optional — the API falls back to a connected GitHub App installation.
-    overview: async (owner: string, token: string): Promise<AnalyticsOverviewResponse> => {
-      const data = await postJob<AnalyticsOverviewResponse>("/me/analytics/overview", {
-        owner,
-        token: token || undefined,
-      })
+    overview: async (
+      owner: string,
+      token: string,
+      onProgress?: (progress: JobProgress) => void,
+    ): Promise<AnalyticsOverviewResponse> => {
+      const data = await postJob<AnalyticsOverviewResponse>(
+        "/me/analytics/overview",
+        { owner, token: token || undefined },
+        { onProgress },
+      )
       return {
         ...data,
         checks: data.checks.map((c) => ({ ...c, value: normalizeCheckValue(c.id, c.value) })),

@@ -1,4 +1,5 @@
 import fnmatch
+from collections.abc import Callable
 from dataclasses import asdict
 import logging
 
@@ -73,8 +74,13 @@ def run_all_checks(
     include_hygiene: bool = True,
     stored_identity: dict | None = None,
     exclude_repos: list[str] | None = None,
+    on_progress: Callable[[int, int, str], None] | None = None,
 ) -> dict:
     """Run every check and return the per-check results.
+
+    ``on_progress(done, total, label)`` is called on the calling thread once the repository list is fetched
+    (``done`` 0) and after each check finishes (``label`` is that check's title). A callback that raises is
+    ignored: reporting progress must never fail a scan.
 
     ``exclude_repos`` (names or globs, see ``is_excluded``) drops matching repositories before any check sees the
     list, so they affect neither results nor score; the response names the ones dropped (``excluded_repos``).
@@ -85,13 +91,24 @@ def run_all_checks(
     ``stored_identity`` (``{"members": [...], "collaborators": [...]}``, read from Clevis's own tables by the caller)
     adds the identity checks, which make no GitHub calls; omit it for an account Clevis holds no such data for."""
     with shared_client():
-        return _run_checks(owner, token, base_url, account_type, include_hygiene, stored_identity, exclude_repos or [])
+        return _run_checks(
+            owner, token, base_url, account_type, include_hygiene, stored_identity, exclude_repos or [], on_progress
+        )
 
 
 def _run_checks(
     owner: str, token: str, base_url: str, account_type: str, include_hygiene: bool,
     stored_identity: dict | None = None, exclude_repos: list[str] | None = None,
+    on_progress: Callable[[int, int, str], None] | None = None,
 ) -> dict:
+    def report(done: int, label: str) -> None:
+        if on_progress is None:
+            return
+        try:
+            on_progress(done, len(checks), label)
+        except Exception:
+            logger.warning("scan progress callback failed", exc_info=True)
+
     if stored_identity is not None and exclude_repos:
         # Collaborator rows name "owner/repo": an excluded repository's outside admins must not fail the score either.
         stored_identity = {
@@ -132,6 +149,7 @@ def _run_checks(
             repos = [r for r in repos if not is_excluded(r["name"], exclude_repos)]
 
     results = []
+    report(0, "Repositories listed")
     for check in checks:
         if prefetch_failed and check.requires_repos:
             output = {"status": "error", "value": "Check failed: could not fetch repository list"}
@@ -154,4 +172,5 @@ def _run_checks(
             "status": output["status"],
             "value": output["value"],
         })
+        report(len(results), check.metadata.title)
     return {"checks": results, "repo_count": len(repos), "excluded_repos": excluded}

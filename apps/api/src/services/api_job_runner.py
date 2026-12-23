@@ -161,22 +161,33 @@ def submit(
 _current_job_id: contextvars.ContextVar[int | None] = contextvars.ContextVar("api_job_id", default=None)
 
 
-def report_progress(done: int, total: int) -> None:
+def report_progress(done: int, total: int, unit: str | None = None, label: str | None = None) -> None:
     """Record "done of total" repos on the running job (``result`` holds ``{"progress": {...}}`` until the job
-    ends), and count it as a sign of life. A no-op outside an API job (the synchronous call of the same route)
+    ends), and count it as a sign of life. ``unit`` (default repos, so omitted) and ``label`` (what was just
+    finished) are kept only when given. A no-op outside an API job (the synchronous call of the same route)
     and never raises: losing a progress update must not fail the work."""
     job_id = _current_job_id.get()
     if job_id is None:
         return
+    progress: dict[str, Any] = {"done": done, "total": total}
+    if unit:
+        progress["unit"] = unit
+    if label:
+        progress["label"] = label[:80]
     try:
         with _open_session() as db:
             db.query(Job).filter(Job.id == job_id, Job.status == "running").update(
-                {"result": json.dumps({"progress": {"done": done, "total": total}}), "heartbeat_at": func.now()},
+                {"result": json.dumps({"progress": progress}), "heartbeat_at": func.now()},
                 synchronize_session=False,
             )
             db.commit()
     except Exception:
         log.warning("api job %s progress update failed", job_id, exc_info=True)
+
+
+def report_check_progress(done: int, total: int, label: str) -> None:
+    """``checks.runner.run_all_checks``'s ``on_progress``: a scan reports how many of its checks are done."""
+    report_progress(done, total, unit="checks", label=label)
 
 
 def _still_running(db: Session, job_id: int) -> bool:
