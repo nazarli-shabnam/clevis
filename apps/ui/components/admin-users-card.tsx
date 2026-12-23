@@ -8,22 +8,30 @@ import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
 import { SectionError } from "@/components/section-error"
 import { api } from "@/lib/api/client"
+import { useAuth } from "@/lib/auth-context"
 import type { AdminUserOut } from "@/lib/api/types"
 
 const PAGE_SIZE = 50
-type Action = "revoke" | "disable" | "enable" | "remove"
+type Action = "revoke" | "disable" | "enable" | "remove" | "makeAdmin" | "handOver" | "revokeAdmin"
+// Granting or taking the instance-wide role asks for the acting admin's password.
+const NEEDS_PASSWORD: Action[] = ["makeAdmin", "handOver", "revokeAdmin"]
 
 const CONFIRM: Record<Action, (u: AdminUserOut) => string> = {
   revoke: (u) => `Sign ${u.email} out of every device?`,
   disable: (u) => `Disable ${u.email}? They are signed out and cannot sign in until you enable the account again.`,
   enable: (u) => `Enable ${u.email}?`,
   remove: (u) => `Delete ${u.email}? This unverified account and everything stored under it is removed.`,
+  makeAdmin: (u) => `Make ${u.email} a workspace admin as well? They get full control of instance settings. Enter your password to confirm.`,
+  handOver: (u) => `Hand the workspace admin role over to ${u.email}? You stop being a workspace admin. Enter your password to confirm.`,
+  revokeAdmin: (u) => `Remove ${u.email} as a workspace admin? Enter your password to confirm.`,
 }
 
 /** Workspace-admin account list: who is registered, whether their email is verified, when they were last active,
  * with the actions that need no shell access (sign out everywhere, disable/enable, delete an unverified row). */
 export function AdminUsersCard() {
   const queryClient = useQueryClient()
+  const { user: me, updateUser } = useAuth()
+  const [password, setPassword] = useState("")
   const [search, setSearch] = useState("")
   const [pending, setPending] = useState<{ user: AdminUserOut; action: Action } | null>(null)
   const query = useInfiniteQuery({
@@ -38,9 +46,17 @@ export function AdminUsersCard() {
       if (action === "revoke") await api.adminUsers.revokeSessions(user.id)
       else if (action === "disable") await api.adminUsers.disable(user.id)
       else if (action === "enable") await api.adminUsers.enable(user.id)
+      else if (action === "makeAdmin") await api.adminUsers.makeAdmin(user.id, password, false)
+      else if (action === "handOver") await api.adminUsers.makeAdmin(user.id, password, true)
+      else if (action === "revokeAdmin") await api.adminUsers.revokeAdmin(user.id, password)
       else await api.adminUsers.remove(user.id)
     },
-    onSuccess: () => setPending(null),
+    onSuccess: (_data, { action }) => {
+      setPending(null)
+      setPassword("")
+      // Handing the role over ends this account's admin rights; the page must stop offering admin tools.
+      if (action === "handOver") updateUser({ is_workspace_admin: false })
+    },
     onSettled: () => queryClient.invalidateQueries({ queryKey: ["admin-users"] }),
   })
   const rows = query.data?.pages.flat() ?? []
@@ -51,7 +67,7 @@ export function AdminUsersCard() {
         <span className="section-label">Users</span>
         <p className="text-xs text-muted-foreground mt-0.5">
           Every account on this instance. Admin accounts can&apos;t be disabled or deleted here, and only an
-          unverified account can be deleted.
+          unverified account can be deleted. Add a second workspace admin so the role is never held by one person.
         </p>
       </div>
       <div className="px-4 pt-3">
@@ -96,6 +112,23 @@ export function AdminUsersCard() {
                     {u.disabled ? "Enable" : "Disable"}
                   </Button>
                 )}
+                {u.id !== me?.id && u.email_verified && !u.disabled && (
+                  <>
+                    {!u.is_workspace_admin && (
+                      <Button size="sm" variant="outline" aria-label={`Make ${u.email} a workspace admin`} onClick={() => setPending({ user: u, action: "makeAdmin" })}>
+                        Make admin
+                      </Button>
+                    )}
+                    <Button size="sm" variant="outline" aria-label={`Hand the admin role over to ${u.email}`} onClick={() => setPending({ user: u, action: "handOver" })}>
+                      Hand over
+                    </Button>
+                  </>
+                )}
+                {u.is_workspace_admin && u.id !== me?.id && (
+                  <Button size="sm" variant="outline" aria-label={`Remove ${u.email} as workspace admin`} onClick={() => setPending({ user: u, action: "revokeAdmin" })}>
+                    Remove admin
+                  </Button>
+                )}
                 {!u.is_workspace_admin && !u.email_verified && (
                   <Button size="sm" variant="outline" aria-label={`Delete ${u.email}`} onClick={() => setPending({ user: u, action: "remove" })}>
                     Delete
@@ -116,12 +149,25 @@ export function AdminUsersCard() {
       {pending && (
         <div role="alertdialog" aria-label="Confirm" className="border-t border-border px-4 py-3 flex flex-col gap-2 text-xs">
           <p>{CONFIRM[pending.action](pending.user)}</p>
+          {NEEDS_PASSWORD.includes(pending.action) && (
+            <Input
+              type="password"
+              autoComplete="current-password"
+              aria-label="Your password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
+          )}
           {run.isError && <p role="alert" className="text-destructive">{run.error.message}</p>}
           <div className="flex gap-2">
-            <Button size="sm" disabled={run.isPending} onClick={() => run.mutate(pending)}>
+            <Button
+              size="sm"
+              disabled={run.isPending || (NEEDS_PASSWORD.includes(pending.action) && !password)}
+              onClick={() => run.mutate(pending)}
+            >
               Confirm
             </Button>
-            <Button size="sm" variant="outline" disabled={run.isPending} onClick={() => { run.reset(); setPending(null) }}>
+            <Button size="sm" variant="outline" disabled={run.isPending} onClick={() => { run.reset(); setPending(null); setPassword("") }}>
               Cancel
             </Button>
           </div>

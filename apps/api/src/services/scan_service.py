@@ -2,6 +2,7 @@
 route and the periodic scheduled-scan sweep (so all three apply exactly the same rules)."""
 
 import logging
+from datetime import datetime
 
 from sqlalchemy.orm import Session
 
@@ -84,6 +85,22 @@ def classify_check_change(old: dict | None, new: dict) -> str | None:
     if old is not None and old.get("status") == "fail" and new.get("status") == "pass":
         return "newly_passing"
     return None
+
+
+def failing_since(history: list[tuple[datetime, dict[str, dict]]], check_id: str) -> tuple[datetime | None, bool]:
+    """When the check's current uninterrupted failing streak began, from scans newest first (each one is its
+    created_at and its checks by id). Errored scans are skipped rather than ending the streak, a scan that lacks
+    the check says nothing, and a pass, a not-applicable result or a waiver ends it. The bool is True when the
+    streak reaches the oldest scan given, so the real start may be earlier. (None, False) when it never failed."""
+    since = None
+    for created_at, checks in history:
+        check = checks.get(check_id)
+        if check is None or (check.get("status") == "error" and not check.get("waived")):
+            continue
+        if check.get("status") != "fail" or check.get("waived"):
+            return since, False
+        since = created_at
+    return since, since is not None
 
 
 def persist_scan_and_alert(
