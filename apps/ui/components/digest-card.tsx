@@ -40,7 +40,8 @@ export function DigestCard({ orgLogin }: { orgLogin: string }) {
 
   // The failure of whichever action was started last, so one error never hides another.
   const latestError = [update, previewMutation, testMutation, sendNowMutation]
-    .filter((m) => m.isError)
+    // A send that failed for another org says nothing about this one.
+    .filter((m) => m.isError && (m !== sendNowMutation || sendNowMutation.variables === orgLogin))
     .sort((a, b) => b.submittedAt - a.submittedAt)[0]?.error
 
   const data = query.data
