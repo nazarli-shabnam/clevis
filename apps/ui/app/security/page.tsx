@@ -20,6 +20,7 @@ import { Button } from "@/components/ui/button"
 import { SectionError } from "@/components/section-error"
 import { ScoringExclusionsNote } from "@/components/scoring-exclusions-note"
 import { StaleScanBanner } from "@/components/stale-scan-banner"
+import { ScheduledScanFailureBanner } from "@/components/scheduled-scan-failure-banner"
 import { TargetScoreBanner } from "@/components/target-score-banner"
 import { Warning, Key, ShieldWarning, DownloadSimple } from "@phosphor-icons/react"
 import { api } from "@/lib/api/client"
@@ -623,6 +624,10 @@ export default function SecurityPage() {
                     scanning={scan.isPending}
                   />
                 )}
+                {shown.owner.toLowerCase() === lookupOwner.toLowerCase() &&
+                  memberships.some((m) => m.role === "admin" && m.org_login.toLowerCase() === shown.owner.toLowerCase()) && (
+                    <ScheduledScanFailureBanner orgLogin={shown.owner} onScanNow={() => runScan()} scanning={scan.isPending} />
+                  )}
                 <ScoringExclusionsNote orgLogin={shown.owner} matched={"excluded_repos" in shown ? shown.excluded_repos : undefined} />
               </div>
             )}

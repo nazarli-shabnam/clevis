@@ -27,6 +27,8 @@ import { CompareCard } from "@/components/compare-card"
 import { SectionError } from "@/components/section-error"
 import { EmptyStateNoAccount } from "@/components/empty-state"
 import { FirstRunChecklist } from "@/components/first-run-checklist"
+import { useNonMemberOrg } from "@/lib/use-scope-membership"
+import { NeedsAttentionCard } from "@/components/needs-attention-card"
 import type { MyOrgMembership, MyViewIssueSummary, MyViewPRSummary } from "@/lib/api/types"
 
 const MY_VIEW_TABS = [
@@ -102,6 +104,8 @@ export default function OverviewPage() {
     queryFn: () => api.orgs.mine(),
   })
   const membersUrl = membershipsLoading ? "/settings" : membersHref(memberships, scope)
+  // A saved-token scope with no membership: the checklist's installations read is member-only and would 403.
+  const nonMemberOrg = useNonMemberOrg()
   const [orgChecked, setOrgChecked] = useState(false)
   useEffect(() => {
     setOrgChecked(true)
@@ -259,7 +263,7 @@ export default function OverviewPage() {
       )}
 
       {/* Role-dependent steps: hold the checklist back until membership is known (and skip it if the lookup failed). */}
-      {org && (scope?.kind !== "org" || membershipsLoaded) && (
+      {org && (scope?.kind !== "org" || membershipsLoaded) && nonMemberOrg === null && (
         <FirstRunChecklist
           scope={scope}
           userId={user?.id ?? null}
@@ -491,29 +495,7 @@ export default function OverviewPage() {
         </div>
       )}
 
-      {atRiskRepos.length > 0 && (
-        <div className="card mb-6">
-          <div className="px-4 py-3 border-b border-border">
-            <span className="section-label">Needs Attention</span>
-          </div>
-          <div className="divide-y divide-border">
-            {atRiskRepos.map((r) => (
-              <div
-                key={r.repo}
-                className={`px-4 py-3 border-l-2 ${r.severity === "critical" ? "border-red-500" : "border-yellow-500"}`}
-              >
-                <div className="flex items-center gap-2">
-                  <Warning className={`size-3.5 shrink-0 ${r.severity === "critical" ? "text-red-400" : "text-yellow-400"}`} />
-                  <span className="text-sm font-mono text-foreground/90">{r.repo}</span>
-                </div>
-                <ul className="mt-1 ml-5 text-xs text-muted-foreground list-disc">
-                  {r.reasons.map((reason) => <li key={reason}>{reason}</li>)}
-                </ul>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
+      <NeedsAttentionCard atRiskRepos={atRiskRepos} />
 
       <div className="grid gap-4 lg:grid-cols-2 mb-6">
         <div className="card">

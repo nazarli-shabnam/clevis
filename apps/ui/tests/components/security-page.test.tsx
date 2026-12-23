@@ -44,6 +44,7 @@ vi.mock("next/navigation", () => ({
 }));
 
 const orgsMineMock = vi.fn().mockResolvedValue([]);
+const scheduledScanStatusMock = vi.fn().mockRejectedValue(new Error("not an admin"));
 // Workspace admin by default (saved tokens are admin-only); member tests flip it.
 let mockIsWorkspaceAdmin = true
 vi.mock("@/lib/auth-context", () => ({
@@ -63,7 +64,11 @@ vi.mock("@/lib/api/client", () => ({
       changes: (...args: unknown[]) => analyticsChangesMock(...args),
       latestScan: (...args: unknown[]) => analyticsLatestScanMock(...args),
     },
-    orgs: { mine: (...args: unknown[]) => orgsMineMock(...args), targetScore: (...args: unknown[]) => targetScoreMock(...args) },
+    orgs: {
+      mine: (...args: unknown[]) => orgsMineMock(...args),
+      targetScore: (...args: unknown[]) => targetScoreMock(...args),
+      scheduledScanStatus: (...args: unknown[]) => scheduledScanStatusMock(...args),
+    },
     compliance: { controls: (...args: unknown[]) => complianceControlsMock(...args) },
     security: {
       matrix: (...args: unknown[]) => securityMatrixMock(...args),
@@ -1052,6 +1057,22 @@ describe("SecurityPage", () => {
         expect(screen.getByRole("checkbox", { name: "api" })).toBeInTheDocument();
       } finally {
         orgsMineMock.mockResolvedValue([]);
+      }
+    });
+
+    it("tells an org admin when the last scheduled scan failed after the newest stored scan (#1598)", async () => {
+      orgsMineMock.mockResolvedValue([{ org_login: "acme", role: "admin" }]);
+      scheduledScanStatusMock.mockResolvedValue({
+        state: "retrying", cadence: "daily", last_scan_at: "2026-12-18T00:00:00Z",
+        last_failure_at: "2026-12-19T00:00:00Z", last_failure_reason: "missing permission", next_due_at: null,
+      });
+      try {
+        await scanAcme();
+
+        expect(await screen.findByText(/The last scheduled scan failed/)).toBeInTheDocument();
+      } finally {
+        orgsMineMock.mockResolvedValue([]);
+        scheduledScanStatusMock.mockRejectedValue(new Error("not an admin"));
       }
     });
 

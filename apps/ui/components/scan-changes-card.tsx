@@ -21,6 +21,13 @@ const TONE: Record<CheckChange["change"], string> = {
 }
 const SHOWN_REPOS = 5
 
+/** "failing for 41 days" for a streak at least a day old; nothing for a fresh one. */
+function failingFor(c: CheckChange): string | null {
+  if (!c.failing_since) return null
+  const days = Math.floor((Date.now() - Date.parse(c.failing_since)) / 86_400_000)
+  return days >= 1 ? `failing for ${days}${c.failing_since_capped ? "+" : ""} days` : null
+}
+
 /** What moved between the org's two latest scans, so a scheduled scan's result is readable at a glance. */
 export function ScanChangesCard({ org }: { org: string }) {
   const query = useQuery({
@@ -70,6 +77,7 @@ export function ScanChangesCard({ org }: { org: string }) {
                 <li key={c.id} className="flex items-start justify-between gap-3 px-4 py-2.5 text-sm">
                   <span className="flex min-w-0 flex-col">
                     <span className="text-foreground/90">{c.title}</span>
+                    {failingFor(c) && <span className="text-[0.6875rem] text-muted-foreground">{failingFor(c)}</span>}
                     {c.repos.length > 0 && (
                       <span className="text-[0.6875rem] text-muted-foreground">
                         {c.repos.slice(0, SHOWN_REPOS).join(", ")}
