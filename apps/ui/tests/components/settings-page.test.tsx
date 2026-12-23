@@ -58,6 +58,7 @@ vi.mock("@/lib/api/client", () => ({
       revokeSessions: (...args: unknown[]) => revokeSessionsMock(...args),
       revokeOtherSessions: (...args: unknown[]) => revokeOthersMock(...args),
       sessions: (...args: unknown[]) => sessionsMock(...args),
+      activity: () => Promise.resolve([]),
       mfaStatus: () => Promise.resolve({ enabled: false, recovery_codes_remaining: 0 }),
       me: (...args: unknown[]) => meMock(...args),
       linkGithub: vi.fn(),

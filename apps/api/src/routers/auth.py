@@ -6,12 +6,13 @@ since their email is already trusted.
 """
 
 from datetime import datetime, timedelta, timezone
+import json
 import logging
 from typing import Annotated
 import secrets
 
 import bcrypt
-from fastapi import APIRouter, BackgroundTasks, Cookie, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Cookie, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
@@ -33,7 +34,7 @@ from src.core.auth import (
     start_session,
 )
 from src.core.config import settings
-from src.core.db import Org, User, get_db, set_session_user
+from src.core.db import Org, Tenant, User, get_db, set_session_tenant, set_session_user
 from src.core.rate_limit import check_account_rate_limit, rate_limit
 from src.repositories import audit_repo, invitation_repo, session_repo, tenant_repo
 from src.services import account_deletion, auth_audit, email_change, github_app, github_oauth, mfa, password_reset
@@ -1058,6 +1059,51 @@ def list_sessions(
         )
         for s in session_repo.list_active(db, current_user.id)
     ]
+
+
+class ActivityOut(BaseModel):
+    id: int
+    created_at: datetime | None
+    # The audit action, e.g. "auth.login" or "auth.login_failed".
+    event: str
+    ip: str | None
+    user_agent: str | None
+
+
+@router.get("/me/activity", response_model=list[ActivityOut])
+def my_activity(
+    limit: int = Query(50, ge=1, le=200),
+    before_id: int | None = Query(None, ge=1),
+    current_user: UserOut = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
+    """The caller's own sign-in security events (``auth.*``: sign-ins, failed attempts, password and email
+    changes, revoked sessions), newest first, so a compromise can be noticed by its owner. Only the time, the
+    event, the client IP and the user agent are returned. ``before_id`` pages back from the oldest id seen."""
+    tenant = db.query(Tenant).filter(Tenant.kind == "personal", Tenant.personal_user_id == current_user.id).first()
+    if tenant is None:
+        return []
+    set_session_user(db, current_user.id)
+    set_session_tenant(db, tenant.id)
+    out: list[ActivityOut] = []
+    for row in audit_repo.list_for_tenant(db, tenant.id, action_prefix="auth.", before_id=before_id, limit=limit):
+        try:
+            payload = json.loads(row.payload) if row.payload else {}
+        except ValueError:
+            payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
+        ip, agent = payload.get("ip"), payload.get("user_agent")
+        out.append(
+            ActivityOut(
+                id=row.id,
+                created_at=row.created_at,
+                event=row.action,
+                ip=ip if isinstance(ip, str) else None,
+                user_agent=agent if isinstance(agent, str) else None,
+            )
+        )
+    return out
 
 
 @router.delete("/me/sessions/{session_id}", status_code=status.HTTP_204_NO_CONTENT)

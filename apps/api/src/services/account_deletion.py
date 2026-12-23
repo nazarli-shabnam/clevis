@@ -6,8 +6,8 @@ rows written there). What stays: the audit rows written in organizations (their 
 the org's history still reads correctly), and org scans they ran, which lose only the link to the user.
 Each org they leave gets an ``account.deleted`` audit row so its admins can see why a member disappeared.
 
-Refused (``AccountDeletionRefused``) while it would strand something: the workspace admin (nobody else can be
-promoted) and the only admin of an organization must hand over first.
+Refused (``AccountDeletionRefused``) while it would strand something: the only workspace admin (Settings -> Users:
+make another account an admin, or hand the role over) and the only admin of an organization must hand over first.
 """
 
 import warnings
@@ -34,10 +34,25 @@ class AccountDeletionRefused(Exception):
         super().__init__("; ".join(reasons))
 
 
+def lock_workspace_admins(db: Session) -> list[User]:
+    """Every workspace admin row, locked in id order until the transaction ends, so concurrent role changes and
+    deletions queue instead of each seeing a spare admin. Take it before any other row so they cannot deadlock.
+    The query runs twice: a statement blocked on a lock only rechecks rows it already matched, so an admin that
+    a hand-over committed meanwhile shows up in the second read."""
+    query = db.query(User).filter(User.is_workspace_admin.is_(True)).order_by(User.id).with_for_update().populate_existing()
+    query.all()
+    return query.all()
+
+
 def blockers(db: Session, user: User) -> list[str]:
     reasons: list[str] = []
-    if user.is_workspace_admin:
-        reasons.append("You are the workspace admin; deleting this account would leave the instance without one")
+    admins = lock_workspace_admins(db)
+    db.refresh(user)  # the role as it is now, not as the request loaded it
+    if user.is_workspace_admin and not any(a.id != user.id for a in admins):
+        reasons.append(
+            "You are the only workspace admin; make another account a workspace admin first (Settings, Users), "
+            "or the instance would be left without one"
+        )
     for org, membership in tenant_repo.list_org_memberships_for_user(db, user.id):
         if membership.role != "admin":
             continue

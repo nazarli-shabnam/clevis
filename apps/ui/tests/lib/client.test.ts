@@ -1970,6 +1970,21 @@ describe("orgs.scoringPreview", () => {
   });
 });
 
+describe("api.auth.activity (#1511)", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("asks for a page, with the paging cursor only when given", async () => {
+    const fetchMock = vi.fn(() => Promise.resolve(new Response("[]", { status: 200 })));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await api.auth.activity();
+    await api.auth.activity(20, 81);
+
+    const urls = fetchMock.mock.calls.map((c) => (c as unknown as [string])[0].replace(/^https?:\/\/[^/]+/, ""));
+    expect(urls).toEqual(["/auth/me/activity?limit=20", "/auth/me/activity?limit=20&before_id=81"]);
+  });
+});
+
 describe("api.orgMemberships.exportCsv (#1515)", () => {
   afterEach(() => vi.unstubAllGlobals());
 

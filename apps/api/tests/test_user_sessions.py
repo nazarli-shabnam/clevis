@@ -299,3 +299,67 @@ def test_a_cookie_session_is_given_the_fresh_token_as_its_cookie(client, owner):
 
 def test_it_requires_sign_in(client):
     assert client.post("/auth/me/revoke-other-sessions").status_code == 401
+
+
+# --- the caller's own sign-in activity (#1511) ------------------------------------------------------------
+
+def test_activity_lists_the_callers_own_sign_in_events_with_ip_and_device(client, owner):
+    other = client.post("/auth/register", json={"email": "other@example.com", "password": PASSWORD}, headers={"User-Agent": SAFARI})
+    assert other.status_code == 201
+    client.post("/auth/login", json={"email": "owner@example.com", "password": "wrong-password-1"}, headers={"User-Agent": SAFARI})
+    token = _login(client)
+
+    resp = client.get("/auth/me/activity", headers=_bearer(token))
+
+    assert resp.status_code == 200
+    rows = resp.json()
+    events = [r["event"] for r in rows]
+    assert "auth.login" in events and "auth.login_failed" in events
+    failed = next(r for r in rows if r["event"] == "auth.login_failed")
+    assert failed["user_agent"] == SAFARI and failed["ip"]
+    assert set(failed) == {"id", "created_at", "event", "ip", "user_agent"}  # nothing else leaks from the payload
+    assert [r["id"] for r in rows] == sorted((r["id"] for r in rows), reverse=True)  # newest first
+    # Another account's events never appear.
+    other_token = client.post("/auth/login", json={"email": "other@example.com", "password": PASSWORD}).json()["access_token"]
+    assert all(r["user_agent"] != SAFARI or r["event"] != "auth.login_failed" for r in client.get("/auth/me/activity", headers=_bearer(other_token)).json())
+
+
+def test_activity_pages_back_with_before_id_and_needs_a_session(client, owner):
+    for _ in range(3):
+        _login(client)
+    first = client.get("/auth/me/activity?limit=2", headers=_bearer(owner)).json()
+    assert len(first) == 2
+    rest = client.get(f"/auth/me/activity?limit=50&before_id={first[-1]['id']}", headers=_bearer(owner)).json()
+    assert rest and all(r["id"] < first[-1]["id"] for r in rest)
+    assert client.get("/auth/me/activity").status_code == 401
+    assert client.get("/auth/me/activity?limit=0", headers=_bearer(owner)).status_code == 422
+
+
+def test_activity_is_empty_for_an_account_with_no_personal_tenant(client, db):
+    from src.core.db import User
+
+    user = User(email="no-tenant@example.com", password_hash="x", email_verified=True)
+    db.add(user)
+    db.commit()
+    token = create_access_token(user.id, user.email, False)
+    assert client.get("/auth/me/activity", headers=_bearer(token)).json() == []
+
+
+def test_activity_survives_audit_payloads_that_are_not_the_expected_json(client, db, owner):
+    from src.core.db import AuditLog, Tenant, set_session_tenant
+
+    _login(client)
+    _login(client)
+    tenant = db.query(Tenant).filter(Tenant.kind == "personal").one()
+    set_session_tenant(db, tenant.id)
+    rows = db.query(AuditLog).filter(AuditLog.tenant_id == tenant.id, AuditLog.action.like("auth.%")).order_by(AuditLog.id).all()
+    assert len(rows) >= 2
+    rows[0].payload = "not json{"
+    rows[1].payload = '["a list, not an object"]'
+    db.commit()
+    set_session_tenant(db, tenant.id)
+
+    body = client.get("/auth/me/activity", headers=_bearer(owner)).json()
+
+    bad = [r for r in body if r["id"] in {rows[0].id, rows[1].id}]
+    assert len(bad) == 2 and all(r["ip"] is None and r["user_agent"] is None for r in bad)
