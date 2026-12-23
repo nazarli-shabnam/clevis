@@ -41,6 +41,16 @@ export function ingestionProblem(h: IngestionHealth): string | null {
   return null
 }
 
+function DiagnosticError({ what, query }: { what: string; query: { error: Error | null; isFetching: boolean; refetch: () => unknown } }) {
+  return (
+    <SectionError
+      message={`Couldn't load ${what}: ${query.error?.message ?? "unknown error"}`}
+      onRetry={() => query.refetch()}
+      retrying={query.isFetching}
+    />
+  )
+}
+
 /** The API's own background loops, for a workspace admin. Renders nothing for anyone else (the endpoint answers 403). */
 function BackgroundLoops() {
   const query = useQuery<BackgroundLoopStatus[]>({
@@ -49,7 +59,8 @@ function BackgroundLoops() {
     retry: false,
   })
   const status = (query.error as { status?: number } | null)?.status
-  if (query.isLoading || status === 401 || status === 403 || !query.data) return null
+  if (query.isLoading || status === 401 || status === 403) return null
+  if (!query.data) return <DiagnosticError what="background loop status" query={query} />
   const loops = query.data
   const failing = (l: BackgroundLoopStatus) => l.last_error !== null
   const problems = loops.filter((l) => l.stale || failing(l)).length
@@ -92,7 +103,8 @@ function SignatureRejections() {
     retry: false,
   })
   const status = (query.error as { status?: number } | null)?.status
-  if (query.isLoading || status === 401 || status === 403 || !query.data) return null
+  if (query.isLoading || status === 401 || status === 403) return null
+  if (!query.data) return <DiagnosticError what="rejected webhook deliveries" query={query} />
   const r = query.data
 
   return (

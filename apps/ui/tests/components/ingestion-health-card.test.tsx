@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -171,6 +171,17 @@ describe("IngestionHealthCard", () => {
 
     expect(await screen.findByText("Background loops are ticking.")).toBeInTheDocument()
   })
+
+  it("shows a failed diagnostics request with a retry instead of hiding the section", async () => {
+    loopsMock.mockRejectedValue(Object.assign(new Error("boom"), { status: 500 }));
+    rejectionsMock.mockRejectedValue(new Error("offline"));
+    renderCard();
+    expect(await screen.findByText(/Couldn't load background loop status: boom/)).toBeInTheDocument();
+    expect(screen.getByText(/Couldn't load rejected webhook deliveries: offline/)).toBeInTheDocument();
+    const calls = loopsMock.mock.calls.length;
+    fireEvent.click(within(screen.getByText(/Couldn.t load background loop status/).parentElement!).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(loopsMock.mock.calls.length).toBeGreaterThan(calls));
+  });
 
   it("shows no loops section to someone who is not a workspace admin", async () => {
     healthMock.mockResolvedValue(health())
