@@ -1032,15 +1032,18 @@ export const api = {
     // The caller's own pending invitations (empty until their email is verified).
     mine: () => get<MyInvitation[]>(`/invitations/mine`),
     // sendEmail also emails the link (the server needs SMTP, else it answers 409 and creates nothing).
-    create: (orgLogin: string, email: string, sendEmail = false) =>
+    // role is what accepting grants; omitted means "member", the server's default.
+    create: (orgLogin: string, email: string, sendEmail = false, role: "member" | "admin" = "member") =>
       post<InvitationCreateResponse>(`/orgs/${encodeURIComponent(orgLogin)}/invitations`, {
         email,
         ...(sendEmail ? { send_email: true } : {}),
+        ...(role === "admin" ? { role } : {}),
       }),
-    createMany: (orgLogin: string, emails: string[], sendEmail = false) =>
+    createMany: (orgLogin: string, emails: string[], sendEmail = false, role: "member" | "admin" = "member") =>
       post<InvitationBulkResponse>(`/orgs/${encodeURIComponent(orgLogin)}/invitations/bulk`, {
         emails,
         ...(sendEmail ? { send_email: true } : {}),
+        ...(role === "admin" ? { role } : {}),
       }),
     list: (orgLogin: string) => get<InvitationOut[]>(`/orgs/${encodeURIComponent(orgLogin)}/invitations`),
     regenerate: (orgLogin: string, invitationId: number) =>

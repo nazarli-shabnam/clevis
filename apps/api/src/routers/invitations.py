@@ -184,6 +184,12 @@ def create_invitation(
     # Plain values, read before the commit below expires the ORM org: reading it afterwards would reload it and
     # check a connection out for the whole SMTP exchange.
     org_id, org_login, tenant_id = ctx.org.id, ctx.org.github_login, ctx.org.tenant_id
+    member_note = invitation_repo.existing_member_note(db, tenant_id, body.email)
+    if member_note is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"{body.email} is {member_note}, so there is nothing to invite them to",
+        )
     existing = invitation_repo.get_pending_for_org_and_email(db, org_id=org_id, email=body.email)
     if existing is not None:
         raise HTTPException(
@@ -194,11 +200,11 @@ def create_invitation(
     # commits would leave a live invite link with no audit trail.
     try:
         invitation = invitation_repo.create(
-            db, org_id=org_id, email=body.email, invited_by_user_id=user.id, commit=False
+            db, org_id=org_id, email=body.email, invited_by_user_id=user.id, role=body.role, commit=False
         )
         audit_repo.write(
             db, user.email, "invitation.create", org_login,
-            {"email": body.email, **({"email_requested": True} if body.send_email else {})},
+            {"email": body.email, "role": body.role, **({"email_requested": True} if body.send_email else {})},
             tenant_id=tenant_id, commit=False,
         )
         # Built before the commit, which expires the row.
@@ -254,15 +260,19 @@ def create_invitations_bulk(
         # One transaction per address: the invitation and its audit row land together or not at all,
         # so a failure never leaves an invitation whose link and audit trail are both missing.
         try:
+            member_note = invitation_repo.existing_member_note(db, tenant_id, address)
+            if member_note is not None:
+                results.append(InvitationBulkItem(email=address, status="already_member", detail=member_note))
+                continue
             if invitation_repo.get_pending_for_org_and_email(db, org_id=org_id, email=address) is not None:
                 results.append(InvitationBulkItem(email=address, status="already_pending"))
                 continue
             invitation = invitation_repo.create(
-                db, org_id=org_id, email=address, invited_by_user_id=user.id, commit=False
+                db, org_id=org_id, email=address, invited_by_user_id=user.id, role=body.role, commit=False
             )
             audit_repo.write(
                 db, user.email, "invitation.create", org_login,
-                {"email": address, **({"email_requested": True} if body.send_email else {})},
+                {"email": address, "role": body.role, **({"email_requested": True} if body.send_email else {})},
                 tenant_id=tenant_id, commit=False,
             )
             # Built before the commit: commit expires the row, and a read after it could fail
@@ -299,6 +309,7 @@ def list_invitations(
             org_id=inv.org_id,
             email=inv.email,
             status=_effective_status(inv),
+            role=inv.role,
             created_at=inv.created_at,
             accepted_at=inv.accepted_at,
             expires_at=inv.expires_at,
@@ -474,10 +485,10 @@ def accept_invitation(
             status.HTTP_403_FORBIDDEN, "Verify your email before accepting this invitation", "email_unverified"
         )
 
-    # An existing membership (e.g. a GitHub-verified admin) is kept as-is: accepting a member
-    # invite must never demote it.
+    # An existing membership (e.g. a GitHub-verified admin) is kept as-is: accepting an invite must
+    # never demote (or promote) it.
     membership = org_membership_repo.create_if_missing(
-        db, org_id=invitation.org_id, user_id=user.id, role="member", source="invite", commit=False
+        db, org_id=invitation.org_id, user_id=user.id, role=invitation.role, source="invite", commit=False
     )
     role = membership.role
     invitation.status = "accepted"

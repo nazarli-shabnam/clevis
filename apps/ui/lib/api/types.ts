@@ -728,6 +728,8 @@ export interface InvitationOut {
   org_id: number
   email: string
   status: "pending" | "accepted" | "revoked" | "expired"
+  /** What accepting grants. */
+  role?: "member" | "admin"
   created_at: string
   accepted_at: string | null
   expires_at: string
@@ -744,7 +746,9 @@ export interface InvitationCreateResponse {
 
 export interface InvitationBulkItem {
   email: string
-  status: "created" | "already_pending" | "invalid" | "failed"
+  status: "created" | "already_pending" | "already_member" | "invalid" | "failed"
+  /** For "already_member": who they already are, e.g. "already a member, role admin, access via GitHub". */
+  detail?: string | null
   invitation: InvitationOut | null
   invite_link: string | null
   email_status?: InvitationEmailStatus | null

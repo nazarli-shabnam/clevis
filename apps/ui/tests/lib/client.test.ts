@@ -1368,6 +1368,18 @@ describe("api.invitations (bulk / regenerate / resend)", () => {
     expect(result).toEqual({ results: [] });
   });
 
+  it("sends a role only when it is not the default member (#1417)", async () => {
+    stubOkJson({ invitation: {}, invite_link: "x" });
+    await api.invitations.create("acme", "a@x.com", false, "admin");
+    expect(JSON.parse((fetch as ReturnType<typeof vi.fn>).mock.calls[0][1].body as string)).toEqual({ email: "a@x.com", role: "admin" });
+    stubOkJson({ results: [] });
+    await api.invitations.createMany("acme", ["a@x.com"], false, "admin");
+    expect(JSON.parse((fetch as ReturnType<typeof vi.fn>).mock.calls[0][1].body as string)).toEqual({ emails: ["a@x.com"], role: "admin" });
+    stubOkJson({ invitation: {}, invite_link: "x" });
+    await api.invitations.create("acme", "a@x.com");
+    expect(JSON.parse((fetch as ReturnType<typeof vi.fn>).mock.calls[0][1].body as string)).toEqual({ email: "a@x.com" });
+  });
+
   it("asks the server to email the link only when told to (#953)", async () => {
     stubOkJson({ results: [] });
     await api.invitations.createMany("acme", ["a@x.com"], true);
