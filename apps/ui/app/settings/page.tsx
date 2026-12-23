@@ -755,6 +755,14 @@ function SavedTokensSection() {
 const withoutKey = <T,>(record: Record<string, T>, key: string): Record<string, T> =>
   Object.fromEntries(Object.entries(record).filter(([k]) => k !== key))
 
+/** The default as the form words it: "Enabled"/"Disabled", a select option's label, "none" for an empty text value. */
+function defaultLabel(field: ConfigField): string {
+  const value = field.defaultValue ?? ""
+  if (field.type === "boolean") return value === "true" ? "Enabled" : "Disabled"
+  if (field.type === "select") return field.options?.find((o) => o.value === value)?.label ?? value
+  return value === "" ? "none" : value
+}
+
 function InstanceConfigSection() {
   const { data: config, isLoading, isError, error, isFetching, refetch } = useQuery<Record<string, string>>({
     queryKey: ["config"],
@@ -833,16 +841,20 @@ function InstanceConfigSection() {
         <label htmlFor={fieldId} className="text-xs font-medium text-foreground block mb-1">{field.label}</label>
         <div className="flex items-center gap-2">
           {field.type === "boolean" ? (
-            <select
+            <button
               id={fieldId}
-              value={shown}
-              onChange={(e) => edit(field.key, e.target.value)}
+              type="button"
+              role="switch"
+              aria-checked={shown === "true"}
               aria-describedby={describedBy}
-              className="h-8 border border-border bg-transparent px-2 font-mono text-xs"
+              onClick={() => edit(field.key, shown === "true" ? "false" : "true")}
+              className={`inline-flex h-5 w-9 shrink-0 items-center border border-border p-0.5 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${
+                shown === "true" ? "bg-primary justify-end" : "bg-muted justify-start"
+              }`}
             >
-              <option value="true">Enabled</option>
-              <option value="false">Disabled</option>
-            </select>
+              <span aria-hidden="true" className="block size-3.5 bg-background" />
+              <span className="sr-only">{shown === "true" ? "Enabled" : "Disabled"}</span>
+            </button>
           ) : field.type === "select" ? (
             <select
               id={fieldId}
@@ -875,6 +887,16 @@ function InstanceConfigSection() {
           >
             {saveContent}
           </Button>
+          {field.defaultValue !== undefined && shown !== field.defaultValue && (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => edit(field.key, field.defaultValue as string)}
+              aria-label={`Reset ${field.label} to its default`}
+            >
+              Reset to default
+            </Button>
+          )}
           {justSaved[field.key] ? (
             <span role="status" className="text-xs text-primary">Saved</span>
           ) : (
@@ -888,6 +910,7 @@ function InstanceConfigSection() {
         <p id={descId} className="text-xs text-muted-foreground mt-1">
           {field.description}
           {range && <> Allowed: {range}.</>}
+          {field.defaultValue !== undefined && <> Default: {defaultLabel(field)}.</>}
         </p>
       </div>
     )
