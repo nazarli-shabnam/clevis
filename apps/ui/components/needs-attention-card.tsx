@@ -14,12 +14,13 @@ const KIND_RANK: Record<NotificationKind, number> = {
   score_drop: 3,
   below_target: 4,
   job_failed: 5,
-  waiver_expiring: 6,
-  api_token_expiring: 7,
-  saved_token_health: 8,
-  permission_drift: 9,
-  waiver_request: 10,
-  destination_paused: 11,
+  automation_failed: 6,
+  waiver_expiring: 7,
+  api_token_expiring: 8,
+  saved_token_health: 9,
+  permission_drift: 10,
+  waiver_request: 11,
+  destination_paused: 12,
 }
 const CRITICAL_KINDS = new Set<NotificationKind>(["critical_alert", "sla_breach", "waiver_expired"])
 const SHOWN_FEED_ITEMS = 5
