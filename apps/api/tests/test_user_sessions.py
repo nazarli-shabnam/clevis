@@ -363,3 +363,28 @@ def test_activity_survives_audit_payloads_that_are_not_the_expected_json(client,
 
     bad = [r for r in body if r["id"] in {rows[0].id, rows[1].id}]
     assert len(bad) == 2 and all(r["ip"] is None and r["user_agent"] is None for r in bad)
+
+
+def test_revoking_others_with_a_token_revoked_after_authentication_issues_nothing(client, owner, db):
+    from src.core.auth import current_session_claims
+
+    # The claims as they were when require_auth passed, before another request bumped the version.
+    client.app.dependency_overrides[current_session_claims] = lambda: {"token_version": -1}
+    try:
+        resp = client.post("/auth/me/revoke-other-sessions", headers=_bearer(owner))
+    finally:
+        del client.app.dependency_overrides[current_session_claims]
+
+    assert resp.status_code == 401
+    assert client.get("/auth/me", headers=_bearer(owner)).status_code == 200  # nothing was bumped
+
+
+def test_another_accounts_cookie_is_left_alone(client, owner):
+    client.post("/auth/register", json={"email": "other@example.com", "password": PASSWORD})
+    other = _login(client, email="other@example.com")
+    client.cookies.set("clevis_session", other)
+
+    resp = client.post("/auth/me/revoke-other-sessions", headers=_bearer(owner))
+
+    assert resp.status_code == 200
+    assert "clevis_session" not in resp.cookies

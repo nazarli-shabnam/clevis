@@ -90,7 +90,7 @@ def create_access_token(
     return jwt.encode(payload, settings.auth_secret.get_secret_value(), algorithm=_ALGORITHM)
 
 
-def start_session(db: Session, request: Request, user: User) -> str:
+def start_session(db: Session, request: Request, user: User, *, token_version: int | None = None) -> str:
     """Issue a session JWT for ``user`` and record it (with the client's IP and user agent) so it shows up in
     their active-sessions list.
 
@@ -101,7 +101,8 @@ def start_session(db: Session, request: Request, user: User) -> str:
         # Every sign-in path ends here, so a disabled account cannot get a session by password, reset link or GitHub.
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This account is disabled")
     user_id = user.id  # read before any insert: a failed flush expires ``user`` and reading it then would raise
-    token = create_access_token(user_id, user.email, user.is_workspace_admin, user.name, user.token_version)
+    version = user.token_version if token_version is None else token_version
+    token = create_access_token(user_id, user.email, user.is_workspace_admin, user.name, version)
     try:
         payload = jwt.decode(token, settings.auth_secret.get_secret_value(), algorithms=[_ALGORITHM])
         session_repo.record(

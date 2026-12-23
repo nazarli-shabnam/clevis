@@ -857,7 +857,7 @@ describe("SettingsPage", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Sign out of all other devices" }));
     fireEvent.click(await screen.findByRole("button", { name: /click again to confirm/i }));
 
-    expect(await screen.findByText(/Your other sessions were not revoked/)).toBeInTheDocument();
+    expect(await screen.findByText(/Could not confirm that your other sessions were revoked/)).toBeInTheDocument();
     expect(localStorage.getItem(TOKEN_KEY)).not.toBeNull();
   });
 

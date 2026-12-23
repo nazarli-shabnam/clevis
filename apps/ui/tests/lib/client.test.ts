@@ -1999,3 +1999,20 @@ describe("api.orgMemberships.exportCsv (#1515)", () => {
     expect(out.truncated).toBe(false);
   });
 });
+
+it("ignores a 401 for a token that was replaced while the request was in flight", async () => {
+  const { api } = await import("@/lib/api/client")
+  const onUnauthorized = vi.fn()
+  window.addEventListener("clevis:unauthorized", onUnauthorized)
+  localStorage.setItem("clevis:token", "old")
+  vi.stubGlobal("fetch", vi.fn(async () => {
+    localStorage.setItem("clevis:token", "new")
+    return new Response(JSON.stringify({ detail: "Session revoked" }), { status: 401 })
+  }))
+  await expect(api.auth.me()).rejects.toThrow()
+  expect(localStorage.getItem("clevis:token")).toBe("new")
+  expect(onUnauthorized).not.toHaveBeenCalled()
+  window.removeEventListener("clevis:unauthorized", onUnauthorized)
+  localStorage.removeItem("clevis:token")
+  vi.unstubAllGlobals()
+})

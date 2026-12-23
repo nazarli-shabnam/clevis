@@ -66,7 +66,8 @@ function ProfileSection() {
   const revokeOthers = useMutation({
     mutationFn: () => api.auth.revokeOtherSessions(),
     onSuccess: (data) => {
-      setSession(data.access_token, data.user, data.pending_invitations)
+      // Same user, new token: keep what the session already loaded and this response does not carry (has_password).
+      setSession(data.access_token, { ...user, ...data.user }, data.pending_invitations)
       queryClient.invalidateQueries({ queryKey: ["auth.sessions"] })
     },
     onSettled: () => setRevokeOthersArmed(false),
@@ -192,7 +193,7 @@ function ProfileSection() {
         )}
         {revokeOthers.isError && (
           <p role="alert" className="text-xs text-destructive">
-            Your other sessions were not revoked.{" "}
+            Could not confirm that your other sessions were revoked.{" "}
             {revokeOthers.error instanceof Error ? revokeOthers.error.message : "Please try again."}
           </p>
         )}
