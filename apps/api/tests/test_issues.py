@@ -152,7 +152,7 @@ def test_a_finding_issue_carries_the_hidden_marker_when_none_exists(client, db, 
 
 def test_an_open_issue_for_the_same_finding_is_returned_instead_of_a_duplicate(client, db, user):
     _admin_of_acme(db, user)
-    existing = {"number": 9, "html_url": "https://github.com/acme/api/issues/9", "body": f"steps\n\n{MARKER}"}
+    existing = {"number": 9, "html_url": "https://github.com/acme/api/issues/9", "body": f"steps\n\n{MARKER}", "user": {"type": "Bot"}}
 
     with patch("src.routers.issues.GitHubClient") as mock_client:
         mock_client.return_value.request_paginated.return_value = [existing]
@@ -219,7 +219,7 @@ def test_the_lookup_walks_newest_first_and_stops_at_the_marker(client, db, user)
     assert call.args[0] == "/repos/acme/api/issues"
     assert call.kwargs["params"] == {"state": "open", "sort": "created", "direction": "desc"}
     stop = call.kwargs["stop_when"]
-    assert stop([{"body": MARKER}]) is True
+    assert stop([{"body": MARKER, "user": {"type": "Bot"}}]) is True
     assert stop([{"body": "other"}, {"body": None}]) is False
 
 
@@ -235,3 +235,15 @@ def test_the_finding_marker_ignores_the_repository_name_case():
     from src.routers.issues import finding_marker
 
     assert finding_marker("check", "API") == finding_marker("check", "api")
+
+
+def test_a_marker_planted_by_an_outsider_is_not_reused(client, db, user):
+    _admin_of_acme(db, user)
+    planted = {"number": 7, "html_url": "u7", "body": MARKER, "user": {"type": "User"}, "author_association": "NONE"}
+
+    with patch("src.routers.issues.GitHubClient") as mock_client:
+        mock_client.return_value.request_paginated.return_value = [planted]
+        mock_client.return_value.request.return_value = {"number": 8, "html_url": "u8"}
+        resp = client.post("/me/repos/acme/api/issues", json={"title": "t", "check_id": "mfa_required", "token": "ghp_x"})
+
+    assert resp.status_code == 201 and resp.json()["number"] == 8

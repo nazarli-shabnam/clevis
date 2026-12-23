@@ -33,6 +33,7 @@ router = APIRouter()
 # How many open items (pull requests count: the list endpoint returns both) are read looking for the marker:
 # newest first, so a duplicate of something filed recently is always found; an issue buried under more open ones than this is not, and a second one is filed.
 _MAX_ISSUES_SCANNED = 300
+_TRUSTED_AUTHORS = {"OWNER", "MEMBER", "COLLABORATOR"}
 
 
 class CreateIssueRequest(BaseModel):
@@ -119,7 +120,10 @@ def _find_open_issue(client: GitHubClient, owner: str, repo: str, marker: str) -
     consistent, unlike search, so a retry right after a timeout still finds the issue the first attempt created."""
 
     def has_marker(issue: dict) -> bool:
-        return "pull_request" not in issue and marker in (issue.get("body") or "")
+        # The marker is predictable, so anyone who can open an issue could plant it. Only trust our own filings: the
+        # App (a bot) or a PAT of someone who belongs to the repo. In doubt, a second issue is filed.
+        trusted = (issue.get("user") or {}).get("type") == "Bot" or issue.get("author_association") in _TRUSTED_AUTHORS
+        return "pull_request" not in issue and trusted and marker in (issue.get("body") or "")
 
     issues = client.request_paginated(
         f"/repos/{owner}/{repo}/issues",
