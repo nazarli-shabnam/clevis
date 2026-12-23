@@ -149,7 +149,10 @@ export async function fetchWithTimeout(
   try {
     // credentials:"include" sends the httpOnly session cookie (GitHub OAuth sessions) alongside
     // the Bearer header (email/password sessions); require_auth accepts either.
-    return await fetch(url, { credentials: "include", ...init, signal: controller.signal })
+    const sent = typeof window === "undefined" ? null : safeStorage.getItem(_TOKEN_KEY)
+    const res = await fetch(url, { credentials: "include", ...init, signal: controller.signal })
+    sentTokens.set(res, sent)
+    return res
   } catch (err) {
     if (err instanceof DOMException && err.name === "AbortError") {
       // A timeout says nothing about whether the server finished: a long request keeps running after the
@@ -218,6 +221,9 @@ class ApiError extends Error {
   }
 }
 
+// The stored token each response was requested with, to tell a 401 for a since-replaced token from a dead session.
+const sentTokens = new WeakMap<Response, string | null>()
+
 /** Clears the stale token and lets the auth guard redirect to /login. */
 function notifyUnauthorized() {
   if (typeof window === "undefined") return
@@ -227,7 +233,10 @@ function notifyUnauthorized() {
 
 async function handleResponse<T>(res: Response): Promise<T> {
   const json = await res.json().catch(() => null)
-  if (res.status === 401) notifyUnauthorized()
+  // A request still in flight when the token was rotated answers 401 for the old one: the new session is fine.
+  if (res.status === 401 && (!sentTokens.has(res) || sentTokens.get(res) === safeStorage.getItem(_TOKEN_KEY))) {
+    notifyUnauthorized()
+  }
   if (!res.ok) {
     const code = (json as { code?: unknown } | null)?.code
     throw new ApiError(errorDetail(json, `Request failed: ${res.status}`), res.status, typeof code === "string" ? code : undefined)
@@ -1236,6 +1245,14 @@ export const api = {
     patchMe: (name: string) =>
       patch<{ id: number; email: string; name: string | null; is_workspace_admin: boolean }>("/auth/me", { name }),
     revokeSessions: () => post<{ ok: boolean }>("/auth/me/revoke-sessions", {}),
+    // Signs out every other device and returns a fresh token for this one (the old one ends with the rest).
+    revokeOtherSessions: () =>
+      post<{
+        access_token: string
+        user: { id: number; email: string; name: string | null; is_workspace_admin: boolean }
+        pending_invitations: PendingInvitationSummary[]
+        signed_out: number
+      }>("/auth/me/revoke-other-sessions", {}),
     // Sessions Clevis has a record of, most recently used first.
     sessions: () => get<UserSessionOut[]>("/auth/me/sessions"),
     // The caller's own auth.* events, newest first; `beforeId` pages back from the oldest id seen.

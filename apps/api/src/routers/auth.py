@@ -26,10 +26,13 @@ from src.core.auth import (
     SETUP_LOCK_KEY,
     UserOut,
     clear_session_cookie,
+    current_session_claims,
     current_session_id,
+    decode_access_token,
     require_auth,
     require_workspace_admin,
     revoke_presented_tokens,
+    set_session_cookie,
     start_session,
 )
 from src.core.config import settings
@@ -997,6 +1000,66 @@ def revoke_sessions(
     db.commit()
     security_notice.queue(background, user, "sessions_revoked_all", request)
     return {"ok": True}
+
+
+def _belongs_to(token: str | None, user_id: int) -> bool:
+    """Whether ``token`` is a valid session JWT of this user (a browser can carry another account's cookie)."""
+    if not token:
+        return False
+    try:
+        return decode_access_token(token).get("sub") == str(user_id)
+    except HTTPException:
+        return False
+
+
+class RevokeOthersResponse(TokenResponse):
+    # Sessions Clevis had a record of, other than this one, that were ended. Sessions started before sessions were
+    # recorded are ended too but cannot be counted.
+    signed_out: int
+
+
+@router.post("/me/revoke-other-sessions", response_model=RevokeOthersResponse, dependencies=[Depends(rate_limit())])
+def revoke_other_sessions(
+    request: Request,
+    response: Response,
+    current_user: UserOut = Depends(require_auth),
+    current_id: str | None = Depends(current_session_id),
+    claims: dict = Depends(current_session_claims),
+    db: Session = Depends(get_db),
+):
+    """Sign out every device except this one (#1603). Like a password change, it bumps ``token_version`` so every
+    token ends, including sessions that were never recorded, and hands the caller a fresh token so this device stays
+    signed in. Revoking the listed sessions one by one would leave unrecorded ones valid."""
+    # Locked and refreshed for the same reason as revoke_sessions: the bump is read-modify-write.
+    user = db.query(User).filter(User.id == current_user.id).with_for_update().populate_existing().first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    # require_auth read the version without the lock: a revocation committed since then must win, or this request
+    # would hand a just-revoked (possibly stolen) token a fresh one.
+    if claims.get("token_version", 0) != user.token_version:
+        raise HTTPException(status_code=401, detail="Session revoked")
+    others = sum(1 for s in session_repo.list_active(db, user.id) if s.jti != current_id)
+    user.token_version = version = user.token_version + 1
+    session_repo.forget_all(db, user.id)
+    auth_audit.record(
+        db, user, "auth.sessions_revoked_others", request=request, extra={"count": others}, commit=False
+    )
+    db.commit()
+    db.refresh(user)
+    # Issued for the version committed above, not the one just read back: a sign-out-all landing in between must
+    # also end this token.
+    token = start_session(db, request, user, token_version=version)
+    if _belongs_to(request.cookies.get(SESSION_COOKIE_NAME), user.id):
+        # A browser signed in through GitHub holds its token in a cookie, which the bump just ended.
+        set_session_cookie(response, token)
+    return RevokeOthersResponse(
+        access_token=token,
+        user=UserOut(
+            id=user.id, email=user.email, name=user.name, is_workspace_admin=user.is_workspace_admin,
+            github_login=user.github_login,
+        ),
+        signed_out=others,
+    )
 
 
 class SessionOut(BaseModel):
