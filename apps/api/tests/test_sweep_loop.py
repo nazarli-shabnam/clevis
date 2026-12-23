@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 import pytest
 
+from src.core.db import BackgroundLoopStatus
 from src.services import sweep_loop
 
 
@@ -87,6 +88,7 @@ async def test_loop_runs_the_sweep_then_sleeps_each_iteration():
         patch("src.services.sweep_loop.asyncio.to_thread", side_effect=fake_to_thread),
         patch("src.services.sweep_loop.asyncio.sleep", side_effect=fake_sleep),
         patch("src.services.sweep_loop.get_config", return_value="900"),
+        patch("src.services.sweep_loop._record_tick"),
         pytest.raises(asyncio.CancelledError),
     ):
         await sweep_loop.run_sweep_loop(
@@ -114,6 +116,7 @@ async def test_loop_survives_an_exception_from_the_sweep_and_still_sleeps():
         patch("src.services.sweep_loop.asyncio.to_thread", side_effect=fake_to_thread),
         patch("src.services.sweep_loop.asyncio.sleep", side_effect=fake_sleep),
         patch("src.services.sweep_loop.get_config", return_value="900"),
+        patch("src.services.sweep_loop._record_tick"),
         pytest.raises(asyncio.CancelledError),
     ):
         await sweep_loop.run_sweep_loop(
@@ -145,6 +148,7 @@ async def test_the_poll_interval_read_runs_off_the_event_loop():
     with (
         patch("src.services.sweep_loop._read_poll_seconds", side_effect=fake_read),
         patch("src.services.sweep_loop._run_sweep"),
+        patch("src.services.sweep_loop._record_tick"),
         patch("src.services.sweep_loop.asyncio.sleep", side_effect=fake_sleep),
         pytest.raises(asyncio.CancelledError),
     ):
@@ -154,3 +158,106 @@ async def test_the_poll_interval_read_runs_off_the_event_loop():
 
     assert seen["thread"] != loop_thread
     assert slept == [77]
+
+
+def _status(db, label):
+    db.expire_all()
+    return db.get(BackgroundLoopStatus, label)
+
+
+def _record(db, label, interval, error):
+    # _record_tick opens its own session; point it at the test's transaction so the row rolls back with it.
+    with patch("src.services.sweep_loop.SessionLocal", return_value=_NoCloseSession(db)):
+        sweep_loop._record_tick(label, interval, error)
+
+
+class _NoCloseSession:
+    def __init__(self, db):
+        self._db = db
+
+    def __enter__(self):
+        return self._db
+
+    def __exit__(self, *_args):
+        return False
+
+
+def test_record_tick_stores_a_good_tick(db):
+    _record(db, "unit-loop", 900, None)
+
+    row = _status(db, "unit-loop")
+    assert row.last_ok_at == row.last_tick_at
+    assert row.last_error is None
+    assert row.interval_seconds == 900
+
+
+def test_a_failed_tick_keeps_the_last_ok_time_and_records_the_error(db):
+    _record(db, "unit-loop", 900, None)
+    first_ok = _status(db, "unit-loop").last_ok_at
+
+    _record(db, "unit-loop", 600, RuntimeError("boom Bearer abc123"))
+
+    row = _status(db, "unit-loop")
+    assert row.last_ok_at == first_ok
+    assert row.last_tick_at > first_ok
+    assert row.last_error.startswith("RuntimeError: boom")
+    assert "abc123" not in row.last_error
+    assert row.interval_seconds == 600
+
+
+def test_the_next_good_tick_clears_the_error(db):
+    _record(db, "unit-loop", 900, RuntimeError("boom"))
+    assert _status(db, "unit-loop").last_ok_at is None
+
+    _record(db, "unit-loop", 900, None)
+
+    row = _status(db, "unit-loop")
+    assert row.last_error is None
+    assert row.last_ok_at is not None
+
+
+def test_a_delayed_write_does_not_replace_a_newer_tick(db):
+    from datetime import datetime, timedelta, timezone
+
+    newer = datetime.now(timezone.utc) + timedelta(minutes=5)
+    db.add(BackgroundLoopStatus(label="unit-loop", last_tick_at=newer, last_ok_at=None, last_error="newer failure", interval_seconds=900))
+    db.commit()
+
+    _record(db, "unit-loop", 900, None)  # stamped "now", i.e. older than the row above
+
+    row = _status(db, "unit-loop")
+    assert row.last_error == "newer failure"
+    assert row.last_tick_at == newer
+
+
+def test_record_tick_never_raises():
+    with patch("src.services.sweep_loop.SessionLocal", side_effect=RuntimeError("db down")):
+        sweep_loop._record_tick("unit-loop", 900, None)
+
+
+@pytest.mark.asyncio
+async def test_loop_records_the_sweep_error_with_the_interval_it_sleeps():
+    recorded = []
+
+    async def fake_to_thread(fn, *args, **kwargs):
+        if fn is sweep_loop._run_sweep:
+            raise RuntimeError("simulated sweep failure")
+        return fn(*args, **kwargs)
+
+    async def fake_sleep(_seconds):
+        raise asyncio.CancelledError()
+
+    with (
+        patch("src.services.sweep_loop.asyncio.to_thread", side_effect=fake_to_thread),
+        patch("src.services.sweep_loop.asyncio.sleep", side_effect=fake_sleep),
+        patch("src.services.sweep_loop.get_config", return_value="900"),
+        patch("src.services.sweep_loop._record_tick", side_effect=lambda *a: recorded.append(a)),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await sweep_loop.run_sweep_loop(
+            label="lbl", sweep_fn=lambda db: None, config_key="k", default_seconds=900, min_seconds=60, max_seconds=3600
+        )
+
+    label, interval, error = recorded[0]
+    assert (label, interval) == ("lbl", 900)
+    assert isinstance(error, RuntimeError)

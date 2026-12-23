@@ -7,7 +7,7 @@ import { api } from "@/lib/api/client"
 import { relativeTime } from "@/lib/format"
 import { SectionError } from "@/components/section-error"
 import { Button } from "@/components/ui/button"
-import type { DroppedDelivery, IngestionHealth } from "@/lib/api/types"
+import type { BackgroundLoopStatus, DroppedDelivery, IngestionHealth, WebhookRejections } from "@/lib/api/types"
 
 const BACKLOG_STALE_MS = 15 * 60_000
 
@@ -105,6 +105,86 @@ export function ingestionProblem(h: IngestionHealth): string | null {
   return null
 }
 
+function DiagnosticError({ what, query }: { what: string; query: { error: Error | null; isFetching: boolean; refetch: () => unknown } }) {
+  return (
+    <SectionError
+      message={`Couldn't load ${what}: ${query.error?.message ?? "unknown error"}`}
+      onRetry={() => query.refetch()}
+      retrying={query.isFetching}
+    />
+  )
+}
+
+/** The API's own background loops, for a workspace admin. Renders nothing for anyone else (the endpoint answers 403). */
+function BackgroundLoops() {
+  const query = useQuery<BackgroundLoopStatus[]>({
+    queryKey: ["background-loops"],
+    queryFn: () => api.backgroundLoops(),
+    retry: false,
+  })
+  const status = (query.error as { status?: number } | null)?.status
+  if (query.isLoading || status === 401 || status === 403) return null
+  if (!query.data) return <DiagnosticError what="background loop status" query={query} />
+  const loops = query.data
+  const failing = (l: BackgroundLoopStatus) => l.last_error !== null
+  const problems = loops.filter((l) => l.stale || failing(l)).length
+
+  return (
+    <div className="border-t border-border p-4 flex flex-col gap-2 text-xs">
+      <p role="status" className={problems ? "text-warning" : "text-muted-foreground"}>
+        {loops.length === 0
+          ? "No background loop has reported yet."
+          : problems
+            ? `${problems} background loop${problems === 1 ? " needs" : "s need"} attention.`
+            : "Background loops are ticking."}
+      </p>
+      <dl className="grid grid-cols-[max-content_1fr] gap-x-6 gap-y-1">
+        {loops.map((l) => (
+          <div key={l.label} className="contents">
+            <dt className="text-muted-foreground">{l.label}</dt>
+            <dd>
+              Last tick {when(l.last_tick_at)}
+              {l.stale && <span className="ml-2 text-warning">stale</span>}
+              {failing(l) && (
+                <span className="block text-warning">
+                  Failing since {l.last_ok_at ? `last success ${relativeTime(l.last_ok_at)}` : "its first tick"}: {l.last_error}
+                </span>
+              )}
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  )
+}
+
+/** Deliveries GitHub sent that failed signature verification, for a workspace admin (the secret is instance-wide, so
+ * this is not per org). Renders nothing for anyone else: the endpoint answers 403. */
+function SignatureRejections() {
+  const query = useQuery<WebhookRejections>({
+    queryKey: ["webhook-rejections"],
+    queryFn: () => api.webhookRejections(),
+    retry: false,
+  })
+  const status = (query.error as { status?: number } | null)?.status
+  if (query.isLoading || status === 401 || status === 403) return null
+  if (!query.data) return <DiagnosticError what="rejected webhook deliveries" query={query} />
+  const r = query.data
+
+  return (
+    <div className="border-t border-border p-4 flex flex-col gap-1 text-xs">
+      <p role="status" className={r.rejected ? "text-warning" : "text-muted-foreground"}>
+        {r.rejected === null
+          ? "Rejected webhook deliveries could not be counted right now."
+          : r.rejected > 0
+            ? `${r.rejected} webhook deliver${r.rejected === 1 ? "y was" : "ies were"} rejected by signature in the last ${r.window_hours} hours. Check that the webhook secret in Clevis matches the GitHub App's.`
+            : `No webhook delivery was rejected by signature in the last ${r.window_hours} hours.`}
+      </p>
+      <p className="text-muted-foreground">Last accepted delivery: {when(r.last_accepted_at)}</p>
+    </div>
+  )
+}
+
 /** Is GitHub data reaching Clevis? Lets an admin tell a quiet org from broken ingestion when a
  * webhook-backed view says "No events recorded". */
 export function IngestionHealthCard({ orgLogin }: { orgLogin: string }) {
@@ -163,6 +243,8 @@ export function IngestionHealthCard({ orgLogin }: { orgLogin: string }) {
           {h.lost_recent > 0 && <DroppedDeliveries orgLogin={orgLogin} />}
         </div>
       )}
+      <BackgroundLoops />
+      <SignatureRejections />
     </div>
   )
 }

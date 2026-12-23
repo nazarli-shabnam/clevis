@@ -383,6 +383,25 @@ export interface DroppedDelivery {
   reprocessable: boolean
 }
 
+/** GET /admin/background-loops (workspace admin): the last tick of each API background loop. */
+export interface BackgroundLoopStatus {
+  label: string
+  last_tick_at: string
+  last_ok_at: string | null
+  last_error: string | null
+  interval_seconds: number
+  stale: boolean
+}
+
+/** GET /admin/webhook-rejections (workspace admin): deliveries rejected by signature in the last 24 hours. */
+export interface WebhookRejections {
+  window_hours: number
+  /** null: the counters could not be read, which is not the same as zero. */
+  rejected: number | null
+  by_hour: { hour: string; count: number }[] | null
+  last_accepted_at: string | null
+}
+
 export interface ScanHistoryEntry {
   id: number
   owner: string

@@ -35,6 +35,8 @@ import type {
   LatestScanResponse,
   OrgMembership,
   IngestionHealth,
+  BackgroundLoopStatus,
+  WebhookRejections,
   AdminAuditFilters,
   AuditLogOut,
   OrgAuditFilters,
@@ -1028,6 +1030,8 @@ export const api = {
     get<DroppedDelivery[]>(`/orgs/${encodeURIComponent(orgLogin)}/webhook-deliveries/dropped`),
   reprocessDelivery: (orgLogin: string, id: number) =>
     post<DroppedDelivery>(`/orgs/${encodeURIComponent(orgLogin)}/webhook-deliveries/${id}/reprocess`, {}),
+  backgroundLoops: () => get<BackgroundLoopStatus[]>("/admin/background-loops"),
+  webhookRejections: () => get<WebhookRejections>("/admin/webhook-rejections"),
   invitations: {
     // The caller's own pending invitations (empty until their email is verified).
     mine: () => get<MyInvitation[]>(`/invitations/mine`),

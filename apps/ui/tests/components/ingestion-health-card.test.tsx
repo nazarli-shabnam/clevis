@@ -1,15 +1,19 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 const healthMock = vi.fn()
 const droppedMock = vi.fn()
 const reprocessMock = vi.fn()
+const loopsMock = vi.fn()
+const rejectionsMock = vi.fn()
 vi.mock("@/lib/api/client", () => ({
   api: {
     ingestionHealth: (...a: unknown[]) => healthMock(...a),
     droppedDeliveries: (...a: unknown[]) => droppedMock(...a),
     reprocessDelivery: (...a: unknown[]) => reprocessMock(...a),
+    backgroundLoops: () => loopsMock(),
+    webhookRejections: () => rejectionsMock(),
   },
 }))
 
@@ -49,6 +53,9 @@ beforeEach(() => {
   healthMock.mockReset()
   droppedMock.mockReset().mockResolvedValue([])
   reprocessMock.mockReset()
+  // A non-admin: the endpoint answers 403 and the loops section stays out of the card.
+  loopsMock.mockReset().mockRejectedValue(Object.assign(new Error("Workspace admin access required"), { status: 403 }))
+  rejectionsMock.mockReset().mockRejectedValue(Object.assign(new Error("Workspace admin access required"), { status: 403 }))
 })
 afterEach(cleanup)
 
@@ -197,5 +204,98 @@ describe("IngestionHealthCard", () => {
     expect(await screen.findByText("Reason not recorded")).toBeInTheDocument()
     fireEvent.click(screen.getByRole("button", { name: "Reprocess push delivery 9" }))
     expect(await screen.findByText("Queuing…")).toBeInTheDocument()
+  })
+
+  it("lists the background loops for a workspace admin and flags a stale or failing one (#1600)", async () => {
+    healthMock.mockResolvedValue(health())
+    loopsMock.mockResolvedValue([
+      { label: "gap-heal", last_tick_at: ago(60_000), last_ok_at: ago(60_000), last_error: null, interval_seconds: 900, stale: false },
+      { label: "retention", last_tick_at: ago(5 * 3_600_000), last_ok_at: ago(5 * 3_600_000), last_error: null, interval_seconds: 900, stale: true },
+      { label: "security-alert", last_tick_at: ago(30_000), last_ok_at: null, last_error: "RuntimeError: boom", interval_seconds: 300, stale: false },
+    ])
+    renderCard()
+
+    expect(await screen.findByText("2 background loops need attention.")).toBeInTheDocument()
+    expect(screen.getByText("gap-heal")).toBeInTheDocument()
+    expect(screen.getByText("stale")).toBeInTheDocument()
+    expect(screen.getByText(/Failing since its first tick: RuntimeError: boom/)).toBeInTheDocument()
+  })
+
+  it("says the loops are ticking when none is stale or failing", async () => {
+    healthMock.mockResolvedValue(health())
+    loopsMock.mockResolvedValue([
+      { label: "gap-heal", last_tick_at: ago(60_000), last_ok_at: ago(60_000), last_error: null, interval_seconds: 900, stale: false },
+    ])
+    renderCard()
+
+    expect(await screen.findByText("Background loops are ticking.")).toBeInTheDocument()
+  })
+
+  it("shows a failed diagnostics request with a retry instead of hiding the section", async () => {
+    loopsMock.mockRejectedValue(Object.assign(new Error("boom"), { status: 500 }));
+    rejectionsMock.mockRejectedValue(new Error("offline"));
+    renderCard();
+    expect(await screen.findByText(/Couldn't load background loop status: boom/)).toBeInTheDocument();
+    expect(screen.getByText(/Couldn't load rejected webhook deliveries: offline/)).toBeInTheDocument();
+    const calls = loopsMock.mock.calls.length;
+    fireEvent.click(within(screen.getByText(/Couldn.t load background loop status/).parentElement!).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(loopsMock.mock.calls.length).toBeGreaterThan(calls));
+  });
+
+  it("shows no loops section to someone who is not a workspace admin", async () => {
+    healthMock.mockResolvedValue(health())
+    renderCard()
+
+    await screen.findByText("Webhook deliveries are arriving and being processed.")
+    await waitFor(() => expect(loopsMock).toHaveBeenCalled())
+    expect(screen.queryByText(/background loop/i)).not.toBeInTheDocument()
+  })
+
+  it("tells a workspace admin how many deliveries failed signature verification (#1602)", async () => {
+    healthMock.mockResolvedValue(health())
+    rejectionsMock.mockResolvedValue({ window_hours: 24, rejected: 12, by_hour: [], last_accepted_at: ago(3 * 3_600_000) })
+    renderCard()
+
+    expect(await screen.findByText(/12 webhook deliveries were rejected by signature in the last 24 hours/)).toBeInTheDocument()
+    expect(screen.getByText(/webhook secret in Clevis matches/)).toBeInTheDocument()
+    expect(screen.getByText(/Last accepted delivery:/)).toBeInTheDocument()
+  })
+
+  it("says nothing was rejected when the count is zero, and that it is unknown when it could not be read", async () => {
+    healthMock.mockResolvedValue(health())
+    rejectionsMock.mockResolvedValue({ window_hours: 24, rejected: 0, by_hour: [], last_accepted_at: null })
+    renderCard()
+    expect(await screen.findByText("No webhook delivery was rejected by signature in the last 24 hours.")).toBeInTheDocument()
+    cleanup()
+
+    rejectionsMock.mockResolvedValue({ window_hours: 24, rejected: null, by_hour: null, last_accepted_at: null })
+    renderCard()
+    expect(await screen.findByText("Rejected webhook deliveries could not be counted right now.")).toBeInTheDocument()
+  })
+
+  it("shows no rejections line to someone who is not a workspace admin", async () => {
+    healthMock.mockResolvedValue(health())
+    renderCard()
+
+    await screen.findByText("Webhook deliveries are arriving and being processed.")
+    await waitFor(() => expect(rejectionsMock).toHaveBeenCalled())
+    expect(screen.queryByText(/rejected by signature/)).not.toBeInTheDocument()
+  })
+
+  it("handles no loops yet, one failing loop that had succeeded before, and a single rejected delivery", async () => {
+    healthMock.mockResolvedValue(health())
+    loopsMock.mockResolvedValue([])
+    rejectionsMock.mockResolvedValue({ window_hours: 24, rejected: 1, by_hour: [], last_accepted_at: null })
+    renderCard()
+    expect(await screen.findByText("No background loop has reported yet.")).toBeInTheDocument()
+    expect(await screen.findByText(/1 webhook delivery was rejected by signature/)).toBeInTheDocument()
+    cleanup()
+
+    loopsMock.mockResolvedValue([
+      { label: "retention", last_tick_at: ago(30_000), last_ok_at: ago(3_600_000), last_error: "boom", interval_seconds: 900, stale: false },
+    ])
+    renderCard()
+    expect(await screen.findByText("1 background loop needs attention.")).toBeInTheDocument()
+    expect(screen.getByText(/Failing since last success 1 hour ago: boom/)).toBeInTheDocument()
   })
 })
