@@ -693,7 +693,7 @@ describe("SettingsPage", () => {
     configGetAllMock.mockResolvedValue({ worker_poll_seconds: "5", registration_enabled: "true" });
     tokensListMock.mockResolvedValue([]);
     renderPage();
-    await screen.findByLabelText("Worker Poll Interval");
+    await screen.findByLabelText("Self-Registration");
     for (const cmd of settingsCommands({ isWorkspaceAdmin: true, org: null })) {
       expect(document.getElementById(String(cmd.href).split("#")[1]), String(cmd.href)).not.toBeNull();
     }
