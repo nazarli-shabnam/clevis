@@ -17,6 +17,7 @@ import { AdminUsersCard } from "@/components/admin-users-card"
 import { InstanceStatusCard } from "@/components/instance-status-card"
 import { GithubLinkField, githubLinkErrorMessage } from "@/components/github-link-field"
 import { SessionsCard } from "@/components/sessions-card"
+import { SignInActivityCard } from "@/components/signin-activity-card"
 import { ChangePasswordCard } from "@/components/change-password-card"
 import { MfaCard } from "@/components/mfa-card"
 import { ChangeEmailCard, DeleteAccountCard } from "@/components/account-cards"
@@ -1040,6 +1041,9 @@ export default function SettingsPage() {
         </SectionAnchor>
         <SectionAnchor id="sessions">
           <SessionsCard />
+          <div className="mt-4">
+            <SignInActivityCard />
+          </div>
         </SectionAnchor>
         <SectionAnchor id="appearance">
           <AppearanceSection />

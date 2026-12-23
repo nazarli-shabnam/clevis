@@ -1,6 +1,7 @@
 """Workspace-admin user management (#1510): list, force sign-out, disable/enable, delete an unverified account."""
 
 import pytest
+from sqlalchemy import func
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -136,3 +137,81 @@ def test_only_an_unverified_account_can_be_deleted(client, db, admin, victim):
     row = db.query(AuditLog).filter(AuditLog.action == "user.deleted_unverified").one()
     assert row.target == "squat@example.com"
     assert client.delete("/auth/admin/users/999999", headers=_h(admin)).status_code == 404
+
+
+# --- workspace admin hand-over (#1404) ------------------------------------------------------------------
+
+def _verify(db, user_id):
+    db.query(User).filter(User.id == user_id).update({"email_verified": True})
+    db.commit()
+
+
+def _is_admin(db, user_id) -> bool:
+    db.expire_all()
+    return db.query(User).filter(User.id == user_id).one().is_workspace_admin
+
+
+def _root_id(db):
+    return db.query(User).filter(User.email == "root@example.com").one().id
+
+
+def test_a_second_workspace_admin_can_be_added_and_both_keep_the_role(client, db, admin, victim):
+    _verify(db, victim["id"])
+
+    resp = client.post(f"/auth/admin/users/{victim['id']}/make-admin", headers=_h(admin), json={"password": PASSWORD})
+
+    assert resp.status_code == 200 and resp.json()["demoted_self"] is False
+    assert _is_admin(db, victim["id"]) and _is_admin(db, _root_id(db))
+    # The new admin can use admin routes straight away.
+    assert client.get("/auth/admin/users", headers=_h(victim["token"])).status_code == 200
+
+
+def test_transfer_hands_the_role_over_in_one_step(client, db, admin, victim):
+    _verify(db, victim["id"])
+
+    resp = client.post(
+        f"/auth/admin/users/{victim['id']}/make-admin", headers=_h(admin), json={"password": PASSWORD, "demote_self": True}
+    )
+
+    assert resp.status_code == 200
+    assert _is_admin(db, victim["id"]) and not _is_admin(db, _root_id(db))
+    assert client.get("/auth/admin/users", headers=_h(admin)).status_code == 403
+    set_session_tenant(db, tenant_repo.ensure_personal_tenant(db, _root_id(db)).id)
+    assert db.query(AuditLog).filter(AuditLog.action == "user.workspace_admin_transferred").count() == 1
+
+
+def test_making_an_admin_needs_the_admins_password_and_a_verified_enabled_target(client, db, admin, victim):
+    url = f"/auth/admin/users/{victim['id']}/make-admin"
+
+    assert client.post(url, headers=_h(admin), json={"password": "not-the-password"}).status_code == 400
+    assert client.post(url, headers=_h(admin), json={"password": PASSWORD}).status_code == 409  # unverified
+    _verify(db, victim["id"])
+    db.query(User).filter(User.id == victim["id"]).update({"disabled_at": func.now()})
+    db.commit()
+    assert client.post(url, headers=_h(admin), json={"password": PASSWORD}).status_code == 409  # disabled
+    assert not _is_admin(db, victim["id"])
+    assert client.post(url, headers=_h(victim["token"]), json={"password": PASSWORD}).status_code in (401, 403)
+
+
+def test_a_workspace_admin_can_revoke_another_but_never_the_last(client, db, admin, victim):
+    _verify(db, victim["id"])
+    client.post(f"/auth/admin/users/{victim['id']}/make-admin", headers=_h(admin), json={"password": PASSWORD})
+
+    # The new admin takes the role back from the first one.
+    revoke = client.post(f"/auth/admin/users/{_root_id(db)}/revoke-admin", headers=_h(victim["token"]), json={"password": PASSWORD})
+
+    assert revoke.status_code == 200 and not _is_admin(db, _root_id(db))
+    # One admin is left: they cannot revoke themselves, and the only way out is a hand-over.
+    own = client.post(f"/auth/admin/users/{victim['id']}/revoke-admin", headers=_h(victim["token"]), json={"password": PASSWORD})
+    assert own.status_code == 409
+    assert _is_admin(db, victim["id"])
+
+
+def test_deleting_a_workspace_admin_account_is_allowed_once_another_admin_exists(client, db, admin, victim):
+    body = {"confirm_email": "root@example.com", "password": PASSWORD}
+    assert client.post("/auth/me/delete", headers=_h(admin), json=body).status_code == 409
+
+    _verify(db, victim["id"])
+    client.post(f"/auth/admin/users/{victim['id']}/make-admin", headers=_h(admin), json={"password": PASSWORD})
+
+    assert client.post("/auth/me/delete", headers=_h(admin), json=body).status_code == 204
