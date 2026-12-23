@@ -242,6 +242,32 @@ def test_changes_requested_review_is_skipped():
     assert "human review" in decisions[0].reason
 
 
+def _review(login, state):
+    return {"user": {"login": login} if login else None, "state": state}
+
+
+@pytest.mark.parametrize("later", ["APPROVED", "DISMISSED"])
+def test_a_later_verdict_from_the_same_reviewer_lifts_their_change_request(later):
+    _c, decisions = _run(
+        [_pr()], dry_run=True, reviews=[_review("carol", "CHANGES_REQUESTED"), _review("carol", later)]
+    )
+    assert decisions[0].action == "would_approve"
+
+
+@pytest.mark.parametrize(
+    "reviews",
+    [
+        [_review("carol", "CHANGES_REQUESTED"), _review("dave", "APPROVED")],
+        [_review("carol", "CHANGES_REQUESTED"), _review("carol", "COMMENTED")],
+        [_review("carol", "APPROVED"), _review("carol", "CHANGES_REQUESTED")],
+        [_review(None, "CHANGES_REQUESTED"), _review(None, "APPROVED")],  # two deleted accounts
+    ],
+)
+def test_a_standing_change_request_is_skipped(reviews):
+    _c, decisions = _run([_pr()], reviews=reviews)
+    assert decisions[0].action == "skipped" and "human review" in decisions[0].reason
+
+
 def test_requested_reviewer_still_pending_is_skipped():
     _c, decisions = _run([_pr(requested_reviewers=[{"login": "carol"}])])
     assert "human review" in decisions[0].reason
