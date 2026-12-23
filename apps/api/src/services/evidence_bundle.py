@@ -148,7 +148,8 @@ def _repos_truncated(
         return False if historical == len(retained) else "unknown"
     if len(retained) >= MAX_AFFECTED_REPOS:
         return "unknown"
-    if not retained and (fields or check_id == "repository_dependabot_alerts_clear"):
+    # Aggregate-only checks (repo hygiene, outside-collaborator admins) count misses without naming them.
+    if not retained and (fields or check_id == "repository_dependabot_alerts_clear" or value.get("missing")):
         return "unknown"
     return False
 

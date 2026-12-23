@@ -370,10 +370,12 @@ def test_evidence_distinguishes_legacy_duplicates_from_confirmed_omissions(
     db, world, confirmed
 ):
     names = [f"r{i:02d}" for i in range(25)]
-    affected = [*names, "r25" if confirmed else "r24"]
+    # The legacy duplicate sits where the cap keeps it, and the counter matches the distinct names,
+    # so only the duplicate guard can answer "unknown".
+    affected = [*names, "r25"] if confirmed else ["r00", *names[:-1]]
     value = {
         "repos": sorted(affected)[:25],
-        "checked": len(affected),
+        "checked": len(set(affected)),
         "protected": 0,
         "unknown": 0,
     }
@@ -389,7 +391,7 @@ def test_evidence_distinguishes_legacy_duplicates_from_confirmed_omissions(
     resp = _client(db, world["users"]["admin"]).get("/orgs/acme-ev/evidence")
     z, manifest = _bundle(resp)
     row = _rows(z, "failed_checks.csv")[0]
-    assert row["repos"] == "; ".join(names)
+    assert row["repos"] == "; ".join(value["repos"])
     assert row["repos_truncated"] == ("true" if confirmed else "unknown")
     assert resp.headers["x-evidence-truncated"] == ("true" if confirmed else "false")
     assert manifest["truncated"] is confirmed
@@ -546,3 +548,9 @@ def test_evidence_repo_truncation_validates_retained_names_and_counters(
     check_id, value, expected
 ):
     assert evidence_bundle._repos_truncated(f"repository_{check_id}", value) == expected
+
+
+@pytest.mark.parametrize("missing, expected", [(0, False), (3, "unknown")])
+def test_evidence_repo_truncation_for_checks_that_only_count_misses(missing, expected):
+    value = {"checked": 5, "missing": missing}
+    assert evidence_bundle._repos_truncated("repository_default_branch_ruleset_required", value) == expected
