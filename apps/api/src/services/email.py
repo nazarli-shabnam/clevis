@@ -77,6 +77,20 @@ def send_invitation_email(to_email: str, org_login: str, inviter: str, invite_li
     )
 
 
+def send_invitation_reminder_email(to_email: str, org_login: str, invite_link: str) -> None:
+    send_email(
+        to_email,
+        f"Your invitation to {org_login} on Clevis expires soon",
+        (
+            f"Your invitation to join {org_login} on Clevis expires in less than a day.\n\n"
+            "Accept it now (sign in with this email address):\n"
+            f"{invite_link}\n\n"
+            "If you no longer want it, you can ignore this email. Ask an admin of the organization for a new link "
+            "once it has expired."
+        ),
+    )
+
+
 def send_password_reset_email(to_email: str, reset_url: str) -> None:
     send_email(
         to_email,
