@@ -5,6 +5,8 @@ import { useEffect } from "react"
 export interface NavSection {
   id: string
   label: string
+  // When set, the nav shows the section under this heading; sections without one are listed plainly.
+  group?: string
 }
 
 /** The section id named by the address bar's #fragment, or null (none, malformed, or not one of these). */
@@ -53,16 +55,30 @@ export function SectionNav({ sections, label = "Settings sections" }: { sections
     }
   }, [idsKey])
 
+  const linkClass =
+    "text-xs font-medium px-2.5 py-1 rounded-md border border-transparent text-muted-foreground hover:bg-elevated hover:text-foreground transition-colors"
+  const link = (s: NavSection) => (
+    <a key={s.id} href={`#${s.id}`} className={linkClass}>
+      {s.label}
+    </a>
+  )
+
+  // Group headings, in the order each group first appears; a group with no section is not shown at all.
+  const groups = [...new Set(sections.map((s) => s.group).filter((g): g is string => g !== undefined))]
+  if (groups.length === 0) {
+    return (
+      <nav aria-label={label} className="sticky top-0 z-10 -mx-1 mb-4 flex flex-wrap gap-1.5 bg-background/90 px-1 py-2 backdrop-blur">
+        {sections.map(link)}
+      </nav>
+    )
+  }
   return (
-    <nav aria-label={label} className="sticky top-0 z-10 -mx-1 mb-4 flex flex-wrap gap-1.5 bg-background/90 px-1 py-2 backdrop-blur">
-      {sections.map((s) => (
-        <a
-          key={s.id}
-          href={`#${s.id}`}
-          className="text-xs font-medium px-2.5 py-1 rounded-md border border-transparent text-muted-foreground hover:bg-elevated hover:text-foreground transition-colors"
-        >
-          {s.label}
-        </a>
+    <nav aria-label={label} className="sticky top-0 z-10 -mx-1 mb-4 flex flex-wrap gap-x-4 gap-y-1 bg-background/90 px-1 py-2 backdrop-blur">
+      {groups.map((group) => (
+        <div key={group} role="group" aria-label={group} className="flex flex-wrap items-center gap-1.5">
+          <span aria-hidden="true" className="section-label pr-1">{group}</span>
+          {sections.filter((s) => s.group === group).map(link)}
+        </div>
       ))}
     </nav>
   )

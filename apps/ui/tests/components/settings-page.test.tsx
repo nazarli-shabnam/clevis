@@ -727,14 +727,19 @@ describe("SettingsPage", () => {
         ["Password and email", "#password-email"],
         ["Sessions", "#sessions"],
         ["Appearance", "#appearance"],
+        ["Delete account", "#delete-account"],
         ["Organizations", "#organizations"],
+        ["Connected accounts", "#connected"],
         ["GitHub App", "#github-app"],
         ["Users", "#users"],
-        ["Connected accounts", "#connected"],
         ["Saved tokens", "#tokens"],
         ["Instance configuration", "#instance"],
-        ["Delete account", "#delete-account"],
       ]);
+      // The nav is grouped by audience (#2051).
+      const nav = screen.getByRole("navigation", { name: "Settings sections" });
+      expect(within(nav).getByRole("group", { name: "You" })).toBeInTheDocument();
+      expect(within(nav).getByRole("group", { name: "Your organizations" })).toBeInTheDocument();
+      expect(within(nav).getByRole("group", { name: "Instance (admin only)" })).toBeInTheDocument();
       for (const [, href] of navLinks()) expect(document.getElementById(String(href).slice(1))).not.toBeNull();
       expect(document.getElementById("instance")).toContainElement(screen.getByLabelText("Worker Poll Interval"));
     });
@@ -744,7 +749,10 @@ describe("SettingsPage", () => {
 
       await screen.findByRole("button", { name: "Save profile" });
       const names = navLinks().map(([name]) => name);
-      expect(names).toEqual(["Profile", "Password and email", "Sessions", "Appearance", "Organizations", "Connected accounts", "Delete account"]);
+      expect(names).toEqual(["Profile", "Password and email", "Sessions", "Appearance", "Delete account", "Organizations", "Connected accounts"]);
+      // No admin heading for someone who has none of those sections.
+      const nav = screen.getByRole("navigation", { name: "Settings sections" });
+      expect(within(nav).queryByRole("group", { name: "Instance (admin only)" })).not.toBeInTheDocument();
       for (const id of ["github-app", "tokens", "instance"]) expect(document.getElementById(id)).toBeNull();
     });
 
