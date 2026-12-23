@@ -76,6 +76,7 @@ function deferred<T>() {
 }
 
 import { AuthProvider } from "@/lib/auth-context";
+import { settingsCommands } from "@/lib/settings-palette";
 import SettingsPage from "@/app/settings/page";
 
 const TOKEN_KEY = "clevis:token";
@@ -684,6 +685,18 @@ describe("SettingsPage", () => {
       expect(screen.queryByRole("button", { name: "Reset Activity Gap-Heal Interval to its default" })).not.toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Save Activity Gap-Heal Interval" })).toBeEnabled();
     });
+  });
+
+  it("has an anchor on the page for every Settings entry the command palette offers (#2055)", async () => {
+    orgsMineMock.mockResolvedValue([]);
+    installationsListMock.mockResolvedValue([]);
+    configGetAllMock.mockResolvedValue({ worker_poll_seconds: "5", registration_enabled: "true" });
+    tokensListMock.mockResolvedValue([]);
+    renderPage();
+    await screen.findByLabelText("Worker Poll Interval");
+    for (const cmd of settingsCommands({ isWorkspaceAdmin: true, org: null })) {
+      expect(document.getElementById(String(cmd.href).split("#")[1]), String(cmd.href)).not.toBeNull();
+    }
   });
 
   describe("section navigation (#1283)", () => {
