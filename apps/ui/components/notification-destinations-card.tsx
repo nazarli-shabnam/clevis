@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button"
 import { ConfirmDialog } from "@/components/ui/confirm-dialog"
 import { BulkActionBar } from "@/components/bulk-action-bar"
 import { useRowSelection } from "@/lib/bulk"
+import { useDigestSettings } from "@/lib/use-digest-settings"
 import { Input } from "@/components/ui/input"
 import type {
   AlertEvent,
@@ -30,6 +31,14 @@ export const EVENT_LABELS: Record<AlertEvent, string> = {
   membership_changed: "Membership changes, including refused ones",
 }
 const ALL_EVENTS = Object.keys(EVENT_LABELS) as AlertEvent[]
+
+// What each kind needs, shown by its empty-state preset so the blank form is not a guessing game.
+const KIND_PRESETS: { kind: DestinationKind; label: string; needs: string }[] = [
+  { kind: "slack", label: "Slack", needs: "a Slack incoming-webhook URL" },
+  { kind: "teams", label: "Microsoft Teams", needs: "a Microsoft Teams incoming-webhook URL" },
+  { kind: "email", label: "Email", needs: "recipients who are verified members of this organization" },
+  { kind: "generic", label: "Generic webhook", needs: "a URL that accepts a JSON POST, and optionally a signing secret" },
+]
 
 const KIND_LABELS: Record<DestinationKind, string> = {
   slack: "Slack",
@@ -292,8 +301,15 @@ function DestinationRow({ orgLogin, dest, selected, onToggle }: { orgLogin: stri
             />
             Enabled
           </label>
-          <Button variant="outline" size="sm" disabled={test.isPending} onClick={() => test.mutate()} aria-label={`Send a test to ${dest.name}`}>
-            {test.isPending ? "Sending…" : "Test"}
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={test.isPending}
+            onClick={() => test.mutate()}
+            aria-label={`Send a test to ${dest.name}`}
+            title="Posts a real message to this destination now"
+          >
+            {test.isPending ? "Sending…" : "Send test message"}
           </Button>
           <Button variant="outline" size="sm" disabled={busy || editing} onClick={() => setEditing(true)} aria-label={`Edit ${dest.name}`}>
             Edit
@@ -381,6 +397,9 @@ export function NotificationDestinationsCard({ orgLogin }: { orgLogin: string })
     retry: false,
   })
   const selection = useRowSelection((query.data ?? []).map((d) => d.id))
+  // Shared with the digest card. Only a definite "no SMTP" holds the email preset back; unknown (loading, failed)
+  // leaves it available, since the API refuses an email destination itself when it cannot send.
+  const smtpOff = useDigestSettings(orgLogin).data?.smtp_configured === false
 
   const [kind, setKind] = useState<DestinationKind>("slack")
   const [name, setName] = useState("")
@@ -457,11 +476,35 @@ export function NotificationDestinationsCard({ orgLogin }: { orgLogin: string })
           retrying={query.isFetching}
         />
       ) : query.data.length === 0 ? (
-        <EmptyStateAction
-          message="No destinations yet. Get a Slack, Teams, email or webhook message when the score drops, a critical alert lands or a waiver expires."
-          actionLabel="Add a destination"
-          focusId="dest-name"
-        />
+        <>
+          <EmptyStateAction
+            message="No destinations yet. Get a Slack, Teams, email or webhook message when the score drops, a critical alert lands or a waiver expires."
+            actionLabel="Add a destination"
+            focusId="dest-name"
+          />
+          <div className="px-4 pb-3 flex flex-wrap items-center gap-2" role="group" aria-label="Start from a preset">
+            {KIND_PRESETS.map((p) => {
+              const unavailable = p.kind === "email" && smtpOff
+              return (
+                <Button
+                  key={p.kind}
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={unavailable}
+                  title={unavailable ? "Email needs SMTP, which an instance admin sets up in Settings" : `Needs ${p.needs}`}
+                  onClick={() => {
+                    setKind(p.kind)
+                    document.getElementById("dest-name")?.focus()
+                  }}
+                >
+                  {p.label}
+                </Button>
+              )
+            })}
+            {smtpOff && <span className="text-xs text-muted-foreground">Email is off until an instance admin configures SMTP.</span>}
+          </div>
+        </>
       ) : (
         <>
         <div className="px-4 py-2 flex flex-wrap items-center gap-2 text-xs">
@@ -538,6 +581,9 @@ export function NotificationDestinationsCard({ orgLogin }: { orgLogin: string })
               <option key={k} value={k}>{KIND_LABELS[k]}</option>
             ))}
           </select>
+          <p className="text-xs text-muted-foreground mt-1">
+            Needs {KIND_PRESETS.find((p) => p.kind === kind)?.needs}.
+          </p>
         </div>
         <div>
           <label htmlFor="dest-name" className="text-xs font-medium block mb-1.5">Name</label>

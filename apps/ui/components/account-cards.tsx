@@ -2,6 +2,7 @@
 
 import { useState } from "react"
 import { useMutation } from "@tanstack/react-query"
+import { Warning } from "@phosphor-icons/react"
 import { api } from "@/lib/api/client"
 import { useAuth } from "@/lib/auth-context"
 import { Button } from "@/components/ui/button"
@@ -73,9 +74,10 @@ export function DeleteAccountCard() {
   const matches = !!user && confirmEmail.trim().toLowerCase() === user.email.toLowerCase()
 
   return (
-    <div className="card">
-      <div className="px-4 py-3 border-b border-border">
-        <span className="section-label">Delete account</span>
+    <div className="card border-destructive/40">
+      <div className="px-4 py-3 border-b border-destructive/30 flex items-center gap-2 text-destructive">
+        <Warning className="size-3.5" aria-hidden="true" />
+        <span className="section-label text-destructive">Danger zone: delete account</span>
       </div>
       <div className="p-4 grid gap-3 sm:grid-cols-3">
         <p className="sm:col-span-3 text-xs text-muted-foreground">

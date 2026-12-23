@@ -26,8 +26,10 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog"
 import { toast } from "@/components/ui/toast"
 import Link from "next/link"
 import { api } from "@/lib/api/client"
-import { initialConfigValues, mergeSavedConfigValue } from "@/lib/config-values"
-import { CONFIG_FIELDS, CONFIG_GROUPS, limitsText, validateConfigValue, type ConfigField } from "@/lib/config-fields"
+import { initialConfigValues, mergeSavedConfigValue, unsavedConfigKeys } from "@/lib/config-values"
+import { useUnsavedGuard } from "@/lib/use-unsaved-guard"
+import { CONFIG_FIELDS, CONFIG_GROUPS, limitsText, matchesConfigFilter, validateConfigValue, type ConfigField } from "@/lib/config-fields"
+import { CardSkeleton } from "@/components/card-skeleton"
 import { SectionAnchor, SectionNav } from "@/components/section-nav"
 import { useAuth } from "@/lib/auth-context"
 import { tokenHealth } from "@/lib/token-health"
@@ -59,24 +61,17 @@ function ProfileSection() {
   const [isSaving, setIsSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const savedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  const [revokeArmed, setRevokeArmed] = useState(false)
+  const [confirmRevoke, setConfirmRevoke] = useState(false)
 
   const revokeSessions = useMutation({
     mutationFn: () => api.auth.revokeSessions(),
     // Bumping token_version invalidates this device's token too, so log out locally.
     onSuccess: () => logout(),
-    // Back to the first click so the admin can retry; the error is shown below the button.
-    onError: () => setRevokeArmed(false),
+    // The dialog closes either way; a failure is shown below the button so the person can retry.
+    onSettled: () => setConfirmRevoke(false),
   })
 
   useEffect(() => () => clearTimeout(savedTimer.current), [])
-
-  // Auto-disarm if not confirmed within a few seconds (same as the cache-clear confirm).
-  useEffect(() => {
-    if (!revokeArmed) return
-    const timer = setTimeout(() => setRevokeArmed(false), 4000)
-    return () => clearTimeout(timer)
-  }, [revokeArmed])
 
   useEffect(() => {
     setName(user?.name || "")
@@ -147,22 +142,9 @@ function ProfileSection() {
           Invalidates every session on every device, including this one — signs you out
           everywhere. Use this if a device was lost or a session token may have leaked.
         </p>
-        <Button
-          variant="destructive"
-          onClick={() => {
-            if (revokeArmed) {
-              setRevokeArmed(false)
-              revokeSessions.mutate()
-            } else {
-              setRevokeArmed(true)
-            }
-          }}
-          disabled={revokeSessions.isPending}
-        >
+        <Button variant="destructive" onClick={() => setConfirmRevoke(true)} disabled={revokeSessions.isPending}>
           {revokeSessions.isPending ? (
             <><CircleNotch className="size-3.5 animate-spin" />Signing out…</>
-          ) : revokeArmed ? (
-            "Click again to confirm"
           ) : (
             "Sign out of all devices"
           )}
@@ -173,6 +155,15 @@ function ProfileSection() {
             {revokeSessions.error instanceof Error ? revokeSessions.error.message : "Please try again."}
           </p>
         )}
+        <ConfirmDialog
+          open={confirmRevoke}
+          onOpenChange={setConfirmRevoke}
+          title="Sign out of all devices?"
+          description="Every session on every device, including this one, ends now. You will have to sign in again."
+          confirmLabel="Sign out everywhere"
+          pending={revokeSessions.isPending}
+          onConfirm={() => revokeSessions.mutate()}
+        />
       </div>
     </div>
   )
@@ -254,6 +245,48 @@ function useMyOrgMemberships() {
   })
 }
 
+// The org settings sections, as deep links (ids match the sections of /settings/org/<login>/settings).
+const ORG_SETTINGS_LINKS = [
+  ["access", "Members and access"],
+  ["scanning", "Scanning"],
+  ["notifications", "Notifications and digest"],
+  ["automation", "Automation"],
+  ["waivers", "Waivers"],
+  ["health", "Health and evidence"],
+] as const
+
+/** A shortcut to each section of every org the caller administers; org settings are otherwise two clicks away. */
+function OrgSettingsShortcuts() {
+  const { data: memberships = [] } = useMyOrgMemberships()
+  const adminOrgs = memberships.filter((m) => m.role === "admin")
+  if (adminOrgs.length === 0) return null
+  return (
+    <div className="card mb-4">
+      <div className="px-4 py-3 border-b border-border">
+        <span className="section-label">Organization settings</span>
+        <p className="text-xs text-muted-foreground mt-0.5">Scanning, alerts, automation and waivers are set per organization.</p>
+      </div>
+      <ul className="divide-y divide-border">
+        {adminOrgs.map((m) => (
+          <li key={m.org_login} className="px-4 py-2.5 flex flex-wrap items-center gap-x-4 gap-y-1">
+            <span className="font-mono text-xs text-foreground/80 mr-auto">{m.org_login}</span>
+            {ORG_SETTINGS_LINKS.map(([id, label]) => (
+              <Link
+                key={id}
+                href={`/settings/org/${encodeURIComponent(m.org_login)}/settings#${id}`}
+                className="text-xs text-primary hover:underline"
+                aria-label={`${label} for ${m.org_login}`}
+              >
+                {label}
+              </Link>
+            ))}
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
 function OrgMembershipsSection() {
   const queryClient = useQueryClient()
   const { data: memberships = [], isLoading, isError, error, isFetching, refetch } = useMyOrgMemberships()
@@ -275,9 +308,7 @@ function OrgMembershipsSection() {
       </div>
 
       {isLoading ? (
-        <div className="px-4 py-6 flex items-center gap-2 text-sm text-muted-foreground">
-          <CircleNotch className="size-3.5 animate-spin" /> Loading…
-        </div>
+        <CardSkeleton />
       ) : isError ? (
         <SectionError
           message={error instanceof Error ? error.message : "Failed to load organizations."}
@@ -444,9 +475,7 @@ function ConnectedOrgsSection() {
       )}
 
       {isLoading ? (
-        <div className="px-4 py-6 flex items-center gap-2 text-sm text-muted-foreground">
-          <CircleNotch className="size-3.5 animate-spin" /> Loading…
-        </div>
+        <CardSkeleton />
       ) : isError ? (
         <SectionError
           message="Failed to load connected accounts."
@@ -619,9 +648,7 @@ function SavedTokensSection() {
       </div>
 
       {isLoading ? (
-        <div className="px-4 py-6 flex items-center gap-2 text-sm text-muted-foreground">
-          <CircleNotch className="size-3.5 animate-spin" /> Loading…
-        </div>
+        <CardSkeleton />
       ) : isError ? (
         <SectionError
           message={error instanceof Error ? error.message : "Failed to load tokens."}
@@ -691,6 +718,7 @@ function SavedTokensSection() {
             : ""
         }
         confirmLabel="Delete token"
+        typeToConfirm={confirmDeleteOrg ?? undefined}
         onConfirm={() => {
           if (confirmDeleteOrg) remove.mutate(confirmDeleteOrg)
           setConfirmDeleteOrg(null)
@@ -756,6 +784,14 @@ function SavedTokensSection() {
 const withoutKey = <T,>(record: Record<string, T>, key: string): Record<string, T> =>
   Object.fromEntries(Object.entries(record).filter(([k]) => k !== key))
 
+/** The default as the form words it: "Enabled"/"Disabled", a select option's label, "none" for an empty text value. */
+function defaultLabel(field: ConfigField): string {
+  const value = field.defaultValue ?? ""
+  if (field.type === "boolean") return value === "true" ? "Enabled" : "Disabled"
+  if (field.type === "select") return field.options?.find((o) => o.value === value)?.label ?? value
+  return value === "" ? "none" : value
+}
+
 function InstanceConfigSection() {
   const { data: config, isLoading, isError, error, isFetching, refetch } = useQuery<Record<string, string>>({
     queryKey: ["config"],
@@ -767,10 +803,19 @@ function InstanceConfigSection() {
   const [errors, setErrors] = useState<Record<string, string>>({})
   // Keys whose last save succeeded and that have not been edited since ("Saved" beside each one's button).
   const [justSaved, setJustSaved] = useState<Record<string, true>>({})
+  // The filter box and which groups' advanced fold the admin opened. Neither touches the edited values.
+  const [filter, setFilter] = useState("")
+  const [advancedOpen, setAdvancedOpen] = useState<Record<string, boolean>>({})
+  const [bulkSaving, setBulkSaving] = useState(false)
+  const [bulkResult, setBulkResult] = useState<string | null>(null)
 
   useEffect(() => {
     if (config) setValues((prev) => initialConfigValues(prev, config))
   }, [config])
+
+  // Every edit the server does not hold yet; the leave-page guard and the Save all bar both read it.
+  const unsaved = unsavedConfigKeys(values, config, CONFIG_FIELDS.map((f) => f.key))
+  useUnsavedGuard(unsaved.length > 0)
 
   // The value the field currently shows: the loaded/edited value, else the key's documented default.
   // Display and Save both use it, so what Save writes is always what the admin sees.
@@ -789,9 +834,10 @@ function InstanceConfigSection() {
     setValues((v) => ({ ...v, [key]: value }))
     setErrors((e) => Object.fromEntries(Object.entries(e).filter(([k]) => k !== key)))
     setJustSaved((saved) => withoutKey(saved, key))
+    setBulkResult(null)
   }
 
-  async function saveKey(key: string, value: string) {
+  async function saveKey(key: string, value: string): Promise<boolean> {
     setSaving(key)
     setJustSaved((saved) => withoutKey(saved, key))
     setErrors((prev) => ({ ...prev, [key]: "" }))
@@ -804,11 +850,40 @@ function InstanceConfigSection() {
       qc.setQueryData<Record<string, string>>(["config"], (cached) => mergeSavedConfigValue(cached ?? updated, updated, key))
       setValues((prev) => mergeSavedConfigValue(prev, updated, key))
       setJustSaved((saved) => ({ ...saved, [key]: true }))
+      return true
     } catch (err) {
       setErrors((prev) => ({ ...prev, [key]: err instanceof Error ? err.message : "Save failed" }))
+      return false
     } finally {
       setSaving(null)
     }
+  }
+
+  // Save every edited field one after another through the same per-key path, so the server still validates each
+  // value and a rejected one keeps its message beside the field while the rest are saved.
+  async function saveAll() {
+    setBulkSaving(true)
+    setBulkResult(null)
+    let saved = 0
+    let failed = 0
+    for (const key of unsaved) {
+      const field = CONFIG_FIELDS.find((f) => f.key === key)
+      if (!field || validateConfigValue(field, values[key] ?? "") !== null) {
+        failed += 1
+        continue
+      }
+      if (await saveKey(key, values[key] ?? "")) saved += 1
+      else failed += 1
+    }
+    setBulkSaving(false)
+    setBulkResult(failed === 0 ? `${saved} saved.` : `${saved} saved, ${failed} could not be saved.`)
+  }
+
+  function discardAll() {
+    setValues(config ?? {})
+    setErrors({})
+    setJustSaved({})
+    setBulkResult(null)
   }
 
   function renderField(field: ConfigField) {
@@ -834,16 +909,20 @@ function InstanceConfigSection() {
         <label htmlFor={fieldId} className="text-xs font-medium text-foreground block mb-1">{field.label}</label>
         <div className="flex items-center gap-2">
           {field.type === "boolean" ? (
-            <select
+            <button
               id={fieldId}
-              value={shown}
-              onChange={(e) => edit(field.key, e.target.value)}
+              type="button"
+              role="switch"
+              aria-checked={shown === "true"}
               aria-describedby={describedBy}
-              className="h-8 border border-border bg-transparent px-2 font-mono text-xs"
+              onClick={() => edit(field.key, shown === "true" ? "false" : "true")}
+              className={`inline-flex h-5 w-9 shrink-0 items-center border border-border p-0.5 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${
+                shown === "true" ? "bg-primary justify-end" : "bg-muted justify-start"
+              }`}
             >
-              <option value="true">Enabled</option>
-              <option value="false">Disabled</option>
-            </select>
+              <span aria-hidden="true" className="block size-3.5 bg-background" />
+              <span className="sr-only">{shown === "true" ? "Enabled" : "Disabled"}</span>
+            </button>
           ) : field.type === "select" ? (
             <select
               id={fieldId}
@@ -876,6 +955,16 @@ function InstanceConfigSection() {
           >
             {saveContent}
           </Button>
+          {field.defaultValue !== undefined && shown !== field.defaultValue && (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => edit(field.key, field.defaultValue as string)}
+              aria-label={`Reset ${field.label} to its default`}
+            >
+              Reset to default
+            </Button>
+          )}
           {justSaved[field.key] ? (
             <span role="status" className="text-xs text-primary">Saved</span>
           ) : (
@@ -889,6 +978,7 @@ function InstanceConfigSection() {
         <p id={descId} className="text-xs text-muted-foreground mt-1">
           {field.description}
           {range && <> Allowed: {range}.</>}
+          {field.defaultValue !== undefined && <> Default: {defaultLabel(field)}.</>}
         </p>
       </div>
     )
@@ -896,16 +986,24 @@ function InstanceConfigSection() {
 
   if (isLoading) {
     return (
-      <div className="card px-4 py-6 flex items-center gap-2 text-sm text-muted-foreground">
-        <CircleNotch className="size-3.5 animate-spin" /> Loading config…
+      <div className="card">
+        <div className="px-4 py-3 border-b border-border">
+          <span className="section-label">Instance configuration</span>
+        </div>
+        <CardSkeleton rows={6} />
       </div>
     )
   }
 
+  // Edited since the page loaded and different from what the server holds.
+  const isEdited = (field: ConfigField) => values[field.key] !== undefined && values[field.key] !== config?.[field.key]
+  const filtering = filter.trim() !== ""
+  const matchCount = CONFIG_FIELDS.filter((f) => matchesConfigFilter(f, filter)).length
+
   const header = (
     <div className="px-4 py-3 border-b border-border">
       <span className="section-label">Instance configuration</span>
-      <p className="text-xs text-muted-foreground mt-0.5">Visible to instance owner only.</p>
+      <p className="text-xs text-muted-foreground mt-0.5">Workspace admins only.</p>
     </div>
   )
 
@@ -934,17 +1032,76 @@ function InstanceConfigSection() {
           retrying={isFetching}
         />
       )}
+      <div className="px-4 pt-3">
+        <label htmlFor="cfg-filter" className="sr-only">Filter settings</label>
+        <Input
+          id="cfg-filter"
+          type="search"
+          value={filter}
+          onChange={(e) => setFilter(e.target.value)}
+          placeholder="Filter settings, e.g. retention or digest"
+          className="max-w-sm text-xs"
+        />
+        {bulkResult && unsaved.length === 0 && (
+          <p role="status" className="text-xs text-primary mt-1">{bulkResult}</p>
+        )}
+        {filtering && (
+          <p role="status" className="text-xs text-muted-foreground mt-1">
+            {matchCount === 0 ? "No settings match." : `${matchCount} ${matchCount === 1 ? "setting matches" : "settings match"}.`}
+          </p>
+        )}
+      </div>
       {CONFIG_GROUPS.map((group) => {
-        const fields = group.keys.flatMap((key) => CONFIG_FIELDS.filter((f) => f.key === key))
+        const fields = group.keys
+          .flatMap((key) => CONFIG_FIELDS.filter((f) => f.key === key))
+          .filter((f) => matchesConfigFilter(f, filter))
+        if (fields.length === 0) return null
+        const basic = fields.filter((f) => !f.advanced)
+        const advanced = fields.filter((f) => f.advanced)
+        // Never hide a field with an unsaved edit, and show every match while filtering.
+        const advancedShown = !!advancedOpen[group.id] || filtering || advanced.some(isEdited)
         return (
           <section key={group.id} aria-labelledby={`cfg-group-${group.id}`}>
             <h3 id={`cfg-group-${group.id}`} className="section-label px-4 pt-4 pb-1">
               {group.label}
             </h3>
-            <div className="divide-y divide-border">{fields.map(renderField)}</div>
+            <div className="divide-y divide-border">{basic.map(renderField)}</div>
+            {advanced.length > 0 && (
+              <>
+                <div className="px-4 py-2">
+                  <button
+                    type="button"
+                    aria-expanded={advancedShown}
+                    aria-controls={`cfg-advanced-${group.id}`}
+                    disabled={filtering || advanced.some(isEdited)}
+                    onClick={() => setAdvancedOpen((open) => ({ ...open, [group.id]: !open[group.id] }))}
+                    className="text-xs text-primary hover:underline disabled:text-muted-foreground disabled:no-underline"
+                  >
+                    {advancedShown ? "Hide" : "Show"} advanced ({advanced.length})
+                  </button>
+                </div>
+                {advancedShown && (
+                  <div id={`cfg-advanced-${group.id}`} className="divide-y divide-border">
+                    {advanced.map(renderField)}
+                  </div>
+                )}
+              </>
+            )}
           </section>
         )
       })}
+      {unsaved.length > 0 && (
+        <div className="sticky bottom-0 z-10 flex flex-wrap items-center gap-3 border-t border-border bg-background px-4 py-2">
+          <p role="status" className="text-xs text-foreground mr-auto">
+            {unsaved.length} unsaved {unsaved.length === 1 ? "change" : "changes"}
+            {bulkResult ? ` (${bulkResult})` : ""}
+          </p>
+          <Button size="sm" variant="ghost" onClick={discardAll} disabled={bulkSaving}>Discard</Button>
+          <Button size="sm" onClick={saveAll} disabled={bulkSaving}>
+            {bulkSaving ? <CircleNotch className="size-3 animate-spin" aria-hidden="true" /> : "Save all"}
+          </Button>
+        </div>
+      )}
     </div>
   )
 }
@@ -952,18 +1109,18 @@ function InstanceConfigSection() {
 
 // The page's sections, in order; the admin-only ones are only there (and only linked) for a workspace admin.
 const SECTIONS = [
-  { id: "profile", label: "Profile" },
-  { id: "password-email", label: "Password and email" },
-  { id: "sessions", label: "Sessions" },
-  { id: "appearance", label: "Appearance" },
-  { id: "organizations", label: "Organizations" },
-  { id: "github-app", label: "GitHub App", adminOnly: true },
-  { id: "users", label: "Users", adminOnly: true },
-  { id: "connected", label: "Connected accounts" },
-  { id: "tokens", label: "Saved tokens", adminOnly: true },
-  { id: "instance", label: "Instance configuration", adminOnly: true },
-  { id: "diagnostics", label: "Diagnostics", adminOnly: true },
-  { id: "delete-account", label: "Delete account" },
+  { id: "profile", label: "Profile", group: "You" },
+  { id: "password-email", label: "Password and email", group: "You" },
+  { id: "sessions", label: "Sessions", group: "You" },
+  { id: "appearance", label: "Appearance", group: "You" },
+  { id: "delete-account", label: "Delete account", group: "You" },
+  { id: "organizations", label: "Organizations", group: "Your organizations" },
+  { id: "connected", label: "Connected accounts", group: "Your organizations" },
+  { id: "github-app", label: "GitHub App", group: "Instance (admin only)", adminOnly: true },
+  { id: "users", label: "Users", group: "Instance (admin only)", adminOnly: true },
+  { id: "tokens", label: "Saved tokens", group: "Instance (admin only)", adminOnly: true },
+  { id: "instance", label: "Instance configuration", group: "Instance (admin only)", adminOnly: true },
+  { id: "diagnostics", label: "Diagnostics", group: "Instance (admin only)", adminOnly: true },
 ] as const
 
 export default function SettingsPage() {
@@ -1015,6 +1172,7 @@ export default function SettingsPage() {
           {linkResult.text}
         </div>
       )}
+      <OrgSettingsShortcuts />
       <SectionNav sections={sections} />
       <div className="flex flex-col gap-6">
         <SectionAnchor id="profile">
@@ -1054,6 +1212,9 @@ export default function SettingsPage() {
           <OrgMembershipsSection />
           <PendingInstallationsCard />
         </SectionAnchor>
+        <SectionAnchor id="connected">
+          <ConnectedOrgsSection />
+        </SectionAnchor>
         {admin && (
           <SectionAnchor id="github-app">
             <GithubAppSetupCard />
@@ -1069,9 +1230,6 @@ export default function SettingsPage() {
             <AdminUsersCard />
           </SectionAnchor>
         )}
-        <SectionAnchor id="connected">
-          <ConnectedOrgsSection />
-        </SectionAnchor>
         {admin && (
           <SectionAnchor id="tokens">
             <SavedTokensSection />
