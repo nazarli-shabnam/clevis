@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { api, errorDetail, openActivityStream, parseJobProgress } from "@/lib/api/client";
+import { api, describeProgress, errorDetail, openActivityStream, parseJobProgress } from "@/lib/api/client";
 
 const TOKEN_KEY = "clevis:token";
 
@@ -87,6 +87,19 @@ describe("workspace-admin health reads", () => {
       "/admin/background-loops",
       "/admin/webhook-rejections",
     ]);
+  });
+});
+
+describe("revokeOtherSessions (#1603)", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("posts to the other-sessions route", async () => {
+    const fetchMock = vi.fn(() => Promise.resolve(new Response(JSON.stringify({ access_token: "t", signed_out: 1 }), { status: 200 })));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await api.auth.revokeOtherSessions();
+
+    expect(String((fetchMock.mock.calls[0] as unknown[])[0])).toMatch(/\/auth\/me\/revoke-other-sessions$/);
   });
 });
 
@@ -509,6 +522,18 @@ describe("parseJobProgress", () => {
     expect(parseJobProgress("GitHub returned 403")).toBeNull()
     expect(parseJobProgress("{}")).toBeNull()
     expect(parseJobProgress(null)).toBeNull()
+  })
+
+  it("keeps a scan's unit and label, and drops anything it does not know", () => {
+    expect(parseJobProgress('{"progress":{"done":1,"total":9,"unit":"checks","label":"Org MFA"}}')).toEqual({
+      done: 1, total: 9, unit: "checks", label: "Org MFA",
+    })
+    expect(parseJobProgress('{"progress":{"done":1,"total":9,"unit":"bananas","label":7}}')).toEqual({ done: 1, total: 9 })
+  })
+
+  it("describes progress in the unit the job counts, repos by default", () => {
+    expect(describeProgress({ done: 120, total: 340 })).toBe("120 of 340 repos")
+    expect(describeProgress({ done: 3, total: 12, unit: "checks" })).toBe("3 of 12 checks")
   })
 })
 
@@ -1342,6 +1367,25 @@ describe("api.auth email verification (issue #217)", () => {
   });
 });
 
+describe("api.github.events window (#1286)", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("sends since/until only when a window is given", async () => {
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(new Response(JSON.stringify({ org: "acme", events: [] }), { status: 200 }))));
+    await api.github.events("acme", "");
+    expect(JSON.parse((fetch as ReturnType<typeof vi.fn>).mock.calls[0][1].body as string)).toEqual({ per_page: 30 });
+    await api.github.events("acme", "", 100, { since: "2026-11-08", until: "2026-11-14" });
+    expect(JSON.parse((fetch as ReturnType<typeof vi.fn>).mock.calls[1][1].body as string)).toEqual({
+      per_page: 100,
+      since: "2026-11-08",
+      until: "2026-11-14",
+    });
+  });
+});
+
 describe("api.notifications snoozes (#1289)", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -2016,3 +2060,20 @@ describe("api.orgMemberships.exportCsv (#1515)", () => {
     expect(out.truncated).toBe(false);
   });
 });
+
+it("ignores a 401 for a token that was replaced while the request was in flight", async () => {
+  const { api } = await import("@/lib/api/client")
+  const onUnauthorized = vi.fn()
+  window.addEventListener("clevis:unauthorized", onUnauthorized)
+  localStorage.setItem("clevis:token", "old")
+  vi.stubGlobal("fetch", vi.fn(async () => {
+    localStorage.setItem("clevis:token", "new")
+    return new Response(JSON.stringify({ detail: "Session revoked" }), { status: 401 })
+  }))
+  await expect(api.auth.me()).rejects.toThrow()
+  expect(localStorage.getItem("clevis:token")).toBe("new")
+  expect(onUnauthorized).not.toHaveBeenCalled()
+  window.removeEventListener("clevis:unauthorized", onUnauthorized)
+  localStorage.removeItem("clevis:token")
+  vi.unstubAllGlobals()
+})

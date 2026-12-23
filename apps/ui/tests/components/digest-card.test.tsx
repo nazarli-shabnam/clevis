@@ -6,6 +6,7 @@ const digestMock = vi.fn();
 const setDigestMock = vi.fn();
 const previewMock = vi.fn();
 const testMock = vi.fn();
+const sendNowMock = vi.fn();
 
 vi.mock("@/lib/api/client", () => ({
   api: {
@@ -14,6 +15,7 @@ vi.mock("@/lib/api/client", () => ({
       setDigest: (...a: unknown[]) => setDigestMock(...a),
       digestPreview: (...a: unknown[]) => previewMock(...a),
       sendTestDigest: (...a: unknown[]) => testMock(...a),
+      sendDigestNow: (...a: unknown[]) => sendNowMock(...a),
     },
   },
 }));
@@ -46,7 +48,7 @@ function renderCard() {
 
 describe("DigestCard", () => {
   beforeEach(() => {
-    [digestMock, setDigestMock, previewMock, testMock].forEach((m) => m.mockReset());
+    [digestMock, setDigestMock, previewMock, testMock, sendNowMock].forEach((m) => m.mockReset());
     digestMock.mockResolvedValue(settings());
   });
   afterEach(cleanup);
@@ -188,5 +190,81 @@ describe("DigestCard", () => {
 
     fireEvent.change(await screen.findByLabelText(/Email this organization/), { target: { value: "on" } });
     expect(await screen.findByRole("alert")).toHaveTextContent("save failed");
+  });
+
+  it("shows when the digest last went out, when it is next due, and a failed round (#1409)", async () => {
+    digestMock.mockResolvedValue(
+      settings({
+        last_sent_at: "2026-12-14T09:00:00Z",
+        last_sent_recipients: 2,
+        next_due_at: "2026-12-21T00:00:00Z",
+        last_failed_at: "2026-12-18T09:00:00Z",
+      }),
+    );
+    renderCard();
+    expect(await screen.findByText(/Last sent:/)).toHaveTextContent("to 2 recipients");
+    expect(screen.getByText(/Next due:/)).not.toHaveTextContent("due now");
+    expect(screen.getByRole("alert")).toHaveTextContent("reached nobody");
+  });
+
+  it("says the digest was never sent and is due now", async () => {
+    digestMock.mockResolvedValue(settings({ due_now: true }));
+    renderCard();
+    expect(await screen.findByText(/Last sent:/)).toHaveTextContent("never");
+    expect(screen.getByText(/Next due:/)).toHaveTextContent("due now");
+  });
+
+  it("names a configured recipient that is skipped and why", async () => {
+    digestMock.mockResolvedValue(
+      settings({ skipped_recipients: [{ email: "gone@acme.com", reason: "No longer a verified member of this organization" }] }),
+    );
+    renderCard();
+    expect(await screen.findByText(/gone@acme.com is skipped: no longer a verified member of this organization\./)).toBeInTheDocument();
+  });
+
+  it("sends the digest to everyone after a confirmation, and reports who failed", async () => {
+    sendNowMock.mockResolvedValue({ sent_to: ["admin@acme.com"], failed: ["dev@acme.com"] });
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    renderCard();
+    fireEvent.click(await screen.findByRole("button", { name: "Send now to all recipients" }));
+    expect(await screen.findByRole("status")).toHaveTextContent("Sent to 1 recipient(s); failed: dev@acme.com.");
+    expect(sendNowMock).toHaveBeenCalledWith("acme");
+    confirm.mockRestore();
+  });
+
+  it("does not send when the confirmation is declined, and is disabled without SMTP", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    renderCard();
+    fireEvent.click(await screen.findByRole("button", { name: "Send now to all recipients" }));
+    expect(sendNowMock).not.toHaveBeenCalled();
+    confirm.mockRestore();
+    cleanup();
+    digestMock.mockResolvedValue(settings({ smtp_configured: false }));
+    renderCard();
+    expect(await screen.findByRole("button", { name: "Send now to all recipients" })).toBeDisabled();
+  });
+
+  it("words a single recipient in the singular and omits the count when it was not recorded", async () => {
+    digestMock.mockResolvedValue(settings({ last_sent_at: "2026-12-14T09:00:00Z", last_sent_recipients: 1 }));
+    renderCard();
+    expect(await screen.findByText(/Last sent:/)).toHaveTextContent("to 1 recipient");
+    expect(screen.getByText(/Last sent:/)).not.toHaveTextContent("1 recipients");
+    cleanup();
+    digestMock.mockResolvedValue(settings({ last_sent_at: "2026-12-14T09:00:00Z", last_sent_recipients: null }));
+    renderCard();
+    expect(await screen.findByText(/Last sent:/)).not.toHaveTextContent("recipient");
+  });
+
+  it("shows Sending while the send is running and the API's message when it fails", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    sendNowMock.mockReturnValueOnce(new Promise(() => {}));
+    renderCard();
+    fireEvent.click(await screen.findByRole("button", { name: "Send now to all recipients" }));
+    expect(await screen.findByRole("button", { name: "Sending…" })).toBeDisabled();
+    cleanup();
+    sendNowMock.mockRejectedValueOnce(new Error("SMTP is down"));
+    renderCard();
+    fireEvent.click(await screen.findByRole("button", { name: "Send now to all recipients" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("SMTP is down");
   });
 });

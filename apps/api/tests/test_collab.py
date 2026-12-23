@@ -429,6 +429,42 @@ def test_outside_collaborators_maps_repos_per_login(admin_collab_client):
     assert body["repos_total"] == 2
 
 
+def _outside_with_failing_repos(failing):
+    def fake_request_paginated(path, params=None, **_kwargs):
+        if path == "/orgs/acme/outside_collaborators":
+            return [_CAROL]
+        if path == "/orgs/acme/repos":
+            return [{"name": "api"}, {"name": "secret"}, {"name": "worker"}]
+        name = path.split("/")[3]
+        if name in failing:
+            request = httpx.Request("GET", f"https://api.github.com{path}")
+            raise httpx.HTTPStatusError("forbidden", request=request, response=httpx.Response(403, request=request))
+        return [{"login": "carol"}] if name == "api" else []
+
+    return fake_request_paginated
+
+
+def test_outside_collaborators_survives_one_unreadable_repo(admin_collab_client):
+    with patch("src.routers.collab.resolve_org_token", return_value="ghp_test"), patch(
+        "src.routers.collab.GitHubClient"
+    ) as mock_client:
+        mock_client.return_value.request_paginated.side_effect = _outside_with_failing_repos({"secret"})
+        resp = admin_collab_client.get("/github/orgs/acme/outside_collaborators")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["repos_failed"] == ["secret"]
+    assert body["collaborators"][0]["repos"] == ["acme/api"]
+
+
+def test_outside_collaborators_fails_when_every_repo_is_unreadable(admin_collab_client):
+    with patch("src.routers.collab.resolve_org_token", return_value="ghp_test"), patch(
+        "src.routers.collab.GitHubClient"
+    ) as mock_client:
+        mock_client.return_value.request_paginated.side_effect = _outside_with_failing_repos({"api", "secret", "worker"})
+        resp = admin_collab_client.get("/github/orgs/acme/outside_collaborators")
+    assert resp.status_code == 400
+
+
 def test_outside_collaborators_caps_repo_scan_and_reports_totals(admin_collab_client):
     many_repos = [{"name": f"repo-{i}"} for i in range(60)]
 

@@ -67,6 +67,20 @@ describe("NotificationDestinationsCard", () => {
     expect(screen.getAllByText(/fire at 10\+ points/)).toHaveLength(2)
   })
 
+  it("explains why an auto-paused destination is off", async () => {
+    listMock.mockResolvedValue([dest({ enabled: false, last_status: "paused", consecutive_failures: 10, last_error: "HTTP 404" })])
+    renderCard()
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Paused after 10 failed sends in a row: HTTP 404. Fix the destination, then switch it back on.",
+    )
+  })
+
+  it("explains a pause even when the failure count and reason were not recorded", async () => {
+    listMock.mockResolvedValue([dest({ enabled: false, last_status: "paused", consecutive_failures: null, last_error: null })])
+    renderCard()
+    expect(await screen.findByRole("status")).toHaveTextContent("Paused after repeated failed sends in a row. Fix the destination")
+  })
+
   it("says which security alerts a filtered destination is limited to", async () => {
     listMock.mockResolvedValue([dest({ events: ["new_critical_alert"], min_severity: "high", repo_glob: "api-*" })])
     renderCard()

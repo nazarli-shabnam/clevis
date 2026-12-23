@@ -13,6 +13,7 @@ const repo = (name: string, open: Record<string, number>, breaches: number, olde
   breaches,
   oldest_age_days: oldest,
   oldest_alert_number: 1,
+  oldest_alert_kind: "dependabot" as const,
 })
 const REPOS = [
   repo("acme/api", { critical: 2, high: 0 }, 1, 10),

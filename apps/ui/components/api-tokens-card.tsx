@@ -1,5 +1,6 @@
 "use client"
 
+import Link from "next/link"
 import { useEffect, useState } from "react"
 import { Time } from "@/components/time"
 import { useSearchParams } from "next/navigation"
@@ -267,7 +268,8 @@ export function ApiTokensCard({ orgLogin }: { orgLogin: string }) {
       <p className="px-4 pt-3 text-xs text-muted-foreground">
         Tokens let CI read this org&apos;s latest score and trigger a scan (for example with the{" "}
         <code className="font-mono">clevis-score</code> GitHub Action). They cannot change configuration. The secret is
-        shown once, when you create the token. Every change is written to the audit log.
+        shown once, when you create the token. Every change is written to the audit log.{" "}
+        <Link href="/settings/api-reference" className="text-primary underline">API reference</Link>
       </p>
       {policy.data && (
         <label className="px-4 pt-3 flex items-center gap-2 text-xs text-foreground">

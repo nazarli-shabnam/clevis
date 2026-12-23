@@ -23,6 +23,7 @@ _PUBLIC = {
     ("GET", "/auth/github/callback"): "OAuth callback, authorised by the signed state and the GitHub code",
     ("GET", "/badges/{org_login}/score.svg"): "public score badge, only served when the org enabled it",
     ("GET", "/healthz"): "liveness probe",
+    ("GET", "/api/v1/openapi.json"): "reference for the token routes only; no org data, so no token needed to read it",
     ("GET", "/invitations/{token}"): "the invitation token is the credential",
     ("POST", "/internal/jobs/{job_id}/installation-token"): "checks WORKER_API_TOKEN inline",
     ("GET", "/internal/metrics"): "checks METRICS_API_TOKEN or a workspace admin bearer inline (operator_health._authorize)",

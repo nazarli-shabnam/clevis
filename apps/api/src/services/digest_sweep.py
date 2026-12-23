@@ -79,7 +79,7 @@ def _last_sent_at(db: Session, tenant_id: int) -> datetime | None:
     return row[0] if row else None
 
 
-def _last_failed_at(db: Session, tenant_id: int, since: datetime | None) -> datetime | None:
+def last_failed_at(db: Session, tenant_id: int, since: datetime | None) -> datetime | None:
     """When the current period's last all-recipients-failed round was recorded (``digest.failed``)."""
     row = db.execute(
         text(
@@ -89,6 +89,36 @@ def _last_failed_at(db: Session, tenant_id: int, since: datetime | None) -> date
         {"t": tenant_id, "since": since},
     ).fetchone()
     return row[0] if row else None
+
+
+def last_sent_info(db: Session, tenant_id: int) -> tuple[datetime | None, int | None]:
+    """When the newest scheduled digest went out and to how many recipients (from its ``digest.sent`` row)."""
+    row = db.execute(
+        text(
+            "SELECT created_at, payload FROM audit_logs WHERE tenant_id = :t AND action = 'digest.sent' "
+            "ORDER BY id DESC LIMIT 1"
+        ),
+        {"t": tenant_id},
+    ).fetchone()
+    if row is None:
+        return None, None
+    try:
+        count = json.loads(row[1]).get("recipients")
+    except (ValueError, AttributeError):
+        count = None
+    return row[0], count if isinstance(count, int) else None
+
+
+def next_due_at(last_sent: datetime | None, interval_days: int, now: datetime) -> datetime | None:
+    """UTC midnight of the day the next digest becomes due (see ``_is_due``, which compares calendar days), or None
+    when it is due already (never sent, or that day has begun)."""
+    if last_sent is None:
+        return None
+    if last_sent.tzinfo is None:
+        last_sent = last_sent.replace(tzinfo=timezone.utc)
+    due_day = last_sent.astimezone(timezone.utc).date() + timedelta(days=interval_days)
+    due = datetime(due_day.year, due_day.month, due_day.day, tzinfo=timezone.utc)
+    return due if due > now else None
 
 
 def _is_due(last_sent: datetime | None, now: datetime, interval_days: int) -> bool:
@@ -148,7 +178,7 @@ def _deliver(db, tenant_id, org_login, cadence, interval_days, recipients, conte
         if not _is_due(last_sent, now, interval_days):
             db.commit()  # a peer closed the period
             return
-        last_failed = _last_failed_at(db, tenant_id, last_sent)
+        last_failed = last_failed_at(db, tenant_id, last_sent)
         if last_failed is not None and now - last_failed < FAILURE_BACKOFF:
             db.commit()  # every address was given up on a moment ago; wait before trying them again
             return

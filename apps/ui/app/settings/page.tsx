@@ -14,6 +14,7 @@ import { PermissionDriftNotice } from "@/components/permission-drift-notice"
 import { PendingInstallationsCard } from "@/components/pending-installations-card"
 import { GithubAppSetupCard } from "@/components/github-app-setup-card"
 import { AdminUsersCard } from "@/components/admin-users-card"
+import { DiagnosticsCard } from "@/components/diagnostics-card"
 import { InstanceStatusCard } from "@/components/instance-status-card"
 import { GithubLinkField, githubLinkErrorMessage } from "@/components/github-link-field"
 import { NewDeviceNoticeField } from "@/components/new-device-notice-field"
@@ -55,13 +56,26 @@ function SetPasswordButton() {
 }
 
 function ProfileSection() {
-  const { user, updateUser, logout } = useAuth()
+  const { user, updateUser, logout, setSession } = useAuth()
+  const queryClient = useQueryClient()
   const [name, setName] = useState(user?.name || "")
   const [saved, setSaved] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const savedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const [confirmRevoke, setConfirmRevoke] = useState(false)
+  const [revokeOthersArmed, setRevokeOthersArmed] = useState(false)
+
+  // Unlike "all devices", this keeps this device signed in: the API ends every token and answers with a fresh one.
+  const revokeOthers = useMutation({
+    mutationFn: () => api.auth.revokeOtherSessions(),
+    onSuccess: (data) => {
+      // Same user, new token: keep what the session already loaded and this response does not carry (has_password).
+      setSession(data.access_token, { ...user, ...data.user }, data.pending_invitations)
+      queryClient.invalidateQueries({ queryKey: ["auth.sessions"] })
+    },
+    onSettled: () => setRevokeOthersArmed(false),
+  })
 
   const revokeSessions = useMutation({
     mutationFn: () => api.auth.revokeSessions(),
@@ -72,6 +86,12 @@ function ProfileSection() {
   })
 
   useEffect(() => () => clearTimeout(savedTimer.current), [])
+
+  useEffect(() => {
+    if (!revokeOthersArmed) return
+    const timer = setTimeout(() => setRevokeOthersArmed(false), 4000)
+    return () => clearTimeout(timer)
+  }, [revokeOthersArmed])
 
   useEffect(() => {
     setName(user?.name || "")
@@ -135,6 +155,44 @@ function ProfileSection() {
         {saveError && (
           <p role="alert" className="text-xs text-destructive">
             {saveError}
+          </p>
+        )}
+      </div>
+      <div className="px-4 py-3 border-t border-border flex flex-col gap-2 items-start">
+        <p className="text-xs text-muted-foreground max-w-sm">
+          Signs out every other device and keeps this one signed in. Use this after a suspicious sign-in or a lost laptop.
+        </p>
+        <Button
+          variant="outline"
+          onClick={() => {
+            if (revokeOthersArmed) {
+              revokeOthers.mutate()
+            } else {
+              revokeOthers.reset()
+              setRevokeOthersArmed(true)
+            }
+          }}
+          disabled={revokeOthers.isPending}
+        >
+          {revokeOthers.isPending ? (
+            <><CircleNotch className="size-3.5 animate-spin" />Signing out…</>
+          ) : revokeOthersArmed ? (
+            "Click again to confirm"
+          ) : (
+            "Sign out of all other devices"
+          )}
+        </Button>
+        {revokeOthers.isSuccess && (
+          <p role="status" className="text-xs text-muted-foreground">
+            {revokeOthers.data.signed_out > 0
+              ? `Signed out ${revokeOthers.data.signed_out} other ${revokeOthers.data.signed_out === 1 ? "device" : "devices"}.`
+              : "No other recorded device was signed in. Any unlisted older session was signed out too."}
+          </p>
+        )}
+        {revokeOthers.isError && (
+          <p role="alert" className="text-xs text-destructive">
+            Could not confirm that your other sessions were revoked.{" "}
+            {revokeOthers.error instanceof Error ? revokeOthers.error.message : "Please try again."}
           </p>
         )}
       </div>
@@ -1121,6 +1179,7 @@ const SECTIONS = [
   { id: "users", label: "Users", group: "Instance (admin only)", adminOnly: true },
   { id: "tokens", label: "Saved tokens", group: "Instance (admin only)", adminOnly: true },
   { id: "instance", label: "Instance configuration", group: "Instance (admin only)", adminOnly: true },
+  { id: "diagnostics", label: "Diagnostics", group: "Instance (admin only)", adminOnly: true },
 ] as const
 
 export default function SettingsPage() {
@@ -1238,6 +1297,11 @@ export default function SettingsPage() {
         {admin && (
           <SectionAnchor id="instance">
             <InstanceConfigSection />
+          </SectionAnchor>
+        )}
+        {admin && (
+          <SectionAnchor id="diagnostics">
+            <DiagnosticsCard />
           </SectionAnchor>
         )}
         <SectionAnchor id="delete-account">

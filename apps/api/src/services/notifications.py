@@ -343,6 +343,40 @@ def sent_payload(dest: NotificationDestination, event: str, ok: bool, detail: st
     return {"destination_id": dest.id, "kind": dest.kind, "event": event, "ok": ok, "detail": detail, "message": message}
 
 
+# After this many failed sends in a row a destination is paused (see notification_repo.pause_if_failing): a dead
+# webhook would otherwise be retried, and audited, on every alert forever.
+PAUSE_AFTER_FAILURES = 10
+
+
+def _record_delivery(
+    db: Session, dest: NotificationDestination, ok: bool, detail: str, tenant_id: int, org_login: str, actor: str
+) -> None:
+    """Record one send attempt; the failure that reaches PAUSE_AFTER_FAILURES pauses the destination and audits it."""
+    notification_repo.record_delivery(db, dest.id, ok, detail)
+    if ok:
+        return
+    # The pause and its audit row commit together: an audit failure undoes the pause, so the next failing send
+    # reaches the threshold again and retries both.
+    failures = notification_repo.pause_if_failing(db, dest.id, PAUSE_AFTER_FAILURES, commit=False)
+    if failures is None:
+        db.rollback()
+        return
+    try:
+        audit_repo.write(
+            db,
+            actor=actor,
+            action="notification.destination_paused",
+            target=org_login,
+            payload={"destination_id": dest.id, "kind": dest.kind, "consecutive_failures": failures, "error": detail[:300]},
+            tenant_id=tenant_id,
+            commit=False,
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+
 def notify_score_drop(
     db: Session, tenant_id: int, org_login: str, previous: int | None, current: int | None, *, actor: str = "system"
 ) -> None:
@@ -376,7 +410,7 @@ def notify_score_drop(
     for dest, (ok, detail) in zip(targets, results):
         if not ok:
             notification_repo.release_alert_claim(db, dest.id)
-        notification_repo.record_delivery(db, dest.id, ok, detail)
+        _record_delivery(db, dest, ok, detail, tenant_id, org_login, actor)
         audit_repo.write(
             db,
             actor=actor,
@@ -474,7 +508,7 @@ def _notify_event(
     with ThreadPoolExecutor(max_workers=_MAX_PARALLEL_SENDS) as pool:
         results = list(pool.map(lambda d: send(d, event, text_for(d), messages[d.id][2], email_allowed=allowed), targets))
     for dest, (ok, detail) in zip(targets, results):
-        notification_repo.record_delivery(db, dest.id, ok, detail)
+        _record_delivery(db, dest, ok, detail, tenant_id, org_login, actor)
         audit_repo.write(
             db,
             actor=actor,
@@ -483,6 +517,15 @@ def _notify_event(
             payload=sent_payload(dest, event, ok, detail, text_for(dest), messages[dest.id][2]),
             tenant_id=tenant_id,
         )
+
+
+def notifications_url(org_login: str, *, kind: str | None = None, unread: bool = False) -> str:
+    """Link to the UI's Notifications page for ``org_login`` (``?org=`` switches the scope, see ScopeDeepLink),
+    optionally filtered to one feed ``kind`` and/or unread items; "" when the UI's address is not configured."""
+    if not settings.cors_origins:
+        return ""
+    params = [("org", org_login)] + ([("kind", kind)] if kind else []) + ([("unread", "1")] if unread else [])
+    return f"{settings.cors_origins[0]}/notifications?" + "&".join(f"{k}={quote(v, safe='')}" for k, v in params)
 
 
 def notify_waiver_expired(
@@ -509,7 +552,7 @@ def notify_waiver_expiring(
         return
     names = ", ".join(sorted({e["check_id"] for e in expiring}))
     soonest = min(e["days_left"] for e in expiring)
-    renew_url = f"{settings.cors_origins[0]}/settings/org/{quote(org_login, safe='')}/members" if settings.cors_origins else ""
+    renew_url = f"{settings.cors_origins[0]}/settings/org/{quote(org_login, safe='')}/settings#waivers" if settings.cors_origins else ""
     # The waivers entered different windows, so only the earliest deadline is stated for a group.
     many = len(expiring) != 1
     deadline = f"within {soonest} day{'s' if soonest != 1 else ''}"
@@ -540,7 +583,11 @@ def notify_new_critical_alerts(
     def render(alerts: list[dict], safe) -> str:
         shown = "; ".join(f"{safe(a['repo'])} ({safe(a['kind'].replace('_', ' '))} #{int(a['number'])})" for a in alerts[:5])
         more = f" and {len(alerts) - 5} more" if len(alerts) > 5 else ""
-        return f"Clevis: {len(alerts)} new critical/high security alert{'s' if len(alerts) != 1 else ''} in {org_login}: {shown}{more}."
+        link = notifications_url(org_login, kind="critical_alert", unread=True)
+        return (
+            f"Clevis: {len(alerts)} new critical/high security alert{'s' if len(alerts) != 1 else ''} in {org_login}: {shown}{more}."
+            + (f" Review: {link}" if link else "")
+        )
 
     def build(alerts: list[dict]) -> tuple[str, str, dict]:
         return render(alerts, _chat_safe), render(alerts, _plain_safe), {"org": org_login, "alerts": alerts}
@@ -595,9 +642,11 @@ def notify_sla_breaches(
             f"{safe(b['repo'])} #{int(b['number'])} ({safe(str(b['severity']))}, SLA {b['sla_days']}d)" for b in breaches[:5]
         )
         more = f" and {len(breaches) - 5} more" if len(breaches) > 5 else ""
+        link = notifications_url(org_login, kind="sla_breach", unread=True)
         return (
             f"Clevis: {len(breaches)} {noun} alert{'s' if len(breaches) != 1 else ''} in {org_login} "
             f"{'have' if len(breaches) != 1 else 'has'} passed the remediation SLA: {shown}{more}."
+            + (f" Review: {link}" if link else "")
         )
 
     def build(breaches: list[dict]) -> tuple[str, str, dict]:
@@ -624,6 +673,26 @@ def notify_stale_prs(
 
     _notify_event(
         db, tenant_id, org_login, EVENT_STALE_PR_SUMMARY, render(_chat_safe), {"org": org_login, "repo": repo, "prs": prs},
+        actor=actor, plain_text=render(_plain_safe),
+    )
+
+
+def notify_scheduled_automation_failed(
+    db: Session, tenant_id: int, org_login: str, label: str, consecutive: int, reason: str | None, *, actor: str
+) -> None:
+    """An unattended automation run failed (``consecutive`` runs in a row). Same event as a rejected manual workflow
+    dispatch, so a destination subscribed to ``automation_failed`` hears about both."""
+
+    def render(safe) -> str:
+        why = f": {safe(reason)}" if reason else ""
+        return (
+            f"Clevis: scheduled {safe(label)} has failed {consecutive} time{'s' if consecutive != 1 else ''} "
+            f"in {safe(org_login)}{why}."
+        )
+
+    _notify_event(
+        db, tenant_id, org_login, EVENT_AUTOMATION_FAILED, render(_chat_safe),
+        {"org": org_login, "automation": label, "consecutive_failures": consecutive, "reason": reason},
         actor=actor, plain_text=render(_plain_safe),
     )
 

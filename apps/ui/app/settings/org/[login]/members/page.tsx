@@ -332,6 +332,11 @@ function GithubRoster({ orgLogin, canReview }: { orgLogin: string; canReview: bo
         (outsideQuery.data?.collaborators.length ?? 0) === 0 ? (
           <div className="px-4 py-8">
             <p className="text-sm text-muted-foreground">No outside collaborators</p>
+            {!!outsideQuery.data?.repos_failed?.length && (
+              <p className="mt-2 text-xs text-muted-foreground" role="status">
+                {outsideQuery.data.repos_failed.length} repos could not be scanned ({outsideQuery.data.repos_failed.join(", ")}), so their outside collaborators may be missing
+              </p>
+            )}
           </div>
         ) : (
           <>
@@ -351,6 +356,13 @@ function GithubRoster({ orgLogin, canReview }: { orgLogin: string; canReview: bo
               <div className="px-4 py-2.5 border-t border-border">
                 <span className="text-xs text-muted-foreground">
                   Scanned {outsideQuery.data.repos_scanned} of {outsideQuery.data.repos_total}{outsideQuery.data.repos_total_capped ? "+" : ""} repos
+                </span>
+              </div>
+            )}
+            {!!outsideQuery.data?.repos_failed?.length && (
+              <div className="px-4 py-2.5 border-t border-border">
+                <span className="text-xs text-muted-foreground" role="status">
+                  {outsideQuery.data.repos_failed.length} repos could not be scanned ({outsideQuery.data.repos_failed.join(", ")}), so their outside collaborators may be missing
                 </span>
               </div>
             )}

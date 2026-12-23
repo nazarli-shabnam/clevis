@@ -11,7 +11,7 @@ from src.repositories import job_repo
 from src.services.job_token import job_token_fields
 
 
-def enqueue(db: Session, *, tenant_id: int, org_login: str, token: str) -> int:
+def enqueue(db: Session, *, tenant_id: int, org_login: str, token: str, commit: bool = True) -> int:
     return job_repo.enqueue(
         db,
         "github.reconcile_org_membership",
@@ -21,4 +21,5 @@ def enqueue(db: Session, *, tenant_id: int, org_login: str, token: str) -> int:
             **job_token_fields(token),
         },
         tenant_id=tenant_id,
+        commit=commit,
     )

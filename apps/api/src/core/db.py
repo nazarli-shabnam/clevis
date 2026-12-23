@@ -496,8 +496,6 @@ class Org(Base):
     tenant_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
-
-
 class Tenant(Base):
     __tablename__ = "tenants"
     __table_args__ = (

@@ -25,7 +25,7 @@ export function expiredLoginUrl(next: string): string {
 
 // The page the user is on right now, as a sanitised "?next=" target for the login page.
 export function currentLocationNext(): string {
-  return safeNextPath(`${window.location.pathname}${window.location.search}`)
+  return safeNextPath(`${window.location.pathname}${window.location.search}${window.location.hash}`)
 }
 
 // The invitation token when the post-login destination is an invite page ("/invite/<token>"), else null: an

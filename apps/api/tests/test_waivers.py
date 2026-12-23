@@ -313,8 +313,8 @@ def test_a_repo_scoped_waiver_is_refused_for_checks_that_never_name_repos(db, wo
     assert admin.post("/orgs/acme-w/waivers", json=_body(check_id=check_id)).status_code == 201
 
 
-def test_the_org_wide_only_checks_are_mfa_the_nine_hygiene_checks_and_the_two_identity_checks():
-    assert len(waiver_service.ORG_WIDE_ONLY_CHECK_IDS) == 12
+def test_the_org_wide_only_checks_are_mfa_the_ten_hygiene_checks_and_the_two_identity_checks():
+    assert len(waiver_service.ORG_WIDE_ONLY_CHECK_IDS) == 13
     assert "organization_members_mfa_required" in waiver_service.ORG_WIDE_ONLY_CHECK_IDS
     assert "organization_members_2fa_enabled" in waiver_service.ORG_WIDE_ONLY_CHECK_IDS
     assert "repository_no_outside_collaborator_admins" in waiver_service.ORG_WIDE_ONLY_CHECK_IDS
@@ -467,7 +467,7 @@ def test_the_expiring_alert_event_reaches_subscribed_destinations_only(db, world
         )
     with patch("src.services.notifications.send", return_value=(True, "ok")) as send, patch(
         "src.services.notifications.allowed_emails_for", return_value=set()
-    ):
+    ), patch("src.services.notifications.settings.cors_origins", ["https://clevis.example"]):
         notifications.notify_waiver_expiring(
             db, tenant, "acme-w", [{"waiver_id": 1, "check_id": BP, "expires_at": "x", "days_left": 7}]
         )
@@ -475,6 +475,8 @@ def test_the_expiring_alert_event_reaches_subscribed_destinations_only(db, world
     dest, event, text = send.call_args.args[:3]
     assert dest.name == "waiver_expiring" and event == "waiver_expiring"
     assert "within 7 days" in text and BP in text
+    assert "/settings/org/acme-w/settings#waivers" in text
+    assert "/members" not in text
 
 
 def test_waivers_in_their_last_week_show_in_the_admins_bell_only_with_a_renew_link(db, world):

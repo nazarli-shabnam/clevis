@@ -30,7 +30,7 @@ def _run(check, repos, get):
 def test_all_hygiene_checks_are_informational_with_unique_ids():
     metas = [c.metadata for c in h.HYGIENE_CHECKS]
     assert all(m.informational for m in metas)
-    assert len({m.check_id for m in metas}) == len(metas) == 9
+    assert len({m.check_id for m in metas}) == len(metas) == 10
 
 
 def test_codeowners_pass_fail_and_empty_repo():
@@ -388,6 +388,51 @@ def test_production_environment_check():
     res = _run_pages(check, [_repo("ok"), _repo("noreview"), _repo("nobranch")], pages)
     assert res["status"] == "fail"
     assert res["value"]["missing"] == 2 and res["value"]["unprotected_environments"] == 2
+
+
+def _run_review(repos, rules=(), protection=None, protection_status=None, branch_exists=True):
+    """/rules/branches answers `rules`; /branches/<b>/protection answers `protection` or raises `protection_status`."""
+    def get(url, token):
+        if not url.endswith("/protection"):
+            if not branch_exists:
+                raise _status_error(404)
+            return {}
+        if protection_status is not None:
+            raise _status_error(protection_status)
+        return protection
+
+    with (
+        patch("checks.github_checks._get_all_pages", return_value=list(rules)),
+        patch("checks.github_checks._get", side_effect=get),
+    ):
+        return h.DefaultBranchRequiresReview().run(owner="acme", token="t", repos=repos)
+
+
+def _pr_rule(count):
+    return {"type": "pull_request", "parameters": {"required_approving_review_count": count}}
+
+
+def test_required_review_passes_through_a_ruleset_or_classic_protection():
+    assert _run_review([_repo()], rules=[_pr_rule(1)])["status"] == "pass"
+    classic = {"required_pull_request_reviews": {"required_approving_review_count": 2}}
+    assert _run_review([_repo()], protection=classic)["status"] == "pass"
+
+
+def test_required_review_fails_when_protected_without_a_review_or_not_protected():
+    no_review = {"enforce_admins": {"enabled": True}}  # protected, but no required_pull_request_reviews
+    assert _run_review([_repo()], protection=no_review)["status"] == "fail"
+    zero = {"required_pull_request_reviews": {"required_approving_review_count": 0}}
+    assert _run_review([_repo()], rules=[_pr_rule(0)], protection=zero)["status"] == "fail"
+    assert _run_review([_repo()], protection_status=404)["status"] == "fail"  # not protected at all
+    # An empty repository keeps a default_branch name but has no branch to protect.
+    assert _run_review([_repo()], protection_status=404, branch_exists=False)["status"] == "pass"
+
+
+def test_required_review_is_unknown_when_protection_cannot_be_read_and_skips_empty_repos():
+    out = _run_review([_repo()], protection_status=403)
+    assert out["status"] == "error" and out["value"]["unknown"] == 1
+    empty = _run_review([_repo(default_branch=None)], protection_status=403)
+    assert empty["status"] == "pass"
 
 
 def _sec(push=None, **kw):

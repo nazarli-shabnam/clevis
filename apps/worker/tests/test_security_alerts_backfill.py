@@ -480,3 +480,35 @@ def test_closing_an_unlisted_repo_is_stamped_with_the_listing_start(pg_conn, ten
     pg_conn.commit()
 
     assert _updated_at(pg_conn, tenant_id, 95) == ("fixed", fetched_before)
+
+
+def test_a_sync_close_is_marked_and_a_later_webhook_for_the_alert_clears_the_mark(pg_conn, tenant_id):
+    """The burn-down keeps a closure the sync only inferred out of its fix times; GitHub's own word replaces the mark."""
+    _insert_open_alert(pg_conn, tenant_id, 97, "now() - interval '2 days'", "now() - interval '2 days'")
+    with pg_conn.cursor() as cur:
+        cur.execute("SELECT now() - interval '1 hour'")
+        fetched_before = cur.fetchone()[0]
+        cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
+        sab.close_missing(cur, tenant_id=tenant_id, repo="acme/api", kind="dependabot", open_numbers=[], fetched_before=fetched_before)
+    pg_conn.commit()
+
+    def marked():
+        with pg_conn.cursor() as cur:
+            cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
+            cur.execute("SELECT details FROM security_alerts WHERE tenant_id = %s AND repo = 'acme/api' AND number = 97", (tenant_id,))
+            return cur.fetchone()[0].get("closed_by_sync")
+
+    assert marked() is True
+
+    # GitHub's own close happened before the sync noticed, so it is older than the inferred stamp.
+    confirmed_at = fetched_before - timedelta(minutes=30)
+    with pg_conn.cursor() as cur:
+        cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
+        security_alerts_store.upsert_security_alert(
+            cur, tenant_id=tenant_id, repo="acme/api", kind="dependabot", number=97, state="fixed",
+            severity="critical", details={}, created_at=fetched_before - timedelta(days=2), updated_at=confirmed_at,
+        )
+    pg_conn.commit()
+
+    assert marked() is None
+

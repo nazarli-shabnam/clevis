@@ -8,6 +8,16 @@ export interface SignInActivityOut {
   user_agent: string | null
 }
 
+/** One row of GET /admin/diagnostics (workspace admin): an instance-health fact with a status and a fix hint. */
+export interface DiagnosticCheck {
+  id: string
+  title: string
+  status: "ok" | "warn" | "fail" | "unknown"
+  summary: string
+  hint: string
+  details: string[] | null
+}
+
 export interface AdminUserOut {
   id: number
   email: string
@@ -202,7 +212,7 @@ export interface NotificationDestination {
   /** generic webhooks only: a signing secret is set. The URL and secret are never returned. */
   signed: boolean
   /** Delivery health from the last send attempt; `null` until the first one. */
-  last_status?: "ok" | "failed" | null
+  last_status?: "ok" | "failed" | "paused" | null
   last_error?: string | null
   last_attempt_at?: string | null
   consecutive_failures?: number
@@ -631,6 +641,25 @@ export interface JobOut {
   result: string | null
   created_at: string
   updated_at: string
+  /** Times the worker gave up and put the job back; with `max_retries` it reads as "retry 2 of 5". */
+  retry_count?: number
+  max_retries?: number
+  /** When a requeued job becomes claimable again; null for a job that has not failed yet or has finished. */
+  next_attempt_at?: string | null
+  /** A queued job no worker has claimed yet can be cancelled by an org admin. */
+  can_cancel?: boolean
+  /** A failed backfill or membership reconcile can be re-run now by an org admin. */
+  can_retry?: boolean
+}
+
+/** A background sync whose last job failed, so its sweep is waiting before it tries again (GET /orgs/{org}/sync-status). */
+export interface PausedSync {
+  job_id: number
+  job_type: string
+  failed_at: string
+  error: string | null
+  next_automatic_retry_at: string
+  can_retry: boolean
 }
 
 /** One of the caller's own jobs ("My recent jobs"). `error` is set only for a failed job. */
@@ -811,6 +840,8 @@ export interface GithubOutsideCollaboratorsResponse {
   repos_total: number
   /** The org has more repos than the listing reads, so `repos_total` is "at least". */
   repos_total_capped?: boolean
+  /** Scanned repos whose collaborators could not be read. */
+  repos_failed?: string[]
 }
 
 export interface GithubOrgInvitation {
@@ -1017,6 +1048,8 @@ export interface MyIssueListResponse {
 
 export interface DependabotBurndown {
   window_days: number
+  /** Horizon of each severity's `at_risk` count, in days. */
+  forecast_days: number
   severities: {
     severity: string
     open: number
@@ -1024,6 +1057,11 @@ export interface DependabotBurndown {
     oldest_age_days: number | null
     sla_days: number | null
     breaches: number
+    /** Open alerts not yet over their SLA that will be within `forecast_days`. */
+    at_risk: number
+    /** Alerts fixed in the lookback window, and their mean open-to-fixed time. */
+    fixed_count: number
+    mttr_days: number | null
   }[]
   repos: {
     repo: string
@@ -1031,6 +1069,7 @@ export interface DependabotBurndown {
     breaches: number
     oldest_age_days: number
     oldest_alert_number: number
+    oldest_alert_kind: "dependabot" | "code_scanning"
   }[]
   repos_total: number
   trend: { date: string; critical: number; high: number; medium: number; low: number }[]
@@ -1241,6 +1280,8 @@ export interface SecretScanningResponse {
 export interface CreateIssueResponse {
   number: number
   html_url: string
+  /** An open issue for the same finding already existed, so nothing was created. */
+  existing?: boolean
 }
 
 export type NotificationKind =
@@ -1255,6 +1296,8 @@ export type NotificationKind =
   | "sla_breach"
   | "api_token_expiring"
   | "saved_token_health"
+  | "automation_failed"
+  | "destination_paused"
 
 export interface InstanceStatusRow {
   id: string
@@ -1344,6 +1387,14 @@ export interface DigestSettings {
   resolved_recipients: string[]
   available_recipients: string[]
   smtp_configured: boolean
+  last_sent_at?: string | null
+  last_sent_recipients?: number | null
+  /** A scheduled send failed for every recipient since the last one went out. */
+  last_failed_at?: string | null
+  /** UTC midnight of the day the next send is due; null when off or already due. */
+  next_due_at?: string | null
+  due_now?: boolean
+  skipped_recipients?: { email: string; reason: string }[]
 }
 
 export interface DigestPreview {
