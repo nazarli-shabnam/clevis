@@ -19,9 +19,6 @@ _RANK: dict[str, int] = {"read": 1, "write": 2, "admin": 3}
 WRITE_ONLY_PERMISSIONS: frozenset[str] = frozenset({"workflows"})
 
 # What every installation needs for the core security checks + dashboards to work.
-# Sourced from docs/self-hosting.md's setup step (contents/metadata/administration/
-# members read, the three alert-read grants for webhook ingestion, pull_requests/issues
-# read for the event webhooks, and actions read for workflow runs and the cache list).
 BASELINE_PERMISSIONS: dict[str, str] = {
     "metadata": "read",
     "contents": "read",

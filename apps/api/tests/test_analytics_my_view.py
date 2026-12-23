@@ -238,7 +238,6 @@ def test_my_view_search_failure_degrades_each_list_to_empty_and_flags_incomplete
     assert body["incomplete"] is True
 
 
-
 def _pr_item(n, repo="acme/api"):
     return {
         "number": n,

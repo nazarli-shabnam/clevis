@@ -156,7 +156,6 @@ def test_does_not_auto_fix_when_the_workflow_declares_write_permissions():
     assert result.findings and not result.fixable
 
 
-
 def _alias_bomb(levels=9, width=9):
     """YAML anchors where each level lists the previous one `width` times: a few hundred bytes that
     stand for width**levels elements once something expands them (str() of the parsed value does)."""
@@ -628,3 +627,10 @@ def test_the_response_lists_the_files_the_fix_pr_would_rewrite():
     ):
         resp = _run(None, "admin@example.com", 1, None, "acme", "api", False)
     assert resp.fixable and resp.fix_paths == ["a.yml", "b.yml"] and resp.pr_url is None
+
+
+@pytest.mark.parametrize("secrets_use", ["secrets: inherit", "env: { ALL: '${{ toJSON(secrets) }}' }"])
+def test_does_not_auto_fix_when_the_whole_secrets_context_is_passed_on(secrets_use):
+    text = _BAD_PRT + f"\n  call:\n    uses: ./.github/workflows/x.yml\n    {secrets_use}\n"
+    result = lint(WorkflowFile("w.yml", text, "sha1"))
+    assert result.findings and not result.fixable

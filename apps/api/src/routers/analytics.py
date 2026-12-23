@@ -1422,7 +1422,6 @@ async def _build_cockpit(owner: str, user: UserOut, db: Session, token: str, rec
 # every repo the token can see, so only token resolution is scoped to `owner`.
 
 
-
 def _my_login(client: GitHubClient, token: str, github_user_id: int | None) -> str | None:
     try:
         data = client.request("GET", "/user")
