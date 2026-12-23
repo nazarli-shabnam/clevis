@@ -2,6 +2,7 @@
 preview the content, and send a test to yourself. The scheduled send is services/digest_sweep.py."""
 
 import logging
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
@@ -11,7 +12,14 @@ from src.core.db import get_db
 from src.core.rate_limit import rate_limit
 from src.core.rbac import OrgContext, require_org_role
 from src.repositories import audit_repo
-from src.schemas.digest import DigestPreview, DigestSettings, DigestSettingsUpdate, DigestTestResult
+from src.schemas.digest import (
+    DigestPreview,
+    DigestSendResult,
+    DigestSettings,
+    DigestSettingsUpdate,
+    DigestTestResult,
+    SkippedRecipient,
+)
 from src.services import digest_service, digest_sweep, email, notifications
 
 logger = logging.getLogger(__name__)
@@ -26,15 +34,29 @@ def _instance_cadence() -> str:
 def _settings(db: Session, org) -> DigestSettings:
     instance = _instance_cadence()
     cadence = digest_sweep.effective_cadence(org.digest_enabled, None if instance == "off" else instance)
+    now = datetime.now(timezone.utc)
+    last_sent, last_count = digest_sweep.last_sent_info(db, org.tenant_id)
+    last_failed = digest_sweep.last_failed_at(db, org.tenant_id, last_sent)
+    resolved = sorted({r.lower() for r in digest_sweep.recipients_for(db, org.tenant_id, org.digest_recipients)})
+    next_due = digest_sweep.next_due_at(last_sent, digest_sweep._CADENCE_DAYS[cadence], now) if cadence else None
     return DigestSettings(
         enabled=org.digest_enabled,
         effective=cadence is not None,
         cadence=cadence,
         instance_cadence=instance,
         recipients=org.digest_recipients,
-        resolved_recipients=sorted({r.lower() for r in digest_sweep.recipients_for(db, org.tenant_id, org.digest_recipients)}),
+        resolved_recipients=resolved,
         available_recipients=sorted(notifications.verified_member_emails(db, org.tenant_id)),
         smtp_configured=email.is_configured(),
+        last_sent_at=last_sent,
+        last_sent_recipients=last_count,
+        last_failed_at=last_failed,
+        next_due_at=next_due,
+        due_now=cadence is not None and next_due is None,
+        skipped_recipients=[
+            SkippedRecipient(email=e, reason="No longer a verified member of this organization")
+            for e in sorted({str(r).lower() for r in (org.digest_recipients or [])} - set(resolved))
+        ],
     )
 
 
@@ -119,3 +141,40 @@ def send_test_digest(
         payload={"to": user.email}, tenant_id=ctx.org.tenant_id,
     )
     return DigestTestResult(sent_to=user.email)
+
+
+@router.post("/orgs/{org_login}/digest/send", response_model=DigestSendResult, dependencies=[Depends(rate_limit())])
+def send_digest_now(
+    ctx: OrgContext = Depends(require_org_role(min_role="admin")),
+    user: UserOut = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
+    """Email the current digest to every resolved recipient right now (the same addresses a scheduled send would
+    reach, each re-checked as a verified member). It does not count as the scheduled digest: the next scheduled
+    send keeps its date. Audited as ``digest.manual_sent`` with who it reached and who failed."""
+    if not email.is_configured():
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email (SMTP) is not configured on this server")
+    org = ctx.org
+    recipients = digest_sweep.recipients_for(db, org.tenant_id, org.digest_recipients)
+    if not recipients:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="There is nobody to send it to: no verified recipient is selected")
+    content = _build(db, org)
+    if content.is_empty:  # the scheduled sweep skips this state too
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="No scan has run yet, so there is no digest to send")
+    subject, body = digest_service.render_subject(content), digest_service.render_text(content)
+    sent: list[str] = []
+    failed: list[str] = []
+    for address in recipients:
+        try:
+            email.send_email(address, subject, body)
+            sent.append(address)
+        except Exception:
+            logger.exception("manual digest to %s failed", address)
+            failed.append(address)
+    audit_repo.write(
+        db, actor=user.email, action="digest.manual_sent", target=org.github_login,
+        payload={"sent": sent, "failed": failed}, tenant_id=org.tenant_id,
+    )
+    if not sent:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="The digest could not be sent to anyone")
+    return DigestSendResult(sent_to=sent, failed=failed)

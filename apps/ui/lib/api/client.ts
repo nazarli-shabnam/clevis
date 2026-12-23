@@ -239,12 +239,17 @@ async function post<T>(
   path: string,
   body: unknown,
   extraHeaders?: Record<string, string>,
+  timeoutMs?: number,
 ): Promise<T> {
-  const res = await fetchWithTimeout(`${BASE}${path}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", ...getAuthHeaders(), ...extraHeaders },
-    body: JSON.stringify(body),
-  })
+  const res = await fetchWithTimeout(
+    `${BASE}${path}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...getAuthHeaders(), ...extraHeaders },
+      body: JSON.stringify(body),
+    },
+    timeoutMs,
+  )
   return handleResponse<T>(res)
 }
 
@@ -1013,6 +1018,9 @@ export const api = {
     setDigest: (orgLogin: string, body: { enabled?: boolean | null; recipients?: string[] | null }) =>
       put<DigestSettings>(`/orgs/${encodeURIComponent(orgLogin)}/digest`, body),
     digestPreview: (orgLogin: string) => get<DigestPreview>(`/orgs/${encodeURIComponent(orgLogin)}/digest/preview`),
+    sendDigestNow: (orgLogin: string) =>
+      // One SMTP connection per recipient, so the send can outlast the usual 15 s deadline.
+      post<{ sent_to: string[]; failed: string[] }>(`/orgs/${encodeURIComponent(orgLogin)}/digest/send`, {}, undefined, 120_000),
     sendTestDigest: (orgLogin: string) => post<{ sent_to: string }>(`/orgs/${encodeURIComponent(orgLogin)}/digest/test`, {}),
     badge: (orgLogin: string) => get<{ enabled: boolean }>(`/orgs/${encodeURIComponent(orgLogin)}/badge`),
     setBadge: (orgLogin: string, enabled: boolean) =>

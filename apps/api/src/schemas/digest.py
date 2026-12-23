@@ -1,8 +1,14 @@
+from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, EmailStr, Field
 
 Cadence = Literal["weekly", "monthly"]
+
+
+class SkippedRecipient(BaseModel):
+    email: str
+    reason: str
 
 
 class DigestSettings(BaseModel):
@@ -17,6 +23,16 @@ class DigestSettings(BaseModel):
     # The addresses that may be chosen: the org's verified members.
     available_recipients: list[str]
     smtp_configured: bool
+    # Health of the scheduled digest, from its audit rows (``digest.sent`` / ``digest.failed``).
+    last_sent_at: datetime | None = None
+    last_sent_recipients: int | None = None
+    # A scheduled send has failed for every recipient since the last one went out.
+    last_failed_at: datetime | None = None
+    # When the next send becomes due (UTC midnight of the due day); None when it is not scheduled or is due now.
+    next_due_at: datetime | None = None
+    due_now: bool = False
+    # Chosen recipients that are left out of a send, and why (they are re-checked against the verified members).
+    skipped_recipients: list[SkippedRecipient] = []
 
 
 class DigestSettingsUpdate(BaseModel):
@@ -36,3 +52,8 @@ class DigestPreview(BaseModel):
 
 class DigestTestResult(BaseModel):
     sent_to: str
+
+
+class DigestSendResult(BaseModel):
+    sent_to: list[str]
+    failed: list[str]
