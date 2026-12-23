@@ -240,7 +240,10 @@ export function ApiTokensCard({ orgLogin }: { orgLogin: string }) {
   })
   const rotate = useMutation({
     mutationFn: async (old: ApiToken) => {
-      const data = await api.apiTokens.create(orgLogin, old.name, lifetimeDays(old))
+      // A token created before blank names were rejected can still carry a whitespace-only
+      // name; sending it back would now fail validation and leave Rotate unusable for it.
+      const replacementName = old.name.trim() ? old.name : "rotated-token"
+      const data = await api.apiTokens.create(orgLogin, replacementName, lifetimeDays(old))
       setCreated(data)
       setRotatedFrom(old)
       return withoutSecret(data)

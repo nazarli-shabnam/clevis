@@ -327,6 +327,17 @@ describe("ApiTokensCard", () => {
       expect(screen.getByRole("button", { name: "Rotate token ci-gate" })).toBeDisabled()
     })
 
+    it("rotates a legacy blank-named token under a valid replacement name", async () => {
+      // Blank names are rejected on create now, but a token stored before that rule can
+      // still have one; Rotate must not send it back and fail validation.
+      listMock.mockResolvedValue([token({ name: "   " })])
+      createMock.mockResolvedValue({ ...token({ id: 9, name: "rotated-token" }), token: "clv_x" })
+      renderCard()
+      fireEvent.click(await screen.findByRole("button", { name: /Rotate token/ }))
+      await waitFor(() => expect(createMock).toHaveBeenCalledWith("acme", "rotated-token", undefined))
+      expect(revokeMock).not.toHaveBeenCalled()
+    })
+
     it("rotates a never-expiring token into another one that never expires", async () => {
       listMock.mockResolvedValue([token({ name: "forever" })])
       createMock.mockResolvedValue({ ...token({ id: 9, name: "forever" }), token: "clv_x" })
