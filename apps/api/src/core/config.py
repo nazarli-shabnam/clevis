@@ -95,7 +95,10 @@ class Settings(BaseSettings):
         # whatever Origin the browser sent, so any site could read cookie-authenticated GETs (/auth/me, ...).
         if any(origin.strip() == "*" for origin in v):
             raise ValueError(CORS_WILDCARD_REJECTED)
-        return v
+        # An origin pasted from the address bar often ends in "/". Browsers send Origin without
+        # it, so a slashed entry never matches a preflight, and emailed links built on the first
+        # entry gain a double slash. Normalise once here so every consumer sees the bare origin.
+        return [origin.strip().rstrip("/") for origin in v]
 
     @field_validator("github_app_private_key")
     @classmethod

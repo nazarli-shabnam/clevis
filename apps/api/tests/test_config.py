@@ -42,3 +42,17 @@ def test_wildcard_cors_origin_is_rejected(origins):
 def test_explicit_cors_origins_are_accepted():
     s = _settings("x" * AUTH_SECRET_MIN_LENGTH, cors_origins=["https://ui.example.com"])
     assert s.cors_origins == ["https://ui.example.com"]
+
+
+@pytest.mark.parametrize(
+    "origins,expected",
+    [
+        (["https://ui.example.com/"], ["https://ui.example.com"]),
+        (["https://ui.example.com///", " http://localhost:3000/ "], ["https://ui.example.com", "http://localhost:3000"]),
+    ],
+)
+def test_cors_origins_trailing_slash_is_normalised(origins, expected):
+    # Browsers send Origin without a trailing slash, so a slashed entry would refuse every
+    # preflight; emailed links built on it would contain a double slash.
+    s = _settings("x" * AUTH_SECRET_MIN_LENGTH, cors_origins=origins)
+    assert s.cors_origins == expected
