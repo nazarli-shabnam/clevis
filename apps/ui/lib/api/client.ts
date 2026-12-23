@@ -13,6 +13,7 @@ import type {
   AutomationSchedules,
   DigestPreview,
   DigestSettings,
+  DroppedDelivery,
   NotificationDelivery,
   ScheduledScanSettings,
   ScheduledScanStatus,
@@ -1023,6 +1024,10 @@ export const api = {
     leave: (orgLogin: string) => del(`/orgs/${encodeURIComponent(orgLogin)}/members/me`),
   },
   ingestionHealth: (orgLogin: string) => get<IngestionHealth>(`/orgs/${encodeURIComponent(orgLogin)}/ingestion-health`),
+  droppedDeliveries: (orgLogin: string) =>
+    get<DroppedDelivery[]>(`/orgs/${encodeURIComponent(orgLogin)}/webhook-deliveries/dropped`),
+  reprocessDelivery: (orgLogin: string, id: number) =>
+    post<DroppedDelivery>(`/orgs/${encodeURIComponent(orgLogin)}/webhook-deliveries/${id}/reprocess`, {}),
   invitations: {
     // The caller's own pending invitations (empty until their email is verified).
     mine: () => get<MyInvitation[]>(`/invitations/mine`),

@@ -372,6 +372,17 @@ export interface IngestionHealth {
   last_membership_reconcile_at: string | null
 }
 
+/** A webhook delivery the event consumer gave up on, with why (null reason = dropped before it was recorded). */
+export interface DroppedDelivery {
+  id: number
+  event_type: string
+  received_at: string
+  drop_reason: "malformed_payload" | "missing_fields" | "too_many_failures" | "delivery_attempts_exceeded" | null
+  drop_error: string | null
+  /** False for a delivery dropped before the reason was recorded: it may have been dropped by an uninstall. */
+  reprocessable: boolean
+}
+
 export interface ScanHistoryEntry {
   id: number
   owner: string
