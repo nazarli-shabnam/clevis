@@ -203,13 +203,12 @@ describe("AppSidebar Invite members button", () => {
     expect(screen.queryByRole("link", { name: "Org settings" })).not.toBeInTheDocument();
   });
 
-  it("marks the Org settings link current on an org's settings page (#2050)", async () => {
+  it("marks Org settings as the current page on the org's settings route (#2050)", async () => {
     orgMemberships = [{ org_login: "acme", role: "admin" }];
     localStorage.setItem("default_org", "acme");
     mockPathname = "/settings/org/acme/settings";
     renderSidebar();
-    const link = await screen.findByRole("link", { name: "Org settings" });
-    expect(link).toHaveAttribute("aria-current", "page");
+    expect(await screen.findByRole("link", { name: "Org settings" })).toHaveAttribute("aria-current", "page");
     mockPathname = "/";
   });
 
