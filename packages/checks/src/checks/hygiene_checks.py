@@ -1,6 +1,7 @@
 """Repository-hygiene checks: CODEOWNERS, SECURITY.md, license, stale branches, unpinned Actions, a default-branch
 ruleset requiring review or status checks, protection rules on production environments, the organization's
-default workflow token permissions, and a required approving review on the default branch.
+default workflow token permissions, secret-scanning push protection, and a required approving review on the default
+branch.
 
 All informational (`CheckMetadata.informational`): they don't affect the score unless the instance
 opts in, and `analytics_service` only runs them at all when it will score them (see `run_all_checks`).
@@ -382,6 +383,53 @@ class ProductionEnvironmentProtected(_PerRepoCheck):
         return unprotected == 0, unprotected
 
 
+class SecretScanningPushProtection(Check):
+    """Whether secret-scanning push protection (blocking a push that contains a secret) is on.
+
+    Reads ``security_and_analysis.secret_scanning_push_protection`` from the repo list the scan already holds, so it
+    costs no GitHub calls. Like ``SecretScanningEnabled``, a repo whose ``security_and_analysis`` GitHub withheld
+    (the caller lacks admin on it) is unknown, not a pass."""
+
+    metadata = CheckMetadata(
+        check_id="repository_secret_scanning_push_protection",
+        title="Secret scanning push protection enabled",
+        severity="medium",
+        remediation=(
+            "Enable push protection so pushes containing secrets are blocked: repository Settings -> Advanced "
+            "Security -> Push protection (or enable it for every repository under the organization's "
+            "Code security settings)."
+        ),
+        informational=True,
+    )
+
+    def run(self, owner, token, base_url="https://api.github.com", repos=None, account_type="Organization") -> dict:
+        if repos is None:
+            repos = _gh._get_all_pages(base_url, f"/orgs/{owner}/repos", token)
+        active = [r for r in repos if not r.get("archived")]
+        if not active:
+            return {"status": "not_applicable", "value": {"enabled": 0, "total": 0}}
+        enabled = unknown = 0
+        disabled: list[str] = []
+        for repo in active:
+            sec = repo.get("security_and_analysis")
+            if not sec:
+                unknown += 1
+                continue
+            if (sec.get("secret_scanning_push_protection") or {}).get("status") == "enabled":
+                enabled += 1
+            else:
+                disabled.append(repo["name"])
+        total = enabled + len(disabled)
+        value = {"enabled": enabled, "total": total}
+        if unknown:
+            value["unknown"] = unknown
+        value = _gh._with_repos(value, disabled)
+        if total == 0 or (not disabled and unknown):
+            # A clean result from only the repos we could read (or from none of them) is not a pass.
+            return {"status": "error", "value": value}
+        return {"status": "fail" if disabled else "pass", "value": value}
+
+
 class OrgWorkflowTokenPermissions(Check):
     """The organization's default ``GITHUB_TOKEN`` permissions for workflows (one call, org level).
 
@@ -429,5 +477,6 @@ HYGIENE_CHECKS = (
     DefaultBranchRulesetRequired,
     ProductionEnvironmentProtected,
     DefaultBranchRequiresReview,
+    SecretScanningPushProtection,
     OrgWorkflowTokenPermissions,
 )
