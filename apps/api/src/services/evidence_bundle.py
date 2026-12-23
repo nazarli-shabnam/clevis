@@ -79,6 +79,7 @@ def _iso(value: datetime | None) -> str:
 _LEGACY_REPO_COUNTERS = {
     "repository_default_branch_protection_enabled": ("checked", "protected", "unknown"),
     "repository_secret_scanning_enabled": ("total", "enabled"),
+    "repository_secret_scanning_push_protection": ("total", "enabled"),
     "repository_code_scanning_alerts_clear": ("repos_with_alerts",),
     "repository_default_branch_no_force_push": ("force_push_allowed",),
 }
