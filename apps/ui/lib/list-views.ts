@@ -145,7 +145,6 @@ export const notificationsViewCodec: UrlViewCodec<NotificationsView> = {
       unreadOnly: p.get("unread") === "1",
     }
   },
-  },
 }
 
 // ── Activity: the heatmap week being drilled into ──────────────────────────────────────────────────────
