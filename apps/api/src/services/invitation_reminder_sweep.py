@@ -66,6 +66,7 @@ def run_invitation_reminder_sweep(db: Session) -> None:
                         continue  # regenerated, revoked or accepted since the marker was committed
                     email.send_invitation_reminder_email(address, org_login, f"{base}/invite/{token}")
                 except Exception:
+                    db.rollback()  # a lost connection must not fail every lookup after this one
                     logger.exception("invitation reminder failed for tenant %d", tenant_id)
         except Exception:
             db.rollback()

@@ -1755,7 +1755,7 @@ def test_sweep_pages_past_a_first_page_made_only_of_waiting_entries(pg_conn, red
         event_consumer._sweep_pending(conn, redis_client)
     finally:
         event_consumer._deferred.clear()
-    assert mins == ["-", "(100-0"]
+    assert mins == ["-", "(100-0", "500-0"]  # the last one re-checks the entry about to be dropped
     assert [d[2] for d in dropped] == ["500-0"]
 
 

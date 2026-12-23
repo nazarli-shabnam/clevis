@@ -320,6 +320,14 @@ def _mark_dropped(
 # Why each still-unacked entry last failed, so a drop for exhausted attempts can say more than the count.
 # Only the consumer thread touches it; a restart forgets it and the count message is used alone.
 _last_errors: dict[str, str] = {}
+# An entry a peer finishes is never popped here, so the oldest are evicted past this size.
+_LAST_ERRORS_MAX = 1000
+
+
+def _remember_error(entry_id: str, exc: Exception) -> None:
+    _last_errors[entry_id] = sanitize_error(exc)
+    if len(_last_errors) > _LAST_ERRORS_MAX:
+        del _last_errors[next(iter(_last_errors))]
 
 
 class TenantLockBusy(Exception):
@@ -714,6 +722,9 @@ def _sweep_pending(pg_conn: psycopg.Connection, redis_client: redis.Redis) -> No
     to_claim = [p["message_id"] for p in pending if p["times_delivered"] < _MAX_DELIVERY_ATTEMPTS]
 
     for message_id in to_drop:
+        # A peer may have dropped and acked it since the listing; an admin may then have reprocessed the row.
+        if not redis_client.xpending_range(_STREAM_KEY, _GROUP_NAME, min=message_id, max=message_id, count=1, idle=0):
+            continue
         log.error("stream entry %s exceeded %d delivery attempts, dropping", message_id, _MAX_DELIVERY_ATTEMPTS)
         for _entry_id, entry_fields in redis_client.xrange(_STREAM_KEY, min=message_id, max=message_id):
             row_id = entry_fields.get("delivery_row_id")
@@ -737,7 +748,7 @@ def _sweep_pending(pg_conn: psycopg.Connection, redis_client: redis.Redis) -> No
             _last_errors.pop(entry_id, None)
         except Exception as exc:
             log.exception("failed to process reclaimed stream entry %s", entry_id)
-            _last_errors[entry_id] = sanitize_error(exc)
+            _remember_error(entry_id, exc)
             _rollback_quietly(pg_conn)
 
 
@@ -776,7 +787,7 @@ def run() -> None:
                         try:
                             _dispatch(pg_conn, redis_client, entry_id, fields)
                         except Exception as exc:
-                            _last_errors[entry_id] = sanitize_error(exc)
+                            _remember_error(entry_id, exc)
                             # Left unacked on purpose; _sweep_pending reclaims it later. Roll back first so
                             # an aborted transaction doesn't poison the rest of the batch.
                             log.exception("failed to process stream entry %s", entry_id)
