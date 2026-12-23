@@ -500,7 +500,8 @@ def test_a_sync_close_is_marked_and_a_later_webhook_for_the_alert_clears_the_mar
 
     assert marked() is True
 
-    confirmed_at = fetched_before + timedelta(minutes=30)
+    # GitHub's own close happened before the sync noticed, so it is older than the inferred stamp.
+    confirmed_at = fetched_before - timedelta(minutes=30)
     with pg_conn.cursor() as cur:
         cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
         security_alerts_store.upsert_security_alert(

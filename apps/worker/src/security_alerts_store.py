@@ -23,6 +23,8 @@ def upsert_security_alert(
 
     Returns True iff a new row was inserted. The update only applies when the incoming
     `updated_at` is at least as new as the stored one (delivery order isn't guaranteed).
+    The exception is a row the sync closed on inference (`closed_by_sync`): its `updated_at` is the sync's
+    own time, so GitHub's closing event is accepted even though it is older.
     Caller must `SET app.tenant_id` on this connection first (RLS WITH CHECK).
     """
     cur.execute(
@@ -38,6 +40,7 @@ def upsert_security_alert(
             details = EXCLUDED.details,
             updated_at = EXCLUDED.updated_at
         WHERE EXCLUDED.updated_at >= security_alerts.updated_at
+           OR (security_alerts.details ? 'closed_by_sync' AND EXCLUDED.state <> 'open')
         RETURNING (xmax = 0) AS inserted
         """,
         {
