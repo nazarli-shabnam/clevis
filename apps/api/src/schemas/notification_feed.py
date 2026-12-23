@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field
 
 NotificationKind = Literal[
     "critical_alert", "score_drop", "job_failed", "permission_drift", "waiver_expired", "waiver_expiring", "waiver_request", "below_target", "sla_breach",
-    "api_token_expiring", "saved_token_health",
+    "api_token_expiring", "saved_token_health", "automation_failed",
 ]
 
 

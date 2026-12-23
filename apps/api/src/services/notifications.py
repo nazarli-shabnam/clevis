@@ -628,6 +628,26 @@ def notify_stale_prs(
     )
 
 
+def notify_scheduled_automation_failed(
+    db: Session, tenant_id: int, org_login: str, label: str, consecutive: int, reason: str | None, *, actor: str
+) -> None:
+    """An unattended automation run failed (``consecutive`` runs in a row). Same event as a rejected manual workflow
+    dispatch, so a destination subscribed to ``automation_failed`` hears about both."""
+
+    def render(safe) -> str:
+        why = f": {safe(reason)}" if reason else ""
+        return (
+            f"Clevis: scheduled {safe(label)} has failed {consecutive} time{'s' if consecutive != 1 else ''} "
+            f"in {safe(org_login)}{why}."
+        )
+
+    _notify_event(
+        db, tenant_id, org_login, EVENT_AUTOMATION_FAILED, render(_chat_safe),
+        {"org": org_login, "automation": label, "consecutive_failures": consecutive, "reason": reason},
+        actor=actor, plain_text=render(_plain_safe),
+    )
+
+
 def notify_automation_failed(
     db: Session, tenant_id: int, org_login: str, repo: str, failures: list[dict], *, actor: str = "system"
 ) -> None:

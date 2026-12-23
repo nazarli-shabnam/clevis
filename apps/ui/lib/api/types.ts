@@ -1274,6 +1274,7 @@ export type NotificationKind =
   | "sla_breach"
   | "api_token_expiring"
   | "saved_token_health"
+  | "automation_failed"
 
 export interface InstanceStatusRow {
   id: string
