@@ -1280,6 +1280,8 @@ export interface SecretScanningResponse {
 export interface CreateIssueResponse {
   number: number
   html_url: string
+  /** An open issue for the same finding already existed, so nothing was created. */
+  existing?: boolean
 }
 
 export type NotificationKind =

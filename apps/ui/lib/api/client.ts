@@ -664,7 +664,8 @@ export const api = {
   },
   issues: {
     // Needs `Issues: write`; a GitHub 403 surfaces as a 400. Admin-gated when `owner` is a connected Clevis org.
-    create: (owner: string, repo: string, body: { title: string; body: string }, token?: string) =>
+    // `check_id` makes it idempotent: an open issue already filed for that finding is returned with `existing: true`.
+    create: (owner: string, repo: string, body: { title: string; body: string; check_id?: string }, token?: string) =>
       post<CreateIssueResponse>(
         `/me/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues`,
         { ...body, token: token || undefined },
