@@ -26,7 +26,7 @@ import { toast } from "@/components/ui/toast"
 import Link from "next/link"
 import { api } from "@/lib/api/client"
 import { initialConfigValues, mergeSavedConfigValue } from "@/lib/config-values"
-import { CONFIG_FIELDS, CONFIG_GROUPS, limitsText, validateConfigValue, type ConfigField } from "@/lib/config-fields"
+import { CONFIG_FIELDS, CONFIG_GROUPS, limitsText, matchesConfigFilter, validateConfigValue, type ConfigField } from "@/lib/config-fields"
 import { SectionAnchor, SectionNav } from "@/components/section-nav"
 import { useAuth } from "@/lib/auth-context"
 import { tokenHealth } from "@/lib/token-health"
@@ -774,6 +774,9 @@ function InstanceConfigSection() {
   const [errors, setErrors] = useState<Record<string, string>>({})
   // Keys whose last save succeeded and that have not been edited since ("Saved" beside each one's button).
   const [justSaved, setJustSaved] = useState<Record<string, true>>({})
+  // The filter box and which groups' advanced fold the admin opened. Neither touches the edited values.
+  const [filter, setFilter] = useState("")
+  const [advancedOpen, setAdvancedOpen] = useState<Record<string, boolean>>({})
 
   useEffect(() => {
     if (config) setValues((prev) => initialConfigValues(prev, config))
@@ -924,6 +927,11 @@ function InstanceConfigSection() {
     )
   }
 
+  // Edited since the page loaded and different from what the server holds.
+  const isEdited = (field: ConfigField) => values[field.key] !== undefined && values[field.key] !== config?.[field.key]
+  const filtering = filter.trim() !== ""
+  const matchCount = CONFIG_FIELDS.filter((f) => matchesConfigFilter(f, filter)).length
+
   const header = (
     <div className="px-4 py-3 border-b border-border">
       <span className="section-label">Instance configuration</span>
@@ -956,14 +964,58 @@ function InstanceConfigSection() {
           retrying={isFetching}
         />
       )}
+      <div className="px-4 pt-3">
+        <label htmlFor="cfg-filter" className="sr-only">Filter settings</label>
+        <Input
+          id="cfg-filter"
+          type="search"
+          value={filter}
+          onChange={(e) => setFilter(e.target.value)}
+          placeholder="Filter settings, e.g. retention or digest"
+          className="max-w-sm text-xs"
+        />
+        {filtering && (
+          <p role="status" className="text-xs text-muted-foreground mt-1">
+            {matchCount === 0 ? "No settings match." : `${matchCount} ${matchCount === 1 ? "setting matches" : "settings match"}.`}
+          </p>
+        )}
+      </div>
       {CONFIG_GROUPS.map((group) => {
-        const fields = group.keys.flatMap((key) => CONFIG_FIELDS.filter((f) => f.key === key))
+        const fields = group.keys
+          .flatMap((key) => CONFIG_FIELDS.filter((f) => f.key === key))
+          .filter((f) => matchesConfigFilter(f, filter))
+        if (fields.length === 0) return null
+        const basic = fields.filter((f) => !f.advanced)
+        const advanced = fields.filter((f) => f.advanced)
+        // Never hide a field with an unsaved edit, and show every match while filtering.
+        const advancedShown = !!advancedOpen[group.id] || filtering || advanced.some(isEdited)
         return (
           <section key={group.id} aria-labelledby={`cfg-group-${group.id}`}>
             <h3 id={`cfg-group-${group.id}`} className="section-label px-4 pt-4 pb-1">
               {group.label}
             </h3>
-            <div className="divide-y divide-border">{fields.map(renderField)}</div>
+            <div className="divide-y divide-border">{basic.map(renderField)}</div>
+            {advanced.length > 0 && (
+              <>
+                <div className="px-4 py-2">
+                  <button
+                    type="button"
+                    aria-expanded={advancedShown}
+                    aria-controls={`cfg-advanced-${group.id}`}
+                    disabled={filtering || advanced.some(isEdited)}
+                    onClick={() => setAdvancedOpen((open) => ({ ...open, [group.id]: !open[group.id] }))}
+                    className="text-xs text-primary hover:underline disabled:text-muted-foreground disabled:no-underline"
+                  >
+                    {advancedShown ? "Hide" : "Show"} advanced ({advanced.length})
+                  </button>
+                </div>
+                {advancedShown && (
+                  <div id={`cfg-advanced-${group.id}`} className="divide-y divide-border">
+                    {advanced.map(renderField)}
+                  </div>
+                )}
+              </>
+            )}
           </section>
         )
       })}
