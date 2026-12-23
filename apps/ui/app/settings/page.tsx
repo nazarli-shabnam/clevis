@@ -904,7 +904,7 @@ function InstanceConfigSection() {
   const header = (
     <div className="px-4 py-3 border-b border-border">
       <span className="section-label">Instance configuration</span>
-      <p className="text-xs text-muted-foreground mt-0.5">Visible to instance owner only.</p>
+      <p className="text-xs text-muted-foreground mt-0.5">Workspace admins only.</p>
     </div>
   )
 

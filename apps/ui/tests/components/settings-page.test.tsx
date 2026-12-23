@@ -173,6 +173,9 @@ describe("SettingsPage", () => {
       expect(screen.getByText("Instance configuration", { selector: "span.section-label" })).toBeInTheDocument();
     });
     expect(screen.getByRole("button", { name: "Save Worker Poll Interval" })).toBeInTheDocument();
+    // There is no owner role; the API gates the config on the workspace admin (#2046).
+    expect(screen.getByText("Workspace admins only.")).toBeInTheDocument();
+    expect(screen.queryByText(/instance owner/i)).not.toBeInTheDocument();
   });
 
   it("keeps an unsaved display-name edit when the session user is re-set with the same name (#1233)", async () => {
