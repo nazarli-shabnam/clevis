@@ -28,6 +28,7 @@ import { api } from "@/lib/api/client"
 import { initialConfigValues, mergeSavedConfigValue, unsavedConfigKeys } from "@/lib/config-values"
 import { useUnsavedGuard } from "@/lib/use-unsaved-guard"
 import { CONFIG_FIELDS, CONFIG_GROUPS, limitsText, matchesConfigFilter, validateConfigValue, type ConfigField } from "@/lib/config-fields"
+import { CardSkeleton } from "@/components/card-skeleton"
 import { SectionAnchor, SectionNav } from "@/components/section-nav"
 import { useAuth } from "@/lib/auth-context"
 import { tokenHealth } from "@/lib/token-health"
@@ -317,9 +318,7 @@ function OrgMembershipsSection() {
       </div>
 
       {isLoading ? (
-        <div className="px-4 py-6 flex items-center gap-2 text-sm text-muted-foreground">
-          <CircleNotch className="size-3.5 animate-spin" /> Loading…
-        </div>
+        <CardSkeleton />
       ) : isError ? (
         <SectionError
           message={error instanceof Error ? error.message : "Failed to load organizations."}
@@ -486,9 +485,7 @@ function ConnectedOrgsSection() {
       )}
 
       {isLoading ? (
-        <div className="px-4 py-6 flex items-center gap-2 text-sm text-muted-foreground">
-          <CircleNotch className="size-3.5 animate-spin" /> Loading…
-        </div>
+        <CardSkeleton />
       ) : isError ? (
         <SectionError
           message="Failed to load connected accounts."
@@ -661,9 +658,7 @@ function SavedTokensSection() {
       </div>
 
       {isLoading ? (
-        <div className="px-4 py-6 flex items-center gap-2 text-sm text-muted-foreground">
-          <CircleNotch className="size-3.5 animate-spin" /> Loading…
-        </div>
+        <CardSkeleton />
       ) : isError ? (
         <SectionError
           message={error instanceof Error ? error.message : "Failed to load tokens."}
@@ -1000,8 +995,11 @@ function InstanceConfigSection() {
 
   if (isLoading) {
     return (
-      <div className="card px-4 py-6 flex items-center gap-2 text-sm text-muted-foreground">
-        <CircleNotch className="size-3.5 animate-spin" /> Loading config…
+      <div className="card">
+        <div className="px-4 py-3 border-b border-border">
+          <span className="section-label">Instance configuration</span>
+        </div>
+        <CardSkeleton rows={6} />
       </div>
     )
   }
