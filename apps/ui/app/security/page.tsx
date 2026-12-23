@@ -331,6 +331,15 @@ export default function SecurityPage() {
             return Array.isArray(repos) ? repos.filter((repo) => typeof repo === "string").join("; ") : ""
           },
         },
+        {
+          header: "repos_may_be_partial",
+          // Scans store at most 25 names per check, so a full list may have been cut.
+          value: ({ check }) => {
+            const value = check?.value
+            const repos = value && typeof value === "object" && "repos" in value ? value.repos : undefined
+            return check ? Array.isArray(repos) && repos.length >= 25 : ""
+          },
+        },
       ])
       const stamp = new Date().toISOString().slice(0, 10)
       downloadTextFile(`clevis-scan-history-${owner.trim()}-${stamp}.csv`, csv, "text/csv")
