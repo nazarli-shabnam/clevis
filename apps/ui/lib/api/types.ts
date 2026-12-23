@@ -212,7 +212,7 @@ export interface NotificationDestination {
   /** generic webhooks only: a signing secret is set. The URL and secret are never returned. */
   signed: boolean
   /** Delivery health from the last send attempt; `null` until the first one. */
-  last_status?: "ok" | "failed" | null
+  last_status?: "ok" | "failed" | "paused" | null
   last_error?: string | null
   last_attempt_at?: string | null
   consecutive_failures?: number
@@ -1285,6 +1285,7 @@ export type NotificationKind =
   | "api_token_expiring"
   | "saved_token_health"
   | "automation_failed"
+  | "destination_paused"
 
 export interface InstanceStatusRow {
   id: string

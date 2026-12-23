@@ -862,3 +862,84 @@ def test_a_failed_scheduled_automation_reaches_automation_failed_destinations(db
         )
     assert [c.args[0].id for c in send.call_args_list] == [hit.id]
     assert "PR nudge has failed 3 times" in send.call_args.args[2] and "NoGitHubTokenAvailable" in send.call_args.args[2]
+
+
+# --- auto-pause after repeated failures (#1408) ---------------------------------------------------------------------
+
+
+def _fail_n_times(db, org, n):
+    for _ in range(n):
+        with patch("src.services.notifications.send", return_value=(False, "HTTP 404")):
+            notifications.notify_waiver_expired(
+                db, org.tenant_id, "acme", [{"check_id": "c", "repos": None, "owner": "o", "reason": "r"}]
+            )
+        db.expire_all()
+
+
+def test_a_destination_is_paused_on_the_tenth_failed_send_in_a_row(db, acme):
+    org = acme["org"]
+    dest = _dest(db, org, events=("waiver_expired",))
+
+    _fail_n_times(db, org, notifications.PAUSE_AFTER_FAILURES - 1)
+    assert db.get(NotificationDestination, dest.id).enabled is True
+
+    _fail_n_times(db, org, 1)
+    paused = db.get(NotificationDestination, dest.id)
+    assert (paused.enabled, paused.last_status, paused.consecutive_failures) == (False, "paused", 10)
+    assert paused.last_error == "HTTP 404"
+    rows = db.query(AuditLog).filter(AuditLog.action == "notification.destination_paused").all()
+    assert len(rows) == 1 and json.loads(rows[0].payload)["destination_id"] == dest.id
+
+    with patch("src.services.notifications.send") as send:  # paused: no more outbound calls or audit noise
+        notifications.notify_waiver_expired(db, org.tenant_id, "acme", [{"check_id": "c", "repos": None, "owner": "o", "reason": "r"}])
+    send.assert_not_called()
+
+
+def test_a_success_resets_the_streak_so_a_flaky_destination_is_not_paused(db, acme):
+    org = acme["org"]
+    dest = _dest(db, org, events=("waiver_expired",))
+    _fail_n_times(db, org, 9)
+    with patch("src.services.notifications.send", return_value=(True, "HTTP 200")):
+        notifications.notify_waiver_expired(db, org.tenant_id, "acme", [{"check_id": "c", "repos": None, "owner": "o", "reason": "r"}])
+    db.expire_all()
+    _fail_n_times(db, org, 9)
+
+    assert db.get(NotificationDestination, dest.id).enabled is True
+
+
+def test_only_one_of_several_concurrent_failures_announces_the_pause(db, acme):
+    dest = _dest(db, acme["org"], events=("waiver_expired",))
+    db.query(NotificationDestination).filter(NotificationDestination.id == dest.id).update({"consecutive_failures": 12})
+    db.commit()
+
+    assert notification_repo.pause_if_failing(db, dest.id, 10) == 12  # the count it actually paused at
+    assert notification_repo.pause_if_failing(db, dest.id, 10) is None
+
+
+def test_a_paused_destination_keeps_its_marker_through_later_sends_and_a_url_change(db, acme):
+    admin = _client(db, acme["admin"])
+    dest_id = _create(admin, events=["waiver_expired"]).json()["id"]
+    _fail_n_times(db, acme["org"], 10)
+
+    notification_repo.record_delivery(db, dest_id, True, "HTTP 200")  # a test send, or one already in flight
+    notification_repo.record_delivery(db, dest_id, False, "HTTP 500")
+    row = db.query(NotificationDestination).filter(NotificationDestination.id == dest_id).one()
+    db.refresh(row)
+    assert (row.last_status, row.enabled, row.consecutive_failures) == ("paused", False, 10)
+    assert row.last_error != "HTTP 500"
+
+    with _public_dns():
+        out = admin.patch(f"/orgs/acme/notification-destinations/{dest_id}", json={"url": HOOK + "X"}).json()
+    assert (out["enabled"], out["last_status"]) == (False, "paused")
+
+
+def test_re_enabling_a_paused_destination_clears_its_failure_state(db, acme):
+    org = acme["org"]
+    dest = _dest(db, org, events=("waiver_expired",))
+    _fail_n_times(db, org, 10)
+    admin = _client(db, acme["admin"])
+
+    out = admin.patch(f"/orgs/acme/notification-destinations/{dest.id}", json={"enabled": True}).json()
+
+    assert (out["enabled"], out["last_status"], out["consecutive_failures"]) == (True, None, 0)
+

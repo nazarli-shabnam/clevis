@@ -271,6 +271,12 @@ function DestinationRow({ orgLogin, dest, selected, onToggle }: { orgLogin: stri
               {!dest.enabled ? " · paused" : ""}
             </span>
           </p>
+          {dest.last_status === "paused" && (
+            <p role="status" className="text-destructive">
+              Paused after {dest.consecutive_failures ?? "repeated"} failed sends in a row
+              {dest.last_error ? `: ${dest.last_error}` : ""}. Fix the destination, then switch it back on.
+            </p>
+          )}
           {dest.last_status === "failed" && (
             <p role="status" className="text-destructive">
               Failing{dest.consecutive_failures ? ` (${dest.consecutive_failures} in a row)` : ""}

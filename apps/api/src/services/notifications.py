@@ -343,6 +343,40 @@ def sent_payload(dest: NotificationDestination, event: str, ok: bool, detail: st
     return {"destination_id": dest.id, "kind": dest.kind, "event": event, "ok": ok, "detail": detail, "message": message}
 
 
+# After this many failed sends in a row a destination is paused (see notification_repo.pause_if_failing): a dead
+# webhook would otherwise be retried, and audited, on every alert forever.
+PAUSE_AFTER_FAILURES = 10
+
+
+def _record_delivery(
+    db: Session, dest: NotificationDestination, ok: bool, detail: str, tenant_id: int, org_login: str, actor: str
+) -> None:
+    """Record one send attempt; the failure that reaches PAUSE_AFTER_FAILURES pauses the destination and audits it."""
+    notification_repo.record_delivery(db, dest.id, ok, detail)
+    if ok:
+        return
+    # The pause and its audit row commit together: an audit failure undoes the pause, so the next failing send
+    # reaches the threshold again and retries both.
+    failures = notification_repo.pause_if_failing(db, dest.id, PAUSE_AFTER_FAILURES, commit=False)
+    if failures is None:
+        db.rollback()
+        return
+    try:
+        audit_repo.write(
+            db,
+            actor=actor,
+            action="notification.destination_paused",
+            target=org_login,
+            payload={"destination_id": dest.id, "kind": dest.kind, "consecutive_failures": failures, "error": detail[:300]},
+            tenant_id=tenant_id,
+            commit=False,
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+
 def notify_score_drop(
     db: Session, tenant_id: int, org_login: str, previous: int | None, current: int | None, *, actor: str = "system"
 ) -> None:
@@ -376,7 +410,7 @@ def notify_score_drop(
     for dest, (ok, detail) in zip(targets, results):
         if not ok:
             notification_repo.release_alert_claim(db, dest.id)
-        notification_repo.record_delivery(db, dest.id, ok, detail)
+        _record_delivery(db, dest, ok, detail, tenant_id, org_login, actor)
         audit_repo.write(
             db,
             actor=actor,
@@ -474,7 +508,7 @@ def _notify_event(
     with ThreadPoolExecutor(max_workers=_MAX_PARALLEL_SENDS) as pool:
         results = list(pool.map(lambda d: send(d, event, text_for(d), messages[d.id][2], email_allowed=allowed), targets))
     for dest, (ok, detail) in zip(targets, results):
-        notification_repo.record_delivery(db, dest.id, ok, detail)
+        _record_delivery(db, dest, ok, detail, tenant_id, org_login, actor)
         audit_repo.write(
             db,
             actor=actor,

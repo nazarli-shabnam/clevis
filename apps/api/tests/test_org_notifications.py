@@ -821,6 +821,62 @@ def test_the_item_can_be_dismissed_by_an_admin_only(db, world):
     assert item["read"] is True
 
 
+# --- paused destinations (#1408) ------------------------------------------------------------------------------------
+
+
+def _paused_destination(db, tenant_id, name="Slack #sec"):
+    from src.repositories import notification_repo
+
+    db.execute(text(f"SET app.tenant_id = {int(tenant_id)}"))  # the destination's RLS policy needs its own tenant
+    dest = notification_repo.create(
+        db, tenant_id=tenant_id, kind="slack", name=name, encrypted_url="v2:x", events=["score_drop"], min_score_drop=10, enabled=True
+    )
+    db.execute(
+        text(
+            "UPDATE notification_destinations SET enabled = false, last_status = 'paused', consecutive_failures = 10, "
+            "last_error = 'HTTP 404', last_attempt_at = now() WHERE id = :i"
+        ),
+        {"i": dest.id},
+    )
+    db.commit()
+    return dest.id
+
+
+def _paused_items(db, user):
+    return [i for i in _client(db, user).get("/orgs/acme/notifications").json()["items"] if i["kind"] == "destination_paused"]
+
+
+def test_a_paused_destination_is_an_admin_item_that_links_to_the_settings(db, world):
+    dest_id = _paused_destination(db, world["acme"].tenant_id)
+
+    (item,) = _paused_items(db, world["users"]["admin"])
+
+    assert item["id"] == f"destination_paused:{dest_id}"
+    assert item["title"] == "Slack #sec (slack) failed 10 times and was paused"
+    assert item["detail"] == "HTTP 404" and item["href"].endswith("/settings/org/acme/settings#notifications")
+    assert _paused_items(db, world["users"]["member"]) == []  # admin-only
+
+
+def test_re_enabling_or_another_orgs_pause_clears_the_item(db, world):
+    _paused_destination(db, world["globex"].tenant_id)
+    assert _paused_items(db, world["users"]["admin"]) == []
+
+    dest_id = _paused_destination(db, world["acme"].tenant_id)
+    db.execute(text("UPDATE notification_destinations SET enabled = true, last_status = NULL WHERE id = :i"), {"i": dest_id})
+    db.commit()
+    assert _paused_items(db, world["users"]["admin"]) == []
+
+
+def test_only_a_paused_destination_can_be_dismissed(db, world):
+    dest_id = _paused_destination(db, world["acme"].tenant_id)
+    admin = _client(db, world["users"]["admin"])
+    assert admin.post(f"/orgs/acme/notifications/destination_paused:{dest_id}/dismiss").status_code == 204
+
+    db.execute(text("UPDATE notification_destinations SET enabled = true, last_status = 'ok' WHERE id = :i"), {"i": dest_id})
+    db.commit()
+    assert admin.post(f"/orgs/acme/notifications/destination_paused:{dest_id}/dismiss").status_code == 404
+
+
 def test_snoozing_a_kind_hides_it_until_cancelled_and_only_for_the_caller(db, world):
     t = world["acme"].tenant_id
     _alert(db, t, number=1)
