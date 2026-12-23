@@ -1,10 +1,12 @@
 from datetime import datetime
+from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 
 class ApiTokenCreate(BaseModel):
-    name: str = Field(min_length=1, max_length=100)
+    # Stripped before the length check, so a spaces-only name is blank (422), not an invisible label.
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
     # Omit for a token that never expires (only revocation ends it).
     expires_in_days: int | None = Field(default=None, ge=1, le=3650)
 

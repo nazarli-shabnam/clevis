@@ -103,6 +103,13 @@ def test_create_returns_the_token_once_and_stores_only_its_hash(db, acme):
     assert body["token"] not in log.payload
 
 
+def test_create_rejects_a_blank_name_and_strips_surrounding_spaces(db, acme):
+    client = _client(db, acme["admin"])
+    assert client.post("/orgs/acme/api-tokens", json={"name": "   "}).status_code == 422
+    resp = client.post("/orgs/acme/api-tokens", json={"name": "  ci  "})
+    assert resp.status_code == 201 and resp.json()["name"] == "ci"
+
+
 def test_management_requires_org_admin(db, acme):
     client = _client(db, acme["member"])
     assert client.post("/orgs/acme/api-tokens", json={"name": "ci"}).status_code == 403

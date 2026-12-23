@@ -207,6 +207,17 @@ def test_create_stores_encrypted_url_and_never_returns_it(db, acme):
     assert HOOK not in log.payload
 
 
+def test_create_and_update_reject_a_blank_name_and_strip_surrounding_spaces(db, acme):
+    client = _client(db, acme["admin"])
+    assert _create(client, name="   ").status_code == 422
+    created = _create(client, name="  alerts  ")
+    assert created.status_code == 201 and created.json()["name"] == "alerts"
+    url = f"/orgs/acme/notification-destinations/{created.json()['id']}"
+    assert client.patch(url, json={"name": "   "}).status_code == 422
+    patched = client.patch(url, json={"name": "  renamed  "})
+    assert patched.status_code == 200 and patched.json()["name"] == "renamed"
+
+
 def test_create_requires_admin(db, acme):
     assert _create(_client(db, acme["member"])).status_code == 403
 
