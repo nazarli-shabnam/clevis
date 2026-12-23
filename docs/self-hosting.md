@@ -389,6 +389,7 @@ To restore onto a fresh volume: set the same `.env` (the same `DB_*`, `API_DB_PA
 
 ## Observability
 
+- All Compose services use Docker’s `json-file` driver. Each container rotates its logs at `10m` and keeps at most three files, including the active log.
 - The API has request-ID-tagged logs and a health endpoint at `/healthz`.
 - The worker logs each job's outcome (done/failed) as it processes the queue.
 
