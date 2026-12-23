@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from src.core.auth import UserOut, require_auth
 from src.core.db import ActivitySyncCursor, AuditLog, OrgMembershipSyncCursor, RepoEventDailyCount, User, WebhookDelivery, get_db, set_session_user
+from src.core.rate_limit import _buckets
 from src.repositories import installation_repo, org_membership_repo, org_repo
 from src.routers.ingestion_health import router
 
@@ -34,6 +35,13 @@ def _client(db, user: UserOut) -> TestClient:
     app.dependency_overrides[get_db] = lambda: db
     app.include_router(router)
     return TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def _reset_rate_limiter():
+    _buckets.clear()
+    yield
+    _buckets.clear()
 
 
 @pytest.fixture()
@@ -252,6 +260,11 @@ def test_reprocess_leaves_the_row_dropped_when_the_queue_is_down(db, org, admin,
     row = db.get(WebhookDelivery, row_id)
     assert (row.status, row.drop_reason) == ("dropped", "missing_fields")
     assert db.query(AuditLog).filter(AuditLog.action == "webhook_delivery.reprocess").count() == 0
+
+
+@pytest.mark.parametrize("row_id", [0, 2_147_483_648, 99_999_999_999_999_999_999])
+def test_reprocess_rejects_an_id_outside_the_column_range(db, org, admin, row_id):
+    assert _client(db, admin).post(f"/orgs/acme/webhook-deliveries/{row_id}/reprocess").status_code == 422
 
 
 def test_reprocess_only_accepts_this_orgs_dropped_rows(db, org, admin):

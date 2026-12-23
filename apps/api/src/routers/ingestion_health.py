@@ -23,6 +23,7 @@ from src.core.db import (
     WebhookDelivery,
     get_db,
 )
+from src.core.path_params import RowId
 from src.core.rate_limit import rate_limit
 from src.core.rbac import OrgContext, require_org_role
 from src.core.redis_client import get_redis_client
@@ -199,7 +200,7 @@ def list_dropped_deliveries(
     dependencies=[Depends(rate_limit())],
 )
 def reprocess_dropped_delivery(
-    delivery_row_id: int,
+    delivery_row_id: RowId,
     ctx: OrgContext = Depends(require_org_role(min_role="admin")),
     user: UserOut = Depends(require_auth),
     db: Session = Depends(get_db),
