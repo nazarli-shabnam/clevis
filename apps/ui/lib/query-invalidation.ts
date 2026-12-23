@@ -32,5 +32,7 @@ export function invalidateScanData(queryClient: QueryClient, owner: string) {
   ]) {
     queryClient.invalidateQueries({ queryKey: [key, owner] })
   }
+  // Keyed by the lower-cased login (GitHub logins are case-insensitive), like the banner's own query.
+  queryClient.invalidateQueries({ queryKey: ["analytics.scheduled-scan-status", owner.toLowerCase()] })
   queryClient.invalidateQueries({ queryKey: notificationsKey(owner) })
 }

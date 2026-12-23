@@ -93,6 +93,7 @@ import type {
   RepoSecurityRow,
   SecurityMatrixResponse,
   UserSessionOut,
+  SignInActivityOut,
   GithubInstallationHealth,
   AdminUserOut,
   SyncInstallationsResponse,
@@ -1106,6 +1107,10 @@ export const api = {
     disable: (id: number) => post<{ ok: boolean }>(`/auth/admin/users/${id}/disable`, {}),
     enable: (id: number) => post<{ ok: boolean }>(`/auth/admin/users/${id}/enable`, {}),
     remove: (id: number) => del(`/auth/admin/users/${id}`),
+    /** Needs the acting admin's password. `demoteSelf` hands the role over instead of adding a second admin. */
+    makeAdmin: (id: number, password: string, demoteSelf: boolean) =>
+      post<{ ok: boolean }>(`/auth/admin/users/${id}/make-admin`, { password, demote_self: demoteSelf }),
+    revokeAdmin: (id: number, password: string) => post<{ ok: boolean }>(`/auth/admin/users/${id}/revoke-admin`, { password }),
   },
   diagnostics: {
     get: () => get<DiagnosticCheck[]>("/admin/diagnostics"),
@@ -1175,6 +1180,9 @@ export const api = {
     revokeSessions: () => post<{ ok: boolean }>("/auth/me/revoke-sessions", {}),
     // Sessions Clevis has a record of, most recently used first.
     sessions: () => get<UserSessionOut[]>("/auth/me/sessions"),
+    // The caller's own auth.* events, newest first; `beforeId` pages back from the oldest id seen.
+    activity: (limit = 20, beforeId?: number) =>
+      get<SignInActivityOut[]>(`/auth/me/activity?limit=${limit}${beforeId !== undefined ? `&before_id=${beforeId}` : ""}`),
     // Ends one other session; 204. The current session is refused (use logout).
     revokeSession: (id: string) => del(`/auth/me/sessions/${encodeURIComponent(id)}`),
     mfaStatus: () => get<{ enabled: boolean; recovery_codes_remaining: number }>("/auth/me/mfa"),

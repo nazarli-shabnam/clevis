@@ -153,6 +153,10 @@ class CheckChange(BaseModel):
     status: str
     # Repos named by the check's latest result (capped); empty when the check does not report them.
     repos: list[str] = []
+    # First scan of the check's current uninterrupted failing streak (errored scans do not break it); None for a
+    # check that is not failing. `failing_since_capped`: the streak runs to the oldest scan read, so it began earlier.
+    failing_since: datetime | None = None
+    failing_since_capped: bool = False
 
 
 class ScanChangesResponse(BaseModel):
