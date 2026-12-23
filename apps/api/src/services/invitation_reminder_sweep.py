@@ -27,7 +27,6 @@ REMINDER_WINDOW = timedelta(hours=24)
 def run_invitation_reminder_sweep(db: Session) -> None:
     if not email.is_configured():
         return
-    now = datetime.now(timezone.utc)
     base = settings.cors_origins[0] if settings.cors_origins else ""
     # tenants has no RLS (identity table) -- read freely, then scope per tenant below.
     tenants = db.execute(
@@ -39,6 +38,7 @@ def run_invitation_reminder_sweep(db: Session) -> None:
             set_session_tenant(db, tenant_id)
             if not try_acquire_sweep_slot(db, _SWEEP_KEY, tenant_id):
                 continue
+            now = datetime.now(timezone.utc)  # per tenant: sending the earlier ones takes time
             due = (
                 db.query(Invitation)
                 .filter(
@@ -48,13 +48,17 @@ def run_invitation_reminder_sweep(db: Session) -> None:
                     Invitation.expires_at > now,
                     Invitation.expires_at <= now + REMINDER_WINDOW,
                 )
+                # A row being regenerated or revoked right now is left for the next tick, not sent with its old token.
+                .with_for_update(skip_locked=True)
                 .all()
             )
-            reminders = [(i.email, f"{base}/invite/{i.token}") for i in due]
+            reminders = [(i.email, f"{base}/invite/{i.token}", i.expires_at) for i in due]
             for invitation in due:
                 invitation.reminder_sent_at = now
             db.commit()  # the markers land first (and release the advisory slot): the emails are best-effort
-            for address, link in reminders:
+            for address, link, expires_at in reminders:
+                if expires_at <= datetime.now(timezone.utc):
+                    continue  # lapsed while the earlier emails were going out
                 try:
                     email.send_invitation_reminder_email(address, org_login, link)
                 except Exception:

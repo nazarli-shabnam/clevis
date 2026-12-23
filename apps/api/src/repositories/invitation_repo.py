@@ -23,14 +23,13 @@ def lifetime_days() -> int:
     return min(90, max(1, days))
 
 
-def _expiry() -> datetime:
-    return datetime.now(timezone.utc) + timedelta(days=lifetime_days())
-
-
-def _reminder_owed() -> datetime | None:
-    """The initial ``reminder_sent_at`` of a new or reissued invitation: NULL (a reminder is owed), except that with
-    a lifetime of one day or less the 24 h before expiry is the whole lifetime, so none is owed."""
-    return datetime.now(timezone.utc) if lifetime_days() <= 1 else None
+def _new_lifetime() -> tuple[datetime, datetime | None]:
+    """``(expires_at, reminder_sent_at)`` of a new or reissued invitation, from one read of the lifetime. The marker
+    is NULL (a reminder is owed), except that with a lifetime of one day or less the 24 h before expiry is the whole
+    lifetime, so none is owed."""
+    days = lifetime_days()
+    now = datetime.now(timezone.utc)
+    return now + timedelta(days=days), now if days <= 1 else None
 
 
 class DuplicatePendingInvitation(Exception):
@@ -68,14 +67,15 @@ def create(
     commit (or roll back) together."""
     _expire_lapsed(db, org_id, email)
     tenant = tenant_repo.get_or_create_org_tenant(db, org_id, commit=commit)
+    expires_at, reminder_sent_at = _new_lifetime()
     invitation = Invitation(
         org_id=org_id,
         email=email,
         token=secrets.token_urlsafe(32),
         status="pending",
         invited_by_user_id=invited_by_user_id,
-        expires_at=_expiry(),
-        reminder_sent_at=_reminder_owed(),
+        expires_at=expires_at,
+        reminder_sent_at=reminder_sent_at,
         tenant_id=tenant.id,
     )
     db.add(invitation)
@@ -103,8 +103,7 @@ def reissue(db: Session, invitation: Invitation) -> Invitation:
     committing: the caller commits the rotation together with its audit row."""
     _expire_lapsed(db, invitation.org_id, invitation.email, exclude_id=invitation.id)
     invitation.token = secrets.token_urlsafe(32)
-    invitation.expires_at = _expiry()
-    invitation.reminder_sent_at = _reminder_owed()
+    invitation.expires_at, invitation.reminder_sent_at = _new_lifetime()
     invitation.status = "pending"
     try:
         db.flush()
