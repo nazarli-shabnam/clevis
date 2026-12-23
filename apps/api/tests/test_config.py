@@ -30,7 +30,9 @@ def test_rejected_auth_secret_is_not_echoed_in_the_validation_error():
     assert "short-secret-xyz" not in str(exc.value)
 
 
-@pytest.mark.parametrize("origins", [["*"], ["https://ui.example.com", " * "]])
+@pytest.mark.parametrize(
+    "origins", [["*"], ["https://ui.example.com", " * "], ["*/"], ["https://ui.example.com", " *// "]]
+)
 def test_wildcard_cors_origin_is_rejected(origins):
     # With allow_credentials, a "*" entry makes Starlette echo any Origin back, so any site could read
     # cookie-authenticated responses.
