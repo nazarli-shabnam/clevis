@@ -47,6 +47,7 @@ vi.mock("@/lib/api/client", () => ({
     },
     githubApp: { status: (...args: unknown[]) => githubAppStatusMock(...args) },
     adminUsers: { list: () => Promise.resolve([]) },
+    diagnostics: { get: () => Promise.resolve([]) },
     instanceStatus: { get: () => Promise.resolve({ checked_at: 1, rows: [], recent_failures: [] }) },
     config: {
       getAll: (...args: unknown[]) => configGetAllMock(...args),
@@ -734,6 +735,7 @@ describe("SettingsPage", () => {
         ["Users", "#users"],
         ["Saved tokens", "#tokens"],
         ["Instance configuration", "#instance"],
+        ["Diagnostics", "#diagnostics"],
       ]);
       // The nav is grouped by audience (#2051).
       const nav = screen.getByRole("navigation", { name: "Settings sections" });

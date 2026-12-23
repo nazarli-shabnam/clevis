@@ -14,6 +14,7 @@ import { PermissionDriftNotice } from "@/components/permission-drift-notice"
 import { PendingInstallationsCard } from "@/components/pending-installations-card"
 import { GithubAppSetupCard } from "@/components/github-app-setup-card"
 import { AdminUsersCard } from "@/components/admin-users-card"
+import { DiagnosticsCard } from "@/components/diagnostics-card"
 import { InstanceStatusCard } from "@/components/instance-status-card"
 import { GithubLinkField, githubLinkErrorMessage } from "@/components/github-link-field"
 import { NewDeviceNoticeField } from "@/components/new-device-notice-field"
@@ -1121,6 +1122,7 @@ const SECTIONS = [
   { id: "users", label: "Users", group: "Instance (admin only)", adminOnly: true },
   { id: "tokens", label: "Saved tokens", group: "Instance (admin only)", adminOnly: true },
   { id: "instance", label: "Instance configuration", group: "Instance (admin only)", adminOnly: true },
+  { id: "diagnostics", label: "Diagnostics", group: "Instance (admin only)", adminOnly: true },
 ] as const
 
 export default function SettingsPage() {
@@ -1238,6 +1240,11 @@ export default function SettingsPage() {
         {admin && (
           <SectionAnchor id="instance">
             <InstanceConfigSection />
+          </SectionAnchor>
+        )}
+        {admin && (
+          <SectionAnchor id="diagnostics">
+            <DiagnosticsCard />
           </SectionAnchor>
         )}
         <SectionAnchor id="delete-account">

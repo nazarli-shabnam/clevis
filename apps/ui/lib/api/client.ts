@@ -65,6 +65,7 @@ import type {
   InvitationCreateResponse,
   InvitationOut,
   InvitationPreview,
+  DiagnosticCheck,
   JobOut,
   PausedSync,
   MyJobOut,
@@ -1129,6 +1130,9 @@ export const api = {
     makeAdmin: (id: number, password: string, demoteSelf: boolean) =>
       post<{ ok: boolean }>(`/auth/admin/users/${id}/make-admin`, { password, demote_self: demoteSelf }),
     revokeAdmin: (id: number, password: string) => post<{ ok: boolean }>(`/auth/admin/users/${id}/revoke-admin`, { password }),
+  },
+  diagnostics: {
+    get: () => get<DiagnosticCheck[]>("/admin/diagnostics"),
   },
   githubApp: {
     status: () => get<GithubAppStatus>("/github-app"),
