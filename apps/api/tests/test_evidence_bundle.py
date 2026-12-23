@@ -531,6 +531,11 @@ def test_evidence_distinguishes_rejected_names_from_duplicates(
             "unknown",
         ),
         (
+            "default_branch_protection_enabled",
+            {"repos": ["api"], "checked": 0, "protected": 1},
+            "unknown",
+        ),
+        (
             "secret_scanning_enabled",
             {"repos": ["api"], "total": 25, "enabled": 0, "affected_repo_count": 26},
             "unknown",

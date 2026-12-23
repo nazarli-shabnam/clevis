@@ -126,11 +126,9 @@ def _repos_truncated(
     ]
     if any(not _valid_repo_count(count) for count in (*counters, *bounds)):
         return "unknown"
-    historical = (
-        counters[0] - sum(counters[1:])
-        if counters and len(counters) == len(fields)
-        else None
-    )
+    if counters and len(counters) != len(fields):
+        return "unknown"
+    historical = counters[0] - sum(counters[1:]) if counters else None
     if historical is not None:
         if historical < 0 or any(historical > bound for bound in bounds):
             return "unknown"
