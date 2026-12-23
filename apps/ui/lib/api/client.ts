@@ -66,6 +66,7 @@ import type {
   InvitationOut,
   InvitationPreview,
   JobOut,
+  PausedSync,
   MyJobOut,
   HygieneScoringSettings,
   TargetScore,
@@ -696,6 +697,12 @@ export const api = {
       return get<JobOut[]>(`/orgs/${encodeURIComponent(org)}/jobs${suffix ? `?${suffix}` : ""}`)
     },
     get: (jobId: number) => get<JobOut>(`/jobs/${jobId}`),
+    /** Org admin: cancel a job no worker has claimed yet (409 once it started). */
+    cancel: (org: string, jobId: number) => post<JobOut>(`/orgs/${encodeURIComponent(org)}/jobs/${jobId}/cancel`, {}),
+    /** Org admin: run a failed backfill or membership reconcile again now; resolves with the new job. */
+    retry: (org: string, jobId: number) => post<JobOut>(`/orgs/${encodeURIComponent(org)}/jobs/${jobId}/retry`, {}),
+    /** Org admin: background syncs waiting out a failure, with when their sweep tries again. */
+    syncStatus: (org: string) => get<PausedSync[]>(`/orgs/${encodeURIComponent(org)}/sync-status`),
     // The caller's own scans, bulk fixes and cache clears in this org over the last 7 days (any org member).
     mine: (org: string) => get<MyJobOut[]>(`/orgs/${encodeURIComponent(org)}/jobs/mine`),
   },
