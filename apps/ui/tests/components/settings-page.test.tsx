@@ -544,6 +544,27 @@ describe("SettingsPage", () => {
     });
   });
 
+  it("links straight to each org settings section for every org the caller administers (#2050)", async () => {
+    orgsMineMock.mockResolvedValue([
+      { org_login: "acme", role: "admin", source: "github" },
+      { org_login: "globex", role: "member", source: "github" },
+    ]);
+    installationsListMock.mockResolvedValue([]);
+    tokensListMock.mockResolvedValue([]);
+    configGetAllMock.mockResolvedValue({ worker_poll_seconds: "5", registration_enabled: "true" });
+
+    renderPage();
+
+    const scanning = await screen.findByRole("link", { name: "Scanning for acme" });
+    expect(scanning).toHaveAttribute("href", "/settings/org/acme/settings#scanning");
+    expect(screen.getByRole("link", { name: "Notifications and digest for acme" })).toHaveAttribute(
+      "href",
+      "/settings/org/acme/settings#notifications",
+    );
+    // A plain member has nothing to change there, so no shortcut for that org.
+    expect(screen.queryByRole("link", { name: "Scanning for globex" })).not.toBeInTheDocument();
+  });
+
   describe("instance configuration form (#1282)", () => {
     function arrange(config: Record<string, string> = { worker_poll_seconds: "5", registration_enabled: "true" }) {
       orgsMineMock.mockResolvedValue([]);

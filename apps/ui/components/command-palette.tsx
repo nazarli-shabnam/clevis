@@ -11,7 +11,7 @@ import { toast } from "@/components/ui/toast"
 import { notificationsKey } from "@/lib/use-notifications"
 import { useActiveScope } from "@/lib/active-scope"
 import { useAuth } from "@/lib/auth-context"
-import { membersHref } from "@/lib/members-href"
+import { membersHref, orgSettingsHref } from "@/lib/members-href"
 import { NAV_GROUPS } from "@/lib/nav-items"
 import { chordFor } from "@/lib/shortcuts"
 import { rankCommands, type Command } from "@/lib/command-palette"
@@ -96,6 +96,8 @@ export function CommandPalette() {
         href: item.href === "/collaborators" ? membersHref(memberships, scope) : item.href,
       }))
     pages.push({ id: "page:/settings", kind: "page", label: "Settings", hint: "", href: "/settings" })
+    const orgSettings = orgSettingsHref(memberships, scope)
+    if (orgSettings) pages.push({ id: "page:org-settings", kind: "page", label: "Org settings", hint: "", href: orgSettings })
 
     // Offered only where the caller's role allows them: org actions to members of the active org (the API
     // still enforces it), the audit log to workspace admins (it 403s for everyone else).
