@@ -8,7 +8,6 @@ export function useMe(options?: { enabled?: boolean }) {
     queryKey: ME_QUERY_KEY,
     queryFn: () => api.auth.me(),
     enabled: options?.enabled,
-    retry: false,
     staleTime: 60_000,
   })
 }
