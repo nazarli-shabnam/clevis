@@ -57,5 +57,5 @@ The script uses only the Python standard library, so it also works as a plain CL
 ## Score badge
 
 Opt in per org with `PUT /orgs/{org}/badge` (`{"enabled": true}`), then embed
-`https://<your-clevis>/badges/<org>/score.svg`. The badge shows only the bare score; disabled, unknown and
-never-scanned orgs all return the same 404.
+`https://<your-clevis>/badges/<org>/score.svg`. The badge shows only the bare score. An enabled but never-scanned org
+shows a grey "unknown" badge; disabled and unknown orgs return 404.
