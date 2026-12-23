@@ -8,6 +8,19 @@ function adminOrgFor(memberships: MyOrgMembership[], scope: ActiveScope | null):
   return adminOrgs.find((m) => scope?.kind === "org" && m.org_login.toLowerCase() === scope.login.toLowerCase()) ?? adminOrgs[0]
 }
 
+// The login of the org whose settings the caller can change: the active org if they admin it, else the first they admin.
+export function adminOrgLogin(memberships: MyOrgMembership[], scope: ActiveScope | null): string | null {
+  return adminOrgFor(memberships, scope)?.org_login ?? null
+}
+
+// The org settings page (scanning, alerts, automation, waivers, access). Only an admin may change an org's
+// settings, so this is the active-scope org if admin, else the first admin org, else null (a plain member or a
+// personal-only user has nothing to open there).
+export function orgSettingsHref(memberships: MyOrgMembership[], scope: ActiveScope | null, section?: string): string | null {
+  const target = adminOrgFor(memberships, scope)
+  return target ? `/settings/org/${encodeURIComponent(target.org_login)}/settings${section ? `#${section}` : ""}` : null
+}
+
 // Where to send someone to invite people. Inviting is admin-only on the backend, so this is the
 // active-scope org if admin, else the first admin org, else /settings.
 export function inviteMembersHref(memberships: MyOrgMembership[], scope: ActiveScope | null): string {

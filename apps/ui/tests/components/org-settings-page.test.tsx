@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -45,8 +45,12 @@ vi.mock("@/lib/api/client", () => ({
     tokens: { resolve: vi.fn().mockRejectedValue(new Error("no saved token")) },
   },
 }));
+vi.mock("@/lib/use-org-section-summaries", () => ({
+  useOrgSectionSummaries: () => ({ access: "3 active API tokens", scanning: null, notifications: null, automation: null, waivers: null, health: null }),
+}));
 vi.mock("@/lib/use-digest-settings", () => ({ useDigestSettings: () => ({ data: undefined }) }));
 
+import { settingsCommands } from "@/lib/settings-palette";
 import OrgSettingsPage from "@/app/settings/org/[login]/settings/page";
 import OrgMembersPage from "@/app/settings/org/[login]/members/page";
 
@@ -63,6 +67,26 @@ describe("org Settings page (#1130)", () => {
   });
   afterEach(cleanup);
 
+  it("shows each section's summary and lets a section collapse without unmounting its cards (#2052)", async () => {
+    renderWith(<OrgSettingsPage />);
+    await screen.findByTestId("hygiene");
+
+    const toggle = screen.getByRole("button", { name: /Members and access/ });
+    expect(toggle).toHaveTextContent("3 active API tokens");
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    // Hidden, not removed: a form being edited in a collapsed card keeps what was typed.
+    expect(document.getElementById("access-body")).toHaveAttribute("hidden");
+    expect(screen.getByTestId("api-tokens")).toBeInTheDocument();
+
+    // A link to the section opens it again.
+    window.location.hash = "#access";
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+    await waitFor(() => expect(toggle).toHaveAttribute("aria-expanded", "true"));
+  });
+
   it("groups every org setting under a section with an anchor in the section nav", async () => {
     renderWith(<OrgSettingsPage />);
     await screen.findByTestId("hygiene");
@@ -78,8 +102,18 @@ describe("org Settings page (#1130)", () => {
     for (const [id, cards] of Object.entries(sections)) {
       const section = document.getElementById(id)!;
       for (const c of cards) expect(section.querySelector(`[data-testid="${c}"]`)).not.toBeNull();
-      expect(screen.getByRole("link", { name: new RegExp(`^${section.querySelector("h2")!.textContent}$`) })).toHaveAttribute("href", `#${id}`);
+      expect(screen.getByRole("link", { name: new RegExp(`^${section.querySelector("h2 button > span:nth-of-type(1)")!.textContent}$`) })).toHaveAttribute("href", `#${id}`);
     }
+  });
+
+  it("has an anchor for every org Settings entry the command palette offers (#2055)", async () => {
+    renderWith(<OrgSettingsPage />);
+    await screen.findByTestId("hygiene");
+    const orgEntries = settingsCommands({ isWorkspaceAdmin: false, org: "acme" }).filter((c) =>
+      c.href?.startsWith("/settings/org/"),
+    );
+    expect(orgEntries.length).toBe(6);
+    for (const cmd of orgEntries) expect(document.getElementById(String(cmd.href).split("#")[1]), String(cmd.href)).not.toBeNull();
   });
 
   it("explains to a plain member that settings are admin-only, mounting no card", async () => {
