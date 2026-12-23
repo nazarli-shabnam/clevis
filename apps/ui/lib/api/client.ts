@@ -817,10 +817,12 @@ export const api = {
       }),
   },
   github: {
-    events: (org: string, token: string, perPage = 30) =>
+    // window: only events on these UTC days (yyyy-mm-dd, inclusive), e.g. one heatmap week.
+    events: (org: string, token: string, perPage = 30, window?: { since: string; until: string }) =>
       post<OrgEventsResponse>(`/github/orgs/${encodeURIComponent(org)}/events`, {
         token: token || undefined,
         per_page: perPage,
+        ...(window ? { since: window.since, until: window.until } : {}),
       }),
     // Rollup of webhook-ingested events: no GitHub call, no token, so it is cheap to poll or stream.
     activitySummary: (org: string, days = 7) =>

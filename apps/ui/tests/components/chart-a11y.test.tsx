@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 // jsdom has no layout; stand Recharts in with empty containers so only the text alternatives are exercised.
@@ -50,5 +50,26 @@ describe("chart text alternatives (#1291)", () => {
     )
     render(<HeatmapCalendar data={[0, 0]} colorScale={[]} />)
     expect(screen.getAllByRole("img")[1]).toHaveAccessibleName("Activity heatmap: no activity.")
+  })
+
+  it("turns each cell into a labelled button when it can be drilled into, inside a group rather than an image (#1286)", () => {
+    const onSelect = vi.fn()
+    render(
+      <HeatmapCalendar
+        data={[0, 3]}
+        colorScale={["#000", "#111"]}
+        onSelect={onSelect}
+        selectedIndex={1}
+        cellLabel={(i) => `Week ${i + 1}`}
+      />,
+    )
+    expect(screen.queryByRole("img")).toBeNull()
+    expect(screen.getByRole("group")).toHaveAccessibleName(/Activity heatmap: 2 weeks, 3 in total/)
+    const cells = screen.getAllByRole("button")
+    expect(cells.map((c) => c.getAttribute("aria-label"))).toEqual(["Week 1: 0", "Week 2: 3"])
+    expect(cells[1]).toHaveAttribute("aria-pressed", "true")
+    expect(cells[0]).toHaveAttribute("aria-pressed", "false")
+    fireEvent.click(cells[0])
+    expect(onSelect).toHaveBeenCalledWith(0)
   })
 })

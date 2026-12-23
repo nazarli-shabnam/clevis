@@ -1,5 +1,6 @@
 import { KIND_ORDER } from "@/lib/notification-kinds"
 import type { NotificationKind } from "@/lib/api/types"
+import { validHeatmapWeek } from "@/lib/heatmap-weeks"
 import { EMPTY_FORM, type FilterForm } from "@/lib/audit-filters"
 import { PULL_SORT_LABELS, type PullSort } from "@/lib/pull-triage"
 
@@ -144,5 +145,19 @@ export const notificationsViewCodec: UrlViewCodec<NotificationsView> = {
       unreadOnly: p.get("unread") === "1",
     }
   },
+  },
+}
+
+// ── Activity: the heatmap week being drilled into ──────────────────────────────────────────────────────
+export interface ActivityWeekView {
+  /** The Sunday (yyyy-mm-dd, UTC) starting the selected heatmap week; "" = no week, the newest events. */
+  week: string
+}
+
+/** `?week=2026-11-08`; anything that is not the start of one of the heatmap's weeks is dropped. */
+export const activityWeekCodec: UrlViewCodec<ActivityWeekView> = {
+  keys: ["week"],
+  toParams: ({ week }) => new URLSearchParams(week ? { week } : {}),
+  fromParams: (p) => ({ week: validHeatmapWeek(p.get("week")) }),
 }
 
