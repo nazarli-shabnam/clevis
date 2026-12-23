@@ -226,5 +226,15 @@ def test_sync_status_is_empty_when_nothing_is_paused(db, world):
     assert _client(db, world["users"]["admin"]).get("/orgs/acme/sync-status").json() == []
 
 
+def test_a_newer_cancelled_job_does_not_hide_the_failure_that_still_pauses_the_sweep(db, world):
+    tenant_id = world["acme"].tenant_id
+    blocker = _job(db, tenant_id, EVENTS, status="failed", result="502", age=timedelta(hours=1))
+    _job(db, tenant_id, EVENTS, status="failed", result="installation token expired: waited too long")
+
+    (row,) = _client(db, world["users"]["admin"]).get("/orgs/acme/sync-status").json()
+
+    assert row["job_id"] == blocker
+
+
 def test_sync_status_is_for_org_admins(db, world):
     assert _client(db, world["users"]["member"]).get("/orgs/acme/sync-status").status_code == 403

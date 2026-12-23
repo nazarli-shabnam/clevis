@@ -160,13 +160,22 @@ function SyncStatusCard({ orgLogin }: { orgLogin: string }) {
     },
   })
   const paused = status.data ?? []
-  if (paused.length === 0) return null
+  // A failed load or a refused retry (someone else already queued it) must stay visible with nothing paused.
+  if (paused.length === 0 && !status.isError && !retry.isError) return null
 
   return (
     <div className="card mt-4" role="region" aria-label="Paused background syncs">
       <div className="px-4 py-3 border-b border-border">
         <span className="section-title">Background syncs waiting to retry</span>
       </div>
+      {status.isError && (
+        <SectionError
+          message={`Couldn't load the sync status: ${status.error.message}`}
+          onRetry={() => status.refetch()}
+          retrying={status.isFetching}
+          error={status.error}
+        />
+      )}
       <ul className="divide-y divide-border">
         {paused.map((p) => (
           <li key={p.job_id} className="px-4 py-3 flex flex-wrap items-center gap-3 text-xs">
@@ -175,7 +184,7 @@ function SyncStatusCard({ orgLogin }: { orgLogin: string }) {
                 {jobTypeLabel(p.job_type)} failed {new Date(p.failed_at).toLocaleString()}
               </p>
               <p className="text-muted-foreground">
-                Next automatic retry {new Date(p.next_automatic_retry_at).toLocaleString()}
+                Automatic retry not before {new Date(p.next_automatic_retry_at).toLocaleString()}
                 {p.error ? ` · ${p.error}` : ""}
               </p>
             </div>

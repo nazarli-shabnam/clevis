@@ -54,22 +54,25 @@ class PausedSync:
     can_retry: bool
 
 
+def _says_nothing(result: str) -> bool:
+    return result.startswith((TOKEN_EXPIRED_PREFIX, CANCELLED_PREFIX)) or result == INSTALLATION_REMOVED_MESSAGE
+
+
 def paused_syncs(db: Session, tenant_id: int, now: datetime | None = None) -> list[PausedSync]:
     """Per job type: the newest job failed in a way that holds the sweep off, and until when. A newer queued, running
-    or finished job clears it, as does a failure that says nothing about the tenant (see ``has_blocking_job``)."""
+    or finished job clears it. A failure that says nothing about the tenant (see ``has_blocking_job``) neither pauses
+    nor hides an older failure that still does."""
     now = now or datetime.now(timezone.utc)
     out = []
     for job_type in sorted(RETRYABLE_JOB_TYPES):
-        row = (
+        rows = (
             db.query(Job.id, Job.status, Job.result, Job.updated_at)
             .filter(Job.job_type == job_type, Job.tenant_id == tenant_id)
             .order_by(Job.id.desc())
-            .first()
+            .limit(20)  # ponytail: only a long run of cancelled/expired jobs could push the blocker past this
         )
+        row = next((r for r in rows if not (r.status == "failed" and _says_nothing(r.result or ""))), None)
         if row is None or row.status != "failed":
-            continue
-        result = row.result or ""
-        if result.startswith((TOKEN_EXPIRED_PREFIX, CANCELLED_PREFIX)) or result == INSTALLATION_REMOVED_MESSAGE:
             continue
         until = row.updated_at + pause_window(job_type)
         if until <= now:
@@ -86,7 +89,9 @@ def retry(db: Session, job: Job, org: Org) -> int:
     if job.job_type not in RETRYABLE_JOB_TYPES:
         raise RetryRefused("This kind of job can't be retried from here; run the action that started it again")
     # Serialised with the sweeps (same advisory key), so a retry and a sweep tick cannot both enqueue.
-    if not try_acquire_sweep_slot(db, job.job_type, org.tenant_id):
+    # The alert backfill is enqueued by the gap-heal sweep, under the repo-events key.
+    lock_type = _EVENTS if job.job_type == _ALERTS else job.job_type
+    if not try_acquire_sweep_slot(db, lock_type, org.tenant_id):
         raise RetryRefused("This job is being started right now; try again in a moment")
     if job_repo.has_active(db, job.job_type, org.tenant_id):
         raise RetryRefused("A job of this kind is already queued or running")

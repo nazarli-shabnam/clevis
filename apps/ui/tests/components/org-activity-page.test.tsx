@@ -303,10 +303,17 @@ describe("OrgActivityPage", () => {
     ]);
     retryMock.mockResolvedValue({ id: 10 });
     renderPage();
-    expect(await screen.findByText(/Next automatic retry/)).toBeInTheDocument();
+    expect(await screen.findByText(/Automatic retry not before/)).toBeInTheDocument();
     expect(screen.getByText(/gave up after 5 retries/)).toBeInTheDocument();
     fireEvent.click(screen.getAllByRole("button", { name: "Retry now" })[0]);
     await waitFor(() => expect(retryMock).toHaveBeenCalledWith("acme", 9));
+  });
+
+  it("says when the sync status could not be loaded", async () => {
+    jobsMock.mockResolvedValue([]);
+    syncMock.mockRejectedValue(new Error("status down"));
+    renderPage();
+    expect(await screen.findByText(/Couldn't load the sync status: status down/)).toBeInTheDocument();
   });
 
   it("shows why a retry was refused", async () => {
