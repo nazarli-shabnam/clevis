@@ -424,6 +424,31 @@ def test_action_evaluate_threshold_and_named_checks():
     assert check.evaluate({"checks": []}, 0, []) == ["response did not contain a numeric score"]
 
 
+def test_action_max_scan_age(capsys):
+    check = _load_check()
+    env = {"CLEVIS_API_URL": "https://c.example", "CLEVIS_ORG": "acme", "CLEVIS_TOKEN": "clv_x", "CLEVIS_THRESHOLD": "75"}
+    old = {"score": 80, "checks": [], "scan_age_seconds": 3601}
+
+    with patch.object(check, "fetch_score", return_value=old) as fetch:
+        for unset in ({}, {"CLEVIS_MAX_SCAN_AGE": ""}):
+            assert check.main({**env, **unset}) == 0
+        assert check.main({**env, "CLEVIS_MAX_SCAN_AGE": "3601"}) == 0
+        capsys.readouterr()
+        assert check.main({**env, "CLEVIS_MAX_SCAN_AGE": "3600"}) == 1
+        assert "::error::Clevis gate failed: the scan is 3601 s old" in capsys.readouterr().out
+
+        fetch.reset_mock()
+        assert check.main({**env, "CLEVIS_MAX_SCAN_AGE": "7 days"}) == 2
+        assert capsys.readouterr().err == "max-scan-age must be an integer\n"
+        fetch.assert_not_called()
+
+    for no_age in ({"score": 80, "checks": []}, {"score": 80, "checks": [], "scan_age_seconds": None}):
+        with patch.object(check, "fetch_score", return_value=no_age):
+            assert check.main(env) == 0
+            assert check.main({**env, "CLEVIS_MAX_SCAN_AGE": "3600"}) == 1  # fails closed
+            assert "has no scan age" in capsys.readouterr().out
+
+
 def test_action_main_exit_codes(tmp_path):
     check = _load_check()
     env = {"CLEVIS_API_URL": "https://c.example", "CLEVIS_ORG": "acme", "CLEVIS_TOKEN": "clv_x", "CLEVIS_THRESHOLD": "75",
