@@ -605,6 +605,31 @@ def test_clear_retries_on_a_secondary_rate_limit_403():
     assert params[0] == 1  # new retry_count
 
 
+def test_targeted_clear_whose_retry_finds_the_cache_gone_is_done():
+    conn = _FakeConn()
+    delete = MagicMock(side_effect=[httpx.ReadTimeout("read timed out"), _resp(404)])
+
+    with patch("worker.httpx.Client") as mock_client_cls:
+        mock_client_cls.return_value = _mock_client(delete=delete)
+        process_job(conn, 28, "github.clear_actions_cache", _payload(), retry_count=0)
+        process_job(conn, 28, "github.clear_actions_cache", _payload(), retry_count=1)
+
+    (requeue_sql, _), (done_sql, params) = conn._cursor.calls
+    assert "status='queued'" in requeue_sql
+    assert "status='done'" in done_sql
+    assert json.loads(params[0]) == {"ok": True, "deleted": 0}
+
+
+def test_targeted_clear_retry_still_fails_when_forbidden():
+    conn = _FakeConn()
+
+    with patch("worker.httpx.Client") as mock_client_cls:
+        mock_client_cls.return_value = _mock_client(delete=MagicMock(return_value=_resp(403)))
+        process_job(conn, 29, "github.clear_actions_cache", _payload(), retry_count=1)
+
+    assert "status='failed'" in conn._cursor.calls[0][0]
+
+
 def test_process_job_dispatches_known_job_type_to_its_handler():
     conn = _FakeConn()
 
