@@ -330,7 +330,7 @@ describe("ApiTokensCard", () => {
     it("rotates a legacy blank-named token under a valid replacement name", async () => {
       // Blank names are rejected on create now, but a token stored before that rule can
       // still have one; Rotate must not send it back and fail validation.
-      listMock.mockResolvedValue([token({ name: "   " })])
+      listMock.mockResolvedValue([token({ name: " \u0085 " })])
       createMock.mockResolvedValue({ ...token({ id: 9, name: "rotated-token" }), token: "clv_x" })
       renderCard()
       fireEvent.click(await screen.findByRole("button", { name: /Rotate token/ }))

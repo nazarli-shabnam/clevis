@@ -242,7 +242,11 @@ export function ApiTokensCard({ orgLogin }: { orgLogin: string }) {
     mutationFn: async (old: ApiToken) => {
       // A token created before blank names were rejected can still carry a whitespace-only
       // name; sending it back would now fail validation and leave Rotate unusable for it.
-      const replacementName = old.name.trim() ? old.name : "rotated-token"
+      // The API strips with Python semantics, which also remove U+001C-U+001F and U+0085,
+      // so the blank check must cover those too, not just what String.trim removes.
+      const replacementName = old.name.replace(/[\s\u001c-\u001f\u0085]/g, "")
+        ? old.name
+        : "rotated-token"
       const data = await api.apiTokens.create(orgLogin, replacementName, lifetimeDays(old))
       setCreated(data)
       setRotatedFrom(old)
