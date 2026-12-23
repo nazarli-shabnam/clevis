@@ -13,19 +13,16 @@ Data risk: adding a nullable column rewrites no row (PostgreSQL 11+); the UPDATE
 Downgrade drops the column, losing only the marker. No grant change: ``clevis_api`` holds table-level privileges on
 ``invitations``, which cover a new column.
 
-Numbering: off ``0116``, the head on main when this was written. Open PRs also claim 0114, 0115 and 0117; whichever
-lands later renumbers and re-points ``down_revision``.
-
-Revision ID: 0118
-Revises: 0116
+Revision ID: 0119
+Revises: 0118
 Create Date: 2026-12-21
 """
 
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0118"
-down_revision = "0116"
+revision = "0119"
+down_revision = "0118"
 branch_labels = None
 depends_on = None
 

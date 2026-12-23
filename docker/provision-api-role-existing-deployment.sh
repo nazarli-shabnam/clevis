@@ -303,7 +303,7 @@ BEGIN
 END
 $do$;
 
--- background_loop_status (migration 0117): the last tick of each API background loop, upserted by run_sweep_loop.
+-- background_loop_status (migration 0120): the last tick of each API background loop, upserted by run_sweep_loop.
 -- Text primary key, so no sequence. No RLS (instance-wide, not tenant data).
 DO $do$
 BEGIN

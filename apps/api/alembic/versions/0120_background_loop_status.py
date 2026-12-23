@@ -5,19 +5,16 @@ failing the only symptom was stale data and a log line. ``run_sweep_loop`` now u
 every tick and the workspace-admin Ingestion health view reads them. Instance-wide, so no tenant column and no RLS
 (like ``revoked_tokens``). Only the API role needs access; the worker never touches it.
 
-Numbering: off ``0116``, the head on main when this was written. Whichever open PR lands later renumbers and re-points
-``down_revision``.
-
-Revision ID: 0117
-Revises: 0116
+Revision ID: 0120
+Revises: 0119
 Create Date: 2026-12-21
 """
 
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0117"
-down_revision = "0116"
+revision = "0120"
+down_revision = "0119"
 branch_labels = None
 depends_on = None
 

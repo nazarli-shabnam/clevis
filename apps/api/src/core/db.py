@@ -346,7 +346,7 @@ class ActivitySyncCursor(Base):
 
 
 class BackgroundLoopStatus(Base):
-    """Last tick of each API background loop (migration 0117), written by ``run_sweep_loop`` and read by the
+    """Last tick of each API background loop (migration 0120), written by ``run_sweep_loop`` and read by the
     workspace-admin Ingestion health view. Instance-wide, not tenant data: no RLS. ``last_ok_at`` is the last tick
     that did not raise; ``last_error`` is the newest failure (cleared by the next good tick)."""
 
@@ -430,7 +430,7 @@ class User(Base):
     email_verify_token_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # Set by a workspace admin (migration 0106): the account cannot sign in or use a session until it is cleared.
     disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    # Per-account opt-out of the new-device sign-in email (migration 0118); the other security notices have none.
+    # Per-account opt-out of the new-device sign-in email (migration 0121); the other security notices have none.
     notify_new_device: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=text("true"))
     # TOTP two-factor (migration 0107). The secret is Fernet-encrypted; totp_enabled_at is NULL until the user
     # confirmed a code; totp_last_step blocks replaying an accepted code; recovery codes are stored as hashes.
@@ -623,12 +623,12 @@ class Invitation(Base):
         String, nullable=False, default="pending", server_default=text("'pending'")
     )  # pending|accepted|revoked
     invited_by_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
-    # The role accepting grants ("member" | "admin"); migration 0117. Never changes an existing membership.
+    # The role accepting grants ("member" | "admin"); migration 0118. Never changes an existing membership.
     role: Mapped[str] = mapped_column(Text, nullable=False, default="member", server_default=text("'member'"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    # NULL = the pre-expiry reminder email is still owed; the reminder sweep stamps it before sending (migration 0118).
+    # NULL = the pre-expiry reminder email is still owed; the reminder sweep stamps it before sending (migration 0119).
     reminder_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), nullable=False)
 

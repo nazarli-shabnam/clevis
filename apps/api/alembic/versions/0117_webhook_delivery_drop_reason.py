@@ -9,8 +9,6 @@ Data risk: none. Nullable columns with no default touch no existing row; deliver
 NULL (shown as "reason not recorded"). Downgrade drops both columns, which only loses the explanation. No grants change:
 ``clevis_api`` and ``clevis_worker`` hold table-level privileges on ``webhook_deliveries``, so they cover new columns.
 
-Numbering: off ``0116``, the head on main when this was renumbered; whichever PR lands later renumbers and re-points ``down_revision``.
-
 Revision ID: 0117
 Revises: 0116
 Create Date: 2026-12-20
