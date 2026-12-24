@@ -215,3 +215,82 @@ def test_deleting_a_workspace_admin_account_is_allowed_once_another_admin_exists
     client.post(f"/auth/admin/users/{victim['id']}/make-admin", headers=_h(admin), json={"password": PASSWORD})
 
     assert client.post("/auth/me/delete", headers=_h(admin), json=body).status_code == 204
+
+
+# --- security notices for admin state changes (#2320) ---------------------------------------------------
+
+@pytest.fixture()
+def sent(monkeypatch):
+    from unittest.mock import MagicMock
+
+    mail = MagicMock()
+    monkeypatch.setattr("src.services.security_notice.send_email", mail)
+    monkeypatch.setattr("src.services.security_notice.is_configured", lambda: True)
+    return mail
+
+
+def _notices(sent):
+    return [(call.args[0], call.args[1]) for call in sent.call_args_list]
+
+
+def test_disabling_and_enabling_a_verified_account_are_announced_once(client, db, admin, victim, sent):
+    _verify(db, victim["id"])
+
+    assert client.post(f"/auth/admin/users/{victim['id']}/disable", headers=_h(admin)).status_code == 200
+    assert client.post(f"/auth/admin/users/{victim['id']}/disable", headers=_h(admin)).status_code == 200
+    assert client.post(f"/auth/admin/users/{victim['id']}/enable", headers=_h(admin)).status_code == 200
+    assert client.post(f"/auth/admin/users/{victim['id']}/enable", headers=_h(admin)).status_code == 200
+
+    assert _notices(sent) == [
+        ("squat@example.com", "Your Clevis account was disabled"),
+        ("squat@example.com", "Your Clevis account was enabled"),
+    ]
+
+
+def test_no_notice_for_an_unverified_account_or_without_smtp(client, db, admin, victim, sent, monkeypatch):
+    assert client.post(f"/auth/admin/users/{victim['id']}/disable", headers=_h(admin)).status_code == 200
+    assert client.post(f"/auth/admin/users/{victim['id']}/enable", headers=_h(admin)).status_code == 200
+    assert sent.call_count == 0
+
+    _verify(db, victim["id"])
+    monkeypatch.setattr("src.services.security_notice.is_configured", lambda: False)
+    assert client.post(f"/auth/admin/users/{victim['id']}/disable", headers=_h(admin)).status_code == 200
+    assert sent.call_count == 0
+
+
+def test_a_failing_mail_server_does_not_break_disabling(client, db, admin, victim, sent):
+    _verify(db, victim["id"])
+    sent.side_effect = RuntimeError("smtp down")
+
+    assert client.post(f"/auth/admin/users/{victim['id']}/disable", headers=_h(admin)).status_code == 200
+    assert next(u for u in _users(client, admin) if u["id"] == victim["id"])["disabled"] is True
+
+
+def test_granting_and_revoking_workspace_admin_are_announced_once(client, db, admin, victim, sent):
+    _verify(db, victim["id"])
+    url = f"/auth/admin/users/{victim['id']}/make-admin"
+
+    assert client.post(url, headers=_h(admin), json={"password": PASSWORD}).status_code == 200
+    assert client.post(url, headers=_h(admin), json={"password": PASSWORD}).status_code == 200
+    revoke = f"/auth/admin/users/{victim['id']}/revoke-admin"
+    assert client.post(revoke, headers=_h(admin), json={"password": PASSWORD}).status_code == 200
+
+    assert _notices(sent) == [
+        ("squat@example.com", "You are now a Clevis workspace admin"),
+        ("squat@example.com", "Your Clevis workspace admin access was removed"),
+    ]
+
+
+def test_a_hand_over_announces_the_grant_and_the_removal(client, db, admin, victim, sent):
+    _verify(db, victim["id"])
+
+    resp = client.post(
+        f"/auth/admin/users/{victim['id']}/make-admin", headers=_h(admin),
+        json={"password": PASSWORD, "demote_self": True},
+    )
+
+    assert resp.status_code == 200
+    assert _notices(sent) == [
+        ("squat@example.com", "You are now a Clevis workspace admin"),
+        ("root@example.com", "Your Clevis workspace admin access was removed"),
+    ]
