@@ -434,25 +434,25 @@ function ReposView() {
   })
   const ownerMap = useMemo(() => Object.assign(Object.create(null) as Record<string, string[]>, ownersQuery.data), [ownersQuery.data]) // no prototype: a repo named "constructor" must not find an inherited member
   const ownerNames = useMemo(() => [...new Set(Object.values(ownerMap).flat())].sort(), [ownerMap])
-  // A pending or failed lookup cannot tell us whether a shared owner is missing.
+  // A missing map entry means unscanned. Only an explicit empty list means no owners.
+  const ownerUnavailable = filters.owner !== "" && !ownerNames.includes(filters.owner)
   useEffect(() => {
-    if (filters.owner && ownersQuery.isSuccess && !ownersQuery.isFetching && !ownerNames.includes(filters.owner)) {
+    if (!ownerUnavailable || !ownersQuery.isSuccess || ownersQuery.isFetching) return
+    if (listMutation.data?.total === allRepos.length && allRepos.every((r) => r.name in ownerMap)) {
       setFilters((f) => ({ ...f, owner: "" }))
     }
-  }, [filters.owner, ownersQuery.isSuccess, ownersQuery.isFetching, ownerNames])
+  }, [ownerUnavailable, ownersQuery.isSuccess, ownersQuery.isFetching, listMutation.data, allRepos, ownerMap])
+  // Keep unresolved owners in the filter so exports and Automation cannot widen the selection.
   const effectiveFilters: RepoFilters = {
     ...filters,
     language: languages.includes(filters.language) ? filters.language : "",
-    owner: ownerNames.includes(filters.owner) ? filters.owner : "",
   }
   const searchMatches = allRepos.filter((r) => r.name.toLowerCase().includes(search.toLowerCase()))
   const filteredRepos = filterRepos(searchMatches, effectiveFilters, Date.now(), protection, ownerMap)
   const scoresLoaded = scoredCounts !== null
   // "Worst 10" keeps the lowest-scoring of whatever the other filters leave.
   const repos = sortRepos(worstOnly && scoresLoaded ? worstRepos(filteredRepos, scores) : filteredRepos, sort, scores)
-  // A shared owner filter can arrive before CODEOWNERS. Never turn that into an org-wide check.
-  const ownerUnavailable = filters.owner !== "" && !effectiveFilters.owner
-  const filtersActive = ownerUnavailable || hasActiveRepoFilters(effectiveFilters)
+  const filtersActive = hasActiveRepoFilters(effectiveFilters)
 
   // Protection is one GitHub call per repo, so it is fetched only on request, for the repos the
   // other filters currently leave, in batches of PROTECTION_BATCH_SIZE.
@@ -650,7 +650,7 @@ function ReposView() {
                     <option key={l} value={l}>{l}</option>
                   ))}
                 </select>
-                {ownerNames.length > 0 && (
+                {(ownerNames.length > 0 || ownerUnavailable) && (
                   <select
                     aria-label="Filter by owner"
                     value={effectiveFilters.owner}
@@ -658,6 +658,7 @@ function ReposView() {
                     className="card text-muted-foreground px-2 py-1 focus:outline-none focus:ring-1 focus:ring-ring"
                   >
                     <option value="">Any owner</option>
+                    {ownerUnavailable && <option value={filters.owner}>{filters.owner} (unverified)</option>}
                     {ownerNames.map((o) => (
                       <option key={o} value={o}>{o}</option>
                     ))}
@@ -777,7 +778,9 @@ function ReposView() {
             ) : repos.length === 0 ? (
               <div className="px-4 py-8">
                 <p className="text-sm text-muted-foreground">
-                  No repositories match{search || filtersActive ? " your filters" : ""}
+                  {ownerUnavailable
+                    ? "Owner data is incomplete. Clear the owner filter to see other repositories."
+                    : <>No repositories match{search || filtersActive ? " your filters" : ""}</>}
                 </p>
               </div>
             ) : (

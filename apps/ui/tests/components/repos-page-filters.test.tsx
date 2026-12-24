@@ -83,7 +83,7 @@ function renderPage() {
 async function loadReposByHand() {
   fireEvent.change(screen.getByPlaceholderText("e.g. octocat"), { target: { value: "acme" } });
   fireEvent.click(screen.getByRole("button", { name: /load repositories/i }));
-  await screen.findByText("api");
+  await screen.findByLabelText("Filter repositories by name");
 }
 
 const visibleNames = () => ["api", "web", "legacy"].filter((n) => screen.queryByRole("link", { name: n }));
@@ -173,7 +173,7 @@ describe("ReposPage filters", () => {
     reposListMock.mockResolvedValue({ org: "other", total: 1, repos: [repo("solo")] });
     fireEvent.change(screen.getByPlaceholderText("e.g. octocat"), { target: { value: "other" } });
     fireEvent.click(screen.getByRole("button", { name: /load repositories/i }));
-    await screen.findByText("solo");
+    await waitFor(() => expect(reposOwnersMock).toHaveBeenCalledWith("other"));
     const check = screen.getByRole("button", { name: "Check protection" });
     expect(check).toBeDisabled();
     expect(new URLSearchParams(window.location.search).get("owner")).toBe("@acme/web");
@@ -182,6 +182,33 @@ describe("ReposPage filters", () => {
     await waitFor(() => expect(check).toBeEnabled());
     expect(screen.getByLabelText("Filter by owner")).toHaveValue("");
     expect(new URLSearchParams(window.location.search).has("owner")).toBe(false);
+  });
+
+  it("keeps the shared owner when a successful scan only covers some repositories", async () => {
+    window.history.replaceState(null, "", "/repos?owner=%40acme%2Fweb");
+    reposOwnersMock.mockResolvedValue({ api: ["@other/team"], legacy: [] });
+    renderPage();
+    await loadReposByHand();
+    await screen.findByRole("option", { name: "@other/team" });
+    expect(new URLSearchParams(window.location.search).get("owner")).toBe("@acme/web");
+    expect(screen.getByRole("button", { name: "Check protection" })).toBeDisabled();
+    expect(visibleNames()).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    await waitFor(() => expect(visibleNames()).toHaveLength(3));
+  });
+
+  it.each(["pending", "failed"])("prevents exports and selection while a shared owner lookup is %s", async (state) => {
+    window.history.replaceState(null, "", "/repos?owner=%40acme%2Fweb");
+    if (state === "pending") reposOwnersMock.mockReturnValue(new Promise(() => {}));
+    else reposOwnersMock.mockRejectedValue(new Error("owners unavailable"));
+    renderPage();
+    await loadReposByHand();
+    await waitFor(() => expect(reposOwnersMock).toHaveBeenCalledWith("acme"));
+    fireEvent.click(screen.getByRole("button", { name: /export csv/i }));
+    expect(downloadTextFileMock).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText("Select all visible repositories")).toBeNull();
+    expect(screen.queryByLabelText("Select api")).toBeNull();
+    expect(new URLSearchParams(window.location.search).get("owner")).toBe("@acme/web");
   });
 
   it("restores the owner from a shared URL once the owner list arrives (#2079)", async () => {
@@ -193,8 +220,8 @@ describe("ReposPage filters", () => {
     const check = screen.getByRole("button", { name: "Check protection" });
     expect(check).toBeDisabled();
     resolveOwners({ web: ["@acme/web"] });
-    expect(await screen.findByLabelText("Filter by owner")).toHaveValue("@acme/web");
-    expect(check).toBeEnabled();
+    await waitFor(() => expect(check).toBeEnabled());
+    expect(screen.getByLabelText("Filter by owner")).toHaveValue("@acme/web");
     expect(visibleNames()).toEqual(["web"]);
   });
 
