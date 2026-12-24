@@ -509,9 +509,15 @@ def _drop_unproven_github_link(db: Session, user: User) -> dict | None:
     for org, membership in tenant_repo.list_org_memberships_for_user(db, user.id):
         if membership.source != "github":
             continue
-        previous_role = membership.role
         db.execute(text(f"SET LOCAL app.tenant_id = {int(org.tenant_id)}"))
-        if previous_role == "admin" and tenant_repo.count_admins_locked(db, org.tenant_id) <= 1:
+        # Admin set first, then the row (the order removals use), and decide from what is locked: a GitHub
+        # sign-in can promote it meanwhile.
+        admins = tenant_repo.count_admins_locked(db, org.tenant_id)
+        membership = tenant_repo.get_membership(db, org.tenant_id, user.id, for_update=True)
+        if membership is None or membership.source != "github":
+            continue
+        previous_role = membership.role
+        if previous_role == "admin" and admins <= 1:
             membership.source = "invite"
             db.flush()
             kept.append(org.github_login)

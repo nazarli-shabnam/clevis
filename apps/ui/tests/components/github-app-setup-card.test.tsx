@@ -57,6 +57,7 @@ beforeEach(() => {
   installationsMock.mockResolvedValue([])
   search = new URLSearchParams()
   submitted = null
+  sessionStorage.clear()
   vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(function (this: HTMLFormElement) {
     submitted = { action: this.action, manifest: (this.elements.namedItem("manifest") as HTMLInputElement).value }
   })
@@ -219,6 +220,21 @@ describe("GithubAppSetupCard", () => {
 
 describe("GithubAppCallbackPage", () => {
   const pendingApp = { slug: "clevis-acme", name: "Clevis Acme", owner_login: "acme", pending: "sealed" }
+
+  it("keeps the pending App across a reload, without exchanging the used code again", async () => {
+    search = new URLSearchParams({ code: "c", state: "S" })
+    convertMock.mockResolvedValue(pendingApp)
+    render(<GithubAppCallbackPage />)
+    expect(await screen.findByText("Clevis Acme")).toBeInTheDocument()
+
+    cleanup()
+    render(<GithubAppCallbackPage />)
+    expect(await screen.findByText("Clevis Acme")).toBeInTheDocument()
+    expect(convertMock).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+    expect(sessionStorage.length).toBe(0)
+  })
 
   it("exchanges the code once and stores the App only after the admin confirms it", async () => {
     search = new URLSearchParams({ code: "abc", state: "S" })

@@ -107,7 +107,8 @@ def get_membership(
     for_update takes a row lock, used by org_membership_repo to serialize concurrent grant/revoke."""
     query = db.query(Membership).filter(Membership.tenant_id == tenant_id, Membership.user_id == user_id)
     if for_update:
-        query = query.with_for_update()
+        # Also refresh an already-loaded row: the caller decides from what the lock saw.
+        query = query.with_for_update().populate_existing()
     return query.first()
 
 

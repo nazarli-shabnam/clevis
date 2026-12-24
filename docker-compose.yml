@@ -124,6 +124,9 @@ services:
     pids_limit: 512
     env_file:
       - .env
+    environment:
+      # The api provisions both database roles, so it needs the password the worker gets (below).
+      WORKER_DB_PASSWORD: ${WORKER_DB_PASSWORD:-}
     expose:
       - "8080"
     volumes:

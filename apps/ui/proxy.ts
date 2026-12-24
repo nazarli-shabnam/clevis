@@ -12,11 +12,13 @@ export function proxy(request: NextRequest) {
   const dev = process.env.NODE_ENV === "development"
   const api = origin(process.env.NEXT_PUBLIC_API_BASE || "http://localhost:8080")
   const githubWeb = origin(process.env.NEXT_PUBLIC_GITHUB_WEB_BASE || "https://github.com")
+  // GitHub Enterprise with subdomain isolation serves avatars from avatars.<host>.
+  const avatars = githubWeb === "https://github.com" ? "" : githubWeb.replace("://", "://avatars.")
   const csp = [
     "default-src 'self'",
     `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'${dev ? " 'unsafe-eval'" : ""}`,
     "style-src 'self' 'unsafe-inline'",
-    `img-src 'self' data: blob: ${api} ${githubWeb} https://*.githubusercontent.com`,
+    `img-src 'self' data: blob: ${api} ${githubWeb} ${avatars} https://*.githubusercontent.com`,
     "font-src 'self' data:",
     `connect-src 'self' ${api}${dev ? " ws:" : ""}`,
     "object-src 'none'",

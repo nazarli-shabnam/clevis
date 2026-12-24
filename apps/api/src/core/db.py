@@ -25,6 +25,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 from src.core.config import settings
@@ -974,15 +975,22 @@ def tenant_write(db: Session, tenant_id: int):
     set_config = text("SELECT set_config('app.tenant_id', :value, true)")
     db.execute(set_config, {"value": str(int(tenant_id))})
     db.info["tenant_id"] = int(tenant_id)
+    completed = False
     try:
         yield
+        completed = True
     finally:
         if remembered is None:
             db.info.pop("tenant_id", None)
         else:
             db.info["tenant_id"] = remembered
-    if db.in_transaction():
-        db.execute(set_config, {"value": previous})
+        if db.in_transaction():
+            try:
+                db.execute(set_config, {"value": previous})
+            except SQLAlchemyError:
+                # A failed transaction takes no SQL (its rollback clears the setting); don't hide why it failed.
+                if completed:
+                    raise
 
 
 @event.listens_for(Session, "after_begin")

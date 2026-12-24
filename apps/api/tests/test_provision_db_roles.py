@@ -64,12 +64,15 @@ def test_it_needs_the_owner_url(monkeypatch, capsys):
 
 def test_an_owner_that_is_not_a_superuser_can_provision(owner):
     owner.execute("CREATE ROLE clevis_tmp_owner CREATEROLE")
+    owner.execute("GRANT clevis_tmp_owner TO CURRENT_USER")  # a non-superuser creator cannot SET ROLE without it
     owner.execute("SET LOCAL ROLE clevis_tmp_owner")
     provision_db_roles._provision(owner, "clevis_tmp_role", "pw", {}, [], [])
     assert owner.execute("SELECT rolcanlogin FROM pg_roles WHERE rolname = 'clevis_tmp_role'").fetchone()[0]
 
 
 def test_a_role_that_bypasses_rls_is_refused(owner):
+    if not owner.execute("SELECT rolsuper FROM pg_roles WHERE rolname = current_user").fetchone()[0]:
+        pytest.skip("only a superuser can create a BYPASSRLS role")
     owner.execute("CREATE ROLE clevis_tmp_role BYPASSRLS")
     with pytest.raises(RuntimeError, match="BYPASSRLS"):
         provision_db_roles._provision(owner, "clevis_tmp_role", "pw", {}, [], [])

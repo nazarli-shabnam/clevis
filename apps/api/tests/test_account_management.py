@@ -206,14 +206,16 @@ def test_a_pending_email_change_is_cancelled_by_a_password_reset_or_sign_out_eve
     member = db.query(User).filter(User.email == "member@example.com").one()
     token = email_change.make_token(member, "new@example.com")
     assert client.post("/auth/me/password", headers=headers, json={"current_password": "supersecret1234", "new_password": "a-brand-new-password"}).status_code == 200
-    assert client.post("/auth/confirm-email-change", json={"token": token, "password": "supersecret1234"}).status_code == 400
+    r = client.post("/auth/confirm-email-change", json={"token": token, "password": "a-brand-new-password"})
+    assert r.status_code == 400 and "link" in r.json()["detail"].lower()
 
     db.expire_all()
     member = db.query(User).filter(User.email == "member@example.com").one()
     token = email_change.make_token(member, "new@example.com")
     member.token_version += 1  # signed out everywhere
     db.commit()
-    assert client.post("/auth/confirm-email-change", json={"token": token, "password": "supersecret1234"}).status_code == 400
+    r = client.post("/auth/confirm-email-change", json={"token": token, "password": "a-brand-new-password"})
+    assert r.status_code == 400 and "link" in r.json()["detail"].lower()
     assert db.query(User).filter(User.email == "member@example.com").first() is not None
 
 

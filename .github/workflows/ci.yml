@@ -449,6 +449,8 @@ jobs:
           docker compose up init-secrets
           docker compose up -d --wait db
           docker compose exec -T db psql -U clevis clevis -c "CREATE TABLE backup_smoke (v text); INSERT INTO backup_smoke VALUES ('survives')"
+          # Grants like the api's, so the restore has to cope with a dump that names the app's database roles.
+          docker compose exec -T db psql -U clevis clevis -c "CREATE ROLE clevis_api; CREATE ROLE clevis_worker; GRANT SELECT ON backup_smoke TO clevis_api, clevis_worker"
 
       - name: Back up
         run: |

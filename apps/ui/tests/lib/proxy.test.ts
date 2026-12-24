@@ -18,8 +18,15 @@ describe("content security policy", () => {
   })
 
   it("allows the API origin, and nothing extra for a relative API base", () => {
+    vi.stubEnv("NEXT_PUBLIC_API_BASE", "")
+    vi.stubEnv("NODE_ENV", "test")
     expect(directive(policy(), "connect-src")).toBe("connect-src 'self' http://localhost:8080")
     vi.stubEnv("NEXT_PUBLIC_API_BASE", "/api")
     expect(directive(policy(), "connect-src").trim()).toBe("connect-src 'self'")
+  })
+
+  it("allows a GitHub Enterprise avatar host", () => {
+    vi.stubEnv("NEXT_PUBLIC_GITHUB_WEB_BASE", "https://github.acme.test")
+    expect(directive(policy(), "img-src")).toContain("https://avatars.github.acme.test")
   })
 })

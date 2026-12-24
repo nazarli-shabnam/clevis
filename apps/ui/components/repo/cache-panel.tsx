@@ -84,9 +84,13 @@ export function CachePanel({ owner, repo }: CachePanelProps) {
 
   const queryClient = useQueryClient()
   const saveTokenMutation = useMutation({
-    mutationFn: () => api.tokens.upsert(owner, token.trim()),
-    onSuccess: () => {
-      setToken("")
+    mutationFn: async () => {
+      await api.tokens.upsert(owner, token.trim())
+      return token
+    },
+    onSuccess: (saved) => {
+      // Keeps a token typed while this one was saving.
+      setToken((current) => (current === saved ? "" : current))
       invalidateTokens(queryClient)
     },
   })

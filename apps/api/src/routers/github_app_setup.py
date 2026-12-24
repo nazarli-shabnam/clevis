@@ -2,7 +2,7 @@
 
 ``GET  /github-app``                    where the App's credentials come from, and what an App needs
 ``POST /github-app/manifest``           the manifest and where to POST it (the browser submits it to GitHub)
-``POST /github-app/manifest/convert``   exchange GitHub's one-time ``code`` and show which App it is
+``POST /github-app/manifest/preview``   exchange GitHub's one-time ``code`` and show which App it is
 ``POST /github-app/manifest/confirm``   store that App's credentials
 
 Environment variables (``GITHUB_APP_*``) keep working and take precedence, so an instance that already has them is
@@ -187,7 +187,7 @@ def create_manifest(
         raise HTTPException(status_code=422, detail=str(exc))
     response.set_cookie(
         key=_STATE_COOKIE, value=nonce, max_age=github_app_manifest.STATE_TTL_SECONDS, httponly=True,
-        secure=settings.session_cookie_secure, samesite="lax", domain=settings.session_cookie_domain, path="/",
+        secure=settings.session_cookie_secure, samesite=settings.session_cookie_samesite, domain=settings.session_cookie_domain, path="/",
     )
     return ManifestResponse(post_url=post_url, manifest=manifest, state=state)
 
@@ -213,7 +213,7 @@ def _check_state(db: Session, state: str, user: UserOut, browser_nonce: str | No
     return claims
 
 
-@router.post("/manifest/convert", response_model=ConvertResponse)
+@router.post("/manifest/preview", response_model=ConvertResponse)
 def convert_manifest(
     body: ConvertRequest,
     request: Request,

@@ -9,6 +9,7 @@ from unittest.mock import patch
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 from src.core.coded_errors import CodedHTTPException, coded_http_exception_handler
@@ -1066,3 +1067,14 @@ def test_a_reissued_link_belongs_to_the_admin_who_reissued_it(db, acme_org):
 
     assert resp.status_code == 200
     assert db.query(Invitation).filter(Invitation.id == created["invitation"]["id"]).one().invited_by_user_id == other.id
+
+
+def test_an_invitee_with_no_tenant_context_can_accept(db, acme_org):
+    created = _client(db, acme_org["admin"]).post("/orgs/acme/invitations", json={"email": "bob@acme.com"}).json()
+    # A real accept request starts with no tenant set and only the invitee's own user id.
+    db.info.pop("tenant_id", None)
+    db.execute(text("SELECT set_config('app.tenant_id', '', true)"))
+    db.execute(text("SELECT set_config('app.user_id', :id, true)"), {"id": str(acme_org["invitee"].id)})
+
+    assert _client(db, acme_org["invitee"]).post(f"/invitations/{_token(created)}/accept").status_code == 200
+

@@ -145,7 +145,7 @@ def test_only_a_workspace_admin_may_use_it(db):
     member = _client(db, _user(db, admin=False))
     assert member.get("/github-app").status_code == 403
     assert _manifest(member).status_code == 403
-    assert member.post("/github-app/manifest/convert", json={"code": "c", "state": "s"}).status_code == 403
+    assert member.post("/github-app/manifest/preview", json={"code": "c", "state": "s"}).status_code == 403
 
 
 def test_status_reports_the_requirements_and_where_the_app_comes_from(db):
@@ -225,7 +225,7 @@ def test_environment_credentials_block_creating_another_app(db, monkeypatch):
     monkeypatch.setattr(settings, "github_app_id", "1")
     client = _client(db, _user(db))
     assert _manifest(client).status_code == 409
-    assert client.post("/github-app/manifest/convert", json={"code": "c", "state": "s"}).status_code == 409
+    assert client.post("/github-app/manifest/preview", json={"code": "c", "state": "s"}).status_code == 409
     assert client.get("/github-app").json()["source"] == "env"
 
 
@@ -241,7 +241,7 @@ def _preview(client, user_state, code="abc123"):
         "src.services.github_app_manifest.httpx.post",
         return_value=httpx.Response(201, json=GITHUB_ANSWER, request=httpx.Request("POST", "http://x")),
     ):
-        return client.post("/github-app/manifest/convert", json={"code": code, "state": user_state})
+        return client.post("/github-app/manifest/preview", json={"code": code, "state": user_state})
 
 
 def _convert(client, user_state, code="abc123"):
@@ -347,7 +347,7 @@ def test_a_refused_code_stores_nothing(db):
         "src.services.github_app_manifest.httpx.post",
         return_value=httpx.Response(404, json={}, request=httpx.Request("POST", "http://x")),
     ):
-        assert client.post("/github-app/manifest/convert", json={"code": "abc", "state": state}).status_code == 422
+        assert client.post("/github-app/manifest/preview", json={"code": "abc", "state": state}).status_code == 422
     assert db.get(GitHubAppCredentials, 1) is None
 
 
@@ -393,5 +393,12 @@ def test_a_setup_started_in_another_browser_is_refused(db):
     user = _user(db)
     state = _manifest(_client(db, user)).json()["state"]
     other_browser = _client(db, user)
-    resp = other_browser.post("/github-app/manifest/convert", json={"code": "abc123", "state": state})
+    resp = other_browser.post("/github-app/manifest/preview", json={"code": "abc123", "state": state})
     assert resp.status_code == 422 and "different browser" in resp.json()["detail"]
+
+
+@pytest.mark.parametrize("samesite", ["lax", "none"])
+def test_the_setup_cookie_follows_the_session_cookie_samesite(db, monkeypatch, samesite):
+    monkeypatch.setattr(settings, "session_cookie_samesite", samesite)
+    resp = _manifest(_client(db, _user(db)))
+    assert f"samesite={samesite}" in resp.headers["set-cookie"].lower()

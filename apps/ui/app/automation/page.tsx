@@ -146,9 +146,13 @@ export default function AutomationPage() {
 
 
   const saveTokenMutation = useMutation({
-    mutationFn: () => api.tokens.upsert(owner.trim(), token.trim()),
-    onSuccess: () => {
-      setToken("")
+    mutationFn: async () => {
+      await api.tokens.upsert(owner.trim(), token.trim())
+      return token
+    },
+    onSuccess: (saved) => {
+      // Keeps a token typed while this one was saving.
+      setToken((current) => (current === saved ? "" : current))
       invalidateTokens(queryClient)
       queryClient.invalidateQueries({ queryKey: ["repos.list", lookupOwner] })
     },

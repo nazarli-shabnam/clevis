@@ -13,6 +13,10 @@ import { api } from "@/lib/api/client"
 type Status = "working" | "confirm" | "success" | "error"
 type PendingApp = { slug: string; name: string | null; owner_login: string | null; pending: string }
 
+// The code is single-use and nothing is stored server-side yet, so a reload must not lose what it returned.
+// `pending` is encrypted by the API.
+const storageKey = (state: string) => `clevis.github-app-setup:${state}`
+
 function GithubAppCallbackContent() {
   const router = useRouter()
   const searchParams = useSearchParams()
@@ -42,9 +46,16 @@ function GithubAppCallbackContent() {
       setMessage("GitHub didn't send a setup code. Start again from Settings.")
       return
     }
+    const kept = sessionStorage.getItem(storageKey(state))
+    if (kept) {
+      setApp(JSON.parse(kept))
+      setStatus("confirm")
+      return
+    }
     api.githubApp
       .convert({ code, state })
       .then((res) => {
+        sessionStorage.setItem(storageKey(state), JSON.stringify(res))
         if (!mountedRef.current) return
         setApp(res)
         setStatus("confirm")
@@ -56,12 +67,19 @@ function GithubAppCallbackContent() {
       })
   }, [searchParams])
 
+  function forget() {
+    sessionStorage.removeItem(storageKey(searchParams.get("state") ?? ""))
+  }
+
   function store() {
     if (!app) return
     setStatus("working")
     api.githubApp
       .confirm(app.pending)
-      .then(() => mountedRef.current && setStatus("success"))
+      .then(() => {
+        forget()
+        if (mountedRef.current) setStatus("success")
+      })
       .catch((err) => {
         if (!mountedRef.current) return
         setStatus("error")
@@ -92,7 +110,10 @@ function GithubAppCallbackContent() {
                 <Button size="sm" onClick={store}>
                   Use this App
                 </Button>
-                <Button size="sm" variant="outline" onClick={() => router.replace("/settings")}>
+                <Button size="sm" variant="outline" onClick={() => {
+                  forget()
+                  router.replace("/settings")
+                }}>
                   Cancel
                 </Button>
               </div>

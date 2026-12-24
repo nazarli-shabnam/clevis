@@ -14,5 +14,6 @@ export function useSavedToken(owner: string): boolean {
     retry: false,
   })
   const org = owner.trim().toLowerCase()
-  return !!org && (data ?? []).some((t) => t.org.toLowerCase() === org)
+  // Checked here too: a disabled query still serves what it cached before the role changed.
+  return !!user?.is_workspace_admin && !!org && (data ?? []).some((t) => t.org.toLowerCase() === org)
 }
