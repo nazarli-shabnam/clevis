@@ -265,7 +265,8 @@ describe("CheckCard", () => {
     expect(screen.queryByText(/0 \/ 0/)).not.toBeInTheDocument();
     expect(screen.queryByText(/%/)).not.toBeInTheDocument();
     expect(container.querySelector(".bg-muted")).toBeNull();
-    expect(container.querySelector(".text-red-400, .bg-red-400")).toBeNull();
+    expect(container.querySelector(".bg-red-400")).toBeNull();
+    expect(container.querySelector("div.border-t")).toBeNull();
   });
 
   it("shows only the unknown count in muted text when denominator is 0 and unknown > 0 (#2406)", () => {
