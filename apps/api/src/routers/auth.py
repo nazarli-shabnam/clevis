@@ -289,6 +289,7 @@ def _pending_invitations_for(db: Session, email: str) -> list[PendingInvitationS
 def setup_required(db: Session = Depends(get_db)):
     """No auth required — used by the UI before any redirect decision."""
     count = db.query(User).count()
+    app_slug, app_rejected = github_app.get_app_slug_status()
     try:
         signup_open = registration_enabled(db)
     except SQLAlchemyError:
@@ -300,8 +301,8 @@ def setup_required(db: Session = Depends(get_db)):
         "registration_enabled": signup_open,
         "github_oauth_enabled": github_oauth.is_configured(),
         "github_app_configured": github_app.credentials_configured(),
-        "github_app_slug": github_app.get_app_slug(),
-        "github_app_rejected": github_app.app_rejected(),  # after the lookup above
+        "github_app_slug": app_slug,
+        "github_app_rejected": app_rejected,
     }
 
 

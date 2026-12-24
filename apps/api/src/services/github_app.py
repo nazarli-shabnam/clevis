@@ -403,7 +403,9 @@ def credentials_configured() -> bool:
 # without a request flood.
 _SLUG_TTL_SECONDS = 3600
 _SLUG_MISS_TTL_SECONDS = 60
-_slug_cache: tuple[str | None, bool, float] | None = None  # (slug, rejected, monotonic expiry)
+# (App credentials it was read with, slug, rejected, monotonic expiry). Keyed by credentials so a lookup
+# for a replaced App is never served for its successor, also when it was replaced by another process.
+_slug_cache: tuple[tuple[str | None, str | None], str | None, bool, float] | None = None
 # Serialises the GET /app lookup itself (not just the cache value) so concurrent misses share one call.
 # Separate from _lock, which must never be held across an HTTP request.
 _slug_lookup_lock = threading.Lock()
@@ -415,33 +417,37 @@ def is_rejection(exc: Exception) -> bool:
     return isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (401, 404)
 
 
-def _fresh_cached_slug() -> tuple[str | None] | None:
+def _fresh_cached_slug(app: tuple[str | None, str | None]) -> tuple[str | None, bool] | None:
     with _lock:
         cached = _slug_cache
-    return (cached[0],) if cached is not None and time.monotonic() < cached[2] else None
-
-
-def app_rejected() -> bool:
-    """Whether the last ``get_app_slug`` lookup found that GitHub no longer accepts the App."""
-    with _lock:
-        return _slug_cache is not None and _slug_cache[1]
+    if cached is None or cached[0] != app or time.monotonic() >= cached[3]:
+        return None
+    return cached[1], cached[2]
 
 
 def get_app_slug() -> str | None:
-    """The App's public slug: ``GITHUB_APP_SLUG`` (or the stored one), else asked from GitHub with the App JWT.
+    """The App's public slug, or None. See ``get_app_slug_status``."""
+    return get_app_slug_status()[0]
+
+
+def get_app_slug_status() -> tuple[str | None, bool]:
+    """``(slug, rejected)`` from one lookup. The slug is ``GITHUB_APP_SLUG`` (or the stored one), else asked from
+    GitHub with the App JWT; ``rejected`` is whether GitHub no longer accepts the App.
 
     With credentials, GitHub is asked even when the slug is known, so a deleted App yields no install link.
-    None when the App is not configured, rejected, or its slug is unknown and GitHub can't be asked; never raises."""
+    The slug is None when the App is not configured, rejected, or its slug is unknown and GitHub can't be asked;
+    never raises."""
     global _slug_cache
     configured_slug = github_app_credentials.slug()
     if not credentials_configured():
-        return configured_slug
-    if (hit := _fresh_cached_slug()) is not None:
-        return hit[0]
+        return configured_slug, False
+    app = (github_app_credentials.app_id(), github_app_credentials.private_key())
+    if (hit := _fresh_cached_slug(app)) is not None:
+        return hit
     with _slug_lookup_lock:
         # A peer may have filled (or negative-cached) the slug while this thread waited.
-        if (hit := _fresh_cached_slug()) is not None:
-            return hit[0]
+        if (hit := _fresh_cached_slug(app)) is not None:
+            return hit
         slug, rejected, ttl = configured_slug, False, _SLUG_MISS_TTL_SECONDS
         try:
             headers = {
@@ -461,8 +467,8 @@ def get_app_slug() -> str | None:
             if is_rejection(exc):
                 slug, rejected = None, True
         with _lock:
-            _slug_cache = (slug, rejected, time.monotonic() + ttl)
-        return slug
+            _slug_cache = (app, slug, rejected, time.monotonic() + ttl)
+        return slug, rejected
 
 
 def clear_cache() -> None:

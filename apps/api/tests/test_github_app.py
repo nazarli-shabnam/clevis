@@ -314,8 +314,7 @@ def test_app_slug_setting_wins_over_githubs_answer(app_configured, monkeypatch):
     monkeypatch.setattr(settings, "github_app_slug", "from-env")
     with patch("src.services.github_app.httpx.Client") as mock_cls:
         mock_cls.return_value = _mock_get_client(_slug_response("other"))
-        assert github_app.get_app_slug() == "from-env"
-    assert github_app.app_rejected() is False
+        assert github_app.get_app_slug_status() == ("from-env", False)
 
 
 @pytest.mark.parametrize(
@@ -327,8 +326,22 @@ def test_configured_slug_is_dropped_only_when_github_rejects_the_app(app_configu
     resp = httpx.Response(status, request=httpx.Request("GET", "https://api.github.com/app"))
     with patch("src.services.github_app.httpx.Client") as mock_cls:
         mock_cls.return_value = _mock_get_client(resp)
-        assert github_app.get_app_slug() == slug
-    assert github_app.app_rejected() is rejected
+        assert github_app.get_app_slug_status() == (slug, rejected)
+
+
+def test_cached_slug_status_is_not_reused_for_other_credentials(app_configured, monkeypatch):
+    monkeypatch.setattr(settings, "github_app_slug", None)
+    gone = httpx.Response(404, request=httpx.Request("GET", "https://api.github.com/app"))
+    with patch("src.services.github_app.httpx.Client") as mock_cls:
+        mock_cls.return_value = _mock_get_client(gone)
+        assert github_app.get_app_slug_status() == (None, True)
+        # Replaced without clear_cache(), as when another process confirmed the new App.
+        monkeypatch.setattr(settings, "github_app_id", "999999")
+        mock_cls.return_value = _mock_get_client(_slug_response("new-app"))
+        assert github_app.get_app_slug_status() == ("new-app", False)
+        # No readable credentials: nothing to report as rejected.
+        monkeypatch.setattr(settings, "github_app_id", None)
+        assert github_app.get_app_slug_status() == (None, False)
 
 
 def test_app_slug_is_read_from_github_with_the_app_jwt_and_cached(app_configured, monkeypatch):
