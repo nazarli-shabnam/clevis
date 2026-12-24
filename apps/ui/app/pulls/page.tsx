@@ -1,6 +1,6 @@
 "use client"
 
-import { Suspense, useEffect, useMemo, useState } from "react"
+import { Suspense, useEffect, useMemo, useRef, useState } from "react"
 import { Time } from "@/components/time"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { PageHeader } from "@/components/page-header"
@@ -319,17 +319,23 @@ function PullRequestsView() {
   const columns = useMemo(() => pullColumns(staleDays), [staleDays])
   const loadedRows = pullsQuery.data?.rows
   const authors = useMemo(() => [...new Set((loadedRows ?? []).map((p) => p.user ?? "unknown"))].sort((a, b) => a.localeCompare(b)), [loadedRows])
-  const pulls = useMemo(
-    () =>
-      sortPulls(loadedRows ?? [], sort).filter(
-        (p) =>
-          (authorFilter === "" || (p.user ?? "unknown") === authorFilter) &&
-          (statusFilter === "all" || pullStatus(p, staleDays).toLowerCase() === statusFilter),
-      ),
-    // The status filter reads the clock, so a PR can turn stale while the page stays open: the minute re-runs it.
+  // The status filter reads the clock, so a PR can turn stale while the page stays open: the minute
+  // tick re-runs the filter. DataTable returns to page 1 whenever `data` identity changes, so when the
+  // minute tick leaves the visible rows unchanged, keep the previous array rather than resetting the
+  // page the user is on (#2383).
+  const lastPulls = useRef<PullRow[] | null>(null)
+  const pulls = useMemo(() => {
+    const rows = sortPulls(loadedRows ?? [], sort).filter(
+      (p) =>
+        (authorFilter === "" || (p.user ?? "unknown") === authorFilter) &&
+        (statusFilter === "all" || pullStatus(p, staleDays).toLowerCase() === statusFilter),
+    )
+    const previous = lastPulls.current
+    if (previous && previous.length === rows.length && previous.every((p, i) => p === rows[i])) return previous
+    lastPulls.current = rows
+    return rows
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [loadedRows, sort, authorFilter, statusFilter, staleDays, Math.floor(Date.now() / 60_000)],
-  )
+  }, [loadedRows, sort, authorFilter, statusFilter, staleDays, Math.floor(Date.now() / 60_000)])
   const failedRepos = pullsQuery.data?.failedRepos ?? []
   const isLoading = reposQuery.isLoading || (reposQuery.isSuccess && pullsQuery.isLoading)
 

@@ -718,4 +718,79 @@ describe("PullRequestsPage", () => {
       expect(screen.getByLabelText("Sort pull requests")).toHaveValue("oldest");
     });
   });
+
+  describe("pagination across a minute boundary (#2383)", () => {
+    const repo = { name: "api", full_name: "acme/api", private: false, description: null, language: null, stargazers_count: 0, forks_count: 0, watchers_count: 0, open_issues_count: 0, pushed_at: null, default_branch: "main", html_url: "https://github.com/acme/api" };
+
+    it("stays on page 2 when a re-render after a minute boundary leaves the rows unchanged", async () => {
+      let now = new Date("2026-07-10T12:00:00Z").getTime();
+      vi.spyOn(Date, "now").mockImplementation(() => now);
+      localStorage.setItem("default_org", "acme");
+      reposListMock.mockResolvedValue({ org: "acme", total: 1, repos: [repo] });
+      reposPullsMock.mockResolvedValue({
+        repository: "acme/api",
+        total: 60,
+        stale_days: 3,
+        pulls: Array.from({ length: 60 }, (_, i) =>
+          pull({ number: i + 1, title: `PR ${i + 1}`, created_at: "2026-07-09T00:00:00Z", html_url: `https://github.com/acme/api/pull/${i + 1}` }),
+        ),
+      });
+
+      renderPage();
+      expect(await screen.findByText("Page 1 of 2 · 60 total")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Next" }));
+      expect(screen.getByText("Page 2 of 2 · 60 total")).toBeInTheDocument();
+
+      // Past a minute boundary, then any re-render of the page (opening the nudge preview).
+      now += 120_000;
+      fireEvent.click(screen.getByRole("button", { name: "Nudge stale PRs" }));
+      expect(await screen.findByText("No pull requests need a nudge right now.")).toBeInTheDocument();
+      expect(screen.getByText("Page 2 of 2 · 60 total")).toBeInTheDocument();
+    });
+
+    it("still moves a PR that turns stale into the Stale only filter after a minute boundary", async () => {
+      let now = new Date("2026-07-10T12:00:00Z").getTime();
+      vi.spyOn(Date, "now").mockImplementation(() => now);
+      const almostStale = new Date(now - 3 * 86_400_000 + 30_000).toISOString();
+      mockTriageRepo([pull({ number: 5, title: "Almost stale", created_at: almostStale, html_url: "https://github.com/acme/api/pull/5" })], 3);
+
+      renderPage();
+      await screen.findByText(/Almost stale/);
+      fireEvent.change(screen.getByLabelText("Filter by status"), { target: { value: "stale" } });
+      expect(screen.getByText("No pull requests match these filters")).toBeInTheDocument();
+
+      now += 120_000;
+      // Switching to the by-author view only triggers a re-render; the clock move does the rest.
+      fireEvent.click(screen.getByRole("button", { name: "by author" }));
+      expect(await screen.findByText(/Almost stale/)).toBeInTheDocument();
+    });
+
+    it("still resets to page 1 when the filter actually changes the rows", async () => {
+      localStorage.setItem("default_org", "acme");
+      reposListMock.mockResolvedValue({ org: "acme", total: 1, repos: [repo] });
+      reposPullsMock.mockResolvedValue({
+        repository: "acme/api",
+        total: 60,
+        stale_days: 3,
+        pulls: Array.from({ length: 60 }, (_, i) =>
+          pull({
+            number: i + 1,
+            title: `PR ${i + 1}`,
+            user: i === 0 ? "bob" : "alice",
+            created_at: "2026-07-09T00:00:00Z",
+            html_url: `https://github.com/acme/api/pull/${i + 1}`,
+          }),
+        ),
+      });
+
+      renderPage();
+      expect(await screen.findByText("Page 1 of 2 · 60 total")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Next" }));
+      expect(screen.getByText("Page 2 of 2 · 60 total")).toBeInTheDocument();
+
+      fireEvent.change(screen.getByLabelText("Filter by author"), { target: { value: "bob" } });
+      expect(screen.getByText(/PR 1/)).toBeInTheDocument();
+      expect(screen.queryByText(/Page 2 of/)).not.toBeInTheDocument();
+    });
+  });
 });
