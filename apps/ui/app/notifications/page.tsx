@@ -143,8 +143,14 @@ function NotificationsView() {
           <p className="px-4 py-8 text-sm text-muted-foreground">Nothing in the last {FULL_FEED_DAYS} days.</p>
         ) : visible.length === 0 ? (
           <p className="px-4 py-8 text-sm text-muted-foreground">
-            No notifications match these filters
-            {[...present].every((k) => !shown.has(k)) ? ": every kind that has items is switched off." : "."}
+            {hasMore ? (
+              "None in the notifications loaded so far. Load more to look further back."
+            ) : (
+              <>
+                No notifications match these filters
+                {[...present].every((k) => !shown.has(k)) ? ": every kind that has items is switched off." : "."}
+              </>
+            )}
           </p>
         ) : (
           <ul className="divide-y divide-border">
