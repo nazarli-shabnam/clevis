@@ -1,6 +1,6 @@
 "use client"
 
-import { Suspense, useState } from "react"
+import { Suspense, useEffect, useState } from "react"
 import Link from "next/link"
 import { useSearchParams } from "next/navigation"
 import { useMutation } from "@tanstack/react-query"
@@ -10,12 +10,30 @@ import { Button } from "@/components/ui/button"
 import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { api } from "@/lib/api/client"
+import { useOptionalAuth } from "@/lib/auth-context"
 
 function ConfirmEmailChange() {
   const token = useSearchParams().get("token")
   const [password, setPassword] = useState("")
+  const auth = useOptionalAuth()
   // Nothing is sent on load: whoever opens the link must prove they are the account that asked.
   const confirm = useMutation({ mutationFn: () => api.auth.confirmEmailChange(token ?? "", password) })
+
+  // Confirming an email change revokes every session of that account server-side. Re-check the current
+  // session and clear it locally only on 401 so a browser signed in as a different account stays signed in.
+  const clearLocalSession = auth?.clearLocalSession
+  useEffect(() => {
+    if (!confirm.isSuccess || !clearLocalSession) return
+    let active = true
+    api.auth.me().catch((e: unknown) => {
+      if (active && (e as { status?: unknown } | null)?.status === 401) {
+        clearLocalSession()
+      }
+    })
+    return () => {
+      active = false
+    }
+  }, [confirm.isSuccess, clearLocalSession])
 
   return (
     <main className="max-w-md mx-auto mt-16 px-4">

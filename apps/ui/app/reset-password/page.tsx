@@ -1,11 +1,12 @@
 "use client"
 
-import { Suspense, useState } from "react"
+import { Suspense, useEffect, useState } from "react"
 import { useMutation } from "@tanstack/react-query"
 import Link from "next/link"
 import { useSearchParams } from "next/navigation"
 import { CheckCircle, CircleNotch } from "@phosphor-icons/react"
 import { api } from "@/lib/api/client"
+import { useOptionalAuth } from "@/lib/auth-context"
 import { Button } from "@/components/ui/button"
 import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
@@ -15,10 +16,27 @@ function ResetPasswordForm() {
   const [password, setPassword] = useState("")
   const [confirm, setConfirm] = useState("")
   const [error, setError] = useState("")
+  const auth = useOptionalAuth()
   const reset = useMutation({
     mutationFn: () => api.auth.resetPassword(token ?? "", password),
     onError: (e) => setError(e instanceof Error ? e.message : "Couldn't reset the password"),
   })
+
+  // Resetting revokes every session of that account server-side. Re-check the current session
+  // and clear it locally only on 401 so a browser signed in as a different account stays signed in.
+  const clearLocalSession = auth?.clearLocalSession
+  useEffect(() => {
+    if (!reset.isSuccess || !clearLocalSession) return
+    let active = true
+    api.auth.me().catch((e: unknown) => {
+      if (active && (e as { status?: unknown } | null)?.status === 401) {
+        clearLocalSession()
+      }
+    })
+    return () => {
+      active = false
+    }
+  }, [reset.isSuccess, clearLocalSession])
 
   function submit(e: React.FormEvent) {
     e.preventDefault()
