@@ -1274,7 +1274,8 @@ export const api = {
       post<{ ok: boolean; already_verified: boolean }>("/auth/admin/verify-email", { email }),
     requestEmailChange: (newEmail: string, password: string) =>
       post<{ ok: boolean }>("/auth/me/email", { new_email: newEmail, password }),
-    confirmEmailChange: (token: string) => post<{ ok: boolean }>("/auth/confirm-email-change", { token }),
+    confirmEmailChange: (token: string, password: string) =>
+      post<{ ok: boolean }>("/auth/confirm-email-change", { token, password }),
     deleteAccount: (confirmEmail: string, password?: string) =>
       post<void>("/auth/me/delete", { confirm_email: confirmEmail, password }),
     forgotPassword: (email: string) => post<{ ok: boolean }>("/auth/forgot-password", { email }),

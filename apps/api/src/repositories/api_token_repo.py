@@ -123,8 +123,17 @@ def revoke_for_departed_creator(db: Session, tenant_id: int, user_id: int, *, re
     return len(revoked)
 
 
+def mark_creator_departed(db: Session, tenant_id: int, user_id: int) -> None:
+    """Remember that these tokens' creator left, before deleting the account sets ``created_by_user_id`` to NULL."""
+    db.execute(
+        text("UPDATE api_tokens SET creator_departed_at = now() WHERE tenant_id = :t AND created_by_user_id = :u"),
+        {"t": tenant_id, "u": user_id},
+    )
+
+
 def revoke_for_departed_creators(db: Session, tenant_id: int) -> int:
-    """Revoke every active token in this org whose creator is no longer a member: the one-time catch-up when
+    """Revoke every active token in this org whose creator is no longer a member (or is disabled, or has deleted
+    their account): the one-time catch-up when
     ``orgs.revoke_tokens_on_creator_leave`` is switched on, because the per-departure revoke above only sees
     removals that happen while it is on. A token with an unknown creator (``created_by_user_id`` NULL) is not
     treated as departed. Audited per token like the per-departure revoke; does not commit."""
@@ -134,9 +143,15 @@ def revoke_for_departed_creators(db: Session, tenant_id: int) -> int:
             UPDATE api_tokens t SET revoked_at = now()
             FROM orgs o
             WHERE o.tenant_id = t.tenant_id
-              AND t.tenant_id = :t AND t.revoked_at IS NULL AND t.created_by_user_id IS NOT NULL
-              AND NOT EXISTS (
-                SELECT 1 FROM memberships m WHERE m.tenant_id = t.tenant_id AND m.user_id = t.created_by_user_id
+              AND t.tenant_id = :t AND t.revoked_at IS NULL
+              AND (
+                t.creator_departed_at IS NOT NULL
+                OR (t.created_by_user_id IS NOT NULL AND (
+                  NOT EXISTS (
+                    SELECT 1 FROM memberships m WHERE m.tenant_id = t.tenant_id AND m.user_id = t.created_by_user_id
+                  )
+                  OR EXISTS (SELECT 1 FROM users u WHERE u.id = t.created_by_user_id AND u.disabled_at IS NOT NULL)
+                ))
               )
             RETURNING t.id, t.name, t.created_by_user_id, o.github_login
             """
