@@ -15,11 +15,14 @@ _FAILING = {"fail", "error"}
 
 
 class ScanAllErrored(Exception):
-    """Every scored check errored (expired token, rate limit, GitHub outage): nothing was assessed, so the result
-    is not stored. Its score would be a real-looking 0 that the badge, score API and CI gate then publish."""
+    """GitHub could not be read (expired token, rate limit, outage): every scored check errored, or the repository
+    list failed. The result is not stored, because the badge, score API and CI gate would publish its score."""
 
 
 def _assert_assessed(result: dict) -> None:
+    # Checks that don't read the list (org MFA, stored identity) can still pass, so "all errored" misses this.
+    if result.get("repo_list_failed"):
+        raise ScanAllErrored("could not list the repositories")
     scored = [c for c in result["checks"] if c.get("scored")]
     if scored and all(c["status"] == "error" for c in scored):
         raise ScanAllErrored(f"all {len(scored)} scored checks errored")

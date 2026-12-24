@@ -1,5 +1,7 @@
 """#1384: a scan whose scored checks all errored is never stored, whichever route ran it."""
 
+from unittest.mock import patch
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -7,6 +9,7 @@ from fastapi.testclient import TestClient
 from src.core.db import ScanResult
 from src.main import _scan_all_errored_handler
 from src.repositories import org_repo
+from src.services.analytics_service import get_overview
 from src.services.scan_service import ScanAllErrored, persist_scan, persist_scan_and_alert
 
 
@@ -47,3 +50,20 @@ def test_the_app_answers_502_with_a_reason_for_an_all_errored_scan():
 
     resp = TestClient(app).post("/scan")
     assert resp.status_code == 502 and "not stored" in resp.json()["detail"]
+
+
+@pytest.mark.parametrize("score_hygiene", [False, True])
+def test_a_scan_whose_repository_list_failed_is_not_stored_although_some_checks_passed(db, score_hygiene):
+    """#2201: org MFA and the stored-identity checks succeed without the list, so not every check errors."""
+    org = org_repo.get_or_create(db, github_login="acme-unlisted")
+    identity = {"members": [{"login": "a", "two_factor_enabled": True}], "collaborators": []}
+    with (
+        patch("checks.runner._get_all_pages", side_effect=RuntimeError("timeout")),
+        patch("checks.github_checks._get", return_value={"two_factor_requirement_enabled": True}),
+    ):
+        result = get_overview("acme-unlisted", "tok", score_hygiene=score_hygiene, stored_identity=identity)
+    assert any(c["status"] == "pass" and c["scored"] for c in result["checks"])
+
+    with pytest.raises(ScanAllErrored):
+        persist_scan_and_alert(db, org, result, org.tenant_id)
+    assert db.query(ScanResult).filter(ScanResult.tenant_id == org.tenant_id).count() == 0

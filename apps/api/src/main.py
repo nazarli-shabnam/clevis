@@ -155,8 +155,9 @@ async def _scan_all_errored_handler(_request: Request, _exc: ScanAllErrored) -> 
     return JSONResponse(
         status_code=502,
         content={
-            "detail": "Every scored check errored (expired or revoked token, rate limit or a GitHub outage), so "
-            "the scan was not stored and the previous score stays. Check the GitHub token and try again later."
+            "detail": "GitHub could not be read: the repository list failed or every scored check errored (expired "
+            "or revoked token, rate limit or a GitHub outage). The scan was not stored and the previous score stays. "
+            "Check the GitHub token and try again later."
         },
     )
 

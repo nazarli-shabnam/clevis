@@ -78,6 +78,9 @@ def run_all_checks(
 ) -> dict:
     """Run every check and return the per-check results.
 
+    ``repo_list_failed`` is True when the repository list could not be read: the checks that need it errored, and
+    any that passed say nothing about the repositories.
+
     ``on_progress(done, total, label)`` is called on the calling thread once the repository list is fetched
     (``done`` 0) and after each check finishes (``label`` is that check's title). A callback that raises is
     ignored: reporting progress must never fail a scan.
@@ -173,4 +176,6 @@ def _run_checks(
             "value": output["value"],
         })
         report(len(results), check.metadata.title)
-    return {"checks": results, "repo_count": len(repos), "excluded_repos": excluded}
+    return {
+        "checks": results, "repo_count": len(repos), "excluded_repos": excluded, "repo_list_failed": prefetch_failed,
+    }
