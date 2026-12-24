@@ -27,6 +27,10 @@ _EVENTS = {
     "sessions_revoked_all": ("You were signed out of Clevis everywhere", "Every session of your Clevis account was signed out."),
     "github_linked": ("A GitHub account was linked to your Clevis account", "A GitHub account was linked to your Clevis account."),
     "new_device": ("New sign-in to your Clevis account", "Your Clevis account was signed in from a device we have not seen before."),
+    "account_disabled": ("Your Clevis account was disabled", "Your Clevis account was disabled by a workspace admin, so sign in is refused until it is enabled again."),
+    "account_enabled": ("Your Clevis account was enabled", "Your Clevis account was enabled again by a workspace admin."),
+    "workspace_admin_granted": ("You are now a Clevis workspace admin", "Your Clevis account was made a workspace admin."),
+    "workspace_admin_removed": ("Your Clevis workspace admin access was removed", "Workspace admin access was removed from your Clevis account."),
 }
 
 
