@@ -265,7 +265,7 @@ describe("CheckCard", () => {
     expect(screen.queryByText(/0 \/ 0/)).not.toBeInTheDocument();
     expect(screen.queryByText(/%/)).not.toBeInTheDocument();
     expect(container.querySelector(".bg-muted")).toBeNull();
-    expect(container.querySelector(".bg-red-400")).toBeNull();
+    expect(container.querySelector(".text-red-400, .bg-red-400")).toBeNull();
     expect(container.querySelector("div.border-t")).toBeNull();
   });
 
