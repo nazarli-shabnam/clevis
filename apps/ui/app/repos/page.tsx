@@ -377,7 +377,7 @@ function ReposView() {
     const requestedOrg = owner.trim()
     const requestedToken = tokenOverride ?? token
     listMutation.mutate(requestedToken, {
-      onSuccess: () => {
+      onSuccess: (data) => {
         setLoadedOrg(requestedOrg)
         setLoadedToken(requestedToken)
         // Both describe a specific org's repos, so they must not outlive a reload.
@@ -388,7 +388,10 @@ function ReposView() {
         setWorstOnly(false)
         setSort((current) => (current === "score" ? "pushed" : current))
         // The protection select is disabled without results, so a leftover choice would hide every repo.
-        setFilters((f) => ({ ...f, protection: "all" }))
+        // Personal accounts have no org owner map. Drop a carried filter only on a switch,
+        // so the first load of an owner-scoped link still requires an explicit choice.
+        const switchedToUser = data.account_type === "User" && loadedOrg !== "" && loadedOrg.toLowerCase() !== requestedOrg.toLowerCase()
+        setFilters((f) => ({ ...f, protection: "all", owner: switchedToUser ? "" : f.owner }))
       },
     })
   }
@@ -424,24 +427,26 @@ function ReposView() {
       setFilters((f) => ({ ...f, language: "" }))
     }
   }, [languages, filters.language, listMutation.data])
-  // Owners come from each repo's CODEOWNERS (org members only, so a failure just leaves the column empty).
+  // Only organizations participate in the CODEOWNERS sweep.
+  const personalAccount = listMutation.data?.account_type === "User"
   const ownersQuery = useQuery({
     queryKey: ["repo-owners", loadedOrg],
     queryFn: () => api.repos.owners(loadedOrg),
-    enabled: loadedOrg !== "",
+    enabled: loadedOrg !== "" && !!listMutation.data && !personalAccount,
     retry: false,
     structuralSharing: false, // sharing can put a "__proto__" repo's new owners on the prototype, which the null-prototype copy below drops
   })
-  const ownerMap = useMemo(() => Object.assign(Object.create(null) as Record<string, string[]>, ownersQuery.data), [ownersQuery.data]) // no prototype: a repo named "constructor" must not find an inherited member
+  const ownerData = personalAccount ? undefined : ownersQuery.data
+  const ownerMap = useMemo(() => Object.assign(Object.create(null) as Record<string, string[]>, ownerData), [ownerData]) // no prototype: a repo named "constructor" must not find an inherited member
   const ownerNames = useMemo(() => [...new Set(Object.values(ownerMap).flat())].sort(), [ownerMap])
-  // A missing map entry means unscanned. Only an explicit empty list means no owners.
+  // The sweep excludes archived repos. Every active repo needs an entry, even if empty.
   const ownerUnavailable = filters.owner !== "" && !ownerNames.includes(filters.owner)
   useEffect(() => {
-    if (!ownerUnavailable || !ownersQuery.isSuccess || ownersQuery.isFetching) return
-    if (listMutation.data?.total === allRepos.length && allRepos.every((r) => r.name in ownerMap)) {
+    if (!ownerUnavailable || personalAccount || !ownersQuery.isSuccess || ownersQuery.isFetching) return
+    if (listMutation.data?.total === allRepos.length && allRepos.every((r) => r.archived || r.name in ownerMap)) {
       setFilters((f) => ({ ...f, owner: "" }))
     }
-  }, [ownerUnavailable, ownersQuery.isSuccess, ownersQuery.isFetching, listMutation.data, allRepos, ownerMap])
+  }, [ownerUnavailable, personalAccount, ownersQuery.isSuccess, ownersQuery.isFetching, listMutation.data, allRepos, ownerMap])
   // Keep unresolved owners in the filter so exports and Automation cannot widen the selection.
   const effectiveFilters: RepoFilters = {
     ...filters,

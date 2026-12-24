@@ -184,6 +184,58 @@ describe("ReposPage filters", () => {
     expect(new URLSearchParams(window.location.search).has("owner")).toBe(false);
   });
 
+  it("clears an absent owner once every non-archived repository has been scanned", async () => {
+    window.history.replaceState(null, "", "/repos?owner=%40former");
+    reposOwnersMock.mockResolvedValue({ api: ["@other/team"], web: [] });
+    renderPage();
+    await loadReposByHand();
+    await waitFor(() => expect(visibleNames()).toEqual(["api", "web", "legacy"]));
+    expect(screen.getByRole("button", { name: "Check protection" })).toBeEnabled();
+    expect(new URLSearchParams(window.location.search).has("owner")).toBe(false);
+  });
+
+  it("drops the previous org's owner when switching to a personal account", async () => {
+    reposOwnersMock.mockResolvedValueOnce({ web: ["@acme/web"] });
+    renderPage();
+    await loadReposByHand();
+    fireEvent.change(await screen.findByLabelText("Filter by owner"), { target: { value: "@acme/web" } });
+    expect(visibleNames()).toEqual(["web"]);
+
+    reposListMock.mockResolvedValue({ org: "octocat", account_type: "User", total: 1, repos: [repo("dotfiles")] });
+    reposOwnersMock.mockRejectedValue(new Error("no organization"));
+    fireEvent.change(screen.getByPlaceholderText("e.g. octocat"), { target: { value: "octocat" } });
+    fireEvent.click(screen.getByRole("button", { name: /load repositories/i }));
+    expect(await screen.findByRole("link", { name: "dotfiles" })).toBeInTheDocument();
+    expect(reposOwnersMock).not.toHaveBeenCalledWith("octocat");
+    expect(screen.getByRole("button", { name: "Check protection" })).toBeEnabled();
+    expect(new URLSearchParams(window.location.search).has("owner")).toBe(false);
+  });
+
+  it("preserves an owner from a shared URL on first load of a personal account", async () => {
+    window.history.replaceState(null, "", "/repos?owner=%40acme%2Fweb");
+    reposListMock.mockResolvedValue({ org: "acme", account_type: "User", total: 1, repos: [repo("api")] });
+    renderPage();
+    await loadReposByHand();
+    expect(reposOwnersMock).not.toHaveBeenCalled();
+    expect(visibleNames()).toEqual([]);
+    expect(screen.getByRole("button", { name: "Check protection" })).toBeDisabled();
+    expect(new URLSearchParams(window.location.search).get("owner")).toBe("@acme/web");
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    await waitFor(() => expect(visibleNames()).toEqual(["api"]));
+  });
+
+  it("retains the owner when the loaded list is shorter than the reported total", async () => {
+    window.history.replaceState(null, "", "/repos?owner=%40acme%2Fweb");
+    reposListMock.mockResolvedValue({ org: "acme", total: 4, repos: REPOS });
+    reposOwnersMock.mockResolvedValue({ api: ["@other/team"], web: [] });
+    renderPage();
+    await loadReposByHand();
+    await screen.findByRole("option", { name: "@other/team" });
+    expect(new URLSearchParams(window.location.search).get("owner")).toBe("@acme/web");
+    expect(visibleNames()).toEqual([]);
+    expect(screen.getByRole("button", { name: "Check protection" })).toBeDisabled();
+  });
+
   it("keeps the shared owner when a successful scan only covers some repositories", async () => {
     window.history.replaceState(null, "", "/repos?owner=%40acme%2Fweb");
     reposOwnersMock.mockResolvedValue({ api: ["@other/team"], legacy: [] });
