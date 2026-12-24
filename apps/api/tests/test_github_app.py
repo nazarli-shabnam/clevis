@@ -310,11 +310,25 @@ def _slug_response(slug):
     return resp
 
 
-def test_app_slug_setting_wins_without_calling_github(app_configured, monkeypatch):
+def test_app_slug_setting_wins_over_githubs_answer(app_configured, monkeypatch):
     monkeypatch.setattr(settings, "github_app_slug", "from-env")
     with patch("src.services.github_app.httpx.Client") as mock_cls:
+        mock_cls.return_value = _mock_get_client(_slug_response("other"))
         assert github_app.get_app_slug() == "from-env"
-    mock_cls.assert_not_called()
+    assert github_app.app_rejected() is False
+
+
+@pytest.mark.parametrize(
+    "status,slug,rejected",
+    [(401, None, True), (404, None, True), (403, "from-env", False), (500, "from-env", False)],
+)
+def test_configured_slug_is_dropped_only_when_github_rejects_the_app(app_configured, monkeypatch, status, slug, rejected):
+    monkeypatch.setattr(settings, "github_app_slug", "from-env")
+    resp = httpx.Response(status, request=httpx.Request("GET", "https://api.github.com/app"))
+    with patch("src.services.github_app.httpx.Client") as mock_cls:
+        mock_cls.return_value = _mock_get_client(resp)
+        assert github_app.get_app_slug() == slug
+    assert github_app.app_rejected() is rejected
 
 
 def test_app_slug_is_read_from_github_with_the_app_jwt_and_cached(app_configured, monkeypatch):

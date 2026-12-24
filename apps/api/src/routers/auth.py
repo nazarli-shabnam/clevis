@@ -248,6 +248,8 @@ class SetupRequiredResponse(BaseModel):
     # told apart from an App that was never set up.
     github_app_configured: bool = False
     github_app_slug: str | None = None
+    # GitHub refused the App's credentials (deleted App or revoked key), so there is nothing to install.
+    github_app_rejected: bool = False
 
 
 class VerifyEmailRequest(BaseModel):
@@ -299,6 +301,7 @@ def setup_required(db: Session = Depends(get_db)):
         "github_oauth_enabled": github_oauth.is_configured(),
         "github_app_configured": github_app.credentials_configured(),
         "github_app_slug": github_app.get_app_slug(),
+        "github_app_rejected": github_app.app_rejected(),  # after the lookup above
     }
 
 

@@ -113,9 +113,16 @@ def app_status(_user: UserOut = Depends(require_workspace_admin)) -> AppStatus:
         try:
             app = github_app.get_app()
         # TypeError: an encrypted PEM (jwt loads the key without a password).
-        except (httpx.HTTPError, ValueError, TypeError, jwt.PyJWTError, github_app.GitHubAppNotConfigured):
+        except (httpx.HTTPError, ValueError, TypeError, jwt.PyJWTError, github_app.GitHubAppNotConfigured) as exc:
             logger.warning("could not read the GitHub App's permissions from GitHub", exc_info=True)
             status.app_check_error = "Could not read the App's permissions from GitHub."
+            if github_app.is_rejection(exc):
+                fix = (
+                    "Replace or blank the GITHUB_APP_* environment variables and restart."
+                    if status.source == "env"
+                    else "Tick Replace the existing App below and create a new one."
+                )
+                status.app_check_error = f"GitHub rejected this App: it was deleted or its key was revoked. {fix}"
         else:
             granted = app.get("permissions")
             if isinstance(granted, dict):

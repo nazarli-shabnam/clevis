@@ -1202,6 +1202,7 @@ export const api = {
         github_oauth_enabled?: boolean
         github_app_configured?: boolean
         github_app_slug?: string | null
+        github_app_rejected?: boolean
       }>("/auth/setup-required"),
     setup: (email: string, password: string, name?: string) =>
       post<{ access_token: string; user: { id: number; email: string; name: string | null; is_workspace_admin: boolean } }>(
