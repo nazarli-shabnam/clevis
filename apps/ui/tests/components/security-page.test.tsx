@@ -528,6 +528,29 @@ describe("SecurityPage", () => {
     expect(secretScanningMock).not.toHaveBeenCalled();
   });
 
+  it("tells a plain member the secret scanning alerts are for admins, without asking for them", async () => {
+    orgsMineMock.mockResolvedValue([{ org_login: "acme", role: "member" }]);
+    securityMatrixMock.mockResolvedValue({
+      owner: "acme",
+      repos: [{
+        repo: "acme-repo", branch_protection: true, secret_scanning: true, dependabot_enabled: true,
+        dependabot_critical_count: 0, dependabot_high_count: 0, code_scanning: true, force_push_allowed: false,
+        score: 100, unknown_dimensions: [], alerts_source: "github",
+      }],
+      summary: { fully_compliant_count: 1, critical_risk_count: 0, secret_hits_count: 0, vuln_by_severity: { critical: 0, high: 0, medium: 0, low: 0 } },
+    });
+
+    renderPage();
+    fireEvent.change(screen.getByPlaceholderText("e.g. octocat"), { target: { value: "acme" } });
+    const scanButton = screen.getByRole("button", { name: /run scan/i });
+    await waitFor(() => expect(scanButton).not.toBeDisabled());
+    fireEvent.click(scanButton);
+
+    expect(await screen.findByText(/Only organization admins can see secret scanning alerts/)).toBeInTheDocument();
+    expect(secretScanningMock).not.toHaveBeenCalled();
+    orgsMineMock.mockResolvedValue([]); // the mock is shared; later tests expect no memberships
+  });
+
   it("rescans the matrix and score after a bulk fix is applied (#986)", async () => {
     analyticsOverviewMock.mockResolvedValue({
       owner: "acme", score: 100, total_checks: 0, failed_checks: 0, repo_count: 1, checks: [],

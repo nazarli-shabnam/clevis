@@ -371,8 +371,10 @@ export default function SecurityPage() {
   const secretScanning = useQuery({
     queryKey: ["security.secret-scanning", scannedOwner, selectedRepo],
     queryFn: () => api.security.secretScanning(scannedOwner, selectedRepo, token),
-    enabled: !!selectedRepo && !!scannedOwner,
+    enabled: !!selectedRepo && !!scannedOwner && !isOrgMemberOnly(memberships, scannedOwner),
   })
+  // The alerts are admin-only on the API, as they are on GitHub.
+  const secretsHidden = isOrgMemberOnly(memberships, scannedOwner)
 
   // A failed history fetch must not look like "never scanned": the trend sections would otherwise
   // just vanish (or say "run more scans") with no way to tell the two apart or retry.
@@ -878,7 +880,9 @@ export default function SecurityPage() {
                 Showing the newest {secretScanning.data.alerts.length} alerts; this repo has more.
               </p>
             )}
-            {secretScanning.isLoading ? (
+            {secretsHidden ? (
+              <p className="p-4 text-sm text-muted-foreground">Only organization admins can see secret scanning alerts.</p>
+            ) : secretScanning.isLoading ? (
               <div className="p-4"><Skeleton className="h-16 w-full" /></div>
             ) : secretScanning.isError ? (
               <p className="p-4 text-sm text-destructive">{secretScanning.error.message}</p>
