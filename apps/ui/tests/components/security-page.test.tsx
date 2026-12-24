@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useSyncExternalStore } from "react";
 
-const tokensResolveMock = vi.fn();
+const tokensListMock = vi.fn();
 const tokensUpsertMock = vi.fn();
 const analyticsOverviewMock = vi.fn();
 const analyticsHistoryMock = vi.fn();
@@ -55,7 +55,7 @@ vi.mock("@/lib/api/client", () => ({
   describeProgress: (p: { done: number; total: number; unit?: string }) => `${p.done} of ${p.total} ${p.unit ?? "repos"}`,
   api: {
     tokens: {
-      resolve: (...args: unknown[]) => tokensResolveMock(...args),
+      list: (...args: unknown[]) => tokensListMock(...args),
       upsert: (...args: unknown[]) => tokensUpsertMock(...args),
     },
     analytics: {
@@ -132,7 +132,7 @@ function renderPage(queryClient = new QueryClient({
 describe("SecurityPage", () => {
   beforeEach(() => {
     mockIsWorkspaceAdmin = true;
-    tokensResolveMock.mockReset();
+    tokensListMock.mockReset();
     tokensUpsertMock.mockReset();
     analyticsOverviewMock.mockReset();
     complianceControlsMock.mockReset();
@@ -144,7 +144,7 @@ describe("SecurityPage", () => {
     routerReplaceMock.mockClear();
     analyticsExportMock.mockReset();
     downloadTextFileMock.mockReset();
-    tokensResolveMock.mockRejectedValue(new Error("no saved token"));
+    tokensListMock.mockResolvedValue([]);
     analyticsHistoryMock.mockResolvedValue([]);
     analyticsChangesMock.mockReset();
     analyticsLatestScanMock.mockReset();
@@ -174,8 +174,7 @@ describe("SecurityPage", () => {
     const box = screen.getByLabelText("Organization");
     for (const value of ["a", "ac", "acm", "acme"]) fireEvent.change(box, { target: { value } });
 
-    await waitFor(() => expect(tokensResolveMock).toHaveBeenCalledTimes(1));
-    expect(tokensResolveMock).toHaveBeenCalledWith("acme");
+    await waitFor(() => expect(tokensListMock).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(installationsListForOrgMock).toHaveBeenCalledWith("acme"));
     expect(installationsListForOrgMock).toHaveBeenCalledTimes(1);
     expect(analyticsHistoryMock).toHaveBeenCalledTimes(1);
@@ -527,6 +526,29 @@ describe("SecurityPage", () => {
 
     await waitFor(() => expect(screen.queryByText("Acme-only check")).not.toBeInTheDocument());
     expect(secretScanningMock).not.toHaveBeenCalled();
+  });
+
+  it("tells a plain member the secret scanning alerts are for admins, without asking for them", async () => {
+    orgsMineMock.mockResolvedValue([{ org_login: "acme", role: "member" }]);
+    securityMatrixMock.mockResolvedValue({
+      owner: "acme",
+      repos: [{
+        repo: "acme-repo", branch_protection: true, secret_scanning: true, dependabot_enabled: true,
+        dependabot_critical_count: 0, dependabot_high_count: 0, code_scanning: true, force_push_allowed: false,
+        score: 100, unknown_dimensions: [], alerts_source: "github",
+      }],
+      summary: { fully_compliant_count: 1, critical_risk_count: 0, secret_hits_count: 0, vuln_by_severity: { critical: 0, high: 0, medium: 0, low: 0 } },
+    });
+
+    renderPage();
+    fireEvent.change(screen.getByPlaceholderText("e.g. octocat"), { target: { value: "acme" } });
+    const scanButton = screen.getByRole("button", { name: /run scan/i });
+    await waitFor(() => expect(scanButton).not.toBeDisabled());
+    fireEvent.click(scanButton);
+
+    expect(await screen.findByText(/Only organization admins can see secret scanning alerts/)).toBeInTheDocument();
+    expect(secretScanningMock).not.toHaveBeenCalled();
+    orgsMineMock.mockResolvedValue([]); // the mock is shared; later tests expect no memberships
   });
 
   it("rescans the matrix and score after a bulk fix is applied (#986)", async () => {

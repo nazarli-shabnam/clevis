@@ -106,6 +106,7 @@ describe("GithubRoster (Collaborators page)", () => {
     expect(pendingInvitationsMock).not.toHaveBeenCalled();
     expect(outsideMock).not.toHaveBeenCalled();
     expect(permissionAuditMock).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText("2FA off")).not.toBeInTheDocument(); // 2FA status is for admins
   });
 
   it("renders members with role badges and 2FA chips, and the footer count", async () => {

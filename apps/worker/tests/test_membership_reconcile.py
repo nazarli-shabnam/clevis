@@ -6,6 +6,8 @@ from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
 import httpx
+import os
+
 import psycopg
 import pytest
 
@@ -444,6 +446,13 @@ def test_handler_rolls_back_and_requeues_on_a_db_error():
     assert not any("org_membership_sync_cursors" in sql for sql, _params in conn._cursor.calls)
 
 
+def _purge_audit_logs(where, params):
+    """Audit rows are append-only for the runtime roles (0122), so cleanup connects as the owner."""
+    url = os.environ.get("TEST_OWNER_DATABASE_URL", _DB_URL).replace("+psycopg", "")
+    with psycopg.connect(url, autocommit=True) as conn:
+        conn.execute(f"DELETE FROM audit_logs WHERE {where}", params)
+
+
 @pytest.fixture()
 def pg_conn():
     conn = psycopg.connect(_DB_URL, autocommit=False)
@@ -878,10 +887,8 @@ def gh_users(pg_conn, tenant_id):
         with pg_conn.cursor() as cur:
             cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
             cur.execute("DELETE FROM memberships WHERE user_id = ANY(%s)", (user_ids,))
-            cur.execute(
-                "DELETE FROM audit_logs WHERE tenant_id = %s AND target = ANY(%s)",
-                (tenant_id, [f"github_user:{v[1]}" for v in ids.values()]),
-            )
+            pg_conn.commit()
+            _purge_audit_logs("tenant_id = %s AND target = ANY(%s)", (tenant_id, [f"github_user:{v[1]}" for v in ids.values()]))
             cur.execute("DELETE FROM users WHERE id = ANY(%s)", (user_ids,))
         pg_conn.commit()
 
@@ -951,7 +958,8 @@ def test_removing_a_member_revokes_their_api_tokens_when_the_org_opted_in(pg_con
         pg_conn.rollback()
         with pg_conn.cursor() as cur:
             cur.execute(f"SET app.tenant_id = {int(tid)}")
-            for table in ("api_tokens", "audit_logs", "memberships"):
+            _purge_audit_logs("tenant_id = %s", (tid,))
+            for table in ("api_tokens", "memberships"):
                 cur.execute(f"DELETE FROM {table} WHERE tenant_id = %s", (tid,))
             cur.execute("UPDATE orgs SET tenant_id = NULL WHERE id = %s", (org_row,))
             cur.execute("DELETE FROM tenants WHERE id = %s", (tid,))
@@ -1092,7 +1100,8 @@ def test_reconcile_also_revokes_a_pat_sourced_membership_of_a_user_missing_from_
         with pg_conn.cursor() as cur:
             cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
             cur.execute("DELETE FROM memberships WHERE user_id = %s", (pat_user,))
-            cur.execute("DELETE FROM audit_logs WHERE tenant_id = %s AND target = %s", (tenant_id, f"github_user:{gh_id}"))
+            pg_conn.commit()
+            _purge_audit_logs("tenant_id = %s AND target = %s", (tenant_id, f"github_user:{gh_id}"))
             cur.execute("DELETE FROM users WHERE id = %s", (pat_user,))
         pg_conn.commit()
 
