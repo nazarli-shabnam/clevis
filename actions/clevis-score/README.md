@@ -52,7 +52,7 @@ toward `score`, `total_checks` and `failed_checks`; `false` for waived and infor
 | Code | Meaning |
 |------|---------|
 | 0 | Gate passed |
-| 1 | Score below the threshold, or a named check is failing/errored/missing, or the scan is older than `max-scan-age` |
+| 1 | Score below the threshold, or a named check is failing/errored/missing, or the scan is older than `max-scan-age` (or has no age while it is set) |
 | 2 | Could not obtain a score (bad config, HTTP error, unreachable API, connection/TLS error, unreadable response, or no scored checks yet: the API returns a `null` score when nothing was assessed, for example an org with no repositories) |
 
 The script uses only the Python standard library, so it also works as a plain CLI:
