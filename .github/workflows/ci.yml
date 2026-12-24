@@ -373,6 +373,27 @@ jobs:
           DATABASE_URL: postgresql+psycopg://clevis_worker:${{ env.WORKER_DB_PASSWORD }}@localhost:5432/clevis
         run: python -m pytest -q apps/worker/tests/test_worker_grants.py
 
+  # Every other job starts from an empty database; a deployment does not. This one upgrades a running stack of the
+  # base branch, with data, to the PR's code on the same volumes.
+  upgrade:
+    name: Upgrade from base branch
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout (full history)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      # HEAD is the PR merged into the base branch, so HEAD^1 is the base branch as it is now.
+      - name: Existing migrations are unchanged
+        run: sh .github/scripts/check-frozen-migrations.sh HEAD^1
+
+      - name: Upgrade a base-branch deployment to this PR
+        run: sh .github/scripts/upgrade-test.sh HEAD^1
+
   docker:
     name: Docker Build Verification
     runs-on: ubuntu-latest
