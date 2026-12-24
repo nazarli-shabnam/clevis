@@ -25,6 +25,12 @@ import {
 import type { DependabotBurndown } from "@/lib/api/types"
 
 const days = (value: number | null) => (value == null ? "—" : `${value}d`)
+// GitHub's URL segment per alert kind; the numbers are per kind, so the wrong segment opens another alert or a 404.
+const ALERT_PATH: Record<DependabotBurndown["repos"][number]["oldest_alert_kind"], string> = {
+  dependabot: "dependabot",
+  code_scanning: "code-scanning",
+}
+
 const BURNDOWN_KIND_LABELS: Record<BurndownView["kind"], string> = {
   dependabot: "Dependabot",
   code_scanning: "Code scanning",
@@ -176,6 +182,10 @@ export default function DependabotBurndownPage() {
                   <th className="font-medium px-4 py-2 text-right">Oldest</th>
                   <th className="font-medium px-4 py-2 text-right">SLA</th>
                   <th className="font-medium px-4 py-2 text-right">Breaches</th>
+                  <th className="font-medium px-4 py-2 text-right">Breach within {data.forecast_days}d</th>
+                  <th className="font-medium px-4 py-2 text-right" title={`Mean open-to-fixed time of alerts fixed in the last ${data.window_days} days`}>
+                    Mean time to fix
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
@@ -186,9 +196,15 @@ export default function DependabotBurndownPage() {
                     <td className="px-4 py-2.5 text-right font-mono">{days(s.median_age_days)}</td>
                     <td className="px-4 py-2.5 text-right font-mono">{days(s.oldest_age_days)}</td>
                     <td className="px-4 py-2.5 text-right font-mono">{days(s.sla_days)}</td>
+                    {/* "Both" with differing windows has no single SLA to show, yet each alert is still judged against its
+                        own kind's window: keep a count, and dash only a severity nothing is measured for. */}
                     <td className={`px-4 py-2.5 text-right font-mono ${s.breaches > 0 ? "text-destructive" : ""}`}>
-                      {s.sla_days == null ? "—" : s.breaches}
+                      {s.sla_days == null && s.breaches === 0 ? "—" : s.breaches}
                     </td>
+                    <td className={`px-4 py-2.5 text-right font-mono ${s.at_risk > 0 ? "text-yellow-400" : ""}`}>
+                      {s.sla_days == null && s.at_risk === 0 ? "—" : s.at_risk}
+                    </td>
+                    <td className="px-4 py-2.5 text-right font-mono" title={`${s.fixed_count} fixed`}>{days(s.mttr_days)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -235,7 +251,7 @@ export default function DependabotBurndownPage() {
                         <span className="font-mono truncate">{r.repo}</span>
                       )}
                       <a
-                        href={githubWebUrl(`${r.repo}/security/dependabot/${r.oldest_alert_number}`)}
+                        href={githubWebUrl(`${r.repo}/security/${ALERT_PATH[r.oldest_alert_kind]}/${r.oldest_alert_number}`)}
                         target="_blank"
                         rel="noreferrer"
                         className="text-muted-foreground hover:text-foreground whitespace-nowrap"

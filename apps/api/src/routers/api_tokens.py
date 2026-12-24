@@ -78,7 +78,9 @@ def list_tokens(ctx: OrgContext = Depends(require_org_role(min_role="admin")), d
     out = []
     for row in api_token_repo.list_for_tenant(db, ctx.org.tenant_id):
         item = ApiTokenOut.model_validate(row)
-        item.creator_left = row.created_by_user_id is not None and row.created_by_user_id not in members
+        item.creator_left = row.creator_departed_at is not None or (
+            row.created_by_user_id is not None and row.created_by_user_id not in members
+        )
         out.append(item)
     return out
 
@@ -229,13 +231,50 @@ def _own_org(org_login: str, token: ResolvedToken) -> None:
         raise HTTPException(status_code=404, detail="Organization not found")
 
 
-@router.get("/api/v1/orgs/{org_login}/score", response_model=ScoreOut)
+@router.get(
+    "/api/v1/orgs/{org_login}/score",
+    response_model=ScoreOut,
+    summary="Latest security score",
+    description="The newest stored scan of the token's organization, with waivers applied as of now. "
+    "404 when the organization has never been scanned; run `POST /api/v1/orgs/{org}/scan` first.",
+    openapi_extra={"x-required-scope": "read"},
+)
 def latest_score(org_login: str, token: ResolvedToken = Depends(require_scope("read")), db: Session = Depends(get_db)):
     _own_org(org_login, token)
     scan = scan_results_repo.latest_with_checks(db, token.org_login, token.tenant_id)
     if scan is None:
         raise HTTPException(status_code=404, detail="No scan yet; run one with POST /api/v1/orgs/{org}/scan")
     return _score_out(token.org_login, _with_current_waivers(db, token, scan), reused=True)
+
+
+def build_token_openapi(app) -> dict:
+    """OpenAPI document of only the routes an API token can call (``/api/v1/...``): the full schema stays off,
+    so nothing else about the API surface is published. Built once per process."""
+    global _token_openapi
+    if _token_openapi is None:
+        from fastapi.openapi.utils import get_openapi
+
+        routes = [r for r in app.routes if getattr(r, "path", "").startswith("/api/v1/") and getattr(r, "include_in_schema", True)]
+        doc = get_openapi(title="Clevis API (API tokens)", version=app.version, routes=routes)
+        doc["components"].setdefault("securitySchemes", {})["bearerToken"] = {
+            "type": "http",
+            "scheme": "bearer",
+            "description": "An API token created under Settings -> API tokens.",
+        }
+        for methods in doc["paths"].values():
+            for operation in methods.values():
+                operation["security"] = [{"bearerToken": []}]
+        _token_openapi = doc
+    return _token_openapi
+
+
+_token_openapi: dict | None = None
+
+
+@router.get("/api/v1/openapi.json", include_in_schema=False)
+def token_openapi(request: Request):
+    """The trimmed OpenAPI reference for API-token holders (public: it describes only the token routes)."""
+    return build_token_openapi(request.app)
 
 
 _RELEASE_LIMITER = anyio.CapacityLimiter(8)
@@ -245,7 +284,15 @@ async def _release(db: Session) -> None:
     await anyio.to_thread.run_sync(release_connection, db, limiter=_RELEASE_LIMITER)
 
 
-@router.post("/api/v1/orgs/{org_login}/scan", response_model=ScoreOut)
+@router.post(
+    "/api/v1/orgs/{org_login}/scan",
+    response_model=ScoreOut,
+    summary="Run a security scan",
+    description="Scans the token's organization and stores the result (which feeds the badge, the trend and "
+    "score-drop alerts). A scan less than 60 seconds old is returned instead of starting another "
+    "(`reused: true`), and concurrent calls for one organization queue behind the running scan.",
+    openapi_extra={"x-required-scope": "read"},
+)
 async def run_scan(org_login: str, token: ResolvedToken = Depends(require_scope("read")), db: Session = Depends(get_db)):
     _own_org(org_login, token)
     # Auth left a transaction open on this connection. Hand it back before queueing, so callers waiting

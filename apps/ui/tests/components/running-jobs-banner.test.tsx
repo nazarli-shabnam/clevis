@@ -70,6 +70,17 @@ describe("RunningJobsBanner (#1124)", () => {
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("A bulk fix for acme is still running (3 of 12 repos)."));
   });
 
+  it("shows 'N of M checks' and the check just finished while a scan runs (#1414)", async () => {
+    trackJob({ jobId: 5, label: "security scan", org: "acme", startedAt: Date.now() });
+    stubJob("running", JSON.stringify({ progress: { done: 4, total: 13, unit: "checks", label: "Secret scanning" } }));
+    renderBanner();
+
+    await vi.advanceTimersByTimeAsync(2100);
+    await waitFor(() =>
+      expect(screen.getByRole("status")).toHaveTextContent("A security scan for acme is still running (4 of 13 checks: Secret scanning)."),
+    );
+  });
+
   it("omits the org when the job has none", () => {
     trackJob({ jobId: 5, label: "bulk fix", org: "", startedAt: Date.now() });
     stubJob("running", "{}");

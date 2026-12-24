@@ -1,6 +1,9 @@
-from datetime import datetime
+from datetime import date, datetime
 
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field, SecretStr, model_validator
+
+
+MAX_EVENTS_WINDOW_DAYS = 31
 
 
 class OrgEventsInput(BaseModel):
@@ -8,6 +11,19 @@ class OrgEventsInput(BaseModel):
     # for this org (see src.services.token_resolution).
     token: SecretStr | None = None
     per_page: int = Field(default=30, ge=1, le=100)
+    # Only events on these UTC calendar days, both inclusive (a heatmap week drills down to its events). Either
+    # alone is open-ended; the span is capped so one request cannot ask for a whole year.
+    since: date | None = None
+    until: date | None = None
+
+    @model_validator(mode="after")
+    def _check_window(self):
+        if self.since and self.until:
+            if self.until < self.since:
+                raise ValueError("until must not be before since")
+            if (self.until - self.since).days >= MAX_EVENTS_WINDOW_DAYS:
+                raise ValueError(f"the window may span at most {MAX_EVENTS_WINDOW_DAYS} days")
+        return self
 
 
 class OrgEvent(BaseModel):

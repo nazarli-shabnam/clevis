@@ -21,8 +21,13 @@ class MyInvitation(BaseModel):
     expires_at: datetime
 
 
+InvitationRole = Literal["member", "admin"]
+
+
 class InvitationCreate(BaseModel):
     email: EmailStr
+    # What accepting grants. An existing membership is never changed by accepting.
+    role: InvitationRole = "member"
     # Opt in to emailing the link too (needs SMTP). Off by default: the link is always returned to copy.
     send_email: bool = False
 
@@ -47,6 +52,7 @@ class InvitationBulkCreate(BaseModel):
         min_length=1, max_length=MAX_BULK_INVITES
     )
     send_email: bool = False
+    role: InvitationRole = "member"
 
 
 class InvitationOut(BaseModel):
@@ -56,6 +62,7 @@ class InvitationOut(BaseModel):
     org_id: int
     email: str
     status: InvitationStatus
+    role: InvitationRole = "member"
     created_at: datetime
     accepted_at: datetime | None
     expires_at: datetime
@@ -70,7 +77,9 @@ class InvitationCreateResponse(BaseModel):
 
 class InvitationBulkItem(BaseModel):
     email: str
-    status: Literal["created", "already_pending", "invalid", "failed"]
+    status: Literal["created", "already_pending", "already_member", "invalid", "failed"]
+    # For "already_member": who they already are ("already a member, role admin, access via GitHub").
+    detail: str | None = None
     invitation: InvitationOut | None = None
     invite_link: str | None = None
     email_status: EmailStatus | None = None

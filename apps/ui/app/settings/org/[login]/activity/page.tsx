@@ -2,7 +2,7 @@
 
 import { useParams, useSearchParams } from "next/navigation"
 import { useEffect, useState } from "react"
-import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query"
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { CircleNotch, DownloadSimple } from "@phosphor-icons/react"
 import { PageHeader } from "@/components/page-header"
 import { SectionError } from "@/components/section-error"
@@ -13,8 +13,10 @@ import { api } from "@/lib/api/client"
 import { toCsv } from "@/lib/csv"
 import { downloadBlob, downloadTextFile } from "@/lib/download"
 import { orgRoleFor } from "@/lib/members-href"
+import { jobAttemptLabel } from "@/lib/job-attempt"
+import { jobTypeLabel } from "@/lib/format"
 import { EMPTY_FORM, toAuditFilters, type FilterForm } from "@/lib/audit-filters"
-import type { AuditLogOut, JobOut, MyOrgMembership } from "@/lib/api/types"
+import type { AuditLogOut, JobOut, MyOrgMembership, PausedSync } from "@/lib/api/types"
 
 const PAGE_SIZE = 100
 const JOBS_PAGE_SIZE = 50
@@ -145,7 +147,74 @@ function AuditCard({ orgLogin }: { orgLogin: string }) {
   )
 }
 
+/** Background syncs whose last job failed: the sweep leaves them alone until the failure ages out, so say so and
+ * offer to run it now. Renders nothing when no sync is waiting. */
+function SyncStatusCard({ orgLogin }: { orgLogin: string }) {
+  const queryClient = useQueryClient()
+  const status = useQuery<PausedSync[]>({ queryKey: ["org-sync-status", orgLogin], queryFn: () => api.jobs.syncStatus(orgLogin) })
+  const retry = useMutation({
+    mutationFn: (jobId: number) => api.jobs.retry(orgLogin, jobId),
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ["org-sync-status", orgLogin] })
+      queryClient.invalidateQueries({ queryKey: ["org-jobs", orgLogin] })
+    },
+  })
+  const paused = status.data ?? []
+  // A failed load or a refused retry (someone else already queued it) must stay visible with nothing paused.
+  if (paused.length === 0 && !status.isError && !retry.isError) return null
+
+  return (
+    <div className="card mt-4" role="region" aria-label="Paused background syncs">
+      <div className="px-4 py-3 border-b border-border">
+        <span className="section-title">Background syncs waiting to retry</span>
+      </div>
+      {status.isError && (
+        <SectionError
+          message={`Couldn't load the sync status: ${status.error.message}`}
+          onRetry={() => status.refetch()}
+          retrying={status.isFetching}
+          error={status.error}
+        />
+      )}
+      <ul className="divide-y divide-border">
+        {paused.map((p) => (
+          <li key={p.job_id} className="px-4 py-3 flex flex-wrap items-center gap-3 text-xs">
+            <div className="min-w-0 flex-1">
+              <p className="font-medium text-foreground">
+                {jobTypeLabel(p.job_type)} failed {new Date(p.failed_at).toLocaleString()}
+              </p>
+              <p className="text-muted-foreground">
+                Automatic retry not before {new Date(p.next_automatic_retry_at).toLocaleString()}
+                {p.error ? ` · ${p.error}` : ""}
+              </p>
+            </div>
+            {p.can_retry && (
+              <Button size="sm" variant="outline" disabled={retry.isPending} onClick={() => retry.mutate(p.job_id)}>
+                Retry now
+              </Button>
+            )}
+          </li>
+        ))}
+      </ul>
+      {retry.isError && (
+        <p role="alert" className="px-4 pb-3 text-xs text-destructive">
+          {retry.error.message}
+        </p>
+      )}
+    </div>
+  )
+}
+
 function JobsCard({ orgLogin }: { orgLogin: string }) {
+  const queryClient = useQueryClient()
+  const act = useMutation({
+    mutationFn: ({ job, action }: { job: JobOut; action: "cancel" | "retry" }) =>
+      action === "cancel" ? api.jobs.cancel(orgLogin, job.id) : api.jobs.retry(orgLogin, job.id),
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ["org-jobs", orgLogin] })
+      queryClient.invalidateQueries({ queryKey: ["org-sync-status", orgLogin] })
+    },
+  })
   const query = useInfiniteQuery({
     queryKey: ["org-jobs", orgLogin],
     queryFn: ({ pageParam }) => api.jobs.listForOrg(orgLogin, { before_id: pageParam, limit: JOBS_PAGE_SIZE }),
@@ -191,6 +260,7 @@ function JobsCard({ orgLogin }: { orgLogin: string }) {
                   <th className="text-left text-muted-foreground font-medium px-4 py-2">Status</th>
                   <th className="text-left text-muted-foreground font-medium px-4 py-2">Result</th>
                   <th className="text-right text-muted-foreground font-medium px-4 py-2">Updated</th>
+                  <th className="px-4 py-2"><span className="sr-only">Actions</span></th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
@@ -203,14 +273,34 @@ function JobsCard({ orgLogin }: { orgLogin: string }) {
                   >
                     <td className="px-4 py-2 font-mono text-muted-foreground">#{j.id}</td>
                     <td className="px-4 py-2 font-mono text-foreground/80">{j.job_type}</td>
-                    <td className={`px-4 py-2 font-medium ${JOB_STATUS_COLOR[j.status]}`}>{j.status}</td>
+                    <td className={`px-4 py-2 font-medium ${JOB_STATUS_COLOR[j.status]}`}>
+                      {j.status}
+                      {jobAttemptLabel(j) && <span className="block font-normal text-muted-foreground">{jobAttemptLabel(j)}</span>}
+                    </td>
                     <td className="px-4 py-2 text-muted-foreground max-w-[18rem] truncate" title={j.result ?? undefined}>{j.result ?? "—"}</td>
                     <td className="px-4 py-2 text-right font-mono text-muted-foreground whitespace-nowrap">{new Date(j.updated_at).toLocaleString()}</td>
+                    <td className="px-4 py-2 text-right whitespace-nowrap">
+                      {j.can_cancel && (
+                        <Button size="sm" variant="outline" aria-label={`Cancel job ${j.id}`} disabled={act.isPending} onClick={() => act.mutate({ job: j, action: "cancel" })}>
+                          Cancel
+                        </Button>
+                      )}
+                      {j.can_retry && (
+                        <Button size="sm" variant="outline" aria-label={`Retry job ${j.id} now`} disabled={act.isPending} onClick={() => act.mutate({ job: j, action: "retry" })}>
+                          Retry now
+                        </Button>
+                      )}
+                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
+          {act.isError && (
+            <p role="alert" className="px-4 py-2 text-xs text-destructive border-t border-border">
+              {act.error.message}
+            </p>
+          )}
           {linkedJob !== null && !jobs.some((j) => j.id === linkedJob) && (
             <p className="px-4 py-2 text-xs text-muted-foreground border-t border-border">
               Job #{linkedJob} isn&apos;t in the rows loaded so far{query.hasNextPage ? ": load more to find it." : "."}
@@ -264,6 +354,7 @@ export default function OrgActivityPage() {
         <>
           {/* keyed by org: a client-side org switch reuses this page, and org A's filters must not apply to org B */}
           <AuditCard key={`audit-${orgLogin}`} orgLogin={orgLogin} />
+          <SyncStatusCard key={`sync-${orgLogin}`} orgLogin={orgLogin} />
           <JobsCard key={`jobs-${orgLogin}`} orgLogin={orgLogin} />
         </>
       )}

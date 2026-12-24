@@ -101,22 +101,27 @@ function memberColumns(onReview: ((login: string) => void) | null): DataTableCol
     cellClassName: "text-muted-foreground capitalize",
     render: (m) => m.role,
   },
-  {
-    key: "two_factor_enabled",
-    header: "2FA",
-    // Groups unknown (null) between the two known states -- there's no natural order for "we don't know".
-    sortValue: (m) => (m.two_factor_enabled === true ? 1 : m.two_factor_enabled === false ? -1 : 0),
-    // Unknown stays distinguishable from "no": an empty cell would read as a failed check.
-    csvValue: (m) => (m.two_factor_enabled === true ? "yes" : m.two_factor_enabled === false ? "no" : "unknown"),
-    render: (m) => (
-      <>
-        {m.two_factor_enabled === true && <span className="stat-chip">✓ 2FA</span>}
-        {m.two_factor_enabled === false && (
-          <span className="stat-chip text-red-400 border-red-500/30">No 2FA</span>
-        )}
-      </>
-    ),
-  },
+  // 2FA status is for admins only; the API leaves it out for everyone else.
+  ...(onReview
+    ? [
+      {
+        key: "two_factor_enabled",
+        header: "2FA",
+        // Groups unknown (null) between the two known states -- there's no natural order for "we don't know".
+        sortValue: (m) => (m.two_factor_enabled === true ? 1 : m.two_factor_enabled === false ? -1 : 0),
+        // Unknown stays distinguishable from "no": an empty cell would read as a failed check.
+        csvValue: (m) => (m.two_factor_enabled === true ? "yes" : m.two_factor_enabled === false ? "no" : "unknown"),
+        render: (m) => (
+          <>
+            {m.two_factor_enabled === true && <span className="stat-chip">✓ 2FA</span>}
+            {m.two_factor_enabled === false && (
+              <span className="stat-chip text-red-400 border-red-500/30">No 2FA</span>
+            )}
+          </>
+        ),
+      } satisfies DataTableColumn<GithubOrgMember>,
+      ]
+    : []),
   ...(onReview
     ? [
         {
@@ -225,9 +230,9 @@ function GithubRoster({ orgLogin, canReview }: { orgLogin: string; canReview: bo
   const filteredMembers = useMemo(
     () =>
       (membersQuery.data?.members ?? []).filter(
-        (m) => m.login.toLowerCase().includes(search.toLowerCase()) && (!twoFaOff || m.two_factor_enabled === false),
+        (m) => m.login.toLowerCase().includes(search.toLowerCase()) && (!twoFaOff || !canReview || m.two_factor_enabled === false),
       ),
-    [membersQuery.data, search, twoFaOff],
+    [membersQuery.data, search, twoFaOff, canReview],
   )
   // Derived from filteredMembers so the count matches the visible table -- a stale org-wide
   // total next to a filtered table reads as a data-integrity bug for a 2FA-compliance number.
@@ -280,7 +285,7 @@ function GithubRoster({ orgLogin, canReview }: { orgLogin: string; canReview: bo
               <option value="member">Member</option>
               <option value="admin">Admin</option>
             </select>
-            <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            {canReview && <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
               <input
                 type="checkbox"
                 checked={twoFaOff}
@@ -288,7 +293,7 @@ function GithubRoster({ orgLogin, canReview }: { orgLogin: string; canReview: bo
                 onChange={(e) => setTwoFaOff(e.target.checked)}
               />
               2FA off
-            </label>
+            </label>}
             {isRefetchingByRole && (
               <span className="text-xs text-muted-foreground flex items-center gap-1">
                 <CircleNotch className="size-3 animate-spin" /> Updating…
@@ -332,6 +337,11 @@ function GithubRoster({ orgLogin, canReview }: { orgLogin: string; canReview: bo
         (outsideQuery.data?.collaborators.length ?? 0) === 0 ? (
           <div className="px-4 py-8">
             <p className="text-sm text-muted-foreground">No outside collaborators</p>
+            {!!outsideQuery.data?.repos_failed?.length && (
+              <p className="mt-2 text-xs text-muted-foreground" role="status">
+                {outsideQuery.data.repos_failed.length} repos could not be scanned ({outsideQuery.data.repos_failed.join(", ")}), so their outside collaborators may be missing
+              </p>
+            )}
           </div>
         ) : (
           <>
@@ -351,6 +361,13 @@ function GithubRoster({ orgLogin, canReview }: { orgLogin: string; canReview: bo
               <div className="px-4 py-2.5 border-t border-border">
                 <span className="text-xs text-muted-foreground">
                   Scanned {outsideQuery.data.repos_scanned} of {outsideQuery.data.repos_total}{outsideQuery.data.repos_total_capped ? "+" : ""} repos
+                </span>
+              </div>
+            )}
+            {!!outsideQuery.data?.repos_failed?.length && (
+              <div className="px-4 py-2.5 border-t border-border">
+                <span className="text-xs text-muted-foreground" role="status">
+                  {outsideQuery.data.repos_failed.length} repos could not be scanned ({outsideQuery.data.repos_failed.join(", ")}), so their outside collaborators may be missing
                 </span>
               </div>
             )}
@@ -550,6 +567,7 @@ const LINK_NOTE: Record<InvitationEmailStatus | "none", string> = {
 const BULK_STATUS_LABEL: Record<InvitationBulkItem["status"], string> = {
   created: "invited",
   already_pending: "already has a pending invitation",
+  already_member: "is already a member",
   invalid: "not a valid email address",
   failed: "couldn't be invited, try again",
 }
@@ -577,6 +595,7 @@ function OrgMembersPageForOrg() {
   const [lastLink, setLastLink] = useState<{ id: number; link: string; emailed?: InvitationEmailStatus | null } | null>(null)
   // Emailing the link is the default whenever the server can send mail; the admin can untick it per invite.
   const [emailInvitees, setEmailInvitees] = useState(true)
+  const [inviteRole, setInviteRole] = useState<"member" | "admin">("member")
   const [bulkResults, setBulkResults] = useState<InvitationBulkItem[] | null>(null)
   // Regenerating, resending and revoking all kill an invitation's current link, so drop it from
   // the page. Only that invitation's: the other links of a bulk result may not be copied yet.
@@ -623,8 +642,8 @@ function OrgMembersPageForOrg() {
     // the bulk one, which reports each address on its own.
     mutationFn: async () => {
       const sendEmail = canEmailInvites && emailInvitees
-      if (addresses.length > 1) return { many: await api.invitations.createMany(orgLogin, addresses, sendEmail) }
-      return { one: await api.invitations.create(orgLogin, addresses[0], sendEmail) }
+      if (addresses.length > 1) return { many: await api.invitations.createMany(orgLogin, addresses, sendEmail, inviteRole) }
+      return { one: await api.invitations.create(orgLogin, addresses[0], sendEmail, inviteRole) }
     },
     onSuccess: (data) => {
       setLastLink(
@@ -767,6 +786,23 @@ function OrgMembersPageForOrg() {
                   </p>
                 )}
               </div>
+              <div>
+                <label htmlFor="invite-role" className="text-xs font-medium text-foreground block mb-1.5">Role</label>
+                <select
+                  id="invite-role"
+                  value={inviteRole}
+                  onChange={(e) => setInviteRole(e.target.value as "member" | "admin")}
+                  className="rounded-md border border-input bg-transparent px-2 py-1.5 text-sm dark:bg-input/30"
+                >
+                  <option value="member">Member</option>
+                  <option value="admin">Admin</option>
+                </select>
+                {inviteRole === "admin" && (
+                  <p className="text-[0.6875rem] text-muted-foreground mt-1">
+                    Admins manage members, tokens, notification destinations and automations for {orgLogin}.
+                  </p>
+                )}
+              </div>
               {canEmailInvites && (
                 <label className="flex items-center gap-1.5 text-xs">
                   <input type="checkbox" checked={emailInvitees} onChange={(e) => setEmailInvitees(e.target.checked)} />
@@ -795,6 +831,7 @@ function OrgMembersPageForOrg() {
                           <span className="text-foreground/80">{r.email}</span>{" "}
                           <span className={r.status === "created" ? "text-muted-foreground" : "text-yellow-400"}>
                             {BULK_STATUS_LABEL[r.status]}
+                            {r.status === "already_member" && r.detail ? ` (${r.detail})` : ""}
                             {r.email_status ? ` · ${EMAIL_STATUS_LABEL[r.email_status]}` : ""}
                           </span>
                         </span>
@@ -911,7 +948,10 @@ function OrgMembersPageForOrg() {
                             </p>
                           )}
                         </td>
-                        <td className="px-4 py-2.5 text-muted-foreground">{effectiveInvitationStatus(inv, now)}</td>
+                        <td className="px-4 py-2.5 text-muted-foreground">
+                          {effectiveInvitationStatus(inv, now)}
+                          {inv.role === "admin" && " · as admin"}
+                        </td>
                         <ExpiryCell inv={inv} now={now} />
                         <td className="px-4 py-2.5 text-right">
                           {["pending", "expired"].includes(effectiveInvitationStatus(inv, now)) && (

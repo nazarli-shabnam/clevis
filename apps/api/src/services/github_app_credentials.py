@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from datetime import datetime, timezone
 from dataclasses import dataclass
 
 from sqlalchemy.orm import Session
@@ -151,5 +152,6 @@ def save(
     row.webhook_secret_enc = enc(webhook_secret)
     row.private_key_enc = encrypt_job_token(private_key, key)
     row.created_by_user_id = created_by_user_id
+    row.created_at = datetime.now(timezone.utc)  # when *these* credentials were stored, also on a replacement
     db.flush()
     clear_cache()

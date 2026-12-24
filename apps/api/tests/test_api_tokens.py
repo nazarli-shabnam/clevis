@@ -1038,3 +1038,44 @@ def test_score_api_reports_the_score_without_waivers_only_when_a_check_is_waived
     _waived_scan(db, acme["org"])
     body = _client(db).get("/api/v1/orgs/acme/score", headers=_bearer(token)).json()
     assert body["score"] == 100 and body["score_without_waivers"] == 50 and body["waivers_add"] == 50
+
+
+def test_token_openapi_lists_only_the_token_callable_routes():
+    """The trimmed reference (#1345): only /api/v1 routes, each with its scope and bearer auth, no settings routes."""
+    import src.routers.api_tokens as mod
+
+    mod._token_openapi = None
+    app = FastAPI()
+    app.include_router(tokens_router)
+    doc = TestClient(app).get("/api/v1/openapi.json").json()
+    mod._token_openapi = None
+
+    assert set(doc["paths"]) == {"/api/v1/orgs/{org_login}/score", "/api/v1/orgs/{org_login}/scan"}
+    for methods in doc["paths"].values():
+        for operation in methods.values():
+            assert operation["x-required-scope"] == "read"
+            assert operation["security"] == [{"bearerToken": []}]
+    assert doc["components"]["securitySchemes"]["bearerToken"]["scheme"] == "bearer"
+    assert "ScoreOut" in doc["components"]["schemas"]
+
+
+
+@pytest.mark.parametrize("gone", ["deleted their account", "disabled"])
+def test_the_policy_still_revokes_tokens_of_a_creator_who(db, acme, gone):
+    from datetime import datetime, timezone
+
+    from src.core.db import User
+    from src.services import account_deletion
+
+    boss = _second_admin(db, acme)
+    token = _new_token(db, acme)
+    creator = db.get(User, acme["admin"].id)
+    if gone == "disabled":
+        creator.disabled_at = datetime.now(timezone.utc)
+        db.commit()
+    else:
+        account_deletion.delete_account(db, creator)
+        assert _client(db, boss).get("/orgs/acme/api-tokens").json()[0]["creator_left"] is True
+
+    assert _client(db, boss).put("/orgs/acme/api-token-policy", json={"revoke_on_creator_leave": True}).status_code == 200
+    assert api_token_repo.resolve(db, token) is None

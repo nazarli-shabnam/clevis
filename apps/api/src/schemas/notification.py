@@ -87,7 +87,7 @@ class DestinationOut(BaseModel):
     created_at: datetime
     signed: bool = False
     # Delivery health, set by the send path: None until the first attempt.
-    last_status: Literal["ok", "failed"] | None = None
+    last_status: Literal["ok", "failed", "paused"] | None = None
     last_error: str | None = None
     last_attempt_at: datetime | None = None
     consecutive_failures: int = 0

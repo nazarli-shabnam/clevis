@@ -10,7 +10,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from collections.abc import Callable
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import anyio
@@ -136,17 +136,31 @@ def _fetch_events(org_login: str, token: str, per_page: int) -> OrgEventsRespons
     return OrgEventsResponse(org=org_login, events=events)
 
 
-def _fetch_events_from_repo_events(db: Session, org_login: str, tenant_id: int, per_page: int) -> OrgEventsResponse:
+def _day_start(day: date) -> datetime:
+    return datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
+
+
+def _in_window(created_at: datetime, since: date | None, until: date | None) -> bool:
+    """Whether an event falls on a UTC day in [since, until] (either bound optional)."""
+    if created_at.tzinfo is None:
+        created_at = created_at.replace(tzinfo=timezone.utc)
+    return (since is None or created_at >= _day_start(since)) and (
+        until is None or created_at < _day_start(until) + timedelta(days=1)
+    )
+
+
+def _fetch_events_from_repo_events(
+    db: Session, org_login: str, tenant_id: int, per_page: int, since: date | None = None, until: date | None = None
+) -> OrgEventsResponse:
     """Serves the Activity Feed from the already-populated repo_events table instead of a
     live GitHub call -- no token, no rate-limit exposure, no cache needed. Bot-filtered
     here at read time; repo_events itself stores every actor unfiltered by design."""
-    rows = (
-        db.query(RepoEvent)
-        .filter(RepoEvent.tenant_id == tenant_id, ~RepoEvent.actor.like("%[bot]"))
-        .order_by(RepoEvent.occurred_at.desc())
-        .limit(per_page)
-        .all()
-    )
+    query = db.query(RepoEvent).filter(RepoEvent.tenant_id == tenant_id, ~RepoEvent.actor.like("%[bot]"))
+    if since is not None:
+        query = query.filter(RepoEvent.occurred_at >= _day_start(since))
+    if until is not None:
+        query = query.filter(RepoEvent.occurred_at < _day_start(until) + timedelta(days=1))
+    rows = query.order_by(RepoEvent.occurred_at.desc()).limit(per_page).all()
     events = [
         OrgEvent(
             id=str(row.id),
@@ -198,8 +212,12 @@ def org_events(
     # without a real installation), so installation_id is checked explicitly here too.
     installation = installation_repo.get_for_org(db, org_id=ctx.org.id, account_login=org_login)
     if installation is not None and installation.installation_id is not None:
-        from_db = _fetch_events_from_repo_events(db, org_login, ctx.org.tenant_id, payload.per_page)
-        if from_db.events:
+        from_db = _fetch_events_from_repo_events(
+            db, org_login, ctx.org.tenant_id, payload.per_page, payload.since, payload.until
+        )
+        # A windowed read is answered from the stored events even when empty: a quiet week is a real answer, and
+        # live GitHub only reaches back about 90 days anyway.
+        if from_db.events or payload.since or payload.until:
             return from_db
         # repo_events being empty usually means the webhooks aren't subscribed yet or the
         # install backfill aged out -- fall through to a live-GitHub read rather than show
@@ -211,9 +229,15 @@ def org_events(
     except NoGitHubTokenAvailable as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     try:
-        return _cached_events(org_login, token, payload.per_page)
+        live = _cached_events(org_login, token, payload.per_page)
     except (httpx.HTTPStatusError, httpx.RequestError) as exc:
         raise _github_error(exc) from exc
+    if payload.since is None and payload.until is None:
+        return live
+    # GitHub's events API has no date filter: narrow what it returned (not cached, so the cache stays per page size).
+    return OrgEventsResponse(
+        org=live.org, events=[e for e in live.events if _in_window(e.created_at, payload.since, payload.until)]
+    )
 
 
 # Upper bound on a client-supplied window (not a default) -- keeps a malicious
