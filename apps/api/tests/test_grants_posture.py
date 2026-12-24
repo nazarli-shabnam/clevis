@@ -21,7 +21,7 @@ def test_missing_grants_are_named_in_one_error(caplog):
     with caplog.at_level(logging.ERROR, logger="src.core.grants_posture"):
         assert grants_posture.warn_if_grants_missing(_engine("clevis_api", ["repo_owners", "cache_size_points"])) is True
     assert "repo_owners, cache_size_points" in caplog.text
-    assert "provision-api-role-existing-deployment.sh" in caplog.text
+    assert "src.cli.provision_db_roles" in caplog.text
 
 
 def test_a_fully_granted_role_gets_no_error(caplog):
@@ -47,3 +47,14 @@ def test_an_undeterminable_check_never_raises(caplog):
 def test_the_real_connection_can_read_every_mapped_table():
     # Runs as a superuser locally (nothing to check) and as the constrained clevis_api role in CI.
     assert grants_posture.missing_select_grants(engine) == []
+
+
+def test_provisioning_lists_every_model_table_for_the_api_and_never_the_app_key_for_the_worker():
+    from src.cli.provision_db_roles import API_SEQUENCE_TABLES, API_TABLES, WORKER_TABLES
+    from src.core.db import Base
+
+    assert set(Base.metadata.tables) <= set(API_TABLES)
+    assert {t for t, table in Base.metadata.tables.items() if table.autoincrement_column is not None} <= set(
+        API_SEQUENCE_TABLES
+    )
+    assert "github_app_credentials" not in WORKER_TABLES

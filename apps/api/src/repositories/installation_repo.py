@@ -4,7 +4,7 @@ from sqlalchemy import func, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from src.core.db import GitHubInstallation, set_session_tenant
+from src.core.db import GitHubInstallation, set_session_tenant, tenant_write
 from src.repositories import tenant_repo
 from src.services.sweep_lock import INSTALLATION_REMOVED_MESSAGE
 
@@ -58,54 +58,56 @@ def upsert(
 
     token_ref = f"tok_{account_login}"
     tenant_id = _resolve_tenant_id(db, org_id, owner_user_id)
-    _lock_tenant_installs(db, tenant_id)
-    existing = query.first()
-    if existing:
-        existing.account_type = account_type
-        existing.auth_mode = auth_mode
-        if installation_id is not None:
-            # A re-sync without an id (e.g. the org/personal sync routes) must not wipe the
-            # one GitHub gave us -- token minting and webhook tenant resolution depend on it.
-            existing.installation_id = installation_id
-        existing.token_ref = f"tok_{existing.account_login}"  # the stored (canonical) casing, not the caller's
-        existing.tenant_id = tenant_id
-        db.commit()
-        db.refresh(existing)
-        return existing
-
-    row = GitHubInstallation(
-        account_login=account_login,
-        account_type=account_type,
-        installation_id=installation_id,
-        auth_mode=auth_mode,
-        token_ref=token_ref,
-        org_id=org_id,
-        owner_user_id=owner_user_id,
-        tenant_id=tenant_id,
-    )
-    db.add(row)
-    try:
-        db.commit()
-    except IntegrityError:
-        # Lost a race with a concurrent sync (unique constraint); update the row it just inserted.
-        db.rollback()
+    with tenant_write(db, tenant_id):
         _lock_tenant_installs(db, tenant_id)
         existing = query.first()
-        if existing is None:
-            raise
-        existing.account_type = account_type
-        existing.auth_mode = auth_mode
-        if installation_id is not None:
-            # A re-sync without an id (e.g. the org/personal sync routes) must not wipe the
-            # one GitHub gave us -- token minting and webhook tenant resolution depend on it.
-            existing.installation_id = installation_id
-        existing.token_ref = token_ref
-        existing.tenant_id = tenant_id
-        db.commit()
-        db.refresh(existing)
-        return existing
-    db.refresh(row)
-    return row
+        if existing:
+            existing.account_type = account_type
+            existing.auth_mode = auth_mode
+            if installation_id is not None:
+                # A re-sync without an id (e.g. the org/personal sync routes) must not wipe the
+                # one GitHub gave us -- token minting and webhook tenant resolution depend on it.
+                existing.installation_id = installation_id
+            existing.token_ref = f"tok_{existing.account_login}"  # the stored (canonical) casing, not the caller's
+            existing.tenant_id = tenant_id
+            db.commit()
+            db.refresh(existing)
+            return existing
+
+        row = GitHubInstallation(
+            account_login=account_login,
+            account_type=account_type,
+            installation_id=installation_id,
+            auth_mode=auth_mode,
+            token_ref=token_ref,
+            org_id=org_id,
+            owner_user_id=owner_user_id,
+            tenant_id=tenant_id,
+        )
+        db.add(row)
+        try:
+            db.commit()
+        except IntegrityError:
+            # Lost a race with a concurrent sync (unique constraint); update the row it just inserted.
+            db.rollback()
+            db.execute(text("SELECT set_config('app.tenant_id', :t, true)"), {"t": str(tenant_id)})
+            _lock_tenant_installs(db, tenant_id)
+            existing = query.first()
+            if existing is None:
+                raise
+            existing.account_type = account_type
+            existing.auth_mode = auth_mode
+            if installation_id is not None:
+                # A re-sync without an id (e.g. the org/personal sync routes) must not wipe the
+                # one GitHub gave us -- token minting and webhook tenant resolution depend on it.
+                existing.installation_id = installation_id
+            existing.token_ref = token_ref
+            existing.tenant_id = tenant_id
+            db.commit()
+            db.refresh(existing)
+            return existing
+        db.refresh(row)
+        return row
 
 
 # Deliveries that arrived before the installation was synced (installation.created is a no-op) are adopted

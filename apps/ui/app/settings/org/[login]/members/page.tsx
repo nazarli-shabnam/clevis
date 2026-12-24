@@ -101,22 +101,27 @@ function memberColumns(onReview: ((login: string) => void) | null): DataTableCol
     cellClassName: "text-muted-foreground capitalize",
     render: (m) => m.role,
   },
-  {
-    key: "two_factor_enabled",
-    header: "2FA",
-    // Groups unknown (null) between the two known states -- there's no natural order for "we don't know".
-    sortValue: (m) => (m.two_factor_enabled === true ? 1 : m.two_factor_enabled === false ? -1 : 0),
-    // Unknown stays distinguishable from "no": an empty cell would read as a failed check.
-    csvValue: (m) => (m.two_factor_enabled === true ? "yes" : m.two_factor_enabled === false ? "no" : "unknown"),
-    render: (m) => (
-      <>
-        {m.two_factor_enabled === true && <span className="stat-chip">✓ 2FA</span>}
-        {m.two_factor_enabled === false && (
-          <span className="stat-chip text-red-400 border-red-500/30">No 2FA</span>
-        )}
-      </>
-    ),
-  },
+  // 2FA status is for admins only; the API leaves it out for everyone else.
+  ...(onReview
+    ? [
+      {
+        key: "two_factor_enabled",
+        header: "2FA",
+        // Groups unknown (null) between the two known states -- there's no natural order for "we don't know".
+        sortValue: (m) => (m.two_factor_enabled === true ? 1 : m.two_factor_enabled === false ? -1 : 0),
+        // Unknown stays distinguishable from "no": an empty cell would read as a failed check.
+        csvValue: (m) => (m.two_factor_enabled === true ? "yes" : m.two_factor_enabled === false ? "no" : "unknown"),
+        render: (m) => (
+          <>
+            {m.two_factor_enabled === true && <span className="stat-chip">✓ 2FA</span>}
+            {m.two_factor_enabled === false && (
+              <span className="stat-chip text-red-400 border-red-500/30">No 2FA</span>
+            )}
+          </>
+        ),
+      } satisfies DataTableColumn<GithubOrgMember>,
+      ]
+    : []),
   ...(onReview
     ? [
         {
@@ -225,9 +230,9 @@ function GithubRoster({ orgLogin, canReview }: { orgLogin: string; canReview: bo
   const filteredMembers = useMemo(
     () =>
       (membersQuery.data?.members ?? []).filter(
-        (m) => m.login.toLowerCase().includes(search.toLowerCase()) && (!twoFaOff || m.two_factor_enabled === false),
+        (m) => m.login.toLowerCase().includes(search.toLowerCase()) && (!twoFaOff || !canReview || m.two_factor_enabled === false),
       ),
-    [membersQuery.data, search, twoFaOff],
+    [membersQuery.data, search, twoFaOff, canReview],
   )
   // Derived from filteredMembers so the count matches the visible table -- a stale org-wide
   // total next to a filtered table reads as a data-integrity bug for a 2FA-compliance number.
@@ -280,7 +285,7 @@ function GithubRoster({ orgLogin, canReview }: { orgLogin: string; canReview: bo
               <option value="member">Member</option>
               <option value="admin">Admin</option>
             </select>
-            <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            {canReview && <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
               <input
                 type="checkbox"
                 checked={twoFaOff}
@@ -288,7 +293,7 @@ function GithubRoster({ orgLogin, canReview }: { orgLogin: string; canReview: bo
                 onChange={(e) => setTwoFaOff(e.target.checked)}
               />
               2FA off
-            </label>
+            </label>}
             {isRefetchingByRole && (
               <span className="text-xs text-muted-foreground flex items-center gap-1">
                 <CircleNotch className="size-3 animate-spin" /> Updating…

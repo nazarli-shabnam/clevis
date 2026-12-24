@@ -117,12 +117,13 @@ def send_password_setup_email(to_email: str, setup_url: str) -> None:
     )
 
 
-def send_email_change_email(to_email: str, confirm_url: str) -> None:
+def send_email_change_email(to_email: str, confirm_url: str, account_email: str) -> None:
     send_email(
         to_email,
         "Confirm your new Clevis email address",
         (
-            "Someone asked to use this address for a Clevis account.\n\n"
+            f"The Clevis account {account_email} asked to use this address.\n"
+            "If that account isn't yours, ignore this email and don't open the link.\n\n"
             "Confirm it (the link expires in 1 hour and works once):\n"
             f"{confirm_url}\n\n"
             "If you didn't ask for this, ignore this email; nothing changes."

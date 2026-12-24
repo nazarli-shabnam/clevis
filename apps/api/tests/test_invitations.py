@@ -9,6 +9,7 @@ from unittest.mock import patch
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 from src.core.coded_errors import CodedHTTPException, coded_http_exception_handler
@@ -1036,4 +1037,44 @@ def test_bulk_invite_reports_existing_members_and_applies_the_role_to_the_rest(d
     assert resp[0]["detail"] == "already a member, role admin, access via GitHub"
     assert resp[1]["invitation"]["role"] == "admin"
     assert db.query(Invitation).count() == 1
+
+
+
+@pytest.mark.parametrize("left", ["removed", "demoted"])
+def test_an_invitation_dies_with_its_senders_admin_role(db, acme_org, left):
+    created = _client(db, acme_org["admin"]).post("/orgs/acme/invitations", json={"email": "bob@acme.com"}).json()
+    token = created["invite_link"].rsplit("/", 1)[-1]
+    org_id, admin_id = acme_org["org"].id, acme_org["admin"].id
+    if left == "removed":
+        org_membership_repo.delete(db, org_id, admin_id)
+    else:
+        org_membership_repo.update_role(db, org_id, admin_id, "member")
+
+    resp = _client(db, acme_org["invitee"]).post(f"/invitations/{token}/accept")
+    assert resp.status_code == 409 and "no longer an admin" in resp.json()["detail"]
+    assert org_membership_repo.get(db, org_id, acme_org["invitee"].id) is None
+
+
+def test_a_reissued_link_belongs_to_the_admin_who_reissued_it(db, acme_org):
+    created = _client(db, acme_org["admin"]).post("/orgs/acme/invitations", json={"email": "bob@acme.com"}).json()
+    other = User(email="second-admin@acme.com", name=None, password_hash=None, is_workspace_admin=False)
+    db.add(other)
+    db.commit()
+    org_membership_repo.get_or_create(db, org_id=acme_org["org"].id, user_id=other.id, role="admin")
+    other_out = UserOut(id=other.id, email=other.email, name=None, is_workspace_admin=False)
+
+    resp = _client(db, other_out).post(f"/orgs/acme/invitations/{created['invitation']['id']}/regenerate")
+
+    assert resp.status_code == 200
+    assert db.query(Invitation).filter(Invitation.id == created["invitation"]["id"]).one().invited_by_user_id == other.id
+
+
+def test_an_invitee_with_no_tenant_context_can_accept(db, acme_org):
+    created = _client(db, acme_org["admin"]).post("/orgs/acme/invitations", json={"email": "bob@acme.com"}).json()
+    # A real accept request starts with no tenant set and only the invitee's own user id.
+    db.info.pop("tenant_id", None)
+    db.execute(text("SELECT set_config('app.tenant_id', '', true)"))
+    db.execute(text("SELECT set_config('app.user_id', :id, true)"), {"id": str(acme_org["invitee"].id)})
+
+    assert _client(db, acme_org["invitee"]).post(f"/invitations/{_token(created)}/accept").status_code == 200
 

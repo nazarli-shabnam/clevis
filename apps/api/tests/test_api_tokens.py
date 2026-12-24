@@ -1051,3 +1051,24 @@ def test_token_openapi_lists_only_the_token_callable_routes():
     assert doc["components"]["securitySchemes"]["bearerToken"]["scheme"] == "bearer"
     assert "ScoreOut" in doc["components"]["schemas"]
 
+
+
+@pytest.mark.parametrize("gone", ["deleted their account", "disabled"])
+def test_the_policy_still_revokes_tokens_of_a_creator_who(db, acme, gone):
+    from datetime import datetime, timezone
+
+    from src.core.db import User
+    from src.services import account_deletion
+
+    boss = _second_admin(db, acme)
+    token = _new_token(db, acme)
+    creator = db.get(User, acme["admin"].id)
+    if gone == "disabled":
+        creator.disabled_at = datetime.now(timezone.utc)
+        db.commit()
+    else:
+        account_deletion.delete_account(db, creator)
+        assert _client(db, boss).get("/orgs/acme/api-tokens").json()[0]["creator_left"] is True
+
+    assert _client(db, boss).put("/orgs/acme/api-token-policy", json={"revoke_on_creator_leave": True}).status_code == 200
+    assert api_token_repo.resolve(db, token) is None
