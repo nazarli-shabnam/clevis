@@ -1664,7 +1664,7 @@ describe("waivers, notification preferences and evidence endpoints", () => {
 
     const convert = stub({ slug: "x", app_id: "1" })
     await api.githubApp.convert({ code: "c", state: "s" })
-    expect(convert()[0]).toMatch(/\/github-app\/manifest\/convert$/)
+    expect(convert()[0]).toMatch(/\/github-app\/manifest\/preview$/)
     expect(JSON.parse(String(convert()[1].body))).toEqual({ code: "c", state: "s" })
 
     const confirm = stub({ slug: "x", app_id: "1" })
