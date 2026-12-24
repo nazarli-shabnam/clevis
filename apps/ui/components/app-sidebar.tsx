@@ -85,7 +85,7 @@ function ProfileDropdown({
       onClick={(e) => e.stopPropagation()}
     >
       <div className="px-3.5 py-2.5 border-b border-sidebar-border/60">
-        <p className="text-[0.75rem] text-sidebar-foreground/50 truncate">
+        <p className="text-[0.75rem] text-sidebar-foreground/70 truncate">
           {profile.email || "no email set"}
         </p>
       </div>
@@ -101,7 +101,7 @@ function ProfileDropdown({
             <p className="text-[0.8125rem] font-medium text-sidebar-foreground leading-none truncate">
               {profile.name}
             </p>
-            <p className="text-[0.6875rem] text-sidebar-foreground/40 mt-0.5 leading-none">
+            <p className="text-[0.6875rem] text-sidebar-foreground/70 mt-0.5 leading-none">
               {profile.org || "Members"}
             </p>
           </div>
@@ -110,7 +110,7 @@ function ProfileDropdown({
 
       {(scopeOptions.length > 0 || addInstallUrl) && (
         <div className="px-1.5 pb-1.5 border-b border-sidebar-border/60">
-          <p className="px-2 pt-1 pb-1.5 text-[0.6875rem] font-medium uppercase tracking-wide text-sidebar-foreground/40">
+          <p className="px-2 pt-1 pb-1.5 text-[0.6875rem] font-medium uppercase tracking-wide text-sidebar-foreground/70">
             {scopeOptions.length > 0 ? "Switch account" : "Connect account"}
           </p>
           {scopeOptions.map((opt) => {
@@ -125,7 +125,7 @@ function ProfileDropdown({
               >
                 <div className="min-w-0 flex-1">
                   <p className="text-[0.8125rem] text-sidebar-foreground leading-none truncate">{opt.label}</p>
-                  <p className="text-[0.6875rem] text-sidebar-foreground/40 mt-0.5 leading-none">{opt.sublabel}</p>
+                  <p className="text-[0.6875rem] text-sidebar-foreground/70 mt-0.5 leading-none">{opt.sublabel}</p>
                 </div>
                 {isActive && <Check className="size-3.5 text-primary shrink-0" />}
               </button>
@@ -427,7 +427,7 @@ export function AppSidebar() {
             <p className="text-[0.8125rem] font-medium text-sidebar-foreground leading-none truncate">
               {profile.name}
             </p>
-            <p className="text-[0.6875rem] text-sidebar-foreground/40 mt-0.5 leading-none truncate">
+            <p className="text-[0.6875rem] text-sidebar-foreground/70 mt-0.5 leading-none truncate">
               {profile.org}
             </p>
           </div>
@@ -473,7 +473,7 @@ export function AppSidebar() {
                             "flex items-center rounded-md px-3 py-1.5 text-[0.8125rem]",
                             active
                               ? "bg-sidebar-accent text-sidebar-foreground font-medium"
-                              : "text-sidebar-foreground/50 hover:text-sidebar-foreground hover:bg-sidebar-accent/60",
+                              : "text-sidebar-foreground/70 hover:text-sidebar-foreground hover:bg-sidebar-accent/60",
                           ].join(" ")}
                           render={<Link href={href} />}
                         >
@@ -512,7 +512,7 @@ export function AppSidebar() {
                         "flex items-center rounded-md px-3 py-1.5 text-[0.8125rem]",
                         /^\/settings\/org\/[^/]+\/settings$/.test(pathname)
                           ? "bg-sidebar-accent text-sidebar-foreground font-medium"
-                          : "text-sidebar-foreground/50 hover:text-sidebar-foreground hover:bg-sidebar-accent/60",
+                          : "text-sidebar-foreground/70 hover:text-sidebar-foreground hover:bg-sidebar-accent/60",
                       ].join(" ")}
                       render={<Link href={orgSettingsNavHref} />}
                     >
