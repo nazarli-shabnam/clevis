@@ -37,6 +37,33 @@ Thanks for helping improve clevis. This document describes how to work in the re
    bun install --frozen-lockfile
    ```
 
+4. Set up Python, the environment file and a database for the API tests:
+
+   ```bash
+   pip install -r apps/api/requirements.txt -r requirements-test.txt
+   pip install -e packages/checks
+   cp .env.example .env    # fill in the values; the API needs DATABASE_URL, REDIS_URL, JOB_SECRET_KEY and AUTH_SECRET
+   ```
+
+   The Python tests run against a real Postgres that the machine running `pytest` can reach:
+
+   ```bash
+   docker run --rm -d --name clevis-test-db -p 127.0.0.1:5432:5432 \
+     -e POSTGRES_USER=clevis -e POSTGRES_PASSWORD=clevis -e POSTGRES_DB=clevis postgres:17
+   # in .env: DATABASE_URL=postgresql+psycopg://clevis:clevis@127.0.0.1:5432/clevis
+   ```
+
+   Migrate once, then check it:
+
+   ```bash
+   cd apps/api
+   python -m alembic upgrade head
+   cd ../..
+   pytest -q apps/api/tests/test_health.py
+   ```
+
+   `docker compose up db` runs the app's own database, but the compose file publishes no host port for it, so tests running on the host cannot connect to it (see issue #2093). [AGENTS.md](AGENTS.md) (Running locally) has the full-stack commands.
+
 ## Line endings
 
 The repo uses `.gitattributes` so text files are stored with **LF**. On Windows, let Git handle normalization (`core.autocrlf` is usually fine with `true` or `input`). Shell hook scripts (`.husky/*`) should stay LF.
@@ -46,7 +73,7 @@ The repo uses `.gitattributes` so text files are stored with **LF**. On Windows,
 After `npm ci` at the **repository root**, Git uses Husky (`core.hooksPath` → `.husky/_`). Then:
 
 - **`pre-commit`** runs before the commit is recorded. It runs `bun run typecheck && bun run lint && bun run build` in `apps/ui`, so every commit includes a full production Next.js build. Install UI deps (`cd apps/ui && bun install --frozen-lockfile`) so this can succeed.
-- **`pre-push`** runs before a push. It runs `bun run test && bun run build` in `apps/ui`, then `pytest -q` from the repo root. The Python tests hit a real Postgres, so start one first (`docker compose up db`, with `DB_*` / `DATABASE_URL` set); see [AGENTS.md](AGENTS.md) (Running locally and Commands).
+- **`pre-push`** runs before a push. It runs `bun run test && bun run build` in `apps/ui`, then `pytest -q` from the repo root. The Python tests hit a real Postgres, so start one first (Initial setup, step 4); see [AGENTS.md](AGENTS.md) (Running locally and Commands).
 - **`commit-msg`** runs **immediately after** you supply a message—whether from `git commit -m "your subject"` or from the editor. It runs the same [Commitlint](https://commitlint.js.org/) rules as CI ([Conventional Commits](https://www.conventionalcommits.org/) via `@commitlint/config-conventional`), with **`--verbose`** output like the workflow.
 
 If Commitlint fails, **Git does not create the commit**. You will see the errors in your terminal; fix the message and run `git commit` again (no need to wait for CI to discover the problem).
