@@ -4,6 +4,10 @@
 # Uses its own compose project, whose volumes it destroys on exit. Usage: upgrade-test.sh <base-commit>
 set -eu
 export COMPOSE_PROJECT_NAME=clevis-upgrade-test
+if [ -e .env ]; then
+  echo "ERROR: .env already exists here; run this from a clean checkout" >&2
+  exit 1
+fi
 head_dir=$(pwd)
 work=$(mktemp -d)
 base_dir=$work/base
@@ -25,10 +29,6 @@ sed -e 's|^DB_USER=.*|DB_USER=clevis|' -e 's|^DB_PASSWORD=.*|DB_PASSWORD=clevis|
     -e 's|^DB_NAME=.*|DB_NAME=clevis|' \
     -e 's|^REDIS_PASSWORD=.*|REDIS_PASSWORD=ci-upgrade-redis-password-not-for-production|' \
     "$base_dir/.env.example" > "$base_dir/.env"
-if [ -e .env ]; then
-  echo "ERROR: .env already exists here; run this from a clean checkout" >&2
-  exit 1
-fi
 
 post() {  # post <path> <json>: fails on any non-2xx answer
   docker compose exec -T api python -c 'import sys, urllib.request as u
@@ -69,9 +69,11 @@ if [ "$before" != "$after" ]; then
   echo "ERROR: row counts changed across the upgrade: $before -> $after" >&2
   exit 1
 fi
-# Logged, not fatal, at startup (core/grants_posture.py): a table the restricted role was never granted.
-if docker compose logs api | grep -q "cannot read these tables"; then
-  echo "ERROR: the upgraded API's database role is missing grants" >&2
+# Ask the database itself: the API only logs a missing grant, from a background task that may not have run yet.
+ungranted=$(echo "SELECT relname FROM pg_class c WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p')
+      AND relname <> 'alembic_version' AND NOT has_table_privilege('clevis_api', c.oid, 'SELECT');" | sql)
+if [ -n "$ungranted" ]; then
+  echo "ERROR: clevis_api cannot read after the upgrade: $ungranted" >&2
   exit 1
 fi
 echo "upgrade ok ($after rows kept)"
