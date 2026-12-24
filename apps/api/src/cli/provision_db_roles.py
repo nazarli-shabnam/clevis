@@ -52,7 +52,6 @@ API_SEQUENCE_TABLES = (
 API_FUNCTIONS = (
     "resolve_api_token(text)",
     "public_badge_score(text)",
-    "public_badge_scan(text)",
     "public_badge_state(text)",
     "audit_logs_for_admin_filtered(text, text, text, timestamptz, timestamptz, integer, integer)",
     "audit_logs_for_admin_filtered(text, text, text, text, timestamptz, timestamptz, integer, integer)",

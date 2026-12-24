@@ -76,3 +76,9 @@ def test_a_role_that_bypasses_rls_is_refused(owner):
     owner.execute("CREATE ROLE clevis_tmp_role BYPASSRLS")
     with pytest.raises(RuntimeError, match="BYPASSRLS"):
         provision_db_roles._provision(owner, "clevis_tmp_role", "pw", {}, [], [])
+
+
+def test_provisioning_does_not_depend_on_public_badge_scan(owner):
+    # Databases that recorded 0103 before it was renumbered never had it, so 0124 drops it everywhere.
+    assert owner.execute("SELECT to_regprocedure('public_badge_scan(text)')").fetchone()[0] is None
+    assert "public_badge_scan(text)" not in provision_db_roles.API_FUNCTIONS
