@@ -338,6 +338,19 @@ describe("ApiTokensCard", () => {
       expect(revokeMock).not.toHaveBeenCalled()
     })
 
+    it("keeps a legacy name the API accepts when rotating", async () => {
+      // U+FEFF and U+001C are not stripped by the API, so such a stored name is
+      // valid as-is and Rotate must preserve it instead of renaming the token.
+      listMock.mockResolvedValue([token({ name: "\ufeff\u001c" })])
+      createMock.mockResolvedValue({ ...token({ id: 9, name: "\ufeff\u001c" }), token: "clv_x" })
+      renderCard()
+      fireEvent.click(await screen.findByRole("button", { name: /Rotate token/ }))
+      await waitFor(() =>
+        expect(createMock).toHaveBeenCalledWith("acme", "\ufeff\u001c", undefined),
+      )
+      expect(revokeMock).not.toHaveBeenCalled()
+    })
+
     it("rotates a never-expiring token into another one that never expires", async () => {
       listMock.mockResolvedValue([token({ name: "forever" })])
       createMock.mockResolvedValue({ ...token({ id: 9, name: "forever" }), token: "clv_x" })
