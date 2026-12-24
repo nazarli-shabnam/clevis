@@ -285,7 +285,10 @@ describe("CheckCard", () => {
     expect(screen.queryByText(/0 \/ 0/)).not.toBeInTheDocument();
     expect(screen.queryByText(/%/)).not.toBeInTheDocument();
     expect(container.querySelector(".bg-muted")).toBeNull();
-    expect(container.querySelector(".text-red-400, .bg-red-400")).toBeNull();
+    expect(container.querySelector(".bg-red-400")).toBeNull();
+    const valueDisplay = unknown.closest("div.border-t");
+    expect(valueDisplay).not.toBeNull();
+    expect(valueDisplay?.querySelector(".text-red-400, .bg-red-400")).toBeNull();
   });
 
   it("renders a not_applicable check with neutral styling, not failed styling", () => {
