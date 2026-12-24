@@ -21,6 +21,7 @@ vi.mock("@/lib/api/client", () => ({
 }))
 
 vi.mock("@/lib/auth-context", () => ({
+  _TOKEN_KEY: "clevis_token",
   useOptionalAuth: () => ({
     user: { id: 1, email: "user@example.com", name: "User", is_workspace_admin: false },
     clearLocalSession: mockClearLocalSession,

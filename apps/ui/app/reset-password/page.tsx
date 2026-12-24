@@ -6,10 +6,11 @@ import Link from "next/link"
 import { useSearchParams } from "next/navigation"
 import { CheckCircle, CircleNotch } from "@phosphor-icons/react"
 import { api } from "@/lib/api/client"
-import { useOptionalAuth } from "@/lib/auth-context"
+import { _TOKEN_KEY, useOptionalAuth } from "@/lib/auth-context"
 import { Button } from "@/components/ui/button"
 import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
+import { safeStorage } from "@/lib/safe-storage"
 
 function ResetPasswordForm() {
   const token = useSearchParams().get("token")
@@ -23,20 +24,20 @@ function ResetPasswordForm() {
   })
 
   // Resetting revokes every session of that account server-side. Re-check the current session
-  // and clear it locally only on 401 so a browser signed in as a different account stays signed in.
+  // and clear it locally only on 401, unless another tab has already replaced it with a new session.
   const clearLocalSession = auth?.clearLocalSession
+  const currentToken = auth?.token ?? null
   useEffect(() => {
     if (!reset.isSuccess || !clearLocalSession) return
-    let active = true
+    const checkedToken = currentToken
     api.auth.me().catch((e: unknown) => {
-      if (active && (e as { status?: unknown } | null)?.status === 401) {
+      if ((e as { status?: unknown } | null)?.status !== 401) return
+      const storedToken = safeStorage.getItem(_TOKEN_KEY)
+      if (storedToken === null || storedToken === checkedToken) {
         clearLocalSession()
       }
     })
-    return () => {
-      active = false
-    }
-  }, [reset.isSuccess, clearLocalSession])
+  }, [reset.isSuccess, clearLocalSession, currentToken])
 
   function submit(e: React.FormEvent) {
     e.preventDefault()

@@ -10,7 +10,8 @@ import { Button } from "@/components/ui/button"
 import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { api } from "@/lib/api/client"
-import { useOptionalAuth } from "@/lib/auth-context"
+import { _TOKEN_KEY, useOptionalAuth } from "@/lib/auth-context"
+import { safeStorage } from "@/lib/safe-storage"
 
 function ConfirmEmailChange() {
   const token = useSearchParams().get("token")
@@ -20,20 +21,20 @@ function ConfirmEmailChange() {
   const confirm = useMutation({ mutationFn: () => api.auth.confirmEmailChange(token ?? "", password) })
 
   // Confirming an email change revokes every session of that account server-side. Re-check the current
-  // session and clear it locally only on 401 so a browser signed in as a different account stays signed in.
+  // session and clear it locally only on 401, unless another tab has already replaced it with a new session.
   const clearLocalSession = auth?.clearLocalSession
+  const currentToken = auth?.token ?? null
   useEffect(() => {
     if (!confirm.isSuccess || !clearLocalSession) return
-    let active = true
+    const checkedToken = currentToken
     api.auth.me().catch((e: unknown) => {
-      if (active && (e as { status?: unknown } | null)?.status === 401) {
+      if ((e as { status?: unknown } | null)?.status !== 401) return
+      const storedToken = safeStorage.getItem(_TOKEN_KEY)
+      if (storedToken === null || storedToken === checkedToken) {
         clearLocalSession()
       }
     })
-    return () => {
-      active = false
-    }
-  }, [confirm.isSuccess, clearLocalSession])
+  }, [confirm.isSuccess, clearLocalSession, currentToken])
 
   return (
     <main className="max-w-md mx-auto mt-16 px-4">
