@@ -7,7 +7,7 @@ import pytest
 from pydantic import SecretStr
 
 from src.core.config import settings
-from src.core.db import User
+from src.core.db import User, set_session_user
 from src.repositories import installation_repo, org_membership_repo, org_repo
 from src.services import github_app
 from src.services.token_resolution import (
@@ -19,8 +19,8 @@ from src.services.token_resolution import (
 )
 
 
-def _make_user(db, email: str) -> User:
-    user = User(email=email, name=None, password_hash=None, is_workspace_admin=False)
+def _make_user(db, email: str, *, admin: bool = False) -> User:
+    user = User(email=email, name=None, password_hash=None, is_workspace_admin=admin)
     db.add(user)
     db.commit()
     db.refresh(user)
@@ -311,3 +311,24 @@ def test_unknown_granted_permissions_never_narrow_the_token(db, app_configured):
     with patch("src.services.token_resolution.github_app.get_installation_token", return_value="ghs_full") as mint:
         resolve_org_token(db, org_id=org.id, account_login="acme", client_token=None, for_scan=True)
     assert "read_only_permissions" not in mint.call_args.kwargs
+
+
+def test_non_admin_member_error_does_not_point_at_settings(db, app_configured):
+    # A workspace member has no Settings form to add a token, so the org error must not tell them to use one.
+    member = _make_user(db, "member@example.com", admin=False)
+    set_session_user(db, member.id)
+    org = org_repo.get_or_create(db, github_login="acme")
+    with pytest.raises(NoGitHubTokenAvailable) as exc_info:
+        resolve_org_token(db, org_id=org.id, account_login="acme", client_token=None)
+    message = str(exc_info.value)
+    assert "Settings" not in message
+    assert "ask a workspace admin" in message
+
+
+def test_workspace_admin_error_still_points_at_settings(db, app_configured):
+    # A workspace admin does have the Settings form, so the original wording is unchanged for them.
+    admin = _make_user(db, "admin@example.com", admin=True)
+    set_session_user(db, admin.id)
+    org = org_repo.get_or_create(db, github_login="acme")
+    with pytest.raises(NoGitHubTokenAvailable, match="add a personal access token in Settings"):
+        resolve_org_token(db, org_id=org.id, account_login="acme", client_token=None)

@@ -121,7 +121,25 @@ def _github_app_configured() -> bool:
     return bool(github_app_credentials.app_id() and github_app_credentials.private_key())
 
 
-def _no_token_error(account_login: str, installation_exists: bool, *, personal: bool) -> NoGitHubTokenAvailable:
+def _caller_is_workspace_admin(db: Session) -> bool | None:
+    """Whether the authenticated caller is a workspace admin; None outside an authenticated request.
+
+    Saving a token is workspace-admin-only, so only a workspace admin has a Settings form to add a
+    personal access token. Anyone else is told to ask a workspace admin instead.
+    """
+    user_id = session_user_id(db)
+    if user_id is None:
+        return None
+    return bool(db.query(User.is_workspace_admin).filter(User.id == user_id).scalar())
+
+
+def _no_token_error(
+    account_login: str,
+    installation_exists: bool,
+    *,
+    personal: bool,
+    caller_is_workspace_admin: bool | None = None,
+) -> NoGitHubTokenAvailable:
     if installation_exists:
         # Distinct from "never installed" -- the row is there, minting just failed (see
         # the error _from_installation already logged). "Install" would send the caller
@@ -132,6 +150,13 @@ def _no_token_error(account_login: str, installation_exists: bool, *, personal: 
             "misconfigured -- check server logs for details."
         )
     install_hint = "Install the GitHub App" if personal else "Install the GitHub App for this organization"
+    if caller_is_workspace_admin is False:
+        # Only a workspace admin has the Settings form to add a personal access token, so telling a
+        # member to use it points them at something their Settings page does not show.
+        return NoGitHubTokenAvailable(
+            f"No GitHub App installation found for '{account_login}' and no token was provided. "
+            f"{install_hint}, or ask a workspace admin to add a personal access token."
+        )
     return NoGitHubTokenAvailable(
         f"No GitHub App installation found for '{account_login}' and no token was provided. "
         f"{install_hint}, or add a personal access token in Settings."
@@ -180,7 +205,12 @@ def resolve_org_token(
     # Same trust as a pasted token: refuse it where a client token is refused.
     if allow_client_token and (saved := _saved_token(db, account_login)):
         return saved
-    raise _no_token_error(account_login, installation is not None, personal=False)
+    raise _no_token_error(
+        account_login,
+        installation is not None,
+        personal=False,
+        caller_is_workspace_admin=_caller_is_workspace_admin(db),
+    )
 
 
 def resolve_personal_token(
