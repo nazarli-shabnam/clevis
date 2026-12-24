@@ -4,12 +4,17 @@
 current authenticator code (once per 30 s step) or one unused recovery code, and refuses everything else. A missing
 code answers 403 ``mfa_required`` so the client can ask for it and send the same request again with ``code``."""
 
+import logging
+
+from cryptography.fernet import InvalidToken
 from fastapi import HTTPException, Request
 from sqlalchemy.orm import Session
 
 from src.core.db import User
 from src.core.rate_limit import check_account_rate_limit
 from src.services import auth_audit, totp
+
+logger = logging.getLogger(__name__)
 
 MFA_REQUIRED = "mfa_required"
 
@@ -28,10 +33,16 @@ def accept_code(user: User, code: str) -> bool:
     """Spend ``code`` (a TOTP code or a recovery code) against ``user``'s enabled two-factor: updates the row's
     replay marker or recovery list but does not commit. The caller holds the row locked."""
     if user.totp_secret_enc:
-        step = totp.verify(totp.unseal(user.totp_secret_enc), code, after_step=user.totp_last_step)
-        if step is not None:
-            user.totp_last_step = step
-            return True
+        try:
+            secret = totp.unseal(user.totp_secret_enc)
+        except InvalidToken:
+            logger.warning("Cannot decrypt TOTP secret for user_id=%s; falling back to recovery codes", user.id)
+            secret = None
+        if secret is not None:
+            step = totp.verify(secret, code, after_step=user.totp_last_step)
+            if step is not None:
+                user.totp_last_step = step
+                return True
     left = totp.consume_recovery(user.totp_recovery_hashes, code)
     if left is not None:
         user.totp_recovery_hashes = left

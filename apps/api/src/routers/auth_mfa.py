@@ -9,8 +9,10 @@
 Sign-in itself is in ``auth.login`` (``code`` in the request). GitHub sign-in is not asked for a code: GitHub is
 the identity provider there and has its own second factor."""
 
+import logging
 from datetime import datetime, timezone
 
+from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -21,6 +23,8 @@ from src.core.rate_limit import check_account_rate_limit, rate_limit
 from src.repositories import session_repo
 from src.routers.auth import _verify_password
 from src.services import auth_audit, mfa, totp
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 _limited = [Depends(rate_limit())]  # on the changes only: the status check is read on every Settings visit
@@ -110,7 +114,15 @@ def enable(
     if not user.totp_secret_enc:
         raise HTTPException(status_code=409, detail="Start setup first")
     _require_verified_email(user)
-    step = totp.verify(totp.unseal(user.totp_secret_enc), body.code)
+    try:
+        secret = totp.unseal(user.totp_secret_enc)
+    except InvalidToken:
+        logger.warning("Cannot decrypt pending TOTP secret for user_id=%s", user.id)
+        raise HTTPException(
+            status_code=409,
+            detail="Pending two-factor setup can no longer be read; start setup again",
+        )
+    step = totp.verify(secret, body.code)
     if step is None:
         raise HTTPException(status_code=400, detail="That code is not right. Check the app and try the new one.")
     codes = totp.new_recovery_codes()
