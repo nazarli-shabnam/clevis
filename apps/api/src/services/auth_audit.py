@@ -77,12 +77,15 @@ def record(
         db.rollback()
 
 
+# Rows that show a device its owner has used. Verifying the address counts: it is all that a sign-up waiting for
+# verification leaves behind, so the first sign-in after it has something to be compared with.
+_DEVICE_ACTIONS = ("auth.login", "auth.email_verified")
 _DEVICE_LOOKBACK = 200  # newest sign-ins compared; a device older than that is "new" again, which is acceptable
 
 
 def is_new_device(db: Session, user: User, request: Request) -> bool:
-    """True when the account has signed in before but never from this IP address with this user agent (judged by
-    the ``auth.login`` rows). False on a first-ever sign-in, and on any failure to look: a missed notice is better
+    """True when the account has been used before but never from this IP address with this user agent (judged by
+    the ``_DEVICE_ACTIONS`` rows). False when there is no such row, and on any failure to look: a missed notice is better
     than a failed sign-in. Call before this sign-in's own row is written.
 
     The lookup runs in a savepoint, so a failure undoes only itself: the caller's transaction (the GitHub sign-in
@@ -94,7 +97,7 @@ def is_new_device(db: Session, user: User, request: Request) -> bool:
             db.execute(text(f"SET LOCAL app.tenant_id = {int(tenant_id)}"))
             rows = (
                 db.query(AuditLog.payload)
-                .filter(AuditLog.tenant_id == tenant_id, AuditLog.action == "auth.login")
+                .filter(AuditLog.tenant_id == tenant_id, AuditLog.action.in_(_DEVICE_ACTIONS))
                 .order_by(AuditLog.id.desc())
                 .limit(_DEVICE_LOOKBACK)
                 .all()

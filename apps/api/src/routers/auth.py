@@ -341,6 +341,8 @@ def setup(body: SetupRequest, request: Request, db: Session = Depends(get_db)):
     db.commit()
     db.refresh(user)
     token = start_session(db, request, user)
+    # A sign-in like any other: without its row the next device would have nothing to be compared with.
+    auth_audit.record(db, user, "auth.login", request=request, extra={"method": "setup"})
     return {"access_token": token, "user": UserOut(id=user.id, email=user.email, name=user.name, is_workspace_admin=user.is_workspace_admin)}
 
 
@@ -415,6 +417,7 @@ def register(body: RegisterRequest, request: Request, db: Session = Depends(get_
         # worth anything if the account is unusable until the mailbox owner follows the emailed link.
         return {"verification_required": True, "email": user.email}
     token = start_session(db, request, user)
+    auth_audit.record(db, user, "auth.login", request=request, extra={"method": "register"})
     return {
         "access_token": token,
         "user": UserOut(id=user.id, email=user.email, name=user.name, is_workspace_admin=user.is_workspace_admin),
