@@ -694,7 +694,7 @@ function ReposView() {
                   size="sm"
                   variant="outline"
                   disabled={checkingProtection || ownerUnavailable}
-                  title={ownerUnavailable ? "Waiting for a matching owner. Clear filters to check all owners." : undefined}
+                  title={!ownerUnavailable ? undefined : personalAccount ? "Owner filtering isn't available for personal accounts. Clear filters to check protection." : "Waiting for a matching owner. Clear filters to check all owners."}
                   onClick={checkProtection}
                 >
                   {protectionProgress
@@ -773,7 +773,9 @@ function ReposView() {
               <div className="px-4 py-8">
                 <p className="text-sm text-muted-foreground">
                   {ownerUnavailable
-                    ? "Owner data is incomplete. Clear the owner filter to see other repositories."
+                    ? personalAccount
+                      ? "Owner filtering isn't available for personal accounts. Clear the owner filter to see repositories."
+                      : "Owner data is incomplete. Clear the owner filter to see other repositories."
                     : <>No repositories match{search || filtersActive ? " your filters" : ""}</>}
                 </p>
               </div>
