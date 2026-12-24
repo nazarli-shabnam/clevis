@@ -18,6 +18,13 @@ class ScanAllErrored(Exception):
     """GitHub could not be read (expired token, rate limit, outage): every scored check errored, or the repository
     list failed. The result is not stored, because the badge, score API and CI gate would publish its score."""
 
+    # Shown to the caller: by the app's 502 handler, and as the result of an async scan job.
+    detail = (
+        "GitHub could not be read: the repository list failed or every scored check errored (expired or revoked "
+        "token, rate limit, a GitHub outage or more than 5,000 repositories). The scan was not stored and the "
+        "previous score stays. Check the GitHub token and try again later."
+    )
+
 
 def _assert_assessed(result: dict) -> None:
     # Checks that don't read the list (org MFA, stored identity) can still pass, so "all errored" misses this.

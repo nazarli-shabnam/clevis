@@ -1,14 +1,16 @@
 """#1384: a scan whose scored checks all errored is never stored, whichever route ran it."""
 
+from contextlib import nullcontext
 from unittest.mock import patch
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from src.core.db import ScanResult
+from src.core.db import Job, ScanResult, User
 from src.main import _scan_all_errored_handler
 from src.repositories import org_repo
+from src.services import api_job_runner
 from src.services.analytics_service import get_overview
 from src.services.scan_service import ScanAllErrored, persist_scan, persist_scan_and_alert
 
@@ -67,3 +69,22 @@ def test_a_scan_whose_repository_list_failed_is_not_stored_although_some_checks_
     with pytest.raises(ScanAllErrored):
         persist_scan_and_alert(db, org, result, org.tenant_id)
     assert db.query(ScanResult).filter(ScanResult.tenant_id == org.tenant_id).count() == 0
+
+
+def test_an_async_scan_job_reports_why_the_scan_was_refused(db):
+    """The UI scans through ?async=1, where the app's 502 handler never runs."""
+    user = User(email="refused-job@test.local", name=None, password_hash=None, is_workspace_admin=False)
+    db.add(user)
+    db.commit()
+    job = Job(job_type=api_job_runner.JOB_TYPE_ANALYTICS, payload="{}", status="running")
+    db.add(job)
+    db.commit()
+
+    def work(_session):
+        raise ScanAllErrored("could not list the repositories")
+
+    with patch.object(api_job_runner, "_open_session", lambda: nullcontext(db)):
+        api_job_runner._run(job.id, None, user.id, work, lambda: None)
+
+    db.refresh(job)
+    assert (job.status, job.result) == ("failed", ScanAllErrored.detail)

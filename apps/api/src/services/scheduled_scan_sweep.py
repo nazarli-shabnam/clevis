@@ -13,7 +13,8 @@ Safety rails, because this spends GitHub API quota nobody is watching:
   and the scan can take minutes, so no transaction stays open while it runs; everything the scan needs is
   read before that commit, since a read after it would begin a new transaction that idles through the whole
   scan): other replicas see the org as in progress for IN_PROGRESS_WINDOW;
-- a scan in which every scored check errored (expired token, rate limit) counts as a failure and is not stored;
+- a scan that could not read GitHub (every scored check errored, or the repository list failed) counts as a
+  failure and is not stored;
 - a failure of any kind after that is recorded (``scan.scheduled_failed``) and retried only after
   FAILURE_RETRY, so a broken org doesn't burn a slot on every tick;
 - orgs without an App installation are not candidates at all, so they can't crowd out the others.
