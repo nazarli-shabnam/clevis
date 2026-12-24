@@ -1,4 +1,5 @@
 import type { DependabotBurndown } from "@/lib/api/types"
+import type { UrlViewCodec } from "@/lib/list-views"
 
 export const BURNDOWN_WINDOWS = [30, 60, 90] as const
 export type BurndownSeverity = "all" | "critical" | "high"
@@ -39,6 +40,12 @@ export function burndownViewFromParams(params: URLSearchParams): BurndownView {
     repo: params.get("repo") ?? "",
     kind: kind === "code_scanning" || kind === "all" ? kind : "dependabot",
   }
+}
+
+export const burndownViewCodec: UrlViewCodec<BurndownView> = {
+  keys: ["days", "severity", "sort", "repo", "kind"],
+  toParams: burndownViewToParams,
+  fromParams: burndownViewFromParams,
 }
 
 type RepoRow = DependabotBurndown["repos"][number]

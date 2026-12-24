@@ -12,9 +12,11 @@ import type { UrlViewCodec } from "@/lib/list-views"
  * itself is skipped, so the lagging params update that follows our own write can't overwrite newer state.
  * Query keys the codec does not own (e.g. `roster`, `job_id`) are preserved.
  *
+ * Returns true once the URL has been read, so a caller can hold its first request until then.
+ *
  * Must render under a Suspense boundary (useSearchParams).
  */
-export function useUrlView<T>(view: T, codec: UrlViewCodec<T>, apply: (view: T) => void): void {
+export function useUrlView<T>(view: T, codec: UrlViewCodec<T>, apply: (view: T) => void): boolean {
   const [restored, setRestored] = useState(false)
   const lastWritten = useRef<string | null>(null)
   const applyRef = useRef(apply)
@@ -41,4 +43,6 @@ export function useUrlView<T>(view: T, codec: UrlViewCodec<T>, apply: (view: T) 
       window.history.replaceState(null, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`)
     }
   }, [restored, owned, codec])
+
+  return restored
 }

@@ -61,6 +61,17 @@ afterEach(() => {
 })
 
 describe("DependabotBurndownPage", () => {
+  it("keeps the ?org= of a shared link, which ScopeDeepLink still has to read (#2202)", async () => {
+    window.history.replaceState(null, "", "/security/burndown?org=acme&kind=all")
+    burndownMock.mockResolvedValue(DATA)
+    renderPage()
+
+    await waitFor(() => expect(burndownMock).toHaveBeenCalledWith("acme", 30, "all"))
+    fireEvent.change(screen.getByLabelText(/window/i), { target: { value: "60" } })
+    await waitFor(() => expect(new URLSearchParams(window.location.search).get("days")).toBe("60"))
+    expect(new URLSearchParams(window.location.search).get("org")).toBe("acme")
+  })
+
   it("shows severity stats, SLA breaches, the trend and a link to the oldest alert", async () => {
     burndownMock.mockResolvedValue(DATA)
     renderPage()
