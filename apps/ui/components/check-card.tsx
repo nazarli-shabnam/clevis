@@ -98,7 +98,17 @@ function CheckValueDisplay({ value }: { value: CheckValue }) {
 
   if (value.type === "ratio") {
     const { numerator, denominator } = value
-    const pct = denominator === 0 ? 0 : Math.round((numerator / denominator) * 100)
+    if (denominator === 0) {
+      if (!value.unknown) return null
+      return (
+        <div className="border-t border-border/40 mt-2 pt-2">
+          <span className="text-[0.6875rem] font-mono tabular-nums text-muted-foreground">
+            {value.unknown} unknown
+          </span>
+        </div>
+      )
+    }
+    const pct = Math.round((numerator / denominator) * 100)
     const barColor =
       pct >= 80 ? "bg-green-400" : pct >= 50 ? "bg-yellow-400" : "bg-red-400"
     const textColor =

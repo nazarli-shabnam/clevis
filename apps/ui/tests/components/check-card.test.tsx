@@ -250,6 +250,44 @@ describe("CheckCard", () => {
     expect(screen.getByText(/2 \/ 2.*1 unknown/)).toBeInTheDocument();
   });
 
+  it("renders no bar, percentage, or red text when a ratio has denominator 0 (#2406)", () => {
+    const { container } = render(
+      <CheckCard
+        check={{
+          ...baseCheck,
+          status: "not_applicable",
+          value: { type: "ratio", numerator: 0, denominator: 0 },
+        }}
+      />,
+    );
+
+    expect(screen.getByText("Not applicable")).toBeInTheDocument();
+    expect(screen.queryByText(/0 \/ 0/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/%/)).not.toBeInTheDocument();
+    expect(container.querySelector(".bg-muted")).toBeNull();
+    expect(container.querySelector(".text-red-400, .bg-red-400")).toBeNull();
+  });
+
+  it("shows only the unknown count in muted text when denominator is 0 and unknown > 0 (#2406)", () => {
+    const { container } = render(
+      <CheckCard
+        check={{
+          ...baseCheck,
+          status: "error",
+          value: { type: "ratio", numerator: 0, denominator: 0, unknown: 12 },
+        }}
+      />,
+    );
+
+    const unknown = screen.getByText("12 unknown");
+    expect(unknown).toBeInTheDocument();
+    expect(unknown.className).toContain("text-muted-foreground");
+    expect(screen.queryByText(/0 \/ 0/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/%/)).not.toBeInTheDocument();
+    expect(container.querySelector(".bg-muted")).toBeNull();
+    expect(container.querySelector(".text-red-400, .bg-red-400")).toBeNull();
+  });
+
   it("renders a not_applicable check with neutral styling, not failed styling", () => {
     const { container } = render(
       <CheckCard
