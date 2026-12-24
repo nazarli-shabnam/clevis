@@ -60,6 +60,27 @@ beforeEach(() => {
 afterEach(cleanup)
 
 describe("IngestionHealthCard", () => {
+  it("shows retained webhook times without another request", async () => {
+    healthMock.mockResolvedValue(health({
+      last_received_by_event_type: { push: ago(17 * 60_000), member: ago(23 * 60_000) },
+    }))
+    renderCard()
+
+    expect(await screen.findByText(/retained webhook history/)).toBeInTheDocument()
+    expect(screen.getByText("push").nextElementSibling).toHaveTextContent("17 minutes ago")
+    expect(screen.getByText("member").nextElementSibling).toHaveTextContent("23 minutes ago")
+    expect(healthMock).toHaveBeenCalledTimes(1)
+    expect(droppedMock).not.toHaveBeenCalled()
+  })
+
+  it.each([undefined, {}])("handles absent or empty event history (%j)", async (history) => {
+    healthMock.mockResolvedValue(health({ last_received_by_event_type: history }))
+    renderCard()
+
+    await screen.findByText("Last webhook received")
+    expect(screen.queryByText(/retained webhook history/)).toBeNull()
+  })
+
   it("shows a healthy org's times and counts", async () => {
     healthMock.mockResolvedValue(health())
     renderCard()

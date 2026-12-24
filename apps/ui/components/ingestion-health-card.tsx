@@ -240,6 +240,19 @@ export function IngestionHealthCard({ orgLogin }: { orgLogin: string }) {
             <dt className="text-muted-foreground">Last membership reconcile</dt>
             <dd>{when(h.last_membership_reconcile_at)}</dd>
           </dl>
+          {h.last_received_by_event_type && Object.keys(h.last_received_by_event_type).length > 0 && (
+            <div>
+              <p className="mb-1 text-muted-foreground">Last received by event type (retained webhook history)</p>
+              <dl className="grid grid-cols-[minmax(0,max-content)_1fr] gap-x-6 gap-y-1">
+                {Object.entries(h.last_received_by_event_type).sort(([a], [b]) => a.localeCompare(b)).map(([type, iso]) => (
+                  <div key={type} className="contents">
+                    <dt className="break-all text-muted-foreground">{type}</dt>
+                    <dd>{when(iso)}</dd>
+                  </div>
+                ))}
+              </dl>
+            </div>
+          )}
           {h.lost_recent > 0 && <DroppedDeliveries orgLogin={orgLogin} />}
         </div>
       )}
