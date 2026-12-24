@@ -26,9 +26,9 @@ export function githubLinkErrorMessage(code: string): string {
 }
 
 /**
-- Profile row that shows the GitHub account linked to this Clevis account, or starts linking one. A password
-- account needs a linked GitHub account to connect an organization or a personal installation. The API starts
-- the flow with the caller's own credentials and answers with GitHub's authorize URL, which this opens.
+* Profile row that shows the GitHub account linked to this Clevis account, or starts linking one. A password
+* account needs a linked GitHub account to connect an organization or a personal installation. The API starts
+* the flow with the caller's own credentials and answers with GitHub's authorize URL, which this opens.
  */
 export function GithubLinkField() {
   const { setSession } = useAuth()

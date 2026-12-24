@@ -1,20 +1,21 @@
 "use client"
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { Field, FieldDescription } from "@/components/ui/field"
+import { ME_QUERY_KEY, useMe } from "@/hooks/use-me"
 import { api } from "@/lib/api/client"
 
 /** Opt-out of the email sent when this account signs in from a device it has not used before. Password changes,
  * resets, signing out everywhere and linking GitHub are always announced and have no switch. */
 export function NewDeviceNoticeField() {
   const queryClient = useQueryClient()
-  const me = useQuery({ queryKey: ["me"], queryFn: () => api.auth.me(), retry: false })
+  const me = useMe()
   const save = useMutation({
     mutationFn: (on: boolean) => api.auth.setNewDeviceNotice(on),
     onSuccess: (saved) => {
       // Show the saved value now: a failed refetch of /auth/me must not leave the old one on screen.
-      queryClient.setQueryData(["me"], (old: typeof me.data) => (old ? { ...old, notify_new_device: saved.notify_new_device } : old))
-      queryClient.invalidateQueries({ queryKey: ["me"] })
+      queryClient.setQueryData(ME_QUERY_KEY, (old: typeof me.data) => (old ? { ...old, notify_new_device: saved.notify_new_device } : old))
+      queryClient.invalidateQueries({ queryKey: ME_QUERY_KEY })
     },
   })
 

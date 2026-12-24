@@ -6,8 +6,8 @@ import { useGithubAppSlug } from "@/lib/use-github-app-slug"
 import { cn } from "@/lib/utils"
 
 /**
-- Empty state variants: Inline (inside a card/table), Page (whole section has no data),
-- NoAccount (no org/personal account selected).
+* Empty state variants: Inline (inside a card/table), Page (whole section has no data),
+* NoAccount (no org/personal account selected).
  */
 
 interface EmptyStateInlineProps {
@@ -71,8 +71,8 @@ function InstallOnOrgLink() {
 }
 
 /** The connect steps for an account with no linked GitHub identity: a password account must link one before it
-- can install the GitHub App on an organization, which the plain "Connect a GitHub account" button does not say.
-- Connecting with a personal access token (Settings) needs no link, so that way stays offered. */
+* can install the GitHub App on an organization, which the plain "Connect a GitHub account" button does not say.
+* Connecting with a personal access token (Settings) needs no link, so that way stays offered. */
 function LinkThenInstall() {
   return (
     <div className="flex flex-col gap-3">

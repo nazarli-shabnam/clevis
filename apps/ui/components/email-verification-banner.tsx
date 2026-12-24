@@ -9,8 +9,8 @@ import { api } from "@/lib/api/client"
 import { useAuth } from "@/lib/auth-context"
 
 /** Shown to a signed-in user whose email is not verified: until it is, they cannot accept org
-- invitations. Reads the server's `email_verified` (the sign-in responses don't carry it), and goes away
-- once it is true; the X hides it until the page is next loaded. */
+* invitations. Reads the server's `email_verified` (the sign-in responses don't carry it), and goes away
+* once it is true; the X hides it until the page is next loaded. */
 export function EmailVerificationBanner() {
   const { user } = useAuth()
   const queryClient = useQueryClient()
