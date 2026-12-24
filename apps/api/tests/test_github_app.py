@@ -344,6 +344,24 @@ def test_cached_slug_status_is_not_reused_for_other_credentials(app_configured, 
         assert github_app.get_app_slug_status() == (None, False)
 
 
+def test_app_slug_uses_one_credential_snapshot(app_configured, monkeypatch):
+    # An App replaced right after the snapshot must not lend its key to the old App's slug.
+    snapshot = github_app.github_app_credentials.app_snapshot
+
+    def replaced_after_snapshot():
+        old = snapshot()
+        monkeypatch.setattr(settings, "github_app_id", "999999")
+        return old
+
+    monkeypatch.setattr(github_app.github_app_credentials, "app_snapshot", replaced_after_snapshot)
+    with patch("src.services.github_app.httpx.Client") as mock_cls:
+        mock_client = _mock_get_client(_slug_response("old-app"))
+        mock_cls.return_value = mock_client
+        assert github_app.get_app_slug() == "old-app"
+    token = mock_client.get.call_args.kwargs["headers"]["Authorization"].removeprefix("Bearer ")
+    assert jwt.decode(token, app_configured, algorithms=["RS256"], options={"verify_exp": False})["iss"] == _APP_ID
+
+
 def test_app_slug_is_read_from_github_with_the_app_jwt_and_cached(app_configured, monkeypatch):
     monkeypatch.setattr(settings, "github_app_slug", None)
     with patch("src.services.github_app.httpx.Client") as mock_cls:
@@ -382,7 +400,7 @@ def test_app_slug_encrypted_key_typeerror_is_none_and_cached(app_configured, mon
     monkeypatch.setattr(settings, "github_app_slug", None)
     calls = []
 
-    def boom():
+    def boom(**_):
         calls.append(1)
         raise TypeError("Password was not given but private key is encrypted")
 

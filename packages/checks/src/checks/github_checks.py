@@ -169,7 +169,16 @@ def _get(url: str, token: str) -> dict | list:
     with shared_client() as client:
         r = _get_with_retry(client, url, headers)
     r.raise_for_status()
-    return r.json()
+    return _json(r)
+
+
+def _json(r: httpx.Response):
+    """``r.json()``, with a non-JSON body raised as an ``httpx.HTTPError`` so the per-repository handlers count
+    that repository as unknown instead of losing the whole check."""
+    try:
+        return r.json()
+    except ValueError as exc:
+        raise httpx.DecodingError(f"non-JSON response: {exc}") from exc
 
 
 def _get_all_pages(base_url: str, path: str, token: str, items_key: str | None = None) -> list:
@@ -189,7 +198,7 @@ def _get_all_pages(base_url: str, path: str, token: str, items_key: str | None =
         while url:
             r = _get_with_retry(client, url, headers)
             r.raise_for_status()
-            body = r.json()
+            body = _json(r)
             results.extend(body[items_key] if items_key else body)
             pages_fetched += 1
             url = r.links.get("next", {}).get("url")
@@ -519,6 +528,7 @@ class CodeScanningCheck(Check):
         repos_with_alerts = 0
         forbidden = 0
         disabled = 0
+        missing = 0  # the part of `disabled` that was a 404, which says nothing about whether the repo was read
         with_alerts: list[dict] = []
         for repo in repos:
             try:
@@ -532,6 +542,7 @@ class CodeScanningCheck(Check):
                 # unknown, not zero.
                 if exc.response.status_code == 404 or _feature_disabled(exc):
                     disabled += 1
+                    missing += exc.response.status_code == 404
                     continue
                 # 403 and any other status (451, 429/5xx after retries): unknown, not zero, and
                 # one odd repo must not hide every other repo's findings.
@@ -552,9 +563,10 @@ class CodeScanningCheck(Check):
             {"open": open_count, "repos_with_alerts": repos_with_alerts, "total_repos": total_repos}, owner, with_alerts
         )
         if disabled == total_repos:
-            return {"status": "not_applicable", "value": value, "unread": None}  # a 404 also lands here
+            # A "feature disabled" 403 is an answer; 404s alone are no evidence either way.
+            return {"status": "not_applicable", "value": value, "unread": False if disabled > missing else None}
         if forbidden and forbidden + disabled == total_repos:
-            return {"status": "error", "value": value, "unread": True}
+            return {"status": "error", "value": value, "unread": disabled == missing}
         compliant = open_count == 0
         if compliant and forbidden > 0:
             # Same as DependabotAlertsCheck: don't report "pass" while some repos are unknown.

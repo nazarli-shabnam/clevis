@@ -100,9 +100,9 @@ def warn_if_private_key_invalid() -> None:
         )
 
 
-def generate_app_jwt(*, now: int | None = None) -> str:
+def generate_app_jwt(*, now: int | None = None, credentials: tuple[str, str] | None = None) -> str:
     """Return an RS256 JWT identifying the App itself (used to request installation tokens)."""
-    app_id, private_key = _require_config()
+    app_id, private_key = credentials or _require_config()
     issued = int(now if now is not None else time.time())
     payload = {
         "iat": issued - _APP_JWT_BACKDATE_SECONDS,
@@ -438,10 +438,10 @@ def get_app_slug_status() -> tuple[str | None, bool]:
     The slug is None when the App is not configured, rejected, or its slug is unknown and GitHub can't be asked;
     never raises."""
     global _slug_cache
-    configured_slug = github_app_credentials.slug()
-    if not credentials_configured():
+    app_id, private_key, configured_slug = github_app_credentials.app_snapshot()
+    if not app_id or not private_key:
         return configured_slug, False
-    app = (github_app_credentials.app_id(), github_app_credentials.private_key())
+    app = (app_id, private_key)
     if (hit := _fresh_cached_slug(app)) is not None:
         return hit
     with _slug_lookup_lock:
@@ -451,7 +451,7 @@ def get_app_slug_status() -> tuple[str | None, bool]:
         slug, rejected, ttl = configured_slug, False, _SLUG_MISS_TTL_SECONDS
         try:
             headers = {
-                "Authorization": f"Bearer {generate_app_jwt()}",
+                "Authorization": f"Bearer {generate_app_jwt(credentials=app)}",
                 "Accept": "application/vnd.github+json",
                 "X-GitHub-Api-Version": "2022-11-28",
             }
