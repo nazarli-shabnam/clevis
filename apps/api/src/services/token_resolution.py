@@ -151,11 +151,12 @@ def _no_token_error(
         )
     install_hint = "Install the GitHub App" if personal else "Install the GitHub App for this organization"
     if caller_is_workspace_admin is False:
-        # Only a workspace admin has the Settings form to add a personal access token, so telling a
-        # member to use it points them at something their Settings page does not show.
+        # Only a workspace admin can add a personal access token in Settings, and a saved token is
+        # only used for a workspace-admin caller -- so telling a member to "add a token" (their own
+        # or via an admin) would not unblock them. The GitHub App is what a member can rely on.
         return NoGitHubTokenAvailable(
             f"No GitHub App installation found for '{account_login}' and no token was provided. "
-            f"{install_hint}, or ask a workspace admin to add a personal access token."
+            f"Ask a workspace admin to install the GitHub App for this organization."
         )
     return NoGitHubTokenAvailable(
         f"No GitHub App installation found for '{account_login}' and no token was provided. "
@@ -235,7 +236,12 @@ def resolve_personal_token(
         return client_token
     if saved := _saved_token(db, account_login):
         return saved
-    raise _no_token_error(account_login, installation is not None, personal=True)
+    raise _no_token_error(
+        account_login,
+        installation is not None,
+        personal=True,
+        caller_is_workspace_admin=_caller_is_workspace_admin(db),
+    )
 
 
 def check_owner_role(db: Session, *, user_id: int, owner: str, min_role: Literal["member", "admin"]) -> None:

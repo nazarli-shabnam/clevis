@@ -314,7 +314,8 @@ def test_unknown_granted_permissions_never_narrow_the_token(db, app_configured):
 
 
 def test_non_admin_member_error_does_not_point_at_settings(db, app_configured):
-    # A workspace member has no Settings form to add a token, so the org error must not tell them to use one.
+    # A saved token is only used for a workspace-admin caller, so a member is told to get the App
+    # installed -- not to add a token (their own, or one an admin saves), which would not unblock them.
     member = _make_user(db, "member@example.com", admin=False)
     set_session_user(db, member.id)
     org = org_repo.get_or_create(db, github_login="acme")
@@ -322,7 +323,8 @@ def test_non_admin_member_error_does_not_point_at_settings(db, app_configured):
         resolve_org_token(db, org_id=org.id, account_login="acme", client_token=None)
     message = str(exc_info.value)
     assert "Settings" not in message
-    assert "ask a workspace admin" in message
+    assert "personal access token" not in message
+    assert "install the GitHub App" in message
 
 
 def test_workspace_admin_error_still_points_at_settings(db, app_configured):
@@ -332,3 +334,15 @@ def test_workspace_admin_error_still_points_at_settings(db, app_configured):
     org = org_repo.get_or_create(db, github_login="acme")
     with pytest.raises(NoGitHubTokenAvailable, match="add a personal access token in Settings"):
         resolve_org_token(db, org_id=org.id, account_login="acme", client_token=None)
+
+
+def test_personal_account_error_for_non_admin_does_not_point_at_settings(db, app_configured):
+    # The personal-account path must follow the same rule: a non-admin is not told to add a token in Settings.
+    member = _make_user(db, "member2@example.com", admin=False)
+    set_session_user(db, member.id)
+    with pytest.raises(NoGitHubTokenAvailable) as exc_info:
+        resolve_personal_token(db, owner_user_id=member.id, account_login="octo", client_token=None)
+    message = str(exc_info.value)
+    assert "Settings" not in message
+    assert "personal access token" not in message
+    assert "install the GitHub App" in message
