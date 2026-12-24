@@ -1,6 +1,7 @@
 """Tests for src.services.email."""
 
 import ssl
+from email.utils import parsedate_to_datetime
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -152,3 +153,37 @@ def test_the_email_changed_notice_goes_to_the_old_address_and_names_the_new_one(
         send_email_changed_notice("old@example.com", "new@example.com")
     to, _subject, body = send.call_args.args
     assert to == "old@example.com" and "new@example.com" in body
+
+
+@pytest.mark.parametrize(
+    ("smtp_from", "expected_domain"),
+    [
+        ("clevis@acme.test", "@acme.test>"),
+        ("Clevis Alerts <alerts@sub.acme.test>", "@sub.acme.test>"),
+    ],
+)
+def test_send_email_sets_date_and_unique_message_id_with_from_domain(monkeypatch, smtp_from, expected_domain):
+    monkeypatch.setattr(settings, "smtp_host", "smtp.example.com")
+    monkeypatch.setattr(settings, "smtp_port", 1025)
+    monkeypatch.setattr(settings, "smtp_security", "none")
+    monkeypatch.setattr(settings, "smtp_from", smtp_from)
+    monkeypatch.setattr(settings, "smtp_user", None)
+    monkeypatch.setattr(settings, "smtp_password", None)
+
+    mock_smtp = _fake_smtp()
+    with patch("src.services.email.smtplib.SMTP", return_value=mock_smtp):
+        send_email("u1@acme.test", "First", "body 1")
+        send_email("u2@acme.test", "Second", "body 2")
+
+    assert mock_smtp.send_message.call_count == 2
+    first_msg = mock_smtp.send_message.call_args_list[0].args[0]
+    second_msg = mock_smtp.send_message.call_args_list[1].args[0]
+
+    for msg in (first_msg, second_msg):
+        assert len(msg.get_all("Date", [])) == 1
+        assert len(msg.get_all("Message-ID", [])) == 1
+        parsed_date = parsedate_to_datetime(msg["Date"])
+        assert parsed_date.tzinfo is not None
+        assert msg["Message-ID"].startswith("<") and msg["Message-ID"].endswith(expected_domain)
+
+    assert first_msg["Message-ID"] != second_msg["Message-ID"]
