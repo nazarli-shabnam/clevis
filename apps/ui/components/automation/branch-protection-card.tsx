@@ -172,6 +172,7 @@ export function BranchProtectionCard({ org, token, repos, initialSelected = [] }
                   onChange={(e) => setReviewCount(Math.max(0, Math.min(6, Number(e.target.value) || 0)))}
                   className="h-7 w-16"
                 />
+                <span className="text-muted-foreground">0 = no new pull-request requirement</span>
               </label>
               <label className="flex items-center gap-1.5">
                 <input type="checkbox" checked={blockForcePush} onChange={(e) => setBlockForcePush(e.target.checked)} />
@@ -219,8 +220,10 @@ export function BranchProtectionCard({ org, token, repos, initialSelected = [] }
               onOpenChange={setConfirmApply}
               variant="default"
               title={`Apply branch protection to ${selected.size} repo${selected.size === 1 ? "" : "s"}?`}
-              description={`Rewrites the default-branch protection of ${repoSummary([...selected])}: ${reviewCount} required approval${
-                reviewCount === 1 ? "" : "s"
+              description={`Rewrites the default-branch protection of ${repoSummary([...selected])}: ${
+                reviewCount === 0
+                  ? "0 required approvals (no new pull-request requirement)"
+                  : `${reviewCount} required approval${reviewCount === 1 ? "" : "s"}`
               }, force-pushes ${blockForcePush ? "blocked" : "allowed"}, deletion ${blockDeletion ? "blocked" : "allowed"}, ${
                 enforceAdmins ? "enforced on admins" : "not enforced on admins"
               }. This writes to GitHub.`}

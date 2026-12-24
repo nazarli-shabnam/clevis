@@ -141,9 +141,14 @@ def _put_body(protection: dict | None, knobs: dict) -> dict:
         body = dict(_DEFAULT_BRANCH_PROTECTION)
 
     if "required_approving_review_count" in knobs:
-        reviews = dict(body.get("required_pull_request_reviews") or {})
-        reviews["required_approving_review_count"] = int(knobs["required_approving_review_count"])
-        body["required_pull_request_reviews"] = reviews
+        count = int(knobs["required_approving_review_count"])
+        if count == 0 and not (protection or {}).get("required_pull_request_reviews"):
+            # Any review object, even with 0 approvals, makes GitHub require a pull request.
+            body["required_pull_request_reviews"] = None
+        else:
+            reviews = dict(body.get("required_pull_request_reviews") or {})
+            reviews["required_approving_review_count"] = count
+            body["required_pull_request_reviews"] = reviews
     for key in ("enforce_admins", "allow_force_pushes", "allow_deletions"):
         if key in knobs:
             body[key] = bool(knobs[key])
