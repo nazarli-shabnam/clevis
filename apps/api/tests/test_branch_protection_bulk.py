@@ -547,4 +547,6 @@ def test_archived_repos_are_reported_without_a_write_or_permission_hint(db, acme
     assert [r["repo"] for r in rows] == ["old", "older"]
     assert all(r["error"] == "repository is archived" for r in rows)
     assert not any(r["would_change" if dry_run else "applied"] for r in rows)
+    if dry_run:
+        assert not any(r["currently_protected"] for r in rows)
     assert set(methods) == {"GET"}
