@@ -401,6 +401,19 @@ describe("CheckCard — file as issue (#286)", () => {
     expect(body.title).toBe("Turn on org MFA");
     expect(body.body).toContain("Require two-factor authentication");
     expect(token).toBe("ghp_x");
+    // The finding's id goes along, so the API can recognise an issue it already filed (#1601).
+    expect(body.check_id).toBe(failing.id);
+  });
+
+  it("says an issue was already filed instead of claiming it created one (#1601)", async () => {
+    createIssueMock.mockResolvedValue({ number: 9, html_url: "https://github.com/acme/api/issues/9", existing: true });
+    renderWithClient(<CheckCard check={failing} owner="acme" token="ghp_x" />);
+
+    fireEvent.click(screen.getByRole("button", { name: "File as issue" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create issue" }));
+
+    await waitFor(() => expect(screen.getByText(/Already filed: #9/)).toBeInTheDocument());
+    expect(screen.queryByText(/created/)).not.toBeInTheDocument();
   });
 
   it("closes the form on Cancel without calling the API", () => {

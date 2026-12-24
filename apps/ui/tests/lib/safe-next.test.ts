@@ -49,3 +49,11 @@ describe("inviteTokenFromNext", () => {
     expect(inviteTokenFromNext("/invite/a/b")).toBeNull();
   });
 });
+
+describe("currentLocationNext with a fragment", () => {
+  it("keeps it, so a link to a section survives login", () => {
+    window.history.pushState({}, "", "/settings/org/acme/settings#waivers");
+    expect(currentLocationNext()).toBe("/settings/org/acme/settings#waivers");
+    window.history.pushState({}, "", "/");
+  });
+});

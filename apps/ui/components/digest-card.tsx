@@ -32,6 +32,17 @@ export function DigestCard({ orgLogin }: { orgLogin: string }) {
     onSuccess: (data, org) => setPreviewState({ org, preview: data }),
   })
   const testMutation = useMutation({ mutationFn: () => api.orgs.sendTestDigest(orgLogin) })
+  const sendNowMutation = useMutation({
+    mutationFn: (org: string) => api.orgs.sendDigestNow(org),
+    // A manual send is audited, not scheduled; the card's "last sent" stays the scheduled one.
+    onSuccess: () => queryClient.invalidateQueries({ queryKey }),
+  })
+
+  // The failure of whichever action was started last, so one error never hides another.
+  const latestError = [update, previewMutation, testMutation, sendNowMutation]
+    // A send that failed for another org says nothing about this one.
+    .filter((m) => m.isError && (m !== sendNowMutation || sendNowMutation.variables === orgLogin))
+    .sort((a, b) => b.submittedAt - a.submittedAt)[0]?.error
 
   const data = query.data
   const chosen = data?.recipients ?? null
@@ -80,6 +91,32 @@ export function DigestCard({ orgLogin }: { orgLogin: string }) {
               {data.effective ? `Sent ${data.cadence}.` : "Not sent."}{" "}
               {!data.smtp_configured && "Email (SMTP) is not configured on this server, so nothing can be sent yet."}
             </p>
+            {data.effective && (
+              <ul className="text-xs text-muted-foreground list-disc pl-4">
+                <li>
+                  Last sent:{" "}
+                  {data.last_sent_at
+                    ? `${new Date(data.last_sent_at).toLocaleString()}${
+                        data.last_sent_recipients != null
+                          ? ` to ${data.last_sent_recipients} recipient${data.last_sent_recipients === 1 ? "" : "s"}`
+                          : ""
+                      }`
+                    : "never"}
+                </li>
+                <li>
+                  Next due:{" "}
+                  {data.due_now || !data.next_due_at
+                    ? "due now"
+                    : new Date(data.next_due_at).toLocaleDateString(undefined, { timeZone: "UTC" })}
+                </li>
+              </ul>
+            )}
+            {data.last_failed_at && (
+              <p role="alert" className="text-xs text-destructive">
+                The last scheduled send on {new Date(data.last_failed_at).toLocaleString()} reached nobody
+                {data.effective ? "; it will be tried again." : "."}
+              </p>
+            )}
           </div>
 
           <fieldset className="flex flex-col gap-1.5" disabled={update.isPending}>
@@ -108,6 +145,11 @@ export function DigestCard({ orgLogin }: { orgLogin: string }) {
                   {address} (no longer a verified member)
                 </label>
               ))}
+            {(data.skipped_recipients ?? []).map((skipped) => (
+              <p key={skipped.email} className="text-xs text-destructive">
+                {skipped.email} is skipped: {skipped.reason.charAt(0).toLowerCase() + skipped.reason.slice(1)}.
+              </p>
+            ))}
             {chosen !== null && (
               <button
                 type="button"
@@ -132,7 +174,23 @@ export function DigestCard({ orgLogin }: { orgLogin: string }) {
             >
               {testMutation.isPending ? "Sending…" : "Send test to me"}
             </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={sendNowMutation.isPending || !data.smtp_configured || data.resolved_recipients.length === 0}
+              onClick={() => {
+                if (window.confirm(`Email the digest now to ${data.resolved_recipients.length} recipient(s)?`)) sendNowMutation.mutate(orgLogin)
+              }}
+            >
+              {sendNowMutation.isPending ? "Sending…" : "Send now to all recipients"}
+            </Button>
             {testMutation.isSuccess && <span className="text-xs text-accent">Sent to {testMutation.data.sent_to}.</span>}
+            {sendNowMutation.isSuccess && sendNowMutation.variables === orgLogin && (
+              <span role="status" className="text-xs text-accent">
+                Sent to {sendNowMutation.data.sent_to.length} recipient(s)
+                {sendNowMutation.data.failed.length > 0 && `; failed: ${sendNowMutation.data.failed.join(", ")}`}.
+              </span>
+            )}
           </div>
           {preview && (
             <div className="border border-border rounded-md p-3">
@@ -143,9 +201,9 @@ export function DigestCard({ orgLogin }: { orgLogin: string }) {
               <pre className="text-xs text-muted-foreground whitespace-pre-wrap">{preview.body}</pre>
             </div>
           )}
-          {(update.isError || previewMutation.isError || testMutation.isError) && (
+          {latestError && (
             <p role="alert" className="text-xs text-destructive">
-              {(update.error ?? previewMutation.error ?? testMutation.error)?.message}
+              {latestError.message}
             </p>
           )}
         </div>

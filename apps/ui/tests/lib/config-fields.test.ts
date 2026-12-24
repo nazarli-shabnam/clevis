@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { CONFIG_FIELDS, CONFIG_GROUPS, CONFIG_LIMITS, limitsText, validateConfigValue } from "@/lib/config-fields"
+import { CONFIG_FIELDS, CONFIG_GROUPS, CONFIG_LIMITS, limitsText, matchesConfigFilter, validateConfigValue } from "@/lib/config-fields"
 
 const field = (key: string) => {
   const f = CONFIG_FIELDS.find((x) => x.key === key)
@@ -18,6 +18,15 @@ describe("config field table", () => {
     const numeric = CONFIG_FIELDS.filter((f) => f.type === "number").map((f) => f.key).sort()
     expect(Object.keys(CONFIG_LIMITS).sort()).toEqual(numeric)
     for (const l of Object.values(CONFIG_LIMITS)) expect(l.min).toBeLessThanOrEqual(l.max)
+  })
+
+  it("gives every field the default the server uses, and the default is one the form would accept (#2047)", () => {
+    for (const f of CONFIG_FIELDS) {
+      expect(f.defaultValue, f.key).toBeDefined()
+      if (f.type === "select") expect(f.options?.map((o) => o.value), f.key).toContain(f.defaultValue)
+      if (f.type === "boolean") expect(["true", "false"], f.key).toContain(f.defaultValue)
+      if (f.type === "number") expect(validateConfigValue(f, f.defaultValue as string), f.key).toBeNull()
+    }
   })
 
   it("describes the retention minimums the sweep enforces", () => {
@@ -61,5 +70,24 @@ describe("validateConfigValue", () => {
     expect(limitsText("gap_heal_poll_seconds")).toBe("60 to 3600")
     expect(limitsText("retention_jobs_days")).toBe("0 (keep forever) or 8 to 3650")
     expect(limitsText("digest_cadence")).toBeNull()
+  })
+})
+
+describe("matchesConfigFilter (#2048)", () => {
+  it("matches every word against label, key and description, ignoring case", () => {
+    const f = field("retention_jobs_days")
+    expect(matchesConfigFilter(f, "")).toBe(true)
+    expect(matchesConfigFilter(f, "  ")).toBe(true)
+    expect(matchesConfigFilter(f, "RETENTION")).toBe(true)
+    expect(matchesConfigFilter(f, "finished jobs")).toBe(true)
+    expect(matchesConfigFilter(f, "finished nope")).toBe(false)
+  })
+
+  it("marks the timing and retention knobs advanced and leaves the everyday ones visible", () => {
+    const advanced = CONFIG_FIELDS.filter((x) => x.advanced).map((x) => x.key)
+    expect(advanced).toContain("worker_poll_seconds")
+    expect(advanced).toContain("retention_jobs_days")
+    expect(advanced).not.toContain("registration_enabled")
+    expect(advanced).not.toContain("dependabot_sla_critical_days")
   })
 })

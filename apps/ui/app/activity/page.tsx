@@ -17,6 +17,9 @@ import { EmptyStateNoAccount } from "@/components/empty-state"
 import { ArrowRight } from "@phosphor-icons/react"
 import { CHART_COLORS } from "@/lib/charts/theme"
 import { api } from "@/lib/api/client"
+import { heatmapWeekStart, weekLabel, weekWindow } from "@/lib/heatmap-weeks"
+import { activityWeekCodec } from "@/lib/list-views"
+import { useUrlView } from "@/lib/use-url-view"
 import { useActiveScope } from "@/lib/active-scope"
 import { writeActivityLastSeen } from "@/lib/activity-last-seen"
 import { useAuth } from "@/lib/auth-context"
@@ -43,6 +46,9 @@ function ActivityView() {
   // search params change, so a same-route navigation (Back/Forward, a link to /activity) moves the selector too.
   const [days, setDays] = useState<number>(DEFAULT_ACTIVITY_DAYS)
   const [daysRestored, setDaysRestored] = useState(false)
+  // The heatmap week being drilled into (?week=yyyy-mm-dd, the Sunday it starts): the feed then lists that week.
+  const [week, setWeek] = useState("")
+  useUrlView({ week }, activityWeekCodec, (v) => setWeek(v.week))
   const [humanOnly, setHumanOnly] = useState(false)
   const searchParams = useSearchParams()
   const daysParam = searchParams?.get("days") ?? null
@@ -98,8 +104,8 @@ function ActivityView() {
   const queriesEnabled = hasOrg
 
   const eventsQuery = useQuery({
-    queryKey: ["github.events", org],
-    queryFn: () => api.github.events(org, token),
+    queryKey: ["github.events", org, week],
+    queryFn: () => (week ? api.github.events(org, token, 100, weekWindow(week)) : api.github.events(org, token)),
     enabled: queriesEnabled && isOrg,
     retry: false,
     refetchInterval: EVENTS_REFRESH_SECONDS * 1000,
@@ -116,6 +122,14 @@ function ActivityView() {
   const humanHeatmap = cockpitQuery.data?.commit_heatmap_52w_human ?? []
   const heatmapWeeks =
     humanOnly && humanHeatmap.length > 0 ? humanHeatmap : (cockpitQuery.data?.commit_heatmap_52w ?? [])
+
+  // Clicking a heatmap week lists that week's events (again to go back); the feed is at the top of the page.
+  const selectWeek = (index: number) => {
+    const total = cockpitQuery.data?.commit_heatmap_52w.length ?? 0
+    const start = heatmapWeekStart(index, total)
+    setWeek((current) => (current === start ? "" : start))
+    document.getElementById("activity-feed")?.scrollIntoView({ block: "start", behavior: "smooth" })
+  }
 
   const failedRunsQuery = useQuery({
     queryKey: ["github.failed-runs", org],
@@ -148,9 +162,19 @@ function ActivityView() {
       />
 
       <div className="grid gap-4 lg:grid-cols-3">
-        <div className={`${isWorkspaceAdmin ? "lg:col-span-2" : "lg:col-span-3"} card`}>
+        <div id="activity-feed" className={`${isWorkspaceAdmin ? "lg:col-span-2" : "lg:col-span-3"} card`}>
           <div className="px-4 py-3 border-b border-border flex items-center justify-between gap-3">
             <span className="section-label">Activity Feed</span>
+            {week && (
+              <button
+                type="button"
+                onClick={() => setWeek("")}
+                aria-label={`Show the latest events again instead of the week of ${weekLabel(week)}`}
+                className="stat-chip hover:bg-elevated"
+              >
+                Week of {weekLabel(week)} ✕
+              </button>
+            )}
             {hasOrg && <span className="stat-chip">auto-refreshes every {EVENTS_REFRESH_SECONDS}s</span>}
           </div>
           {!hasOrg ? (
@@ -164,7 +188,11 @@ function ActivityView() {
               retrying={eventsQuery.isFetching}
             />
           ) : (
-            <EventFeed events={eventsQuery.data?.events ?? []} isLoading={eventsQuery.isLoading} />
+            <EventFeed
+              events={eventsQuery.data?.events ?? []}
+              isLoading={eventsQuery.isLoading}
+              emptyMessage={week ? "— no events in that week" : undefined}
+            />
           )}
         </div>
 
@@ -204,7 +232,19 @@ function ActivityView() {
                   retrying={cockpitQuery.isFetching}
                 />
               ) : heatmapWeeks.some((n) => n > 0) ? (
-                <HeatmapCalendar data={heatmapWeeks} colorScale={HEATMAP_COLOR_SCALE} />
+                <HeatmapCalendar
+                  data={heatmapWeeks}
+                  colorScale={HEATMAP_COLOR_SCALE}
+                  cellLabel={(i) => `Week of ${weekLabel(heatmapWeekStart(i, heatmapWeeks.length))}`}
+                  selectedIndex={
+                    week
+                      ? heatmapWeeks.findIndex(
+                          (_, i) => heatmapWeekStart(i, heatmapWeeks.length) === week,
+                        )
+                      : null
+                  }
+                  onSelect={isOrg ? selectWeek : undefined}
+                />
               ) : (
                 <p className="text-sm text-muted-foreground">
                   {humanOnly ? "No human commit activity in the last year" : "No commit activity in the last year"}

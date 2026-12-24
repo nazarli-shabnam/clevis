@@ -102,7 +102,9 @@ def _org_lines(db: Session) -> list[str]:
         ).scalar()
         if newest:
             scan_age.append(f'clevis_last_scan_age_seconds{{org="{label}"}} {max(0.0, now - float(newest)):.0f}')
-        count = db.execute(text("SELECT count(*) FROM notification_destinations WHERE last_status = 'failed'")).scalar()
+        count = db.execute(
+            text("SELECT count(*) FROM notification_destinations WHERE last_status = 'failed' AND tenant_id = :t"), {"t": tenant_id}
+        ).scalar()
         failing.append(f'clevis_destination_failures{{org="{label}"}} {int(count or 0)}')
     return [
         "# HELP clevis_last_scan_age_seconds Seconds since the org's newest stored scan (absent for an org never scanned).",

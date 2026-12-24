@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import { CircleNotch } from "@phosphor-icons/react"
-import { awaitJob, type JobProgress } from "@/lib/api/client"
+import { awaitJob, describeProgress, type JobProgress } from "@/lib/api/client"
 import { toast } from "@/components/ui/toast"
 import { isLive, listTrackedJobs, forgetJob, markLive, unmarkLive, type TrackedJob } from "@/lib/running-jobs"
 
@@ -65,7 +65,7 @@ export function RunningJobsBanner() {
           <CircleNotch className="size-3.5 animate-spin" />
           A {j.label}
           {j.org ? ` for ${j.org}` : ""} is still running
-          {progress[j.jobId] ? ` (${progress[j.jobId].done} of ${progress[j.jobId].total} repos)` : ""}. This page will
+          {progress[j.jobId] ? ` (${describeProgress(progress[j.jobId])}${progress[j.jobId].label ? `: ${progress[j.jobId].label}` : ""})` : ""}. This page will
           refresh when it finishes.
         </p>
       ))}

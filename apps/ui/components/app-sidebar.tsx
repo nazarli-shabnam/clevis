@@ -21,7 +21,7 @@ import { useAuth } from "@/lib/auth-context"
 import { api } from "@/lib/api/client"
 import { clearActiveScope, useActiveScope, type ActiveScope } from "@/lib/active-scope"
 import { readActivityLastSeen } from "@/lib/activity-last-seen"
-import { inviteMembersHref, membersHref } from "@/lib/members-href"
+import { inviteMembersHref, membersHref, orgSettingsHref } from "@/lib/members-href"
 import type { InstallationMeta, MyOrgMembership, SavedTokenMeta } from "@/lib/api/types"
 import { githubWebUrl } from "@/lib/github-web"
 import { useGithubAppSlug } from "@/lib/use-github-app-slug"
@@ -354,6 +354,8 @@ export function AppSidebar() {
   // While memberships load, point at /settings rather than flicker between fallbacks.
   const membersNavHref = membershipsLoading ? "/settings" : membersHref(memberships, scope)
   const inviteNavHref = membershipsLoading ? "/settings" : inviteMembersHref(memberships, scope)
+  // The active org's settings page, only for an admin of it (a member would just read "limited to admins").
+  const orgSettingsNavHref = membershipsLoading ? null : orgSettingsHref(memberships, scope)
 
   // Same query key as the Overview cockpit query so TanStack Query dedupes the request.
   const { data: cockpit } = useQuery({
@@ -496,6 +498,32 @@ export function AppSidebar() {
             </SidebarGroup>
           </div>
         ))}
+        {orgSettingsNavHref && (
+          <div>
+            <SidebarSeparator className="my-1 bg-sidebar-border/60" />
+            <SidebarGroup className="py-1">
+              <SidebarGroupContent>
+                <SidebarMenu>
+                  <SidebarMenuItem>
+                    <SidebarMenuButton
+                      isActive={/^\/settings\/org\/[^/]+\/settings$/.test(pathname)}
+                      aria-current={/^\/settings\/org\/[^/]+\/settings$/.test(pathname) ? "page" : undefined}
+                      className={[
+                        "flex items-center rounded-md px-3 py-1.5 text-[0.8125rem]",
+                        /^\/settings\/org\/[^/]+\/settings$/.test(pathname)
+                          ? "bg-sidebar-accent text-sidebar-foreground font-medium"
+                          : "text-sidebar-foreground/50 hover:text-sidebar-foreground hover:bg-sidebar-accent/60",
+                      ].join(" ")}
+                      render={<Link href={orgSettingsNavHref} />}
+                    >
+                      <span>Org settings</span>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                </SidebarMenu>
+              </SidebarGroupContent>
+            </SidebarGroup>
+          </div>
+        )}
       </SidebarContent>
     </Sidebar>
   )

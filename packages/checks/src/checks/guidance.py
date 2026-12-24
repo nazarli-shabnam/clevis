@@ -92,6 +92,16 @@ GUIDANCE: dict[str, Guidance] = {
         _D + "organizations/managing-user-access-to-your-organizations-repositories/managing-outside-collaborators/removing-an-outside-collaborator-from-an-organization-repository",
         "Organization owner", "org", "orgs/{owner}/outside-collaborators",
     ),
+    "repository_default_branch_requires_review": Guidance(
+        ("Open the repository's Settings -> Branches (or Rules -> Rulesets) and edit the default branch's protection.", "Require a pull request before merging and at least one approving review.", "Enforce it for administrators too if they should not bypass it.",),
+        _D + "repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches#require-pull-request-reviews-before-merging",
+        "Repository admin", "repo", "{owner}/{repo}/settings/branches",
+    ),
+    "repository_secret_scanning_push_protection": Guidance(
+        ("Open the repository's Settings -> Advanced Security.", "Turn on Push protection for secret scanning (or enable it for every repository under the organization's Code security settings).", "Developers are then blocked from pushing a detected secret.",),
+        _D + "code-security/secret-scanning/enabling-secret-scanning-features/enabling-push-protection-for-your-repository",
+        "Repository admin", "repo", "{owner}/{repo}/settings/security_analysis",
+    ),
     "organization_workflow_token_read_only": Guidance(
         ("Open the organization's Settings -> Actions -> General.", "Under Workflow permissions choose Read repository contents and packages permissions.", "Let individual workflows request more with an explicit permissions: block.",),
         _D + "actions/security-for-github-actions/security-guides/automatic-token-authentication#modifying-the-permissions-for-the-github_token",

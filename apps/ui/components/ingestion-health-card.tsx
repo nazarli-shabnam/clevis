@@ -1,16 +1,80 @@
 "use client"
 
-import { useQuery } from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Time } from "@/components/time"
 import { CircleNotch } from "@phosphor-icons/react"
 import { api } from "@/lib/api/client"
 import { relativeTime } from "@/lib/format"
 import { SectionError } from "@/components/section-error"
-import type { IngestionHealth } from "@/lib/api/types"
+import { Button } from "@/components/ui/button"
+import type { BackgroundLoopStatus, DroppedDelivery, IngestionHealth, WebhookRejections } from "@/lib/api/types"
 
 const BACKLOG_STALE_MS = 15 * 60_000
 
 const when = (iso: string | null) => (iso ? <Time iso={iso} /> : "never")
+
+const DROP_REASONS: Record<string, string> = {
+  malformed_payload: "Malformed payload",
+  missing_fields: "Missing required fields",
+  too_many_failures: "Failed too many times",
+  delivery_attempts_exceeded: "Not acknowledged after repeated deliveries",
+}
+
+/** Which deliveries the consumer gave up on and why, each with a Reprocess action for an org admin (the
+ * ones dropped by a since-fixed bug or a transient failure). */
+function DroppedDeliveries({ orgLogin }: { orgLogin: string }) {
+  const queryClient = useQueryClient()
+  const queryKey = ["dropped-deliveries", orgLogin]
+  const query = useQuery<DroppedDelivery[]>({ queryKey, queryFn: () => api.droppedDeliveries(orgLogin), retry: false })
+  const reprocess = useMutation({
+    mutationFn: (id: number) => api.reprocessDelivery(orgLogin, id),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey })
+      void queryClient.invalidateQueries({ queryKey: ["ingestion-health", orgLogin] })
+    },
+  })
+  if (query.isError) {
+    return <p className="text-destructive">Couldn&rsquo;t load the dropped deliveries: {query.error.message}</p>
+  }
+  const rows = query.data ?? []
+  if (rows.length === 0) return null
+  return (
+    <div className="flex flex-col gap-1.5">
+      <p className="font-medium text-foreground">Dropped deliveries</p>
+      <ul className="flex flex-col gap-2">
+        {rows.map((d) => (
+          <li key={d.id} className="flex items-start justify-between gap-3 border border-border rounded-md p-2">
+            <div className="min-w-0">
+              <p>
+                <span className="font-medium">{d.event_type}</span> · <Time iso={d.received_at} />
+              </p>
+              <p className="text-muted-foreground">
+                {d.drop_reason ? (DROP_REASONS[d.drop_reason] ?? d.drop_reason) : "Reason not recorded"}
+                {d.drop_error ? `: ${d.drop_error}` : ""}
+              </p>
+            </div>
+            {d.reprocessable && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={reprocess.isPending}
+                onClick={() => reprocess.mutate(d.id)}
+                aria-label={`Reprocess ${d.event_type} delivery ${d.id}`}
+              >
+                {reprocess.isPending && reprocess.variables === d.id ? "Queuing…" : "Reprocess"}
+              </Button>
+            )}
+          </li>
+        ))}
+      </ul>
+      {reprocess.isError && (
+        <p role="alert" className="text-destructive">
+          {reprocess.error.message}
+        </p>
+      )}
+    </div>
+  )
+}
 
 /** What is wrong with ingestion, if anything, in one sentence; null when it looks healthy. */
 export function ingestionProblem(h: IngestionHealth): string | null {
@@ -39,6 +103,86 @@ export function ingestionProblem(h: IngestionHealth): string | null {
   }
   if (problems.length > 0) return problems.join(" ")
   return null
+}
+
+function DiagnosticError({ what, query }: { what: string; query: { error: Error | null; isFetching: boolean; refetch: () => unknown } }) {
+  return (
+    <SectionError
+      message={`Couldn't load ${what}: ${query.error?.message ?? "unknown error"}`}
+      onRetry={() => query.refetch()}
+      retrying={query.isFetching}
+    />
+  )
+}
+
+/** The API's own background loops, for a workspace admin. Renders nothing for anyone else (the endpoint answers 403). */
+function BackgroundLoops() {
+  const query = useQuery<BackgroundLoopStatus[]>({
+    queryKey: ["background-loops"],
+    queryFn: () => api.backgroundLoops(),
+    retry: false,
+  })
+  const status = (query.error as { status?: number } | null)?.status
+  if (query.isLoading || status === 401 || status === 403) return null
+  if (query.isError || !query.data) return <DiagnosticError what="background loop status" query={query} />
+  const loops = query.data
+  const failing = (l: BackgroundLoopStatus) => l.last_error !== null
+  const problems = loops.filter((l) => l.stale || failing(l)).length
+
+  return (
+    <div className="border-t border-border p-4 flex flex-col gap-2 text-xs">
+      <p role="status" className={problems ? "text-warning" : "text-muted-foreground"}>
+        {loops.length === 0
+          ? "No background loop has reported yet."
+          : problems
+            ? `${problems} background loop${problems === 1 ? " needs" : "s need"} attention.`
+            : "Background loops are ticking."}
+      </p>
+      <dl className="grid grid-cols-[max-content_1fr] gap-x-6 gap-y-1">
+        {loops.map((l) => (
+          <div key={l.label} className="contents">
+            <dt className="text-muted-foreground">{l.label}</dt>
+            <dd>
+              Last tick {when(l.last_tick_at)}
+              {l.stale && <span className="ml-2 text-warning">stale</span>}
+              {failing(l) && (
+                <span className="block text-warning">
+                  Failing since {l.last_ok_at ? `last success ${relativeTime(l.last_ok_at)}` : "its first tick"}: {l.last_error}
+                </span>
+              )}
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  )
+}
+
+/** Deliveries GitHub sent that failed signature verification, for a workspace admin (the secret is instance-wide, so
+ * this is not per org). Renders nothing for anyone else: the endpoint answers 403. */
+function SignatureRejections() {
+  const query = useQuery<WebhookRejections>({
+    queryKey: ["webhook-rejections"],
+    queryFn: () => api.webhookRejections(),
+    retry: false,
+  })
+  const status = (query.error as { status?: number } | null)?.status
+  if (query.isLoading || status === 401 || status === 403) return null
+  if (query.isError || !query.data) return <DiagnosticError what="rejected webhook deliveries" query={query} />
+  const r = query.data
+
+  return (
+    <div className="border-t border-border p-4 flex flex-col gap-1 text-xs">
+      <p role="status" className={r.rejected ? "text-warning" : "text-muted-foreground"}>
+        {r.rejected === null
+          ? "Rejected webhook deliveries could not be counted right now."
+          : r.rejected > 0
+            ? `${r.rejected} webhook deliver${r.rejected === 1 ? "y was" : "ies were"} rejected by signature in the last ${r.window_hours} hours. Check that the webhook secret in Clevis matches the GitHub App's.`
+            : `No webhook delivery was rejected by signature in the last ${r.window_hours} hours.`}
+      </p>
+      <p className="text-muted-foreground">Last accepted delivery: {when(r.last_accepted_at)}</p>
+    </div>
+  )
 }
 
 /** Is GitHub data reaching Clevis? Lets an admin tell a quiet org from broken ingestion when a
@@ -96,8 +240,11 @@ export function IngestionHealthCard({ orgLogin }: { orgLogin: string }) {
             <dt className="text-muted-foreground">Last membership reconcile</dt>
             <dd>{when(h.last_membership_reconcile_at)}</dd>
           </dl>
+          {h.lost_recent > 0 && <DroppedDeliveries orgLogin={orgLogin} />}
         </div>
       )}
+      <BackgroundLoops />
+      <SignatureRejections />
     </div>
   )
 }

@@ -51,6 +51,20 @@ _NOT_YET_NORMALIZED_EVENT_TYPES = ("membership", "team")
 _BATCH_LIMIT = 200
 
 
+def enqueue_delivery(client, row_id: int, event_type: str, tenant_id: int | None) -> None:
+    """Put one stored delivery on the stream for the worker's event consumer (XADD, trimmed like the receiver does)."""
+    client.xadd(
+        _STREAM_KEY,
+        {
+            "delivery_row_id": row_id,
+            "event_type": event_type,
+            "tenant_id": tenant_id if tenant_id is not None else "",
+        },
+        maxlen=_STREAM_MAXLEN,
+        approximate=True,
+    )
+
+
 def run_webhook_requeue_sweep(db: Session) -> None:
     cutoff = datetime.now(timezone.utc) - timedelta(hours=_MAX_AGE_HOURS)
     stuck_queued_cutoff = datetime.now(timezone.utc) - timedelta(minutes=_STUCK_QUEUED_MINUTES)
@@ -105,16 +119,7 @@ def run_webhook_requeue_sweep(db: Session) -> None:
         requeued_ids = []
         for row in retryable:
             try:
-                client.xadd(
-                    _STREAM_KEY,
-                    {
-                        "delivery_row_id": row.id,
-                        "event_type": row.event_type,
-                        "tenant_id": row.tenant_id if row.tenant_id is not None else "",
-                    },
-                    maxlen=_STREAM_MAXLEN,
-                    approximate=True,
-                )
+                enqueue_delivery(client, row.id, row.event_type, row.tenant_id)
             except Exception:
                 # Redis is still down -- leave this and every remaining row in this
                 # tick's batch at queue_failed rather than hammering a dead Redis.

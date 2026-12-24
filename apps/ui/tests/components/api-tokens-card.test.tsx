@@ -327,6 +327,30 @@ describe("ApiTokensCard", () => {
       expect(screen.getByRole("button", { name: "Rotate token ci-gate" })).toBeDisabled()
     })
 
+    it("rotates a legacy blank-named token under a valid replacement name", async () => {
+      // Blank names are rejected on create now, but a token stored before that rule can
+      // still have one; Rotate must not send it back and fail validation.
+      listMock.mockResolvedValue([token({ name: " \u0085 " })])
+      createMock.mockResolvedValue({ ...token({ id: 9, name: "rotated-token" }), token: "clv_x" })
+      renderCard()
+      fireEvent.click(await screen.findByRole("button", { name: /Rotate token/ }))
+      await waitFor(() => expect(createMock).toHaveBeenCalledWith("acme", "rotated-token", undefined))
+      expect(revokeMock).not.toHaveBeenCalled()
+    })
+
+    it("keeps a legacy name the API accepts when rotating", async () => {
+      // U+FEFF and U+001C are not stripped by the API, so such a stored name is
+      // valid as-is and Rotate must preserve it instead of renaming the token.
+      listMock.mockResolvedValue([token({ name: "\ufeff\u001c" })])
+      createMock.mockResolvedValue({ ...token({ id: 9, name: "\ufeff\u001c" }), token: "clv_x" })
+      renderCard()
+      fireEvent.click(await screen.findByRole("button", { name: /Rotate token/ }))
+      await waitFor(() =>
+        expect(createMock).toHaveBeenCalledWith("acme", "\ufeff\u001c", undefined),
+      )
+      expect(revokeMock).not.toHaveBeenCalled()
+    })
+
     it("rotates a never-expiring token into another one that never expires", async () => {
       listMock.mockResolvedValue([token({ name: "forever" })])
       createMock.mockResolvedValue({ ...token({ id: 9, name: "forever" }), token: "clv_x" })

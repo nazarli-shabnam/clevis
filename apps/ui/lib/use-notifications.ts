@@ -5,7 +5,8 @@ import { api } from "@/lib/api/client"
 import { useActiveScope } from "@/lib/active-scope"
 import type { MyOrgMembership, NotificationFeed, NotificationKind, NotificationPreferences, NotificationSnooze } from "@/lib/api/types"
 
-export const notificationsKey = (org: string) => ["notifications", org] as const
+// GitHub logins are case-insensitive; lowercase so every producer and invalidator lands on the same key.
+export const notificationsKey = (org: string) => ["notifications", org.toLowerCase()] as const
 export const notificationPrefsKey = (org: string) => ["notification-preferences", org] as const
 
 const REFRESH_MS = 60_000

@@ -20,14 +20,16 @@ import { Button } from "@/components/ui/button"
 import { SectionError } from "@/components/section-error"
 import { ScoringExclusionsNote } from "@/components/scoring-exclusions-note"
 import { StaleScanBanner } from "@/components/stale-scan-banner"
+import { ScheduledScanFailureBanner } from "@/components/scheduled-scan-failure-banner"
 import { TargetScoreBanner } from "@/components/target-score-banner"
 import { Warning, Key, ShieldWarning, DownloadSimple } from "@phosphor-icons/react"
-import { api } from "@/lib/api/client"
+import { api, describeProgress, type JobProgress } from "@/lib/api/client"
 import { toCsv } from "@/lib/csv"
 import { downloadTextFile } from "@/lib/download"
 import { useActiveScope } from "@/lib/active-scope"
 import { useAuth } from "@/lib/auth-context"
-import { hasOrgLogin, shouldApplyResolvedToken } from "@/lib/token-resolve"
+import { hasOrgLogin } from "@/lib/token-resolve"
+import { useSavedToken } from "@/lib/use-saved-token"
 import { invalidateScanData, invalidateTokens } from "@/lib/query-invalidation"
 import { DonutChart } from "@/components/charts/donut-chart"
 import { AreaTimeChart } from "@/components/charts/area-time-chart"
@@ -110,6 +112,19 @@ function sortChecks(checks: CheckResult[]): CheckResult[] {
   })
 }
 
+// Export names from the check, since its waiver can cover the entire organization.
+function scanHistoryRepos(value: unknown) {
+  if (!value || typeof value !== "object") return { repos: "", partial: false }
+  const stored = "repos" in value && Array.isArray(value.repos) ? value.repos : []
+  const names = stored.filter((name): name is string => typeof name === "string")
+  const count = "affected_repo_count" in value ? value.affected_repo_count : undefined
+  // New scans count distinct repositories before capping the list. Older scans only have the names.
+  const partial = typeof count === "number" && Number.isSafeInteger(count) && count >= 0
+    ? count !== new Set(names.map((name) => name.toLowerCase())).size
+    : stored.length >= 25
+  return { repos: names.join("; "), partial }
+}
+
 export default function SecurityPage() {
   const router = useRouter()
   const searchParams = useSearchParams()
@@ -119,7 +134,6 @@ export default function SecurityPage() {
 
   const [owner, setOwner] = useState("")
   const [token, setToken] = useState("")
-  const [tokenSaved, setTokenSaved] = useState(false)
   const [exportSince, setExportSince] = useState("")
   const [exportUntil, setExportUntil] = useState("")
 
@@ -214,32 +228,23 @@ export default function SecurityPage() {
   const hasInstallationForOwner =
     installs.some((i) => i.account_login === lookupOwner) || (orgInstallsQuery.data?.length ?? 0) > 0
 
-  const resolveMutation = useMutation({
-    mutationFn: (org: string) => api.tokens.resolve(org),
-    onSuccess: (data, org) => {
-      // Skip a legacy saved token once an installation covers this owner, or the hidden token
-      // would silently override the installation-token path.
-      if (shouldApplyResolvedToken(org, owner) && !hasInstallationForOwner) {
-        setToken(data.token)
-        setTokenSaved(true)
-      }
-    },
-    onError: () => setTokenSaved(false),
-  })
+  // A saved token is used by the API when the field is empty; an installation takes precedence over it.
+  const hasSavedToken = useSavedToken(owner)
+  const tokenSaved = hasSavedToken && !hasInstallationForOwner && !token
 
+  // A typed token belongs to the owner it was typed for.
   useEffect(() => {
-    // A token belongs to the org it was resolved for: drop it the moment the box changes...
     setToken("")
-    setTokenSaved(false)
-    // ...but only look the new one up once typing has paused on this value.
-    if (hasOrgLogin(lookupOwner) && lookupOwner === owner.trim()) resolveMutation.mutate(lookupOwner)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [owner, lookupOwner])
+  }, [owner])
 
   const saveTokenMutation = useMutation({
-    mutationFn: () => api.tokens.upsert(owner.trim(), token.trim()),
-    onSuccess: () => {
-      setTokenSaved(true)
+    mutationFn: async () => {
+      await api.tokens.upsert(owner.trim(), token.trim())
+      return token
+    },
+    onSuccess: (saved) => {
+      // Keeps a token typed while this one was saving.
+      setToken((current) => (current === saved ? "" : current))
       invalidateTokens(queryClient)
     },
   })
@@ -267,7 +272,7 @@ export default function SecurityPage() {
   const changesQuery = useQuery({
     queryKey: scanChangesKey(scopeOrgLogin),
     queryFn: () => api.analytics.changes(scopeOrgLogin),
-    enabled: scopeOrgLogin !== "" && owner === scopeOrgLogin,
+    enabled: scopeOrgLogin !== "" && owner.toLowerCase() === scopeOrgLogin.toLowerCase(),
     retry: false,
   })
 
@@ -293,8 +298,12 @@ export default function SecurityPage() {
     retry: false,
   })
 
+  const [scanProgress, setScanProgress] = useState<JobProgress | null>(null)
   const scan = useMutation({
-    mutationFn: (forOwner: string) => api.analytics.overview(forOwner, token),
+    mutationFn: (forOwner: string) => {
+      setScanProgress(null)
+      return api.analytics.overview(forOwner, token, setScanProgress)
+    },
     onSuccess: (_data, forOwner) => {
       invalidateScanData(queryClient, forOwner)
     },
@@ -306,7 +315,9 @@ export default function SecurityPage() {
     onSuccess: (res) => {
       const flat = res.entries.flatMap((scanRow) => {
         const checks = scanRow.checks ?? []
-        return (checks.length ? checks : [null]).map((check) => ({ scanRow, check }))
+        return (checks.length ? checks : [null]).map((check) => ({
+          scanRow, check, ...scanHistoryRepos(check?.value),
+        }))
       })
       const csv = toCsv(flat, [
         { header: "scanned_at", value: ({ scanRow }) => scanRow.created_at },
@@ -322,24 +333,8 @@ export default function SecurityPage() {
         { header: "waived", value: ({ check }) => check ? !!check.waived : "" },
         { header: "waived_until", value: ({ check }) => check?.waived?.until ?? "" },
         { header: "waived_reason", value: ({ check }) => check?.waived?.reason ?? "" },
-        {
-          header: "repos",
-          value: ({ check }) => {
-            // The check lists affected repos. A waiver can cover the entire organization.
-            const value = check?.value
-            const repos = value && typeof value === "object" && "repos" in value ? value.repos : undefined
-            return Array.isArray(repos) ? repos.filter((repo) => typeof repo === "string").join("; ") : ""
-          },
-        },
-        {
-          header: "repos_may_be_partial",
-          // Scans store at most 25 names per check, so a full list may have been cut.
-          value: ({ check }) => {
-            const value = check?.value
-            const repos = value && typeof value === "object" && "repos" in value ? value.repos : undefined
-            return check ? Array.isArray(repos) && repos.length >= 25 : ""
-          },
-        },
+        { header: "repos", value: ({ repos }) => repos },
+        { header: "repos_may_be_partial", value: ({ check, partial }) => check ? partial : "" },
       ])
       const stamp = new Date().toISOString().slice(0, 10)
       downloadTextFile(`clevis-scan-history-${owner.trim()}-${stamp}.csv`, csv, "text/csv")
@@ -397,8 +392,10 @@ export default function SecurityPage() {
   const secretScanning = useQuery({
     queryKey: ["security.secret-scanning", scannedOwner, selectedRepo],
     queryFn: () => api.security.secretScanning(scannedOwner, selectedRepo, token),
-    enabled: !!selectedRepo && !!scannedOwner,
+    enabled: !!selectedRepo && !!scannedOwner && !isOrgMemberOnly(memberships, scannedOwner),
   })
+  // The alerts are admin-only on the API, as they are on GitHub.
+  const secretsHidden = isOrgMemberOnly(memberships, scannedOwner)
 
   // A failed history fetch must not look like "never scanned": the trend sections would otherwise
   // just vanish (or say "run more scans") with no way to tell the two apart or retry.
@@ -528,7 +525,7 @@ export default function SecurityPage() {
                   placeholder="ghp_... (leave blank to use the connected GitHub App)"
                   type="password"
                   value={token}
-                  onChange={(e) => { setToken(e.target.value); setTokenSaved(false) }}
+                  onChange={(e) => setToken(e.target.value)}
                   className="font-mono"
                   onKeyDown={(e) => e.key === "Enter" && owner && !scan.isPending && runScan()}
                   autoComplete="new-password"
@@ -542,7 +539,13 @@ export default function SecurityPage() {
               disabled={scan.isPending || !owner}
               className="mt-1"
             >
-              {scan.isPending ? "Scanning…" : storedScan ? "Rescan" : "Run scan"}
+              {scan.isPending
+                ? scanProgress
+                  ? `Scanning, ${describeProgress(scanProgress)}…`
+                  : "Scanning…"
+                : storedScan
+                  ? "Rescan"
+                  : "Run scan"}
             </Button>
             {canSaveToken && !tokenSaved && token && owner && (
               <Button
@@ -614,7 +617,7 @@ export default function SecurityPage() {
           </div>
         </div>
 
-        {scopeOrgLogin !== "" && owner === scopeOrgLogin && <ScanChangesCard org={scopeOrgLogin} />}
+        {scopeOrgLogin !== "" && owner.toLowerCase() === scopeOrgLogin.toLowerCase() && <ScanChangesCard org={scopeOrgLogin} />}
         {((historyQuery.data?.length ?? 0) > 0 || scanId !== null) && hasOrgLogin(lookupOwner) && (
           <ScanExplorer owner={lookupOwner} scanId={scanId} compareId={compareId} onChange={selectScans} />
         )}
@@ -645,6 +648,10 @@ export default function SecurityPage() {
                     scanning={scan.isPending}
                   />
                 )}
+                {shown.owner.toLowerCase() === lookupOwner.toLowerCase() &&
+                  memberships.some((m) => m.role === "admin" && m.org_login.toLowerCase() === shown.owner.toLowerCase()) && (
+                    <ScheduledScanFailureBanner orgLogin={shown.owner} onScanNow={() => runScan()} scanning={scan.isPending} />
+                  )}
                 <ScoringExclusionsNote orgLogin={shown.owner} matched={"excluded_repos" in shown ? shown.excluded_repos : undefined} />
               </div>
             )}
@@ -894,7 +901,9 @@ export default function SecurityPage() {
                 Showing the newest {secretScanning.data.alerts.length} alerts; this repo has more.
               </p>
             )}
-            {secretScanning.isLoading ? (
+            {secretsHidden ? (
+              <p className="p-4 text-sm text-muted-foreground">Only organization admins can see secret scanning alerts.</p>
+            ) : secretScanning.isLoading ? (
               <div className="p-4"><Skeleton className="h-16 w-full" /></div>
             ) : secretScanning.isError ? (
               <p className="p-4 text-sm text-destructive">{secretScanning.error.message}</p>

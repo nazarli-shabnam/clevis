@@ -11,9 +11,11 @@ const announceMock = vi.fn()
 
 const deliveriesMock = vi.fn()
 const resendMock = vi.fn()
+const digestMock = vi.fn()
 
 vi.mock("@/lib/api/client", () => ({
   api: {
+    orgs: { digest: (...a: unknown[]) => digestMock(...a) },
     notificationDestinations: {
       list: (...a: unknown[]) => listMock(...a),
       create: (...a: unknown[]) => createMock(...a),
@@ -65,6 +67,20 @@ describe("NotificationDestinationsCard", () => {
     expect(screen.getAllByText(/fire at 10\+ points/)).toHaveLength(2)
   })
 
+  it("explains why an auto-paused destination is off", async () => {
+    listMock.mockResolvedValue([dest({ enabled: false, last_status: "paused", consecutive_failures: 10, last_error: "HTTP 404" })])
+    renderCard()
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Paused after 10 failed sends in a row: HTTP 404. Fix the destination, then switch it back on.",
+    )
+  })
+
+  it("explains a pause even when the failure count and reason were not recorded", async () => {
+    listMock.mockResolvedValue([dest({ enabled: false, last_status: "paused", consecutive_failures: null, last_error: null })])
+    renderCard()
+    expect(await screen.findByRole("status")).toHaveTextContent("Paused after repeated failed sends in a row. Fix the destination")
+  })
+
   it("says which security alerts a filtered destination is limited to", async () => {
     listMock.mockResolvedValue([dest({ events: ["new_critical_alert"], min_severity: "high", repo_glob: "api-*" })])
     renderCard()
@@ -92,6 +108,50 @@ describe("NotificationDestinationsCard", () => {
     renderCard()
     await screen.findByText("#alerts")
     expect(screen.getByRole("status")).toHaveTextContent("Failing. Alerts to this destination are not being delivered.")
+  })
+
+  it("starts the form from a preset: sets the kind, focuses the name, and says what it needs (#2053)", async () => {
+    listMock.mockResolvedValue([])
+    digestMock.mockResolvedValue({ smtp_configured: true })
+    renderCard()
+    await screen.findByText(/No destinations yet/)
+    const presets = within(screen.getByRole("group", { name: "Start from a preset" }))
+    expect(presets.getAllByRole("button").map((b) => b.textContent)).toEqual(["Slack", "Microsoft Teams", "Email", "Generic webhook"])
+
+    fireEvent.click(presets.getByRole("button", { name: "Microsoft Teams" }))
+    expect(screen.getByLabelText("Type")).toHaveValue("teams")
+    expect(screen.getByLabelText("Name")).toHaveFocus()
+    expect(screen.getByText("Needs a Microsoft Teams incoming-webhook URL.")).toBeInTheDocument()
+
+    await waitFor(() => expect(presets.getByRole("button", { name: "Email" })).toBeEnabled())
+    fireEvent.click(presets.getByRole("button", { name: "Email" }))
+    expect(screen.getByLabelText("Recipients")).toBeInTheDocument()
+  })
+
+  it("holds the Email preset back, and says why, only when the server has no SMTP (#2053)", async () => {
+    listMock.mockResolvedValue([])
+    digestMock.mockResolvedValue({ smtp_configured: false })
+    renderCard()
+    await screen.findByText(/No destinations yet/)
+    await waitFor(() => expect(screen.getByRole("button", { name: "Email" })).toBeDisabled())
+    expect(screen.getByText(/Email is off until an instance admin configures SMTP/)).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Slack" })).toBeEnabled()
+  })
+
+  it("leaves the Email preset available when SMTP status is unknown (#2053)", async () => {
+    listMock.mockResolvedValue([])
+    digestMock.mockRejectedValue(new Error("no digest"))
+    renderCard()
+    await screen.findByText(/No destinations yet/)
+    expect(screen.getByRole("button", { name: "Email" })).toBeEnabled()
+  })
+
+  it("labels the row action as sending a real message (#2053)", async () => {
+    listMock.mockResolvedValue([dest()])
+    renderCard()
+    const button = await screen.findByRole("button", { name: "Send a test to #alerts" })
+    expect(button).toHaveTextContent("Send test message")
+    expect(button).toHaveAttribute("title", "Posts a real message to this destination now")
   })
 
   it("adds a destination, then clears the credential fields", async () => {

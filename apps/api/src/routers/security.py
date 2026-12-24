@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 import httpx
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
@@ -35,7 +35,7 @@ from src.services.backfill_service import ALERT_SYNC_TTL
 from src.services.analytics_service import get_account_type
 from src.services.github_client import GitHubClient, github_error as _github_error, list_owner_repos
 from src.services.github_paths import quote_branch
-from src.services.token_resolution import NoGitHubTokenAvailable, resolve_owner_token
+from src.services.token_resolution import InsufficientOrgRole, NoGitHubTokenAvailable, resolve_owner_token
 
 router = APIRouter()
 
@@ -366,7 +366,13 @@ def personal_secret_scanning(
     x_github_token: str | None = Header(default=None),
 ):
     try:
-        token = resolve_owner_token(db, user_id=user.id, owner=owner, client_token=x_github_token)
+        # Admin only, as GitHub itself restricts these: a Clevis member may have no GitHub access to the repo at
+        # all, and the App's token would show them every alert anyway.
+        token = resolve_owner_token(
+            db, user_id=user.id, owner=owner, client_token=x_github_token, min_role="admin"
+        )
+    except InsufficientOrgRole as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
     except NoGitHubTokenAvailable as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -405,6 +411,7 @@ def personal_secret_scanning(
 def org_dependabot_burndown(
     days: int = 30,
     kind: Literal["dependabot", "code_scanning", "all"] = "dependabot",
+    forecast_days: int = Query(dependabot_burndown.DEFAULT_FORECAST_DAYS, ge=1, le=dependabot_burndown.MAX_FORECAST_DAYS),
     ctx: OrgContext = Depends(require_org_role(min_role="member")),
     db: Session = Depends(get_db),
 ):
@@ -425,6 +432,7 @@ def org_dependabot_burndown(
             SecurityAlert.severity,
             SecurityAlert.created_at,
             SecurityAlert.updated_at,
+            SecurityAlert.details["closed_by_sync"].as_boolean().label("closed_by_sync"),
         )
         .filter(
             SecurityAlert.tenant_id == ctx.org.tenant_id,
@@ -435,4 +443,4 @@ def org_dependabot_burndown(
     )
     by_kind = dependabot_burndown.sla_by_kind(kinds)
     shown = dependabot_burndown.shared_windows(by_kind)
-    return dependabot_burndown.compute(rows, now, days, shown, by_kind)
+    return dependabot_burndown.compute(rows, now, days, shown, by_kind, forecast_days)

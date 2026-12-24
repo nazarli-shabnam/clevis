@@ -14,12 +14,12 @@ from datetime import datetime, timezone
 
 import httpx
 from cryptography.fernet import InvalidToken
-from sqlalchemy import update
+from sqlalchemy import text, update
 from sqlalchemy.orm import Session
 
 from src.core._crypto import decrypt_job_token
 from src.core.config import settings
-from src.core.db import SavedToken, set_session_tenant
+from src.core.db import SavedToken, Tenant, set_session_tenant
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +80,8 @@ def record(db: Session, row_id: int, tenant_id: int | None, probed_ciphertext: s
     ``updated_at`` is left alone: it means "the token was changed", which a probe does not do."""
     if tenant_id is not None:
         set_session_tenant(db, tenant_id)  # saved_tokens' write policy checks the row's tenant
+    else:
+        db.info.pop("tenant_id", None)  # a row with no tenant is only visible without one
     row = db.get(SavedToken, row_id)
     if row is None or row.encrypted_token != probed_ciphertext:
         db.rollback()
@@ -119,7 +121,15 @@ def check_saved_token(db: Session, row: SavedToken) -> None:
 
 def run_saved_token_health_sweep(db: Session) -> None:
     """Probe every saved token. One transaction reads them, none is open while GitHub answers."""
-    rows = [(r.id, r.tenant_id, r.encrypted_token) for r in db.query(SavedToken).all()]
+    db.info.pop("tenant_id", None)
+    rows = [(r.id, r.tenant_id, r.encrypted_token) for r in db.query(SavedToken).filter(SavedToken.tenant_id.is_(None))]
+    # saved_tokens is tenant-isolated (RLS): read each tenant's rows with that tenant set.
+    for tenant_id in [t for (t,) in db.query(Tenant.id).filter(Tenant.kind == "org").order_by(Tenant.id)]:
+        db.execute(text("SELECT set_config('app.tenant_id', :t, true)"), {"t": str(tenant_id)})
+        rows += [
+            (r.id, r.tenant_id, r.encrypted_token)
+            for r in db.query(SavedToken).filter(SavedToken.tenant_id == tenant_id)
+        ]
     db.rollback()
     for row_id, tenant_id, encrypted in rows:
         try:

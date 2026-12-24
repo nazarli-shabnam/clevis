@@ -113,6 +113,30 @@ def test_changes_classifies_checks_and_lists_affected_repos(db, world):
     assert [c["change"] for c in body["changes"]] == ["newly_failing", "still_failing", "newly_passing"]  # worst first
 
 
+def test_changes_date_the_current_failing_streak_and_skip_errored_scans(db, world):
+    acme = world["acme"]
+    _scan(db, acme, [_check("a", "fail"), _check("b", "fail"), _check("c", "pass")], 40, 50)
+    _scan(db, acme, [_check("a", "pass"), _check("b", "fail"), _check("c", "pass")], 50, 40)
+    _scan(db, acme, [_check("a", "fail"), _check("b", "error"), _check("c", "pass")], 45, 30)
+    _scan(db, acme, [_check("a", "fail"), _check("b", "fail"), _check("c", "fail")], 30, 1)
+    body = _client(db, world["users"]["member"]).get("/orgs/acme/analytics/changes").json()
+    since = {c["id"]: c["failing_since"] for c in body["changes"]}
+    # a: failing again since 30 days ago (it passed at 40); b: an error at 30 days does not end a streak that began
+    # 50 days ago; c: began with the latest scan.
+    assert since["a"].startswith((NOW - timedelta(days=30)).strftime("%Y-%m-%d"))
+    assert since["b"].startswith((NOW - timedelta(days=50)).strftime("%Y-%m-%d"))
+    assert since["c"].startswith((NOW - timedelta(days=1)).strftime("%Y-%m-%d"))
+    assert not any(c["failing_since_capped"] for c in body["changes"])
+
+
+def test_a_passing_check_has_no_failing_since(db, world):
+    acme = world["acme"]
+    _scan(db, acme, [_check("a", "fail")], 50, 2)
+    _scan(db, acme, [_check("a", "pass")], 100, 1)
+    change = _client(db, world["users"]["member"]).get("/orgs/acme/analytics/changes").json()["changes"][0]
+    assert change["change"] == "newly_passing" and change["failing_since"] is None
+
+
 def test_changes_skip_stored_check_elements_that_are_not_objects(db, world):
     acme = world["acme"]
     _scan(db, acme, ["junk", 3, None, _check("a", "pass")], 100, 2)
@@ -160,11 +184,9 @@ def test_an_earlier_transient_error_that_now_passes_is_not_reported_as_fixed(db,
 def _audit(db, org, action, age, payload=None):
     from src.core.db import AuditLog
     import json
-    row = AuditLog(actor="system:scheduled_scan", action=action, target=org.github_login, tenant_id=org.tenant_id,
-                   payload=json.dumps(payload or {}))
-    db.add(row)
-    db.commit()
-    row.created_at = NOW - age
+    db.execute(text(f"SET LOCAL app.tenant_id = {int(org.tenant_id)}"))
+    db.add(AuditLog(actor="system:scheduled_scan", action=action, target=org.github_login, tenant_id=org.tenant_id,
+                    payload=json.dumps(payload or {}), created_at=NOW - age))
     db.commit()
 
 

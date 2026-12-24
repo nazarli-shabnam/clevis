@@ -147,7 +147,6 @@ def test_none_security_sends_over_plain_smtp_without_starttls(monkeypatch):
     mock_smtp.send_message.assert_called_once()
 
 
-
 def test_the_email_changed_notice_goes_to_the_old_address_and_names_the_new_one():
     with patch("src.services.email.send_email") as send:
         send_email_changed_notice("old@example.com", "new@example.com")

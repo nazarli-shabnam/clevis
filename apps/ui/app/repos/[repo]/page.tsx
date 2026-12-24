@@ -494,7 +494,7 @@ export default function RepoDetailPage() {
         aria-labelledby={tabButtonId("cache")}
         tabIndex={0}
       >
-        <CachePanel owner={owner} repo={repo} active={tab === "cache"} />
+        <CachePanel owner={owner} repo={repo} />
       </div>
 
       <div

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 const statusMock = vi.fn()
 const manifestMock = vi.fn()
 const convertMock = vi.fn()
+const confirmMock = vi.fn()
 const installationsMock = vi.fn()
 const replaceMock = vi.fn()
 let search = new URLSearchParams()
@@ -15,6 +16,7 @@ vi.mock("@/lib/api/client", () => ({
       status: (...a: unknown[]) => statusMock(...a),
       manifest: (...a: unknown[]) => manifestMock(...a),
       convert: (...a: unknown[]) => convertMock(...a),
+      confirm: (...a: unknown[]) => confirmMock(...a),
       installations: (...a: unknown[]) => installationsMock(...a),
     },
   },
@@ -51,10 +53,11 @@ function renderCard() {
 let submitted: { action: string; manifest: string } | null = null
 
 beforeEach(() => {
-  ;[statusMock, manifestMock, convertMock, replaceMock, installationsMock].forEach((m) => m.mockReset())
+  ;[statusMock, manifestMock, convertMock, confirmMock, replaceMock, installationsMock].forEach((m) => m.mockReset())
   installationsMock.mockResolvedValue([])
   search = new URLSearchParams()
   submitted = null
+  sessionStorage.clear()
   vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(function (this: HTMLFormElement) {
     submitted = { action: this.action, manifest: (this.elements.namedItem("manifest") as HTMLInputElement).value }
   })
@@ -216,16 +219,67 @@ describe("GithubAppSetupCard", () => {
 })
 
 describe("GithubAppCallbackPage", () => {
-  it("exchanges GitHub's code exactly once and reports the new App", async () => {
-    search = new URLSearchParams({ code: "abc", state: "S" })
-    convertMock.mockResolvedValue({ slug: "clevis-acme", app_id: "4242" })
+  const pendingApp = { slug: "clevis-acme", name: "Clevis Acme", owner_login: "acme", pending: "sealed" }
+
+  it("still finishes the setup when the browser blocks storage", async () => {
+    const denied = () => {
+      throw new Error("denied")
+    }
+    vi.spyOn(window, "sessionStorage", "get").mockImplementation(denied)
+    search = new URLSearchParams({ code: "c", state: "S" })
+    convertMock.mockResolvedValue(pendingApp)
+    confirmMock.mockResolvedValue({ slug: "clevis-acme", app_id: "4242" })
     render(<GithubAppCallbackPage />)
 
+    fireEvent.click(await screen.findByRole("button", { name: "Use this App" }))
+    expect(await screen.findByText(/Clevis is using it now/)).toBeInTheDocument()
+  })
+
+  it("keeps the pending App across a reload, without exchanging the used code again", async () => {
+    search = new URLSearchParams({ code: "c", state: "S" })
+    convertMock.mockResolvedValue(pendingApp)
+    render(<GithubAppCallbackPage />)
+    expect(await screen.findByText("Clevis Acme")).toBeInTheDocument()
+
+    cleanup()
+    render(<GithubAppCallbackPage />)
+    expect(await screen.findByText("Clevis Acme")).toBeInTheDocument()
+    expect(convertMock).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+    expect(sessionStorage.length).toBe(0)
+  })
+
+  it("exchanges the code once and stores the App only after the admin confirms it", async () => {
+    search = new URLSearchParams({ code: "abc", state: "S" })
+    convertMock.mockResolvedValue(pendingApp)
+    confirmMock.mockResolvedValue({ slug: "clevis-acme", app_id: "4242" })
+    render(<GithubAppCallbackPage />)
+
+    expect(await screen.findByText("Clevis Acme")).toBeInTheDocument()
+    expect(screen.getByText("acme")).toBeInTheDocument()
+    expect(confirmMock).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole("button", { name: "Use this App" }))
     expect(await screen.findByText("clevis-acme")).toBeInTheDocument()
+    expect(confirmMock).toHaveBeenCalledWith("sealed")
     expect(convertMock).toHaveBeenCalledTimes(1)
     expect(convertMock).toHaveBeenCalledWith({ code: "abc", state: "S" })
     fireEvent.click(screen.getByRole("button", { name: "Back to Settings" }))
     expect(replaceMock).toHaveBeenCalledWith("/settings")
+  })
+
+  it("stores nothing when the admin cancels, and reports a failed confirm", async () => {
+    search = new URLSearchParams({ code: "abc", state: "S" })
+    convertMock.mockResolvedValue({ ...pendingApp, name: null, owner_login: null })
+    confirmMock.mockRejectedValue(new Error("This setup has expired or is invalid."))
+    render(<GithubAppCallbackPage />)
+
+    expect(await screen.findByText("an unknown account")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+    expect(replaceMock).toHaveBeenCalledWith("/settings")
+    expect(confirmMock).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole("button", { name: "Use this App" }))
+    expect(await screen.findByText("This setup has expired or is invalid.")).toBeInTheDocument()
   })
 
   it("explains a missing code without calling the API", async () => {

@@ -70,17 +70,36 @@ def _closed_at(row) -> datetime | None:
     return None if row.state == "open" else row.updated_at
 
 
-def summarize(rows: list, now: datetime, sla_days: dict[str, int | None], by_kind=None) -> list[dict]:
+DEFAULT_FORECAST_DAYS = 7
+MAX_FORECAST_DAYS = 90
+
+
+def summarize(
+    rows: list, now: datetime, sla_days: dict[str, int | None], by_kind=None, forecast_days: int = DEFAULT_FORECAST_DAYS,
+    fix_days: int | None = None,
+) -> list[dict]:
     """``sla_days`` is the window shown per severity; with ``by_kind`` (rows of several kinds) each row is
-    judged against its own kind's window instead."""
+    judged against its own kind's window instead. ``at_risk`` counts open alerts not yet over their window
+    that will be within ``forecast_days``; ``mttr_days`` is the mean open-to-fixed time of the alerts in
+    ``rows`` that were fixed (dismissed alerts were not remediated, and closures only inferred by a sync are not confirmed
+    fixes, so both are left out). With ``fix_days`` only fixes closed within that many days count."""
+    fixed_since = None if fix_days is None else now - timedelta(days=fix_days)
     out = []
     for severity in SEVERITIES:
         open_rows = [r for r in rows if r.state == "open" and r.severity == severity]
         ages = [_age_days(r.created_at, now) for r in open_rows]
-        breaches = 0
+        breaches = at_risk = 0
         for r, age in zip(open_rows, ages):
             window = _window(r, sla_days, by_kind)
             breaches += window is not None and age > window
+            at_risk += window is not None and window - forecast_days <= age <= window
+        # Closures the sync inferred from a missing listing (see the worker's close_missing) are not confirmed fixes.
+        fixed = [
+            _age_days(r.created_at, r.updated_at)
+            for r in rows
+            if r.state == "fixed" and r.severity == severity and not getattr(r, "closed_by_sync", False)
+            and (fixed_since is None or r.updated_at >= fixed_since)
+        ]
         out.append(
             {
                 "severity": severity,
@@ -89,6 +108,9 @@ def summarize(rows: list, now: datetime, sla_days: dict[str, int | None], by_kin
                 "oldest_age_days": round(max(ages), 1) if ages else None,
                 "sla_days": sla_days.get(severity),
                 "breaches": breaches,
+                "at_risk": at_risk,
+                "fixed_count": len(fixed),
+                "mttr_days": round(statistics.fmean(fixed), 1) if fixed else None,
             }
         )
     return out
@@ -108,7 +130,7 @@ def by_repo(rows: list, now: datetime, sla_days: dict[str, int | None], by_kind=
         # The "oldest" alert is the link target, preferring breaching ones.
         key = (breached, age)
         if entry["oldest"] is None or key > entry["oldest"][0]:
-            entry["oldest"] = (key, r.number, age)
+            entry["oldest"] = (key, r.number, age, r.kind)
     result = [
         {
             "repo": repo,
@@ -116,6 +138,7 @@ def by_repo(rows: list, now: datetime, sla_days: dict[str, int | None], by_kind=
             "breaches": e["breaches"],
             "oldest_age_days": round(e["oldest"][2], 1),
             "oldest_alert_number": e["oldest"][1],
+            "oldest_alert_kind": e["oldest"][3],
         }
         for repo, e in repos.items()
     ]
@@ -149,12 +172,20 @@ def trend(rows: list, today: date, days: int) -> list[dict]:
     return out
 
 
-def compute(rows: list, now: datetime, days: int, sla_days: dict[str, int | None], by_kind=None) -> dict:
+def compute(
+    rows: list,
+    now: datetime,
+    days: int,
+    sla_days: dict[str, int | None],
+    by_kind=None,
+    forecast_days: int = DEFAULT_FORECAST_DAYS,
+) -> dict:
     days = max(1, min(days, TREND_MAX_DAYS))
     repos = by_repo(rows, now, sla_days, by_kind)
     return {
         "window_days": days,
-        "severities": summarize(rows, now, sla_days, by_kind),
+        "forecast_days": forecast_days,
+        "severities": summarize(rows, now, sla_days, by_kind, forecast_days, fix_days=days),
         # The table lists the worst _MAX_REPO_ROWS; the totals above count every repo, so say how many there are.
         "repos": repos[:_MAX_REPO_ROWS],
         "repos_total": len(repos),

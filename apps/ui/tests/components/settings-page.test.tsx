@@ -13,6 +13,7 @@ const tokensDeleteMock = vi.fn();
 const configGetAllMock = vi.fn();
 const patchMeMock = vi.fn();
 const revokeSessionsMock = vi.fn();
+const revokeOthersMock = vi.fn();
 const sessionsMock = vi.fn();
 const configUpdateMock = vi.fn();
 const githubAppStatusMock = vi.fn();
@@ -47,6 +48,7 @@ vi.mock("@/lib/api/client", () => ({
     },
     githubApp: { status: (...args: unknown[]) => githubAppStatusMock(...args) },
     adminUsers: { list: () => Promise.resolve([]) },
+    diagnostics: { get: () => Promise.resolve([]) },
     instanceStatus: { get: () => Promise.resolve({ checked_at: 1, rows: [], recent_failures: [] }) },
     config: {
       getAll: (...args: unknown[]) => configGetAllMock(...args),
@@ -55,7 +57,9 @@ vi.mock("@/lib/api/client", () => ({
     auth: {
       patchMe: (...args: unknown[]) => patchMeMock(...args),
       revokeSessions: (...args: unknown[]) => revokeSessionsMock(...args),
+      revokeOtherSessions: (...args: unknown[]) => revokeOthersMock(...args),
       sessions: (...args: unknown[]) => sessionsMock(...args),
+      activity: () => Promise.resolve([]),
       mfaStatus: () => Promise.resolve({ enabled: false, recovery_codes_remaining: 0 }),
       me: (...args: unknown[]) => meMock(...args),
       linkGithub: vi.fn(),
@@ -75,6 +79,7 @@ function deferred<T>() {
 }
 
 import { AuthProvider } from "@/lib/auth-context";
+import { settingsCommands } from "@/lib/settings-palette";
 import SettingsPage from "@/app/settings/page";
 
 const TOKEN_KEY = "clevis:token";
@@ -111,6 +116,11 @@ function renderPage() {
   );
 }
 
+// Timing and retention settings sit behind each group's "Show advanced" fold (#2048); open them all.
+async function showAdvanced() {
+  for (const button of await screen.findAllByRole("button", { name: /^Show advanced/ })) fireEvent.click(button);
+}
+
 describe("SettingsPage", () => {
   beforeEach(() => {
     orgsMineMock.mockReset();
@@ -123,6 +133,7 @@ describe("SettingsPage", () => {
     configGetAllMock.mockReset();
     patchMeMock.mockReset();
     revokeSessionsMock.mockReset();
+    revokeOthersMock.mockReset();
     sessionsMock.mockReset();
     sessionsMock.mockResolvedValue([]);
     meMock.mockReset();
@@ -159,6 +170,7 @@ describe("SettingsPage", () => {
     configGetAllMock.mockResolvedValue({ worker_poll_seconds: "5", registration_enabled: "true" });
 
     renderPage();
+    await showAdvanced();
 
     expect(screen.getByRole("button", { name: "Save profile" })).toBeInTheDocument();
 
@@ -172,6 +184,9 @@ describe("SettingsPage", () => {
       expect(screen.getByText("Instance configuration", { selector: "span.section-label" })).toBeInTheDocument();
     });
     expect(screen.getByRole("button", { name: "Save Worker Poll Interval" })).toBeInTheDocument();
+    // There is no owner role; the API gates the config on the workspace admin (#2046).
+    expect(screen.getByText("Workspace admins only.")).toBeInTheDocument();
+    expect(screen.queryByText(/instance owner/i)).not.toBeInTheDocument();
   });
 
   it("keeps an unsaved display-name edit when the session user is re-set with the same name (#1233)", async () => {
@@ -343,6 +358,7 @@ describe("SettingsPage", () => {
     configUpdateMock.mockReturnValue(updateGate.promise);
 
     renderPage();
+    await showAdvanced();
 
     await waitFor(() => {
       expect(screen.getByText("Instance configuration", { selector: "span.section-label" })).toBeInTheDocument();
@@ -370,6 +386,7 @@ describe("SettingsPage", () => {
     configUpdateMock.mockResolvedValueOnce({ worker_poll_seconds: "9", registration_enabled: "true" });
 
     renderPage();
+    await showAdvanced();
 
     const input = await screen.findByLabelText("Worker Poll Interval");
     const save = screen.getByRole("button", { name: "Save Worker Poll Interval" });
@@ -392,6 +409,167 @@ describe("SettingsPage", () => {
     expect(input.getAttribute("aria-describedby")!.split(" ")).toContain(alert.id);
   });
 
+  it("shows every setting's default and resets an edited one to it without saving (#2047)", async () => {
+    orgsMineMock.mockResolvedValue([]);
+    installationsListMock.mockResolvedValue([]);
+    tokensListMock.mockResolvedValue([]);
+    configGetAllMock.mockResolvedValue({ worker_poll_seconds: "9", registration_enabled: "false" });
+
+    renderPage();
+    await showAdvanced();
+
+    const input = await screen.findByLabelText("Worker Poll Interval");
+    expect(screen.getByText(/Default: 5\./)).toBeInTheDocument();
+    // A switch announces its state, and a click flips it; the stored value is untouched until Save.
+    const registration = screen.getByLabelText("Self-Registration");
+    expect(registration).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(registration);
+    expect(registration).toHaveAttribute("aria-checked", "true");
+    expect(configUpdateMock).not.toHaveBeenCalled();
+
+    // Reset only appears when the value differs from the default, and fills the form without saving.
+    const reset = screen.getByRole("button", { name: "Reset Worker Poll Interval to its default" });
+    fireEvent.click(reset);
+    expect((input as HTMLInputElement).value).toBe("5");
+    expect(screen.queryByRole("button", { name: "Reset Worker Poll Interval to its default" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save Worker Poll Interval" })).toBeEnabled();
+    expect(configUpdateMock).not.toHaveBeenCalled();
+  });
+
+  describe("instance configuration filter and advanced fold (#2048)", () => {
+    function arrange() {
+      orgsMineMock.mockResolvedValue([]);
+      installationsListMock.mockResolvedValue([]);
+      tokensListMock.mockResolvedValue([]);
+      configGetAllMock.mockResolvedValue({ worker_poll_seconds: "5", registration_enabled: "true" });
+      renderPage();
+    }
+
+    it("keeps timing and retention settings behind a Show advanced fold, closed by default", async () => {
+      arrange();
+      expect(await screen.findByLabelText("Self-Registration")).toBeInTheDocument();
+      expect(screen.queryByLabelText("Worker Poll Interval")).not.toBeInTheDocument();
+      const toggles = screen.getAllByRole("button", { name: /^Show advanced/ });
+      expect(toggles.length).toBeGreaterThan(0);
+      expect(toggles[0]).toHaveAttribute("aria-expanded", "false");
+    });
+
+    it("opens the fold and shows the field on demand", async () => {
+      arrange();
+      await showAdvanced();
+      expect(await screen.findByLabelText("Worker Poll Interval")).toBeInTheDocument();
+      expect(screen.getAllByRole("button", { name: /^Hide advanced/ })[0]).toHaveAttribute("aria-expanded", "true");
+    });
+
+    it("filters by label, key or description, reveals matching advanced fields, and reports the count", async () => {
+      arrange();
+      const box = await screen.findByLabelText("Filter settings");
+      fireEvent.change(box, { target: { value: "retention" } });
+
+      expect(await screen.findByLabelText("Keep Finished Jobs (days)")).toBeInTheDocument();
+      expect(screen.queryByLabelText("Self-Registration")).not.toBeInTheDocument();
+      expect(screen.getByText(/settings? match\./)).toBeInTheDocument();
+
+      fireEvent.change(box, { target: { value: "zzz-no-such-setting" } });
+      expect(screen.getByText("No settings match.")).toBeInTheDocument();
+    });
+
+    it("never hides a field with an unsaved edit, and keeps the edit when the filter changes", async () => {
+      arrange();
+      await showAdvanced();
+      const input = await screen.findByLabelText("Worker Poll Interval");
+      fireEvent.change(input, { target: { value: "9" } });
+
+      const box = screen.getByLabelText("Filter settings");
+      fireEvent.change(box, { target: { value: "registration" } });
+      expect(screen.queryByLabelText("Worker Poll Interval")).not.toBeInTheDocument();
+      fireEvent.change(box, { target: { value: "" } });
+
+      expect((await screen.findByLabelText("Worker Poll Interval")) as HTMLInputElement).toHaveValue(9);
+      // The edited field's group fold cannot be closed while the edit is unsaved.
+      expect(document.querySelector('[aria-controls="cfg-advanced-sync"]')).toBeDisabled();
+    });
+  });
+
+  describe("instance configuration Save all and Discard (#2049)", () => {
+    function arrange() {
+      orgsMineMock.mockResolvedValue([]);
+      installationsListMock.mockResolvedValue([]);
+      tokensListMock.mockResolvedValue([]);
+      configGetAllMock.mockResolvedValue({ worker_poll_seconds: "5", registration_enabled: "true", stale_scan_days: "7" });
+      renderPage();
+    }
+
+    it("shows a bar counting unsaved edits, and none before anything is edited", async () => {
+      arrange();
+      const stale = await screen.findByLabelText("Stale Scan After (days)");
+      expect(screen.queryByRole("button", { name: "Save all" })).not.toBeInTheDocument();
+      fireEvent.change(stale, { target: { value: "10" } });
+      fireEvent.click(screen.getByLabelText("Self-Registration"));
+      expect(screen.getByText("2 unsaved changes")).toBeInTheDocument();
+    });
+
+    it("saves every edited field, and keeps a rejected one with its message", async () => {
+      arrange();
+      configUpdateMock.mockImplementation(async (key: string, value: string) => {
+        if (key === "stale_scan_days") throw new Error("Rejected by the server");
+        return { worker_poll_seconds: "5", registration_enabled: value, stale_scan_days: "7" };
+      });
+      const stale = await screen.findByLabelText("Stale Scan After (days)");
+      fireEvent.change(stale, { target: { value: "10" } });
+      fireEvent.click(screen.getByLabelText("Self-Registration"));
+
+      fireEvent.click(screen.getByRole("button", { name: "Save all" }));
+
+      expect(await screen.findByText("Rejected by the server")).toBeInTheDocument();
+      expect(configUpdateMock).toHaveBeenCalledWith("registration_enabled", "false");
+      expect(configUpdateMock).toHaveBeenCalledWith("stale_scan_days", "10");
+      // Only the rejected edit remains unsaved.
+      expect(await screen.findByText(/1 unsaved change/)).toBeInTheDocument();
+      expect(screen.getByText(/1 saved, 1 could not be saved/)).toBeInTheDocument();
+    });
+
+    it("does not send a value the form already refuses, and counts it as not saved", async () => {
+      arrange();
+      const stale = await screen.findByLabelText("Stale Scan After (days)");
+      fireEvent.change(stale, { target: { value: "9999" } });
+      fireEvent.click(screen.getByRole("button", { name: "Save all" }));
+      expect(await screen.findByText(/0 saved, 1 could not be saved/)).toBeInTheDocument();
+      expect(configUpdateMock).not.toHaveBeenCalled();
+    });
+
+    it("Discard restores the server values and removes the bar", async () => {
+      arrange();
+      const stale = (await screen.findByLabelText("Stale Scan After (days)")) as HTMLInputElement;
+      fireEvent.change(stale, { target: { value: "10" } });
+      fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+      expect(stale.value).toBe("7");
+      expect(screen.queryByRole("button", { name: "Save all" })).not.toBeInTheDocument();
+      expect(configUpdateMock).not.toHaveBeenCalled();
+    });
+  });
+
+  it("links straight to each org settings section for every org the caller administers (#2050)", async () => {
+    orgsMineMock.mockResolvedValue([
+      { org_login: "acme", role: "admin", source: "github" },
+      { org_login: "globex", role: "member", source: "github" },
+    ]);
+    installationsListMock.mockResolvedValue([]);
+    tokensListMock.mockResolvedValue([]);
+    configGetAllMock.mockResolvedValue({ worker_poll_seconds: "5", registration_enabled: "true" });
+
+    renderPage();
+
+    const scanning = await screen.findByRole("link", { name: "Scanning for acme" });
+    expect(scanning).toHaveAttribute("href", "/settings/org/acme/settings#scanning");
+    expect(screen.getByRole("link", { name: "Notifications and digest for acme" })).toHaveAttribute(
+      "href",
+      "/settings/org/acme/settings#notifications",
+    );
+    // A plain member has nothing to change there, so no shortcut for that org.
+    expect(screen.queryByRole("link", { name: "Scanning for globex" })).not.toBeInTheDocument();
+  });
+
   describe("instance configuration form (#1282)", () => {
     function arrange(config: Record<string, string> = { worker_poll_seconds: "5", registration_enabled: "true" }) {
       orgsMineMock.mockResolvedValue([]);
@@ -403,6 +581,7 @@ describe("SettingsPage", () => {
 
     it("groups the fields under headings", async () => {
       arrange();
+      await showAdvanced();
 
       await screen.findByLabelText("Worker Poll Interval");
       const headings = screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
@@ -414,6 +593,7 @@ describe("SettingsPage", () => {
 
     it("marks an edited field as an unsaved change until it is saved or put back", async () => {
       arrange();
+      await showAdvanced();
       const input = await screen.findByLabelText("Worker Poll Interval");
       expect(screen.queryByText("Unsaved change")).not.toBeInTheDocument();
 
@@ -426,6 +606,7 @@ describe("SettingsPage", () => {
 
     it("keeps a Saved note on each row that was saved, not just the last one", async () => {
       arrange({ worker_poll_seconds: "5", registration_enabled: "true", pr_nudge_stale_days: "3" });
+      await showAdvanced();
       configUpdateMock
         .mockResolvedValueOnce({ worker_poll_seconds: "9", registration_enabled: "true", pr_nudge_stale_days: "3" })
         .mockResolvedValueOnce({ worker_poll_seconds: "9", registration_enabled: "true", pr_nudge_stale_days: "7" });
@@ -449,6 +630,7 @@ describe("SettingsPage", () => {
       ["pr_nudge_stale_days", "Stale-PR Threshold", "400", /Use 1 to 365/],
     ])("refuses a %s value the server would silently change", async (_key, label, value, message) => {
       arrange({ worker_poll_seconds: "5", registration_enabled: "true" });
+      await showAdvanced();
       const input = await screen.findByLabelText(label);
 
       fireEvent.change(input, { target: { value } });
@@ -461,6 +643,7 @@ describe("SettingsPage", () => {
 
     it("accepts 0 (keep forever) and the minimum for a retention window, and shows the allowed range", async () => {
       arrange();
+      await showAdvanced();
       configUpdateMock.mockResolvedValue({ retention_jobs_days: "0" });
       const input = await screen.findByLabelText("Keep Finished Jobs (days)");
       expect(screen.getByText(/Allowed: 0 \(keep forever\) or 8 to 3650\./)).toBeInTheDocument();
@@ -476,6 +659,7 @@ describe("SettingsPage", () => {
 
     it("asks for a whole number when the field is empty or not an integer", async () => {
       arrange();
+      await showAdvanced();
       const input = await screen.findByLabelText("Worker Poll Interval");
 
       fireEvent.change(input, { target: { value: "" } });
@@ -485,6 +669,7 @@ describe("SettingsPage", () => {
 
     it("ties the field's description, with its allowed range, to the input for screen readers", async () => {
       arrange();
+      await showAdvanced();
       const input = await screen.findByLabelText("Keep Finished Jobs (days)");
 
       const descId = input.getAttribute("aria-describedby")!.split(" ").pop()!;
@@ -492,15 +677,30 @@ describe("SettingsPage", () => {
     });
 
     it("does not complain about a number field nobody has touched that the server has never stored", async () => {
-      arrange(); // gap_heal_poll_seconds is not in the stored config, so it shows empty
+      arrange(); // gap_heal_poll_seconds is not in the stored config, so it shows the server's default (#2047)
+      await showAdvanced();
       const input = await screen.findByLabelText("Activity Gap-Heal Interval");
 
-      expect(input).toHaveValue(null);
+      expect(input).toHaveValue(900);
       expect(input).not.toHaveAttribute("aria-invalid");
       expect(screen.queryByText("Enter a whole number.")).not.toBeInTheDocument();
       expect(screen.queryByText("Unsaved change")).not.toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "Save Activity Gap-Heal Interval" })).toBeDisabled();
+      // Nothing to reset: the shown value already is the default. Save stays available to pin it.
+      expect(screen.queryByRole("button", { name: "Reset Activity Gap-Heal Interval to its default" })).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Save Activity Gap-Heal Interval" })).toBeEnabled();
     });
+  });
+
+  it("has an anchor on the page for every Settings entry the command palette offers (#2055)", async () => {
+    orgsMineMock.mockResolvedValue([]);
+    installationsListMock.mockResolvedValue([]);
+    configGetAllMock.mockResolvedValue({ worker_poll_seconds: "5", registration_enabled: "true" });
+    tokensListMock.mockResolvedValue([]);
+    renderPage();
+    await screen.findByLabelText("Self-Registration");
+    for (const cmd of settingsCommands({ isWorkspaceAdmin: true, org: null })) {
+      expect(document.getElementById(String(cmd.href).split("#")[1]), String(cmd.href)).not.toBeNull();
+    }
   });
 
   describe("section navigation (#1283)", () => {
@@ -523,6 +723,7 @@ describe("SettingsPage", () => {
 
     it("links to every section of an admin's page, each anchor present", async () => {
       arrange(true);
+      await showAdvanced();
 
       await screen.findByLabelText("Worker Poll Interval");
       expect(navLinks()).toEqual([
@@ -530,14 +731,20 @@ describe("SettingsPage", () => {
         ["Password and email", "#password-email"],
         ["Sessions", "#sessions"],
         ["Appearance", "#appearance"],
+        ["Delete account", "#delete-account"],
         ["Organizations", "#organizations"],
+        ["Connected accounts", "#connected"],
         ["GitHub App", "#github-app"],
         ["Users", "#users"],
-        ["Connected accounts", "#connected"],
         ["Saved tokens", "#tokens"],
         ["Instance configuration", "#instance"],
-        ["Delete account", "#delete-account"],
+        ["Diagnostics", "#diagnostics"],
       ]);
+      // The nav is grouped by audience (#2051).
+      const nav = screen.getByRole("navigation", { name: "Settings sections" });
+      expect(within(nav).getByRole("group", { name: "You" })).toBeInTheDocument();
+      expect(within(nav).getByRole("group", { name: "Your organizations" })).toBeInTheDocument();
+      expect(within(nav).getByRole("group", { name: "Instance (admin only)" })).toBeInTheDocument();
       for (const [, href] of navLinks()) expect(document.getElementById(String(href).slice(1))).not.toBeNull();
       expect(document.getElementById("instance")).toContainElement(screen.getByLabelText("Worker Poll Interval"));
     });
@@ -547,7 +754,10 @@ describe("SettingsPage", () => {
 
       await screen.findByRole("button", { name: "Save profile" });
       const names = navLinks().map(([name]) => name);
-      expect(names).toEqual(["Profile", "Password and email", "Sessions", "Appearance", "Organizations", "Connected accounts", "Delete account"]);
+      expect(names).toEqual(["Profile", "Password and email", "Sessions", "Appearance", "Delete account", "Organizations", "Connected accounts"]);
+      // No admin heading for someone who has none of those sections.
+      const nav = screen.getByRole("navigation", { name: "Settings sections" });
+      expect(within(nav).queryByRole("group", { name: "Instance (admin only)" })).not.toBeInTheDocument();
       for (const id of ["github-app", "tokens", "instance"]) expect(document.getElementById(id)).toBeNull();
     });
 
@@ -713,8 +923,9 @@ describe("SettingsPage", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
 
-    const registration = (await screen.findByLabelText("Self-Registration")) as HTMLSelectElement;
-    expect(registration.value).toBe("false");
+    const registration = await screen.findByLabelText("Self-Registration");
+    expect(registration).toHaveAttribute("role", "switch");
+    expect(registration).toHaveAttribute("aria-checked", "false");
   });
 
   it("shows and saves the documented default for boolean keys that were never persisted", async () => {
@@ -727,10 +938,10 @@ describe("SettingsPage", () => {
 
     renderPage();
 
-    const registration = (await screen.findByLabelText("Self-Registration")) as HTMLSelectElement;
-    const hygiene = screen.getByLabelText("Score Hygiene Checks (default)") as HTMLSelectElement;
-    expect(registration.value).toBe("true");
-    expect(hygiene.value).toBe("false");
+    const registration = await screen.findByLabelText("Self-Registration");
+    const hygiene = screen.getByLabelText("Score Hygiene Checks (default)");
+    expect(registration).toHaveAttribute("aria-checked", "true");
+    expect(hygiene).toHaveAttribute("aria-checked", "false");
 
     fireEvent.click(within(registration.closest("div")!.parentElement!).getByRole("button", { name: /^Save / }));
     // Must send the visible value, not "" (which the API rejects for a boolean key).
@@ -795,7 +1006,7 @@ describe("SettingsPage", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Linking your GitHub account failed");
   });
 
-  it("requires a second click to confirm revoking all sessions, then calls the endpoint", async () => {
+  it("asks in a dialog before revoking all sessions, can be cancelled with Escape, then calls the endpoint (#2054)", async () => {
     orgsMineMock.mockResolvedValue([]);
     installationsListMock.mockResolvedValue([]);
     tokensListMock.mockResolvedValue([]);
@@ -805,17 +1016,86 @@ describe("SettingsPage", () => {
     renderPage();
 
     const revokeButton = await screen.findByRole("button", { name: /sign out of all devices/i });
+    revokeButton.focus();
     fireEvent.click(revokeButton);
     expect(revokeSessionsMock).not.toHaveBeenCalled();
-    expect(await screen.findByRole("button", { name: /click again to confirm/i })).toBeInTheDocument();
+    expect(await screen.findByText("Sign out of all devices?")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /click again to confirm/i }));
+    // Escape cancels without calling the endpoint, and focus goes back to the button that opened it.
+    fireEvent.keyDown(screen.getByRole("alertdialog"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByText("Sign out of all devices?")).not.toBeInTheDocument());
+    expect(revokeSessionsMock).not.toHaveBeenCalled();
+    await waitFor(() => expect(revokeButton).toHaveFocus());
+
+    fireEvent.click(revokeButton);
+    fireEvent.click(await screen.findByRole("button", { name: "Sign out everywhere" }));
 
     await waitFor(() => expect(revokeSessionsMock).toHaveBeenCalledTimes(1));
     // logout() clears the token, which removes the authenticated Settings page entirely.
     await waitFor(() => expect(localStorage.getItem(TOKEN_KEY)).toBeNull());
   });
 
+  it("signs out other devices after a second click and keeps this one signed in with the fresh token (#1603)", async () => {
+    orgsMineMock.mockResolvedValue([]);
+    installationsListMock.mockResolvedValue([]);
+    tokensListMock.mockResolvedValue([]);
+    configGetAllMock.mockResolvedValue({ worker_poll_seconds: "5", registration_enabled: "true" });
+    revokeOthersMock.mockResolvedValue({
+      access_token: "fresh.token.value",
+      user: { id: 1, email: "owner@example.com", name: null, is_workspace_admin: true },
+      pending_invitations: [],
+      signed_out: 2,
+    });
+
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Sign out of all other devices" }));
+    expect(revokeOthersMock).not.toHaveBeenCalled(); // asks first
+    fireEvent.click(await screen.findByRole("button", { name: /click again to confirm/i }));
+
+    await waitFor(() => expect(revokeOthersMock).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText("Signed out 2 other devices.")).toBeInTheDocument();
+    expect(localStorage.getItem(TOKEN_KEY)).toBe("fresh.token.value"); // still signed in, on the new token
+    expect(revokeSessionsMock).not.toHaveBeenCalled();
+  });
+
+  it("says the other sessions were not revoked when the request fails, and stays signed in (#1603)", async () => {
+    orgsMineMock.mockResolvedValue([]);
+    installationsListMock.mockResolvedValue([]);
+    tokensListMock.mockResolvedValue([]);
+    configGetAllMock.mockResolvedValue({ worker_poll_seconds: "5", registration_enabled: "true" });
+    revokeOthersMock.mockRejectedValue(new Error("Server unavailable"));
+
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Sign out of all other devices" }));
+    fireEvent.click(await screen.findByRole("button", { name: /click again to confirm/i }));
+
+    expect(await screen.findByText(/Could not confirm that your other sessions were revoked/)).toBeInTheDocument();
+    expect(localStorage.getItem(TOKEN_KEY)).not.toBeNull();
+  });
+
+  it("shows progress, then the none-recorded wording, and a generic retry hint for a non-Error failure (#1603)", async () => {
+    orgsMineMock.mockResolvedValue([]);
+    installationsListMock.mockResolvedValue([]);
+    tokensListMock.mockResolvedValue([]);
+    configGetAllMock.mockResolvedValue({ worker_poll_seconds: "5", registration_enabled: "true" });
+    let finish: (v: unknown) => void = () => {};
+    revokeOthersMock.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Sign out of all other devices" }));
+    fireEvent.click(await screen.findByRole("button", { name: /click again to confirm/i }));
+    expect(await screen.findByRole("button", { name: /signing out/i })).toBeDisabled();
+    finish({ access_token: "fresh.token.value", user: { id: 1, email: "owner@example.com", name: null, is_workspace_admin: true }, pending_invitations: [], signed_out: 0 });
+    expect(await screen.findByText(/No other recorded device was signed in/)).toBeInTheDocument();
+
+    revokeOthersMock.mockRejectedValueOnce("nope");
+    fireEvent.click(screen.getByRole("button", { name: "Sign out of all other devices" }));
+    fireEvent.click(await screen.findByRole("button", { name: /click again to confirm/i }));
+    expect(await screen.findByText(/Please try again\./)).toBeInTheDocument();
+  });
 
   it("shows an unconfigured message instead of the install button when the App slug isn't set", async () => {
     orgsMineMock.mockResolvedValue([]);
@@ -1135,11 +1415,11 @@ describe("SettingsPage", () => {
     renderPage();
 
     fireEvent.click(await screen.findByRole("button", { name: /sign out of all devices/i }));
-    fireEvent.click(await screen.findByRole("button", { name: /click again to confirm/i }));
+    fireEvent.click(await screen.findByRole("button", { name: "Sign out everywhere" }));
 
     const alert = await screen.findByText(/Your sessions were not revoked/);
     expect(alert).toHaveTextContent("Server unavailable");
-    // Not logged out locally, and back to the first click so it can be retried.
+    // Not logged out locally, and the button is usable again so it can be retried.
     expect(localStorage.getItem(TOKEN_KEY)).not.toBeNull();
     expect(screen.getByRole("button", { name: /sign out of all devices/i })).toBeEnabled();
   });
@@ -1164,7 +1444,14 @@ describe("SettingsPage", () => {
     expect(tokensDeleteMock).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: "Delete token for acme" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Delete token" }));
+    // Irreversible, so the org name has to be typed: an empty or wrong box leaves the button off (#2054).
+    const confirmButton = await screen.findByRole("button", { name: "Delete token" });
+    expect(confirmButton).toBeDisabled();
+    fireEvent.change(screen.getByLabelText(/Type acme to confirm/), { target: { value: "acm" } });
+    expect(confirmButton).toBeDisabled();
+    fireEvent.change(screen.getByLabelText(/Type acme to confirm/), { target: { value: " ACME " } });
+    expect(confirmButton).toBeEnabled();
+    fireEvent.click(confirmButton);
     await waitFor(() => expect(tokensDeleteMock).toHaveBeenCalledWith("acme"));
   });
 
@@ -1185,10 +1472,12 @@ describe("SettingsPage", () => {
     const deleteAcme = await screen.findByRole("button", { name: "Delete token for acme" });
     const deleteBeta = screen.getByRole("button", { name: "Delete token for beta" });
     fireEvent.click(deleteAcme);
+    fireEvent.change(await screen.findByLabelText(/Type acme to confirm/), { target: { value: "acme" } });
     fireEvent.click(await screen.findByRole("button", { name: "Delete token" }));
     await waitFor(() => expect(deleteAcme).toBeDisabled());
     await waitFor(() => expect(screen.queryByRole("button", { name: "Delete token" })).not.toBeInTheDocument());
     fireEvent.click(deleteBeta);
+    fireEvent.change(await screen.findByLabelText(/Type beta to confirm/), { target: { value: "beta" } });
     fireEvent.click(await screen.findByRole("button", { name: "Delete token" }));
     await waitFor(() => expect(deleteAcme).toBeDisabled());
     expect(deleteBeta).toBeDisabled();

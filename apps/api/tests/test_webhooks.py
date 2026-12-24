@@ -167,6 +167,9 @@ def test_installation_deleted_drops_the_tenants_waiting_deliveries(db, webhook_c
 
     statuses = {(d.tenant_id, d.status) for d in db.query(WebhookDelivery).filter(WebhookDelivery.delivery_id.like("d-%")).all()}
     assert statuses == {(tenant_id, "dropped"), (tenant_id, "processed"), (other.tenant_id, "queued")}
+    # The reason is recorded so the ingestion-health card does not list these as losses and nobody can reprocess them.
+    reasons = {d.drop_reason for d in db.query(WebhookDelivery).filter(WebhookDelivery.status == "dropped").all()}
+    assert reasons == {"installation_removed"}
 
 
 def test_installation_deleted_only_removes_matching_installation_id(db, webhook_client):

@@ -61,6 +61,9 @@ CHECK_CONTROLS: dict[str, dict[str, list[str]]] = {
     "repository_secret_scanning_enabled": {
         "soc2": ["CC6.1", "CC7.1"], "cis": ["16.12"], "iso27001": ["A.5.17"],
     },
+    "repository_secret_scanning_push_protection": {
+        "soc2": ["CC6.1", "CC7.1"], "cis": ["16.12"], "iso27001": ["A.5.17"],
+    },
     "repository_dependabot_alerts_clear": {
         "soc2": ["CC7.1"], "cis": ["16.5", "7.7"], "iso27001": ["A.8.8"],
     },
@@ -69,6 +72,9 @@ CHECK_CONTROLS: dict[str, dict[str, list[str]]] = {
     },
     "repository_no_outside_collaborator_admins": {
         "soc2": ["CC6.3"], "cis": ["6.8"], "iso27001": ["A.5.15", "A.8.2"],
+    },
+    "repository_default_branch_requires_review": {
+        "soc2": ["CC8.1"], "cis": ["16.1"], "iso27001": ["A.8.32", "A.8.4"],
     },
     "organization_workflow_token_read_only": {
         "soc2": ["CC6.3"], "cis": ["6.8"], "iso27001": ["A.8.2"],

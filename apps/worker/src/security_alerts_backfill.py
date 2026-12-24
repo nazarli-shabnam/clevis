@@ -162,6 +162,12 @@ def mark_announced(
     )
 
 
+# Marks a row the sync closed because a listing no longer held it, not because GitHub said it was fixed (it may
+# have been dismissed, deleted or moved). A later webhook for the alert replaces ``details``, so the mark goes
+# away once the real state is known; the burn-down keeps these closures in its trend but out of fix times.
+_CLOSED_BY_SYNC = '{"closed_by_sync": true}'
+
+
 def close_missing(cur, *, tenant_id: int, repo: str, kind: str, open_numbers: list[int], fetched_before) -> None:
     """Close stored ``open`` alerts that a complete listing no longer contains (a close webhook was missed), so
     the stored rows the matrix trusts do not keep a stale open finding. Only rows Clevis stored before the
@@ -172,10 +178,10 @@ def close_missing(cur, *, tenant_id: int, repo: str, kind: str, open_numbers: li
     commit time: the alert was last seen closed then, and a reopen GitHub stamps after it must still win the
     webhook upsert's ``updated_at`` comparison instead of being dropped as older than the close."""
     cur.execute(
-        "UPDATE security_alerts SET state = 'fixed', updated_at = %s "
+        "UPDATE security_alerts SET state = 'fixed', updated_at = %s, details = details || %s::jsonb "
         "WHERE tenant_id = %s AND repo = %s AND kind = %s AND state = 'open' "
         "AND NOT (number = ANY(%s)) AND ingested_at < %s AND updated_at < %s",
-        (fetched_before, tenant_id, repo, kind, open_numbers, fetched_before, fetched_before),
+        (fetched_before, _CLOSED_BY_SYNC, tenant_id, repo, kind, open_numbers, fetched_before, fetched_before),
     )
 
 
@@ -190,11 +196,11 @@ def close_unlisted_repos(
     like close_missing only to rows stored and last updated before the listing began. The caller must only pass a listing that
     was read in full (not truncated at _MAX_REPOS). The close is stamped with ``fetched_before``, as in close_missing."""
     cur.execute(
-        "UPDATE security_alerts SET state = 'fixed', updated_at = %s "
+        "UPDATE security_alerts SET state = 'fixed', updated_at = %s, details = details || %s::jsonb "
         "WHERE tenant_id = %s AND kind = ANY(%s) AND state = 'open' "
         "AND lower(split_part(repo, '/', 1)) = lower(%s) AND NOT (repo = ANY(%s)) AND ingested_at < %s "
         "AND updated_at < %s",
-        (fetched_before, tenant_id, list(_ALERT_PATHS), account_login, listed_repos, fetched_before, fetched_before),
+        (fetched_before, _CLOSED_BY_SYNC, tenant_id, list(_ALERT_PATHS), account_login, listed_repos, fetched_before, fetched_before),
     )
 
 

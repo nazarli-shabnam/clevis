@@ -125,10 +125,17 @@ def test_repo_scoped_waiver_applies_only_when_every_failing_repo_is_covered(db, 
         assert "waived" not in r["checks"][0]
 
 
-def test_repo_scoped_waiver_does_not_apply_to_a_possibly_truncated_repo_list(db, world):
-    names = [f"r{i:02d}" for i in range(25)]  # MAX_AFFECTED_REPOS: the real list may be longer
+@pytest.mark.parametrize("count", [None, 24])
+def test_repo_scoped_waiver_does_not_apply_to_a_possibly_truncated_repo_list(
+    db, world, count
+):
+    # A 24-name list can originate from a larger list that contained duplicates.
+    names = [f"r{i:02d}" for i in range(25 if count is None else count)]
+    value = {"repos": names}
+    if count is not None:
+        value["affected_repo_count"] = count
     _waiver(db, world["org"], BP, repos=names)
-    r = _result({"id": BP, "status": "fail", "value": {"repos": names}})
+    r = _result({"id": BP, "status": "fail", "value": value})
     waiver_service.apply_to_result(db, world["org"].tenant_id, r)
     assert "waived" not in r["checks"][0]
 
@@ -261,7 +268,9 @@ def test_a_naive_expiry_is_read_as_utc_not_the_database_timezone(db, world):
     resp = admin.post("/orgs/acme-w/waivers", json=_body(expires_at=naive))
     assert resp.status_code == 201
     stored = db.query(CheckWaiver).one().expires_at
-    assert stored.tzinfo is not None and stored.utcoffset() == timedelta(0)
+    # timestamptz comes back in the session zone, so compare the instant, not the offset.
+    assert stored.tzinfo is not None
+    assert stored.astimezone(timezone.utc) == datetime.fromisoformat(naive).replace(tzinfo=timezone.utc)
 
 
 def test_creating_waivers_takes_the_per_tenant_lock_before_counting(db, world):
@@ -311,8 +320,8 @@ def test_a_repo_scoped_waiver_is_refused_for_checks_that_never_name_repos(db, wo
     assert admin.post("/orgs/acme-w/waivers", json=_body(check_id=check_id)).status_code == 201
 
 
-def test_the_org_wide_only_checks_are_mfa_the_eight_hygiene_checks_and_the_two_identity_checks():
-    assert len(waiver_service.ORG_WIDE_ONLY_CHECK_IDS) == 11
+def test_the_org_wide_only_checks_are_mfa_the_ten_hygiene_checks_and_the_two_identity_checks():
+    assert len(waiver_service.ORG_WIDE_ONLY_CHECK_IDS) == 13
     assert "organization_members_mfa_required" in waiver_service.ORG_WIDE_ONLY_CHECK_IDS
     assert "organization_members_2fa_enabled" in waiver_service.ORG_WIDE_ONLY_CHECK_IDS
     assert "repository_no_outside_collaborator_admins" in waiver_service.ORG_WIDE_ONLY_CHECK_IDS
@@ -465,7 +474,7 @@ def test_the_expiring_alert_event_reaches_subscribed_destinations_only(db, world
         )
     with patch("src.services.notifications.send", return_value=(True, "ok")) as send, patch(
         "src.services.notifications.allowed_emails_for", return_value=set()
-    ):
+    ), patch("src.services.notifications.settings.cors_origins", ["https://clevis.example"]):
         notifications.notify_waiver_expiring(
             db, tenant, "acme-w", [{"waiver_id": 1, "check_id": BP, "expires_at": "x", "days_left": 7}]
         )
@@ -473,6 +482,8 @@ def test_the_expiring_alert_event_reaches_subscribed_destinations_only(db, world
     dest, event, text = send.call_args.args[:3]
     assert dest.name == "waiver_expiring" and event == "waiver_expiring"
     assert "within 7 days" in text and BP in text
+    assert "/settings/org/acme-w/settings#waivers" in text
+    assert "/members" not in text
 
 
 def test_waivers_in_their_last_week_show_in_the_admins_bell_only_with_a_renew_link(db, world):

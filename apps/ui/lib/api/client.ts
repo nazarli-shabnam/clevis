@@ -13,6 +13,7 @@ import type {
   AutomationSchedules,
   DigestPreview,
   DigestSettings,
+  DroppedDelivery,
   NotificationDelivery,
   ScheduledScanSettings,
   ScheduledScanStatus,
@@ -34,6 +35,8 @@ import type {
   LatestScanResponse,
   OrgMembership,
   IngestionHealth,
+  BackgroundLoopStatus,
+  WebhookRejections,
   AdminAuditFilters,
   AuditLogOut,
   OrgAuditFilters,
@@ -62,7 +65,9 @@ import type {
   InvitationCreateResponse,
   InvitationOut,
   InvitationPreview,
+  DiagnosticCheck,
   JobOut,
+  PausedSync,
   MyJobOut,
   HygieneScoringSettings,
   TargetScore,
@@ -92,6 +97,7 @@ import type {
   RepoSecurityRow,
   SecurityMatrixResponse,
   UserSessionOut,
+  SignInActivityOut,
   GithubInstallationHealth,
   AdminUserOut,
   SyncInstallationsResponse,
@@ -143,7 +149,10 @@ export async function fetchWithTimeout(
   try {
     // credentials:"include" sends the httpOnly session cookie (GitHub OAuth sessions) alongside
     // the Bearer header (email/password sessions); require_auth accepts either.
-    return await fetch(url, { credentials: "include", ...init, signal: controller.signal })
+    const sent = typeof window === "undefined" ? null : safeStorage.getItem(_TOKEN_KEY)
+    const res = await fetch(url, { credentials: "include", ...init, signal: controller.signal })
+    sentTokens.set(res, sent)
+    return res
   } catch (err) {
     if (err instanceof DOMException && err.name === "AbortError") {
       // A timeout says nothing about whether the server finished: a long request keeps running after the
@@ -212,6 +221,9 @@ class ApiError extends Error {
   }
 }
 
+// The stored token each response was requested with, to tell a 401 for a since-replaced token from a dead session.
+const sentTokens = new WeakMap<Response, string | null>()
+
 /** Clears the stale token and lets the auth guard redirect to /login. */
 function notifyUnauthorized() {
   if (typeof window === "undefined") return
@@ -221,7 +233,10 @@ function notifyUnauthorized() {
 
 async function handleResponse<T>(res: Response): Promise<T> {
   const json = await res.json().catch(() => null)
-  if (res.status === 401) notifyUnauthorized()
+  // A request still in flight when the token was rotated answers 401 for the old one: the new session is fine.
+  if (res.status === 401 && (!sentTokens.has(res) || sentTokens.get(res) === safeStorage.getItem(_TOKEN_KEY))) {
+    notifyUnauthorized()
+  }
   if (!res.ok) {
     const code = (json as { code?: unknown } | null)?.code
     throw new ApiError(errorDetail(json, `Request failed: ${res.status}`), res.status, typeof code === "string" ? code : undefined)
@@ -233,12 +248,17 @@ async function post<T>(
   path: string,
   body: unknown,
   extraHeaders?: Record<string, string>,
+  timeoutMs?: number,
 ): Promise<T> {
-  const res = await fetchWithTimeout(`${BASE}${path}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", ...getAuthHeaders(), ...extraHeaders },
-    body: JSON.stringify(body),
-  })
+  const res = await fetchWithTimeout(
+    `${BASE}${path}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...getAuthHeaders(), ...extraHeaders },
+      body: JSON.stringify(body),
+    },
+    timeoutMs,
+  )
   return handleResponse<T>(res)
 }
 
@@ -287,17 +307,31 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   })
 }
 
-/** "N of M repos" for a running bulk job: the server keeps `{"progress": {done, total}}` in `result` until it ends. */
+/** "N of M repos" for a running job: the server keeps `{"progress": {done, total}}` in `result` until it ends.
+ * A scan counts its checks (`unit: "checks"`, `label` = the one just finished); a bulk job counts repos. */
 export interface JobProgress {
   done: number
   total: number
+  unit?: "repos" | "checks"
+  label?: string
+}
+
+/** "120 of 340 repos" / "3 of 12 checks" (the unit defaults to repos, as bulk jobs send none). */
+export function describeProgress(p: JobProgress): string {
+  return `${p.done} of ${p.total} ${p.unit === "checks" ? "checks" : "repos"}`
 }
 
 export function parseJobProgress(result: string | null | undefined): JobProgress | null {
   if (!result) return null
   try {
     const p = (JSON.parse(result) as { progress?: Partial<JobProgress> } | null)?.progress
-    return typeof p?.done === "number" && typeof p.total === "number" ? { done: p.done, total: p.total } : null
+    if (typeof p?.done !== "number" || typeof p.total !== "number") return null
+    return {
+      done: p.done,
+      total: p.total,
+      ...(p.unit === "checks" || p.unit === "repos" ? { unit: p.unit } : {}),
+      ...(typeof p.label === "string" ? { label: p.label } : {}),
+    }
   } catch {
     return null
   }
@@ -352,7 +386,11 @@ export async function awaitJob<T>(
 // Starts a long server-side operation as a job and resolves with the same body the synchronous endpoint
 // returns. Validation and permission errors still reject immediately (they answer before the job exists);
 // a job that fails rejects with its message.
-async function postJob<T>(path: string, body: unknown, opts: { signal?: AbortSignal } = {}): Promise<T> {
+async function postJob<T>(
+  path: string,
+  body: unknown,
+  opts: { signal?: AbortSignal; onProgress?: (progress: JobProgress) => void } = {},
+): Promise<T> {
   const generation = jobGeneration()
   const { job_id } = await post<{ job_id: number }>(`${path}?async=1`, body)
   // Remember the job so it can be found again after a reload or navigation (see lib/running-jobs.ts), unless
@@ -528,11 +566,16 @@ export const api = {
     // The org's latest scan compared with the one before it, check by check.
     changes: (orgLogin: string) => get<ScanChanges>(`/orgs/${encodeURIComponent(orgLogin)}/analytics/changes`),
     // token is optional — the API falls back to a connected GitHub App installation.
-    overview: async (owner: string, token: string): Promise<AnalyticsOverviewResponse> => {
-      const data = await postJob<AnalyticsOverviewResponse>("/me/analytics/overview", {
-        owner,
-        token: token || undefined,
-      })
+    overview: async (
+      owner: string,
+      token: string,
+      onProgress?: (progress: JobProgress) => void,
+    ): Promise<AnalyticsOverviewResponse> => {
+      const data = await postJob<AnalyticsOverviewResponse>(
+        "/me/analytics/overview",
+        { owner, token: token || undefined },
+        { onProgress },
+      )
       return {
         ...data,
         checks: data.checks.map((c) => ({ ...c, value: normalizeCheckValue(c.id, c.value) })),
@@ -630,7 +673,8 @@ export const api = {
   },
   issues: {
     // Needs `Issues: write`; a GitHub 403 surfaces as a 400. Admin-gated when `owner` is a connected Clevis org.
-    create: (owner: string, repo: string, body: { title: string; body: string }, token?: string) =>
+    // `check_id` makes it idempotent: an open issue already filed for that finding is returned with `existing: true`.
+    create: (owner: string, repo: string, body: { title: string; body: string; check_id?: string }, token?: string) =>
       post<CreateIssueResponse>(
         `/me/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues`,
         { ...body, token: token || undefined },
@@ -692,6 +736,12 @@ export const api = {
       return get<JobOut[]>(`/orgs/${encodeURIComponent(org)}/jobs${suffix ? `?${suffix}` : ""}`)
     },
     get: (jobId: number) => get<JobOut>(`/jobs/${jobId}`),
+    /** Org admin: cancel a job no worker has claimed yet (409 once it started). */
+    cancel: (org: string, jobId: number) => post<JobOut>(`/orgs/${encodeURIComponent(org)}/jobs/${jobId}/cancel`, {}),
+    /** Org admin: run a failed backfill or membership reconcile again now; resolves with the new job. */
+    retry: (org: string, jobId: number) => post<JobOut>(`/orgs/${encodeURIComponent(org)}/jobs/${jobId}/retry`, {}),
+    /** Org admin: background syncs waiting out a failure, with when their sweep tries again. */
+    syncStatus: (org: string) => get<PausedSync[]>(`/orgs/${encodeURIComponent(org)}/sync-status`),
     // The caller's own scans, bulk fixes and cache clears in this org over the last 7 days (any org member).
     mine: (org: string) => get<MyJobOut[]>(`/orgs/${encodeURIComponent(org)}/jobs/mine`),
   },
@@ -777,10 +827,12 @@ export const api = {
       }),
   },
   github: {
-    events: (org: string, token: string, perPage = 30) =>
+    // window: only events on these UTC days (yyyy-mm-dd, inclusive), e.g. one heatmap week.
+    events: (org: string, token: string, perPage = 30, window?: { since: string; until: string }) =>
       post<OrgEventsResponse>(`/github/orgs/${encodeURIComponent(org)}/events`, {
         token: token || undefined,
         per_page: perPage,
+        ...(window ? { since: window.since, until: window.until } : {}),
       }),
     // Rollup of webhook-ingested events: no GitHub call, no token, so it is cheap to poll or stream.
     activitySummary: (org: string, days = 7) =>
@@ -940,6 +992,8 @@ export const api = {
       ),
   },
   apiTokens: {
+    // The trimmed OpenAPI document of the routes an API token can call (public; nothing else is published).
+    reference: () => get<{ paths: Record<string, Record<string, { summary?: string; description?: string; "x-required-scope"?: string }>> }>("/api/v1/openapi.json"),
     list: (orgLogin: string) => get<ApiToken[]>(`/orgs/${encodeURIComponent(orgLogin)}/api-tokens`),
     // expiresInDays: omit for a token that never expires.
     create: (orgLogin: string, name: string, expiresInDays?: number) =>
@@ -1001,6 +1055,9 @@ export const api = {
     setDigest: (orgLogin: string, body: { enabled?: boolean | null; recipients?: string[] | null }) =>
       put<DigestSettings>(`/orgs/${encodeURIComponent(orgLogin)}/digest`, body),
     digestPreview: (orgLogin: string) => get<DigestPreview>(`/orgs/${encodeURIComponent(orgLogin)}/digest/preview`),
+    sendDigestNow: (orgLogin: string) =>
+      // One SMTP connection per recipient, so the send can outlast the usual 15 s deadline.
+      post<{ sent_to: string[]; failed: string[] }>(`/orgs/${encodeURIComponent(orgLogin)}/digest/send`, {}, undefined, 120_000),
     sendTestDigest: (orgLogin: string) => post<{ sent_to: string }>(`/orgs/${encodeURIComponent(orgLogin)}/digest/test`, {}),
     badge: (orgLogin: string) => get<{ enabled: boolean }>(`/orgs/${encodeURIComponent(orgLogin)}/badge`),
     setBadge: (orgLogin: string, enabled: boolean) =>
@@ -1022,19 +1079,28 @@ export const api = {
     leave: (orgLogin: string) => del(`/orgs/${encodeURIComponent(orgLogin)}/members/me`),
   },
   ingestionHealth: (orgLogin: string) => get<IngestionHealth>(`/orgs/${encodeURIComponent(orgLogin)}/ingestion-health`),
+  droppedDeliveries: (orgLogin: string) =>
+    get<DroppedDelivery[]>(`/orgs/${encodeURIComponent(orgLogin)}/webhook-deliveries/dropped`),
+  reprocessDelivery: (orgLogin: string, id: number) =>
+    post<DroppedDelivery>(`/orgs/${encodeURIComponent(orgLogin)}/webhook-deliveries/${id}/reprocess`, {}),
+  backgroundLoops: () => get<BackgroundLoopStatus[]>("/admin/background-loops"),
+  webhookRejections: () => get<WebhookRejections>("/admin/webhook-rejections"),
   invitations: {
     // The caller's own pending invitations (empty until their email is verified).
     mine: () => get<MyInvitation[]>(`/invitations/mine`),
     // sendEmail also emails the link (the server needs SMTP, else it answers 409 and creates nothing).
-    create: (orgLogin: string, email: string, sendEmail = false) =>
+    // role is what accepting grants; omitted means "member", the server's default.
+    create: (orgLogin: string, email: string, sendEmail = false, role: "member" | "admin" = "member") =>
       post<InvitationCreateResponse>(`/orgs/${encodeURIComponent(orgLogin)}/invitations`, {
         email,
         ...(sendEmail ? { send_email: true } : {}),
+        ...(role === "admin" ? { role } : {}),
       }),
-    createMany: (orgLogin: string, emails: string[], sendEmail = false) =>
+    createMany: (orgLogin: string, emails: string[], sendEmail = false, role: "member" | "admin" = "member") =>
       post<InvitationBulkResponse>(`/orgs/${encodeURIComponent(orgLogin)}/invitations/bulk`, {
         emails,
         ...(sendEmail ? { send_email: true } : {}),
+        ...(role === "admin" ? { role } : {}),
       }),
     list: (orgLogin: string) => get<InvitationOut[]>(`/orgs/${encodeURIComponent(orgLogin)}/invitations`),
     regenerate: (orgLogin: string, invitationId: number) =>
@@ -1088,8 +1154,6 @@ export const api = {
     list: () => get<SavedTokenMeta[]>("/tokens"),
     upsert: (org: string, token: string, label?: string) =>
       put<SavedTokenMeta>(`/tokens/${encodeURIComponent(org)}`, { token, label }),
-    resolve: (org: string) =>
-      post<{ token: string }>("/tokens/resolve", { org }),
     delete: (org: string) => del(`/tokens/${encodeURIComponent(org)}`),
   },
   // Workspace admin only: worker, queue, webhooks, Redis, SMTP and GitHub reachability in one read.
@@ -1105,6 +1169,13 @@ export const api = {
     disable: (id: number) => post<{ ok: boolean }>(`/auth/admin/users/${id}/disable`, {}),
     enable: (id: number) => post<{ ok: boolean }>(`/auth/admin/users/${id}/enable`, {}),
     remove: (id: number) => del(`/auth/admin/users/${id}`),
+    /** Needs the acting admin's password. `demoteSelf` hands the role over instead of adding a second admin. */
+    makeAdmin: (id: number, password: string, demoteSelf: boolean) =>
+      post<{ ok: boolean }>(`/auth/admin/users/${id}/make-admin`, { password, demote_self: demoteSelf }),
+    revokeAdmin: (id: number, password: string) => post<{ ok: boolean }>(`/auth/admin/users/${id}/revoke-admin`, { password }),
+  },
+  diagnostics: {
+    get: () => get<DiagnosticCheck[]>("/admin/diagnostics"),
   },
   githubApp: {
     status: () => get<GithubAppStatus>("/github-app"),
@@ -1112,7 +1183,11 @@ export const api = {
     manifest: (body: { ui_origin: string; organization?: string; read_only?: boolean; name?: string; replace?: boolean }) =>
       post<GithubAppManifest>("/github-app/manifest", body),
     convert: (body: { code: string; state: string }) =>
-      post<{ slug: string; app_id: string }>("/github-app/manifest/convert", body),
+      post<{ slug: string; name: string | null; owner_login: string | null; pending: string }>(
+        "/github-app/manifest/preview",
+        body,
+      ),
+    confirm: (pending: string) => post<{ slug: string; app_id: string }>("/github-app/manifest/confirm", { pending }),
   },
   config: {
     getAll: () => get<Record<string, string>>("/config"),
@@ -1154,6 +1229,8 @@ export const api = {
         github_login?: string | null
         /** False for a GitHub-only account: it can't unlink GitHub until it has set a password. */
         has_password?: boolean
+        /** Whether a sign-in from a device this account has not used before is emailed to it. */
+        notify_new_device?: boolean
       }>("/auth/me"),
     /** Start linking a GitHub account to the signed-in user; resolves with the GitHub authorize URL to open. */
     linkGithub: () => post<{ url: string }>("/auth/github/link", {}),
@@ -1166,11 +1243,23 @@ export const api = {
       }>("/auth/github/unlink", { password }),
     /** Email the signed-in GitHub-only account a link to set its first password. */
     requestPasswordSetup: () => post<{ ok: boolean }>("/auth/me/password-setup", {}),
+    setNewDeviceNotice: (on: boolean) => patch<{ notify_new_device: boolean }>("/auth/me", { notify_new_device: on }),
     patchMe: (name: string) =>
       patch<{ id: number; email: string; name: string | null; is_workspace_admin: boolean }>("/auth/me", { name }),
     revokeSessions: () => post<{ ok: boolean }>("/auth/me/revoke-sessions", {}),
+    // Signs out every other device and returns a fresh token for this one (the old one ends with the rest).
+    revokeOtherSessions: () =>
+      post<{
+        access_token: string
+        user: { id: number; email: string; name: string | null; is_workspace_admin: boolean }
+        pending_invitations: PendingInvitationSummary[]
+        signed_out: number
+      }>("/auth/me/revoke-other-sessions", {}),
     // Sessions Clevis has a record of, most recently used first.
     sessions: () => get<UserSessionOut[]>("/auth/me/sessions"),
+    // The caller's own auth.* events, newest first; `beforeId` pages back from the oldest id seen.
+    activity: (limit = 20, beforeId?: number) =>
+      get<SignInActivityOut[]>(`/auth/me/activity?limit=${limit}${beforeId !== undefined ? `&before_id=${beforeId}` : ""}`),
     // Ends one other session; 204. The current session is refused (use logout).
     revokeSession: (id: string) => del(`/auth/me/sessions/${encodeURIComponent(id)}`),
     mfaStatus: () => get<{ enabled: boolean; recovery_codes_remaining: number }>("/auth/me/mfa"),
@@ -1185,7 +1274,8 @@ export const api = {
       post<{ ok: boolean; already_verified: boolean }>("/auth/admin/verify-email", { email }),
     requestEmailChange: (newEmail: string, password: string) =>
       post<{ ok: boolean }>("/auth/me/email", { new_email: newEmail, password }),
-    confirmEmailChange: (token: string) => post<{ ok: boolean }>("/auth/confirm-email-change", { token }),
+    confirmEmailChange: (token: string, password: string) =>
+      post<{ ok: boolean }>("/auth/confirm-email-change", { token, password }),
     deleteAccount: (confirmEmail: string, password?: string) =>
       post<void>("/auth/me/delete", { confirm_email: confirmEmail, password }),
     forgotPassword: (email: string) => post<{ ok: boolean }>("/auth/forgot-password", { email }),

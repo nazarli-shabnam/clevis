@@ -36,6 +36,7 @@ def main(argv: list[str]) -> int:
     from src.core.config import settings
     from src.core.db import GitHubAppCredentials, NotificationDestination, SavedToken, SessionLocal, Tenant, User
     from src.core.db import set_session_tenant
+    from src.services.account_deletion import lock_workspace_admins
 
     key = settings.job_secret_key.get_secret_value()
     if not previous_keys():
@@ -69,7 +70,9 @@ def main(argv: list[str]) -> int:
         for saved in db.query(SavedToken).filter(SavedToken.tenant_id.is_(None)).with_for_update():
             rewrite(saved, ("encrypted_token",), f"saved_tokens[{saved.id}]")
         db.commit()
-        for member in db.query(User).filter(User.totp_secret_enc.is_not(None)).with_for_update():
+        # Admin rows first, in id order, like the API's role changes and account deletions, so the two cannot deadlock.
+        lock_workspace_admins(db)
+        for member in db.query(User).filter(User.totp_secret_enc.is_not(None)).order_by(User.id).with_for_update():
             rewrite(member, ("totp_secret_enc",), f"users[{member.id}]")
         db.commit()
         for creds in db.query(GitHubAppCredentials).with_for_update():

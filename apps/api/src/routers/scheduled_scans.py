@@ -24,10 +24,9 @@ from src.schemas.analytics import (
 )
 from src.services import scheduled_scan_sweep as sweep
 from src.services.scan_schedule import CADENCE_INTERVAL, effective_cadence, instance_cadence
-from src.services.scan_service import classify_check_change, comparable_scans
+from src.services.scan_service import classify_check_change, comparable_scans, failing_since
 
 router = APIRouter()
-
 
 
 def _settings(org) -> ScheduledScanSettings:
@@ -115,6 +114,10 @@ def get_scheduled_scan_status(
     return ScheduledScanStatus(state="retrying" if retrying else "scheduled", **status)
 
 
+# How many of the newest scans are read to date a failing streak (the trend chart's history is kept far longer).
+_STREAK_WINDOW = 120
+
+
 def _repos_of(check: dict) -> list[str]:
     value = check.get("value")
     repos = value.get("repos") if isinstance(value, dict) else None
@@ -132,7 +135,7 @@ def org_scan_changes(
         db.query(ScanResult)
         .filter(func.lower(ScanResult.owner) == org_login.lower(), ScanResult.tenant_id == ctx.org.tenant_id)
         .order_by(ScanResult.created_at.desc(), ScanResult.id.desc())
-        .limit(2)
+        .limit(_STREAK_WINDOW)
         .all()
     )
     if not rows:
@@ -167,6 +170,15 @@ def org_scan_changes(
         )
     order = {"newly_failing": 0, "still_failing": 1, "newly_passing": 2}
     changes.sort(key=lambda c: (order[c.change], c.title))
+    failing = [c for c in changes if c.change != "newly_passing"]
+    if failing:
+        history = [
+            (r.created_at, {c.get("id"): c for c in scan_results_repo._parse_checks(r.checks_json) if isinstance(c, dict)})
+            for r in rows
+        ]
+        for c in failing:
+            c.failing_since, reached_end = failing_since(history, c.id)
+            c.failing_since_capped = reached_end and len(rows) == _STREAK_WINDOW
     return ScanChangesResponse(
         org=ctx.org.github_login,
         has_previous=True,

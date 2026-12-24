@@ -34,6 +34,9 @@ TOKEN_EXPIRED_PREFIX = "installation token expired"
 # Result written by installation_repo when the tenant's last installation is removed and its queued jobs are
 # failed. Like an expired token it says nothing about the tenant's health, so it must not hold off the
 # backfill/reconcile the tenant needs once it reconnects.
+# Result written when an org admin cancels a queued job (job_repo.cancel_queued). A decision, not a sign the tenant
+# is unhealthy, so it does not hold the sweep off either.
+CANCELLED_PREFIX = "cancelled by"
 INSTALLATION_REMOVED_MESSAGE = "installation removed: the tenant's GitHub App installation was uninstalled before this job ran"
 
 
@@ -48,9 +51,10 @@ def has_blocking_job(db: Session, job_type: str, tenant_id: int, cutoff: datetim
         text(
             "SELECT 1 FROM jobs WHERE job_type = :job_type "
             "AND (status IN ('queued', 'processing') OR (status = 'failed' AND updated_at >= :cutoff "
-            "AND COALESCE(result, '') NOT LIKE :expired || '%' AND COALESCE(result, '') <> :removed)) "
+            "AND COALESCE(result, '') NOT LIKE :expired || '%' AND COALESCE(result, '') NOT LIKE :cancelled || '%' "
+            "AND COALESCE(result, '') <> :removed)) "
             "AND tenant_id = :tenant_id LIMIT 1"
         ),
-        {"job_type": job_type, "tenant_id": tenant_id, "cutoff": cutoff, "expired": TOKEN_EXPIRED_PREFIX, "removed": INSTALLATION_REMOVED_MESSAGE},
+        {"job_type": job_type, "tenant_id": tenant_id, "cutoff": cutoff, "expired": TOKEN_EXPIRED_PREFIX, "cancelled": CANCELLED_PREFIX, "removed": INSTALLATION_REMOVED_MESSAGE},
     ).fetchone()
     return row is not None

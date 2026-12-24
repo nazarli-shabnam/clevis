@@ -41,7 +41,7 @@ def test_run_all_checks_fetches_repos_once():
         "https://api.github.com", "/orgs/acme/repos", "tok"
     )
 
-    assert len(result["checks"]) == 14
+    assert len(result["checks"]) == 16
     check_ids = {c["id"] for c in result["checks"]}
     assert "organization_members_mfa_required" in check_ids
     assert "repository_default_branch_protection_enabled" in check_ids
@@ -250,3 +250,34 @@ def test_an_excluded_repos_outside_collaborators_do_not_reach_the_identity_check
         _run_checks("acme", "tok", "https://api.github.com", "Organization", False, stored, ["sandbox-*"])
 
     assert [c["login"] for c in seen["collaborators"]] == ["y"]
+
+
+def test_run_all_checks_reports_progress_once_the_repos_are_listed_and_after_every_check():
+    seen = []
+    with (
+        patch("checks.runner._get_all_pages", return_value=FAKE_REPOS),
+        patch("checks.github_checks._get", return_value=FAKE_ORG),
+        patch("checks.github_checks._get_all_pages", return_value=[]),
+    ):
+        result = run_all_checks(
+            owner="acme", token="t", include_hygiene=False, on_progress=lambda d, t, label: seen.append((d, t, label))
+        )
+
+    total = len(result["checks"])
+    assert [s[:2] for s in seen] == [(i, total) for i in range(total + 1)]
+    assert seen[0][2] == "Repositories listed"
+    assert [s[2] for s in seen[1:]] == [c["title"] for c in result["checks"]]
+
+
+def test_a_progress_callback_that_raises_never_fails_the_scan():
+    def boom(*_):
+        raise RuntimeError("progress sink is down")
+
+    with (
+        patch("checks.runner._get_all_pages", return_value=FAKE_REPOS),
+        patch("checks.github_checks._get", return_value=FAKE_ORG),
+        patch("checks.github_checks._get_all_pages", return_value=[]),
+    ):
+        result = run_all_checks(owner="acme", token="t", include_hygiene=False, on_progress=boom)
+
+    assert result["checks"]
