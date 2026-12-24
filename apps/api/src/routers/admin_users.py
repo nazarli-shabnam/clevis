@@ -17,7 +17,7 @@ verified stays at ``POST /auth/admin/verify-email``.
 
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel
 from sqlalchemy import func, text
 from sqlalchemy.orm import Session
@@ -27,7 +27,7 @@ from src.core.db import User, UserSession, get_db, set_session_user
 from src.core.rate_limit import check_account_rate_limit, rate_limit
 from src.repositories import api_token_repo, audit_repo, session_repo, tenant_repo
 from src.routers.auth import _Password, _verify_password
-from src.services import account_deletion
+from src.services import account_deletion, security_notice
 
 router = APIRouter()
 _limited = [Depends(rate_limit())]  # on the changes only: the list is read (and searched) freely
@@ -106,11 +106,13 @@ def revoke_sessions(
 
 @router.post("/{user_id}/disable", dependencies=_limited)
 def disable_user(
-    user_id: int, request: Request, admin: UserOut = Depends(require_workspace_admin), db: Session = Depends(get_db)
+    user_id: int, request: Request, background: BackgroundTasks,
+    admin: UserOut = Depends(require_workspace_admin), db: Session = Depends(get_db)
 ):
     user = _target(db, user_id)
     _refuse_admin(user)
-    if user.disabled_at is None:
+    disabled = user.disabled_at is None
+    if disabled:
         user.disabled_at = func.now()
         # Existing sessions end now; sign-in is refused until the account is enabled again.
         user.token_version += 1
@@ -123,18 +125,24 @@ def disable_user(
             api_token_repo.revoke_for_departed_creator(db, tenant_id, user.id, reason="creator_disabled")
         _audit(db, admin, "user.disabled", user)
     db.commit()
+    if disabled:
+        security_notice.queue(background, user, "account_disabled", request)
     return {"ok": True}
 
 
 @router.post("/{user_id}/enable", dependencies=_limited)
 def enable_user(
-    user_id: int, request: Request, admin: UserOut = Depends(require_workspace_admin), db: Session = Depends(get_db)
+    user_id: int, request: Request, background: BackgroundTasks,
+    admin: UserOut = Depends(require_workspace_admin), db: Session = Depends(get_db)
 ):
     user = _target(db, user_id)
-    if user.disabled_at is not None:
+    enabled = user.disabled_at is not None
+    if enabled:
         user.disabled_at = None
         _audit(db, admin, "user.enabled", user)
     db.commit()
+    if enabled:
+        security_notice.queue(background, user, "account_enabled", request)
     return {"ok": True}
 
 
@@ -189,6 +197,8 @@ def _confirm_admin_password(db: Session, admin: UserOut, password: str) -> tuple
 def make_workspace_admin(
     user_id: int,
     body: AdminRoleRequest,
+    request: Request,
+    background: BackgroundTasks,
     admin: UserOut = Depends(require_workspace_admin),
     db: Session = Depends(get_db),
 ):
@@ -200,7 +210,8 @@ def make_workspace_admin(
         raise HTTPException(status_code=409, detail="Only an account with a verified email can be made a workspace admin")
     if user.disabled_at is not None:
         raise HTTPException(status_code=409, detail="A disabled account cannot be made a workspace admin")
-    if not user.is_workspace_admin:
+    granted = not user.is_workspace_admin
+    if granted:
         user.is_workspace_admin = True
     if body.demote_self:
         me.is_workspace_admin = False
@@ -210,6 +221,10 @@ def make_workspace_admin(
         user, demoted_self=body.demote_self,
     )
     db.commit()
+    if granted:
+        security_notice.queue(background, user, "workspace_admin_granted", request)
+    if body.demote_self:
+        security_notice.queue(background, me, "workspace_admin_removed", request)
     return {"ok": True, "demoted_self": body.demote_self}
 
 
@@ -217,6 +232,8 @@ def make_workspace_admin(
 def revoke_workspace_admin(
     user_id: int,
     body: AdminRoleRequest,
+    request: Request,
+    background: BackgroundTasks,
     admin: UserOut = Depends(require_workspace_admin),
     db: Session = Depends(get_db),
 ):
@@ -235,5 +252,6 @@ def revoke_workspace_admin(
     session_repo.forget_all(db, user.id)
     _audit(db, admin, "user.workspace_admin_revoked", user)
     db.commit()
+    security_notice.queue(background, user, "workspace_admin_removed", request)
     return {"ok": True}
 
