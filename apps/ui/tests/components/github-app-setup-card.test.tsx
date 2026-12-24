@@ -221,6 +221,20 @@ describe("GithubAppSetupCard", () => {
 describe("GithubAppCallbackPage", () => {
   const pendingApp = { slug: "clevis-acme", name: "Clevis Acme", owner_login: "acme", pending: "sealed" }
 
+  it("still finishes the setup when the browser blocks storage", async () => {
+    const denied = () => {
+      throw new Error("denied")
+    }
+    vi.spyOn(window, "sessionStorage", "get").mockImplementation(denied)
+    search = new URLSearchParams({ code: "c", state: "S" })
+    convertMock.mockResolvedValue(pendingApp)
+    confirmMock.mockResolvedValue({ slug: "clevis-acme", app_id: "4242" })
+    render(<GithubAppCallbackPage />)
+
+    fireEvent.click(await screen.findByRole("button", { name: "Use this App" }))
+    expect(await screen.findByText(/Clevis is using it now/)).toBeInTheDocument()
+  })
+
   it("keeps the pending App across a reload, without exchanging the used code again", async () => {
     search = new URLSearchParams({ code: "c", state: "S" })
     convertMock.mockResolvedValue(pendingApp)

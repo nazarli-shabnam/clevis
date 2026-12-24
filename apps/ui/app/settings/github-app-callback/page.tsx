@@ -17,6 +17,15 @@ type PendingApp = { slug: string; name: string | null; owner_login: string | nul
 // `pending` is encrypted by the API.
 const storageKey = (state: string) => `clevis.github-app-setup:${state}`
 
+// Best effort: a browser that blocks storage must still finish the setup.
+function storage<T>(use: (s: Storage) => T): T | null {
+  try {
+    return use(window.sessionStorage)
+  } catch {
+    return null
+  }
+}
+
 function GithubAppCallbackContent() {
   const router = useRouter()
   const searchParams = useSearchParams()
@@ -46,16 +55,16 @@ function GithubAppCallbackContent() {
       setMessage("GitHub didn't send a setup code. Start again from Settings.")
       return
     }
-    const kept = sessionStorage.getItem(storageKey(state))
+    const kept = storage((s) => JSON.parse(s.getItem(storageKey(state)) ?? "null") as PendingApp | null)
     if (kept) {
-      setApp(JSON.parse(kept))
+      setApp(kept)
       setStatus("confirm")
       return
     }
     api.githubApp
       .convert({ code, state })
       .then((res) => {
-        sessionStorage.setItem(storageKey(state), JSON.stringify(res))
+        storage((s) => s.setItem(storageKey(state), JSON.stringify(res)))
         if (!mountedRef.current) return
         setApp(res)
         setStatus("confirm")
@@ -68,7 +77,7 @@ function GithubAppCallbackContent() {
   }, [searchParams])
 
   function forget() {
-    sessionStorage.removeItem(storageKey(searchParams.get("state") ?? ""))
+    storage((s) => s.removeItem(storageKey(searchParams.get("state") ?? "")))
   }
 
   function store() {

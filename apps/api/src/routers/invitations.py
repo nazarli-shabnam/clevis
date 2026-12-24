@@ -461,6 +461,11 @@ def accept_invitation(
 ):
     # Row lock: a concurrent revoke either commits first (we then see "revoked" and refuse) or
     # waits for this transaction, which creates the membership and flips the status atomically.
+    # The org's admin rows are locked before the invitation, the order account deletion takes them in (else the two
+    # deadlock). It also makes a demotion or removal of the sender wait for this accept.
+    tenant_id = invitation_repo.set_tenant_by_token(db, token)
+    if tenant_id is not None:
+        tenant_repo.count_admins_locked(db, tenant_id)
     invitation = invitation_repo.get_by_token(db, token, for_update=True)
     if invitation is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invitation not found")
@@ -490,8 +495,6 @@ def accept_invitation(
     # The invitation carries its sender's authority: an admin who has since been removed or demoted must not be
     # able to let anyone (their own second address included) back in with a link they made earlier.
     org = db.query(Org).filter(Org.id == invitation.org_id).first()
-    # Locking the admin rows makes a concurrent demotion or removal of the sender wait for this accept.
-    tenant_repo.count_admins_locked(db, org.tenant_id)
     inviter = tenant_repo.get_membership(db, org.tenant_id, invitation.invited_by_user_id)
     if inviter is None or inviter.role != "admin":
         raise HTTPException(
