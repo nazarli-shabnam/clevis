@@ -322,17 +322,26 @@ function PullRequestsView() {
   // The status filter reads the clock, so a PR can turn stale while the page stays open: the minute
   // tick re-runs the filter. DataTable returns to page 1 whenever `data` identity changes, so when the
   // minute tick leaves the visible rows unchanged, keep the previous array rather than resetting the
-  // page the user is on (#2383).
-  const lastPulls = useRef<PullRow[] | null>(null)
+  // page the user is on (#2383). A status change still needs a fresh array so DataTable re-sorts rows
+  // whose Status cell now sorts differently.
+  const lastPulls = useRef<{ rows: PullRow[]; statuses: string[] } | null>(null)
   const pulls = useMemo(() => {
     const rows = sortPulls(loadedRows ?? [], sort).filter(
       (p) =>
         (authorFilter === "" || (p.user ?? "unknown") === authorFilter) &&
         (statusFilter === "all" || pullStatus(p, staleDays).toLowerCase() === statusFilter),
     )
+    const statuses = rows.map((p) => pullStatus(p, staleDays))
     const previous = lastPulls.current
-    if (previous && previous.length === rows.length && previous.every((p, i) => p === rows[i])) return previous
-    lastPulls.current = rows
+    if (
+      previous &&
+      previous.rows.length === rows.length &&
+      previous.rows.every((p, i) => p === rows[i]) &&
+      previous.statuses.every((s, i) => s === statuses[i])
+    ) {
+      return previous.rows
+    }
+    lastPulls.current = { rows, statuses }
     return rows
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadedRows, sort, authorFilter, statusFilter, staleDays, Math.floor(Date.now() / 60_000)])
