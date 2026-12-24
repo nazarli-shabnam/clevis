@@ -3,12 +3,12 @@ import { api } from "@/lib/api/client"
 
 export const ME_QUERY_KEY = ["auth", "me"] as const
 
-export function useMe(options?: { enabled?: boolean }) {
+export function useMe(options?: { enabled?: boolean; retry?: boolean | number }) {
   return useQuery({
     queryKey: ME_QUERY_KEY,
     queryFn: () => api.auth.me(),
     enabled: options?.enabled,
-    retry: options?.retry,
+    ...(options?.retry !== undefined ? { retry: options.retry } : {}),
     staleTime: 60_000,
   })
 }
