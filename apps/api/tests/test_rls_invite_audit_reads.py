@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from audit_cleanup import purge_audit_logs
 from src.core.db import AuditLog, Invitation, User
 from src.core.rbac import set_tenant_session_context
 from src.repositories import audit_repo, invitation_repo, org_repo, tenant_repo
@@ -34,7 +35,9 @@ def tenant_session(clevis_api_engine):
             session.rollback()
             set_tenant_session_context(session, tenant.id, user.id)
             session.execute(text("DELETE FROM invitations WHERE org_id = :o"), {"o": org.id})
-            session.execute(text("DELETE FROM audit_logs WHERE tenant_id = :t"), {"t": tenant.id})
+            session.commit()
+            purge_audit_logs("tenant_id = :t", {"t": tenant.id})
+            set_tenant_session_context(session, tenant.id, user.id)
             session.execute(text("UPDATE orgs SET tenant_id = NULL WHERE id = :o"), {"o": org.id})
             session.execute(text("DELETE FROM memberships WHERE tenant_id = :t"), {"t": tenant.id})
             session.execute(text("DELETE FROM tenants WHERE id = :t"), {"t": tenant.id})

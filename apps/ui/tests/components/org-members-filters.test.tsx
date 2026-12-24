@@ -74,7 +74,7 @@ describe("org members roster filters (#1128)", () => {
 
     await waitFor(() => expect(screen.getByLabelText("Filter by role")).toHaveValue("admin"));
     expect(screen.getByLabelText("Search members by login")).toHaveValue("ali");
-    expect(screen.getByLabelText("2FA off")).toBeChecked();
+    expect(await screen.findByLabelText("2FA off")).toBeChecked();
     await waitFor(() => expect(membersMock).toHaveBeenCalledWith("acme", "admin", undefined));
   });
 

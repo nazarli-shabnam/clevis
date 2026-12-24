@@ -109,7 +109,7 @@ def update_config(
         allowed = ", ".join(sorted(_ENUM_KEYS[key]))
         raise HTTPException(status_code=422, detail=f"{key} must be one of: {allowed}")
 
-    # Instance-wide setting: attributed to the acting admin's personal tenant (as token.resolve is).
+    # Instance-wide setting: attributed to the acting admin's personal tenant (as token.save is).
     # The change and its audit row commit together.
     try:
         set_config(key, value, db=db)

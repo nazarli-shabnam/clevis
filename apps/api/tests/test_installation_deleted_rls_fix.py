@@ -26,7 +26,7 @@ def _clevis_api_engine():
     if not password:
         pytest.skip(
             "neither DATABASE_URL nor API_DB_PASSWORD point at clevis_api -- "
-            "provision the role (docker/provision-api-role-existing-deployment.sh) "
+            "provision the role (python -m src.cli.provision_db_roles) "
             "and set API_DB_PASSWORD to exercise this test locally"
         )
     port = f":{url.port}" if url.port is not None else ""

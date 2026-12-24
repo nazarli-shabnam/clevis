@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 
 from src.core.auth import UserOut, require_auth
-from src.core.db import AuditLog, OrgMember, RepoCollaborator, ScanResult, User, get_db
+from src.core.db import tenant_write, AuditLog, OrgMember, RepoCollaborator, ScanResult, User, get_db
 from src.repositories import audit_repo, org_membership_repo, org_repo, scan_results_repo
 from src.routers.evidence import router
 from src.services import evidence_bundle
@@ -153,10 +153,9 @@ def test_range_limits_scans_and_audit_rows(db, world):
     acme_tenant = acme.tenant_id
 
     def audit_at(action, when):
-        audit_repo.write(db, actor="x@e.com", action=action, target="acme-ev", payload={}, tenant_id=acme_tenant)
-        row = db.query(AuditLog).filter(AuditLog.action == action).one()
-        row.created_at = when
-        db.commit()
+        with tenant_write(db, acme_tenant):  # dated at insert: the API role cannot update an audit row
+            db.add(AuditLog(actor="x@e.com", action=action, target="acme-ev", payload="{}", tenant_id=acme_tenant, created_at=when))
+            db.commit()
 
     start = datetime.combine(until, datetime.min.time(), tzinfo=timezone.utc)
     audit_at("t.before_since", NOW - timedelta(days=10))

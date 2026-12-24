@@ -28,6 +28,7 @@ def _enc(token="ghp_x"):
 
 
 def _row(db, org="acme-sth", token="ghp_x", tenant_id=None):
+    db.execute(text("SELECT set_config('app.tenant_id', :t, true)"), {"t": "" if tenant_id is None else str(tenant_id)})
     row = SavedToken(org=org, label=None, encrypted_token=_enc(token), tenant_id=tenant_id)
     db.add(row)
     db.commit()
@@ -227,12 +228,16 @@ def test_feed_warns_admins_about_an_invalid_expiring_or_expired_saved_token(db, 
     org = world["org"]
     invalid = _row(db, "acme-sth", "ghp_a", org.tenant_id)
     invalid.health_status, invalid.health_changed_at = "invalid", NOW - timedelta(hours=3)
+    db.commit()
     soon = _row(db, "acme-sth-2", "ghp_b", org.tenant_id)
     soon.health_status, soon.expires_at = "ok", NOW + timedelta(days=3, hours=1)
+    db.commit()
     gone = _row(db, "acme-sth-3", "ghp_c", org.tenant_id)
     gone.health_status, gone.expires_at = "ok", NOW - timedelta(days=1)
+    db.commit()
     fine = _row(db, "acme-sth-4", "ghp_d", org.tenant_id)
     fine.health_status, fine.expires_at = "ok", NOW + timedelta(days=90)
+    db.commit()
     other_org = _row(db, "elsewhere", "ghp_e", None)
     other_org.health_status = "invalid"
     db.commit()
@@ -279,3 +284,20 @@ def test_a_resave_hides_the_old_dismissal_and_read_state_of_the_expiry_warning(d
     db.refresh(row)
     item = _items(_feed_client(db, admin))[0]
     assert datetime.fromisoformat(item["at"]) >= row.updated_at - timedelta(seconds=1) and item["read"] is False
+
+
+def test_the_sweep_reaches_rows_owned_by_an_org_and_rows_owned_by_none(db, world):
+    owned = _row(db, "acme-sth", "ghp_a", world["org"].tenant_id)
+    probed = []
+
+    def fake(encrypted):
+        probed.append(encrypted)
+        return Probe("ok", "repo")
+
+    owned_ciphertext = owned.encrypted_token
+    loose = _row(db, "nobody-sth", "ghp_b")
+    loose_ciphertext = loose.encrypted_token
+    with patch.object(health, "probe_encrypted", side_effect=fake):
+        health.run_saved_token_health_sweep(db)
+
+    assert sorted(probed) == sorted([owned_ciphertext, loose_ciphertext])
