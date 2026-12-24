@@ -36,6 +36,14 @@ const HEATMAP_COLOR_SCALE = [CHART_COLORS.grid, "#1d4ed8", "#3b82f6", "#60a5fa",
 
 const queryErrorMessage = (error: unknown, fallback: string) => (error instanceof Error ? error.message : fallback)
 
+// A heatmap cell can show activity the week's list cannot (#2217); the API says why.
+const WEEK_NOTE_MESSAGES: Record<string, string> = {
+  before_retention: "— that week's events are no longer stored; only the heatmap count remains",
+  bots_only: "— only bot activity that week, which this list hides",
+  beyond_live_history: "— that week is older than the events GitHub returned",
+  capped: "— showing the newest events that week; there are more",
+}
+
 function ActivityView() {
   const { scope } = useActiveScope()
   const scopeKind = scope?.kind
@@ -188,11 +196,20 @@ function ActivityView() {
               retrying={eventsQuery.isFetching}
             />
           ) : (
-            <EventFeed
-              events={eventsQuery.data?.events ?? []}
-              isLoading={eventsQuery.isLoading}
-              emptyMessage={week ? "— no events in that week" : undefined}
-            />
+            <>
+              <EventFeed
+                events={eventsQuery.data?.events ?? []}
+                isLoading={eventsQuery.isLoading}
+                emptyMessage={
+                  week
+                    ? (WEEK_NOTE_MESSAGES[eventsQuery.data?.window_note ?? ""] ?? "— no events in that week")
+                    : undefined
+                }
+              />
+              {week && eventsQuery.data?.window_note === "capped" && (eventsQuery.data?.events.length ?? 0) > 0 && (
+                <p className="px-4 py-2 text-xs text-muted-foreground">{WEEK_NOTE_MESSAGES.capped}</p>
+              )}
+            </>
           )}
         </div>
 

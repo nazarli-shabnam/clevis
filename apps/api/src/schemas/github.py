@@ -1,6 +1,8 @@
 from datetime import date, datetime
 
-from pydantic import BaseModel, Field, SecretStr, model_validator
+from typing import Literal
+
+from pydantic import BaseModel, Field, PrivateAttr, SecretStr, model_validator
 
 
 MAX_EVENTS_WINDOW_DAYS = 31
@@ -39,6 +41,13 @@ class OrgEvent(BaseModel):
 class OrgEventsResponse(BaseModel):
     org: str
     events: list[OrgEvent]
+    # Why a windowed (heatmap week) list may not show everything the cell counted (#2217):
+    # before_retention (stored events purged, only the daily rollup remains), bots_only (every
+    # stored event that week is a bot's, and bots are filtered out), beyond_live_history (the
+    # week is older than the one live GitHub page covered), capped (more events than the page).
+    window_note: Literal["before_retention", "bots_only", "beyond_live_history", "capped"] | None = None
+    # Bot event times from the live page, kept off the wire so a windowed read can say bots_only.
+    _bot_event_times: list[datetime] = PrivateAttr(default_factory=list)
 
 
 class FailedRunsInput(BaseModel):

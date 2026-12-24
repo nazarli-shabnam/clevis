@@ -508,3 +508,51 @@ def test_a_window_narrows_the_live_github_events_too(events_client, acme_org):
 def test_an_invalid_window_is_rejected(events_client, acme_org, body):
     assert events_client.post("/github/orgs/acme/events", json=body).status_code == 422
 
+
+
+def _week_window(days_ago=14):
+    start = (datetime.now(timezone.utc) - timedelta(days=days_ago)).date()
+    return start, {"since": start.isoformat(), "until": (start + timedelta(days=6)).isoformat()}
+
+
+def test_a_bot_only_window_says_so_instead_of_no_events(events_client, db, acme_org_with_installation):
+    start, window = _week_window()
+    _insert_repo_event(
+        db, acme_org_with_installation.tenant_id, delivery_id="bot1", event_type="push",
+        actor="dependabot[bot]", repo="acme/api", summary="pushed", occurred_at=datetime(start.year, start.month, start.day, 12, tzinfo=timezone.utc),
+    )
+
+    resp = events_client.post("/github/orgs/acme/events", json=window)
+
+    assert resp.json()["events"] == [] and resp.json()["window_note"] == "bots_only"
+
+
+def test_a_window_before_the_retention_cutoff_says_so(events_client, acme_org_with_installation):
+    resp = events_client.post("/github/orgs/acme/events", json={"since": "2020-01-01", "until": "2020-01-07"})
+
+    assert resp.json()["events"] == [] and resp.json()["window_note"] == "before_retention"
+
+
+def test_a_window_with_more_events_than_the_page_is_marked_capped(events_client, db, acme_org_with_installation):
+    start, window = _week_window()
+    for i in range(3):
+        _insert_repo_event(
+            db, acme_org_with_installation.tenant_id, delivery_id=f"c{i}", event_type="push",
+            actor="alice", repo="acme/api", summary=f"push {i}",
+            occurred_at=datetime(start.year, start.month, start.day, 12, i, tzinfo=timezone.utc),
+        )
+
+    resp = events_client.post("/github/orgs/acme/events", json={**window, "per_page": 2})
+
+    assert len(resp.json()["events"]) == 2 and resp.json()["window_note"] == "capped"
+
+
+def test_a_live_window_older_than_the_fetched_page_says_so(events_client, acme_org):
+    with patch("src.routers.github.GitHubClient") as mock_client:
+        mock_client.return_value.request.return_value = [_PUSH_EVENT]
+        resp = events_client.post(
+            "/github/orgs/acme/events",
+            json={"token": "ghp_test", "since": "2020-01-01", "until": "2020-01-07"},
+        )
+
+    assert resp.json()["events"] == [] and resp.json()["window_note"] == "beyond_live_history"

@@ -133,7 +133,13 @@ def _fetch_events(org_login: str, token: str, per_page: int) -> OrgEventsRespons
         # GitHubClient's empty-body fallback kicked in on an unexpected 2xx response.
         raise HTTPException(status_code=502, detail="Unexpected response from GitHub events API")
     events = [_normalize_event(e) for e in raw_events if not _is_bot(e)]
-    return OrgEventsResponse(org=org_login, events=events)
+    response = OrgEventsResponse(org=org_login, events=events)
+    response._bot_event_times = [
+        datetime.fromisoformat(str(e["created_at"]).replace("Z", "+00:00"))
+        for e in raw_events
+        if _is_bot(e) and e.get("created_at")
+    ]
+    return response
 
 
 def _day_start(day: date) -> datetime:
@@ -155,12 +161,16 @@ def _fetch_events_from_repo_events(
     """Serves the Activity Feed from the already-populated repo_events table instead of a
     live GitHub call -- no token, no rate-limit exposure, no cache needed. Bot-filtered
     here at read time; repo_events itself stores every actor unfiltered by design."""
+    windowed = since is not None or until is not None
     query = db.query(RepoEvent).filter(RepoEvent.tenant_id == tenant_id, ~RepoEvent.actor.like("%[bot]"))
     if since is not None:
         query = query.filter(RepoEvent.occurred_at >= _day_start(since))
     if until is not None:
         query = query.filter(RepoEvent.occurred_at < _day_start(until) + timedelta(days=1))
-    rows = query.order_by(RepoEvent.occurred_at.desc()).limit(per_page).all()
+    # One extra row on a windowed read says whether the week holds more than the page shows.
+    rows = query.order_by(RepoEvent.occurred_at.desc()).limit(per_page + 1 if windowed else per_page).all()
+    capped = windowed and len(rows) > per_page
+    rows = rows[:per_page]
     events = [
         OrgEvent(
             id=str(row.id),
@@ -173,7 +183,26 @@ def _fetch_events_from_repo_events(
         )
         for row in rows
     ]
-    return OrgEventsResponse(org=org_login, events=events)
+    note = None
+    if capped:
+        note = "capped"
+    elif windowed and not events:
+        # An empty week is not always a quiet week (#2217): the heatmap cell comes from the
+        # daily rollup, which outlives repo_events, and counts bot pushes this list drops.
+        bots = db.query(RepoEvent.id).filter(RepoEvent.tenant_id == tenant_id, RepoEvent.actor.like("%[bot]"))
+        if since is not None:
+            bots = bots.filter(RepoEvent.occurred_at >= _day_start(since))
+        if until is not None:
+            bots = bots.filter(RepoEvent.occurred_at < _day_start(until) + timedelta(days=1))
+        if bots.first() is not None:
+            note = "bots_only"
+        elif until is not None:
+            from src.services.retention_sweep import REPO_EVENTS, retention_days
+
+            days = retention_days(REPO_EVENTS)
+            if days is not None and until < datetime.now(timezone.utc).date() - timedelta(days=days):
+                note = "before_retention"
+    return OrgEventsResponse(org=org_login, events=events, window_note=note)
 
 
 def _evict_expired_events(now: float) -> None:
@@ -235,9 +264,19 @@ def org_events(
     if payload.since is None and payload.until is None:
         return live
     # GitHub's events API has no date filter: narrow what it returned (not cached, so the cache stays per page size).
-    return OrgEventsResponse(
-        org=live.org, events=[e for e in live.events if _in_window(e.created_at, payload.since, payload.until)]
-    )
+    events = [e for e in live.events if _in_window(e.created_at, payload.since, payload.until)]
+    note = None
+    if len(events) >= payload.per_page:
+        note = "capped"
+    elif not events and any(_in_window(at, payload.since, payload.until) for at in live._bot_event_times):
+        note = "bots_only"
+    elif not events and payload.until is not None:
+        covered = [e.created_at for e in live.events] + list(live._bot_event_times)
+        # The one fetched page only reaches back to its oldest event; a week ending before
+        # that was never searched, however busy its heatmap cell looks (#2217).
+        if covered and payload.until < min(covered).date():
+            note = "beyond_live_history"
+    return OrgEventsResponse(org=live.org, events=events, window_note=note)
 
 
 # Upper bound on a client-supplied window (not a default) -- keeps a malicious

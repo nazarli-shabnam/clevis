@@ -309,6 +309,26 @@ describe("ActivityPage", () => {
     expect(screen.queryByText("— no events in that week")).not.toBeInTheDocument();
   });
 
+  it("explains a bot-only week instead of saying no events (#2217)", async () => {
+    localStorage.setItem("default_org", "acme");
+    tokensResolveMock.mockResolvedValue({ token: "ghp_test" });
+    githubEventsMock.mockResolvedValue({ org: "acme", events: [], window_note: "bots_only" });
+    analyticsCockpitMock.mockResolvedValue({
+      repo_count: 1, member_count: 1, latest_score: null, score_trend: [], recent_events: [],
+      open_pr_count: 0, pr_merge_rate_4w: [], commit_activity_4w: [], total_cache_size_bytes: 0,
+      cache_job_success_rate: 0, commit_heatmap_52w: Array.from({ length: 52 }, (_, i) => (i === 50 ? 3 : 0)),
+    });
+    Element.prototype.scrollIntoView = vi.fn();
+
+    renderPage();
+
+    const cells = await screen.findAllByRole("button", { name: /^Week of .*: \d+$/ });
+    fireEvent.click(cells[50]);
+
+    expect(await screen.findByText("— only bot activity that week, which this list hides")).toBeInTheDocument();
+    expect(screen.queryByText("— no events in that week")).not.toBeInTheDocument();
+  });
+
   it("opens straight on a week from the URL, and ignores a week that is not on the heatmap (#1286)", async () => {
     localStorage.setItem("default_org", "acme");
     tokensResolveMock.mockResolvedValue({ token: "ghp_test" });
