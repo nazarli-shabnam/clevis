@@ -160,6 +160,7 @@ class ChangeEmailRequest(BaseModel):
 
 class ConfirmEmailChangeRequest(BaseModel):
     token: str = Field(max_length=2000)
+    password: _Password
 
 
 class DeleteAccountRequest(BaseModel):
@@ -440,7 +441,7 @@ def verify_email(body: VerifyEmailRequest, request: Request, db: Session = Depen
     user.password_hash = _hash_password(body.password)
     user.token_version += 1
     session_repo.forget_all(db, user.id)
-    unlinked = _drop_unproven_github_link(user)
+    unlinked = _drop_unproven_github_link(db, user)
     user.email_verified = True
     user.email_verify_token = None
     user.email_verify_token_expires_at = None
@@ -469,6 +470,11 @@ def admin_verify_email(
         raise HTTPException(status_code=404, detail="No account with that email")
     if user.email_verified:
         return {"ok": True, "already_verified": True}
+    unlinked = _drop_unproven_github_link(db, user)
+    if unlinked:
+        # Whoever linked that identity may be signed in through it.
+        user.token_version += 1
+        session_repo.forget_all(db, user.id)
     user.email_verified = True
     user.email_verify_token = None
     user.email_verify_token_expires_at = None
@@ -476,7 +482,7 @@ def admin_verify_email(
     # config.update is): this is an instance-level action.
     try:
         audit_repo.write(
-            db, admin.email, "user.email_verified_by_admin", user.email, {"user_id": user.id},
+            db, admin.email, "user.email_verified_by_admin", user.email, {"user_id": user.id, **(unlinked or {})},
             tenant_id=tenant_repo.ensure_personal_tenant(db, admin.id, commit=False).id, commit=False,
         )
         db.commit()
@@ -486,14 +492,39 @@ def admin_verify_email(
     return {"ok": True}
 
 
-def _drop_unproven_github_link(user: User) -> dict | None:
-    """Call before an account that was unverified becomes verified through its mailbox (verification link, password
-    reset, email change). Anyone can register someone else's address and link their own GitHub identity to that
-    row (#1383); once the mailbox owner takes the account over, that identity must not keep signing in to it.
-    Returns an audit payload when a link was removed, else None. A verified account keeps its link."""
+def _drop_unproven_github_link(db: Session, user: User) -> dict | None:
+    """Call before an account that was unverified is taken over by the owner of its address (verification link,
+    password reset, email change, admin verify, operator CLI). Anyone can register someone else's address and
+    link their own GitHub identity to that row (#1383); once the real owner has the account, neither that
+    identity nor the org memberships it granted may stay. Returns an audit payload when a link was removed,
+    else None. A verified account keeps its link.
+
+    An org that would be left without an admin keeps the row, as ``invite`` so another admin (or the holder)
+    can manage it: GitHub can no longer match it."""
     if user.email_verified or user.github_user_id is None:
         return None
-    dropped = {"github_unlinked": user.github_login}
+    # Only the RLS self-access setting, not set_session_user: in the admin path the session stays the admin's.
+    db.execute(text(f"SET LOCAL app.user_id = {int(user.id)}"))
+    removed, kept = [], []
+    for org, membership in tenant_repo.list_org_memberships_for_user(db, user.id):
+        if membership.source != "github":
+            continue
+        previous_role = membership.role
+        db.execute(text(f"SET LOCAL app.tenant_id = {int(org.tenant_id)}"))
+        if previous_role == "admin" and tenant_repo.count_admins_locked(db, org.tenant_id) <= 1:
+            membership.source = "invite"
+            db.flush()
+            kept.append(org.github_login)
+        else:
+            tenant_repo.delete_membership(db, org.tenant_id, user.id, commit=False)
+            removed.append(org.github_login)
+        audit_repo.write(
+            db, user.email, "membership.github_unlinked", org.github_login,
+            {"user_id": user.id, "previous_role": previous_role, "source": "github",
+             "kept_as_invite": org.github_login in kept},
+            tenant_id=org.tenant_id, commit=False,
+        )
+    dropped = {"github_unlinked": user.github_login, "memberships_removed": removed, "memberships_kept": kept}
     user.github_user_id = None
     user.github_login = None
     user.avatar_url = None
@@ -559,7 +590,7 @@ def reset_password(body: ResetPasswordRequest, request: Request, background: Bac
     _check_new_password(body.password)
     user.password_hash = _hash_password(body.password)
     user.token_version += 1
-    unlinked = _drop_unproven_github_link(user)
+    unlinked = _drop_unproven_github_link(db, user)
     user.email_verified = True
     user.email_verify_token = None
     user.email_verify_token_expires_at = None
@@ -713,10 +744,10 @@ def change_password(
     }
 
 
-def _send_email_change_email(to_email: str, token: str) -> None:
+def _send_email_change_email(to_email: str, token: str, account_email: str) -> None:
     """Runs after the response. Never raises (the link is built here so an empty CORS_ORIGINS cannot fail the request)."""
     try:
-        send_email_change_email(to_email, f"{settings.cors_origins[0]}/confirm-email-change?token={token}")
+        send_email_change_email(to_email, f"{settings.cors_origins[0]}/confirm-email-change?token={token}", account_email)
     except EmailNotConfigured:
         logger.warning("SMTP not configured -- cannot send an email-change confirmation to %s", to_email)
     except Exception:
@@ -764,7 +795,7 @@ def request_email_change(
     if holder is not None and not account_deletion.is_unclaimed_registration(holder):
         raise HTTPException(status_code=409, detail="An account with this email already exists")
     token = email_change.make_token(user, new_email)
-    background.add_task(_send_email_change_email, new_email, token)
+    background.add_task(_send_email_change_email, new_email, token, user.email)
     return {"ok": True}
 
 
@@ -772,7 +803,9 @@ def request_email_change(
 def confirm_email_change(
     body: ConfirmEmailChangeRequest, request: Request, background: BackgroundTasks, db: Session = Depends(get_db)
 ):
-    """Apply a confirmed email change. The link reached the new mailbox, so the address is verified; every
+    """Apply a confirmed email change. Takes the link *and* the account's password: the link proves the new
+    mailbox, the password proves the person opening it is the one who asked, so a stranger who only opens an
+    unsolicited link cannot hand the requester an account verified as them. Every
     session is signed out (the session tokens carry the old address), and the link works once. The old address
     is told afterwards, so an owner whose account was moved by someone else hears of it."""
     invalid = HTTPException(status_code=400, detail="This confirmation link is invalid or has expired")
@@ -783,6 +816,9 @@ def confirm_email_change(
     user = db.query(User).filter(User.id == user_id).with_for_update().first()
     if user is None or not email_change.matches_current_state(fingerprint, user):
         raise invalid
+    check_account_rate_limit(f"confirm-email-change:{user.id}")
+    if not user.password_hash or not _verify_password(body.password, user.password_hash):
+        raise HTTPException(status_code=400, detail="Password is incorrect")
     replaced_user_id: int | None = None
     holder = db.query(User).filter(func.lower(User.email) == new_email, User.id != user.id).with_for_update().first()
     if holder is not None:
@@ -798,6 +834,7 @@ def confirm_email_change(
             db.rollback()
             raise HTTPException(status_code=409, detail="An account with this email already exists") from None
     old_email = user.email
+    unlinked = _drop_unproven_github_link(db, user)
     user.email = new_email
     user.email_verified = True
     user.email_verify_token = None
@@ -807,7 +844,7 @@ def confirm_email_change(
     # Under the old address, so the account's history is not split at the change (from/to are in the payload).
     auth_audit.record(
         db, user, "auth.email_changed", request=request,
-        extra={"from": old_email, "to": new_email}, commit=False, email=old_email,
+        extra={"from": old_email, "to": new_email, **(unlinked or {})}, commit=False, email=old_email,
     )
     if replaced_user_id is not None:
         auth_audit.record(db, user, "auth.unverified_registration_replaced", extra={"replaced_user_id": replaced_user_id}, commit=False)

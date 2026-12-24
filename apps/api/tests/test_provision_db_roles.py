@@ -1,0 +1,62 @@
+"""The role provisioning the API entrypoint runs. Every run here is rolled back, so no password or grant changes."""
+
+import os
+from contextlib import contextmanager
+from unittest.mock import patch
+
+import psycopg
+import pytest
+
+from src.cli import provision_db_roles
+from src.core.config import settings
+
+
+@pytest.fixture()
+def owner():
+    url = os.environ.get("TEST_OWNER_DATABASE_URL", settings.database_url.get_secret_value())
+    with psycopg.connect(url.replace("+psycopg", "", 1)) as conn:
+        if not conn.execute("SELECT rolcreaterole OR rolsuper FROM pg_roles WHERE rolname = current_user").fetchone()[0]:
+            pytest.skip("needs a database owner that can create roles")
+        conn.rollback()
+
+        @contextmanager
+        def same_connection(_url):
+            yield conn  # no commit on exit, unlike a real connection's context
+
+        with patch.object(provision_db_roles.psycopg, "connect", same_connection):
+            yield conn
+        conn.rollback()
+
+
+def _can(conn, role, table, privilege):
+    return conn.execute("SELECT has_table_privilege(%s, %s, %s)", (role, table, privilege)).fetchone()[0]
+
+
+def test_both_roles_are_created_restricted(owner, monkeypatch, capsys):
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://owner@localhost/x")
+    monkeypatch.setenv("API_DB_PASSWORD", "api-test-pw")
+    monkeypatch.setenv("WORKER_DB_PASSWORD", "worker-test-pw")
+
+    assert provision_db_roles.main() == 0
+
+    assert "clevis_api, clevis_worker" in capsys.readouterr().out
+    for role in ("clevis_api", "clevis_worker"):
+        flags = owner.execute("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = %s", (role,)).fetchone()
+        assert flags == (False, False)
+    assert _can(owner, "clevis_api", "audit_logs", "INSERT")
+    assert not _can(owner, "clevis_api", "audit_logs", "UPDATE") and not _can(owner, "clevis_api", "audit_logs", "DELETE")
+    assert not _can(owner, "clevis_worker", "github_app_credentials", "SELECT")
+
+
+def test_a_role_without_a_password_is_left_alone(owner, monkeypatch, capsys):
+    monkeypatch.setenv("DATABASE_URL", "postgresql://owner@localhost/x")
+    monkeypatch.delenv("API_DB_PASSWORD", raising=False)
+    monkeypatch.delenv("WORKER_DB_PASSWORD", raising=False)
+    assert provision_db_roles.main() == 0
+    assert "none" in capsys.readouterr().out
+
+
+def test_it_needs_the_owner_url(monkeypatch, capsys):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    assert provision_db_roles.main() == 1
+    assert "DATABASE_URL" in capsys.readouterr().err

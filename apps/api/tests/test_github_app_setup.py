@@ -228,12 +228,48 @@ def test_environment_credentials_block_creating_another_app(db, monkeypatch):
     assert client.get("/github-app").json()["source"] == "env"
 
 
-def _convert(client, user_state, code="abc123"):
+def _preview(client, user_state, code="abc123"):
     with patch(
         "src.services.github_app_manifest.httpx.post",
         return_value=httpx.Response(201, json=GITHUB_ANSWER, request=httpx.Request("POST", "http://x")),
     ):
         return client.post("/github-app/manifest/convert", json={"code": code, "state": user_state})
+
+
+def _convert(client, user_state, code="abc123"):
+    """Both steps, as the callback page does them: the failing one's response, else the confirmation's."""
+    preview = _preview(client, user_state, code)
+    if preview.status_code != 200:
+        return preview
+    return client.post("/github-app/manifest/confirm", json={"pending": preview.json()["pending"]})
+
+
+def test_nothing_is_stored_until_the_admin_confirms_and_a_confirmation_cannot_be_forged(db):
+    client = _client(db, _user(db))
+    state = _manifest(client).json()["state"]
+    preview = _preview(client, state).json()
+    assert preview["slug"] == "clevis-acme" and PEM not in preview["pending"]
+    assert db.get(GitHubAppCredentials, 1) is None
+
+    assert client.post("/github-app/manifest/confirm", json={"pending": "v2:forged"}).status_code == 422
+    other = User(email=f"gha{next(_emails)}@example.com", name=None, password_hash=None, is_workspace_admin=True)
+    db.add(other)
+    db.commit()
+    other_out = UserOut(id=other.id, email=other.email, name=None, is_workspace_admin=True)
+    assert _client(db, other_out).post("/github-app/manifest/confirm", json={"pending": preview["pending"]}).status_code == 422
+    assert db.get(GitHubAppCredentials, 1) is None
+
+    assert client.post("/github-app/manifest/confirm", json={"pending": preview["pending"]}).status_code == 200
+    # Used once: an App is stored now, so the same setup link is dead.
+    assert client.post("/github-app/manifest/confirm", json={"pending": preview["pending"]}).status_code == 422
+
+
+def test_a_replace_state_cannot_be_used_again_after_it_replaced(db):
+    client = _client(db, _user(db))
+    assert _convert(client, _manifest(client).json()["state"]).status_code == 200
+    replace_state = _manifest(client, replace=True).json()["state"]
+    assert _convert(client, replace_state).status_code == 200
+    assert _convert(client, replace_state).status_code == 422
 
 
 def test_converting_stores_the_credentials_encrypted_and_the_app_is_used_without_a_restart(db):

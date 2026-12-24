@@ -10,6 +10,7 @@ Requires ``contents``/``pull_requests``/``workflows: write`` (GitHub blocks push
 from __future__ import annotations
 
 import base64
+import secrets
 import binascii
 import re
 from dataclasses import dataclass, field
@@ -271,23 +272,46 @@ _PR_BODY = (
 )
 
 
+def _only_touches(
+    client: GitHubClient, owner: str, repo: str, pr: dict, default_branch: str, branch: str, fixes: dict[str, str]
+) -> bool:
+    """Whether an open PR can carry the fix: it targets the default branch and changes only files this run
+    rewrites in full, so what gets merged is exactly Clevis's content."""
+    if (pr.get("base") or {}).get("ref") != default_branch:
+        return False
+    compare = client.request(
+        "GET",
+        f"/repos/{owner}/{repo}/compare/{quote_branch(default_branch, safe='/')}...{quote_branch(branch, safe='/')}",
+    )
+    files = compare.get("files") if isinstance(compare, dict) else None
+    # GitHub lists at most 300 files here; a longer diff cannot be checked and is far from anything Clevis made.
+    return files is not None and len(files) < 300 and all(f.get("filename") in fixes for f in files)
+
+
 def open_fix_pr(client: GitHubClient, owner: str, repo: str, result: LintResult) -> str | None:
-    """Commit each fixed file to the ``clevis/workflow-lint-fix`` branch and open a PR.
+    """Commit each fixed file to a ``clevis/workflow-lint-fix`` branch and open a PR.
     Returns the PR html_url, or None when there's nothing to fix. Idempotent: if a fix
     PR from a previous run is still open, its files are refreshed and its URL returned
-    rather than 422-ing or force-resetting the branch under the open PR."""
+    rather than 422-ing or force-resetting the branch under the open PR. An open PR that changes anything else
+    is not Clevis's (write access is enough to prepare one under this name): another branch name is used."""
     if not result.fixes:
         return None
 
     repo_meta = client.request("GET", f"/repos/{owner}/{repo}")
     default_branch = repo_meta["default_branch"]
 
-    open_prs = client.request(
-        "GET",
-        f"/repos/{owner}/{repo}/pulls",
-        params={"head": f"{owner}:{_FIX_BRANCH}", "state": "open"},
-    )
-    existing_pr_url = open_prs[0]["html_url"] if isinstance(open_prs, list) and open_prs else None
+    for branch in (_FIX_BRANCH, f"{_FIX_BRANCH}-{secrets.token_hex(4)}"):
+        open_prs = client.request(
+            "GET",
+            f"/repos/{owner}/{repo}/pulls",
+            params={"head": f"{owner}:{branch}", "state": "open"},
+        )
+        existing_pr = open_prs[0] if isinstance(open_prs, list) and open_prs else None
+        if existing_pr is None or _only_touches(client, owner, repo, existing_pr, default_branch, branch, result.fixes):
+            break
+    else:
+        raise RuntimeError("could not find a branch for the workflow fix")
+    existing_pr_url = existing_pr["html_url"] if existing_pr else None
 
     if existing_pr_url is None:
         # No open PR — (re)create the branch at the current default-branch tip. A stale
@@ -299,21 +323,21 @@ def open_fix_pr(client: GitHubClient, owner: str, repo: str, result: LintResult)
             client.request(
                 "POST",
                 f"/repos/{owner}/{repo}/git/refs",
-                json={"ref": f"refs/heads/{_FIX_BRANCH}", "sha": base_sha},
+                json={"ref": f"refs/heads/{branch}", "sha": base_sha},
             )
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code != 422:
                 raise
             client.request(
                 "PATCH",
-                f"/repos/{owner}/{repo}/git/refs/heads/{_FIX_BRANCH}",
+                f"/repos/{owner}/{repo}/git/refs/heads/{branch}",
                 json={"sha": base_sha, "force": True},
             )
 
     for path, fixed_text in result.fixes.items():
         try:
             existing = client.request(
-                "GET", f"/repos/{owner}/{repo}/contents/{quote_path(path)}", params={"ref": _FIX_BRANCH}
+                "GET", f"/repos/{owner}/{repo}/contents/{quote_path(path)}", params={"ref": branch}
             )
             existing_sha = existing["sha"]
         except httpx.HTTPStatusError as exc:
@@ -323,7 +347,7 @@ def open_fix_pr(client: GitHubClient, owner: str, repo: str, result: LintResult)
         body = {
             "message": f"ci: harden {path} against pull_request_target misuse",
             "content": base64.b64encode(fixed_text.encode("utf-8")).decode("ascii"),
-            "branch": _FIX_BRANCH,
+            "branch": branch,
         }
         if existing_sha is not None:
             body["sha"] = existing_sha
@@ -335,6 +359,6 @@ def open_fix_pr(client: GitHubClient, owner: str, repo: str, result: LintResult)
     pr = client.request(
         "POST",
         f"/repos/{owner}/{repo}/pulls",
-        json={"title": _PR_TITLE, "head": _FIX_BRANCH, "base": default_branch, "body": _PR_BODY},
+        json={"title": _PR_TITLE, "head": branch, "base": default_branch, "body": _PR_BODY},
     )
     return pr["html_url"]

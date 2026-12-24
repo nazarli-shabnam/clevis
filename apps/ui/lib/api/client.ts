@@ -1154,8 +1154,6 @@ export const api = {
     list: () => get<SavedTokenMeta[]>("/tokens"),
     upsert: (org: string, token: string, label?: string) =>
       put<SavedTokenMeta>(`/tokens/${encodeURIComponent(org)}`, { token, label }),
-    resolve: (org: string) =>
-      post<{ token: string }>("/tokens/resolve", { org }),
     delete: (org: string) => del(`/tokens/${encodeURIComponent(org)}`),
   },
   // Workspace admin only: worker, queue, webhooks, Redis, SMTP and GitHub reachability in one read.
@@ -1185,7 +1183,11 @@ export const api = {
     manifest: (body: { ui_origin: string; organization?: string; read_only?: boolean; name?: string; replace?: boolean }) =>
       post<GithubAppManifest>("/github-app/manifest", body),
     convert: (body: { code: string; state: string }) =>
-      post<{ slug: string; app_id: string }>("/github-app/manifest/convert", body),
+      post<{ slug: string; name: string | null; owner_login: string | null; pending: string }>(
+        "/github-app/manifest/convert",
+        body,
+      ),
+    confirm: (pending: string) => post<{ slug: string; app_id: string }>("/github-app/manifest/confirm", { pending }),
   },
   config: {
     getAll: () => get<Record<string, string>>("/config"),
@@ -1272,7 +1274,8 @@ export const api = {
       post<{ ok: boolean; already_verified: boolean }>("/auth/admin/verify-email", { email }),
     requestEmailChange: (newEmail: string, password: string) =>
       post<{ ok: boolean }>("/auth/me/email", { new_email: newEmail, password }),
-    confirmEmailChange: (token: string) => post<{ ok: boolean }>("/auth/confirm-email-change", { token }),
+    confirmEmailChange: (token: string, password: string) =>
+      post<{ ok: boolean }>("/auth/confirm-email-change", { token, password }),
     deleteAccount: (confirmEmail: string, password?: string) =>
       post<void>("/auth/me/delete", { confirm_email: confirmEmail, password }),
     forgotPassword: (email: string) => post<{ ok: boolean }>("/auth/forgot-password", { email }),

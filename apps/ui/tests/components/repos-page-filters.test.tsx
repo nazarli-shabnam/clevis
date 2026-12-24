@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const tokensResolveMock = vi.fn();
+const tokensListMock = vi.fn();
 const reposListMock = vi.fn();
 const reposOwnersMock = vi.fn();
 const installationsListMock = vi.fn();
@@ -28,7 +28,7 @@ vi.mock("@/lib/auth-context", () => ({
 
 vi.mock("@/lib/api/client", () => ({
   api: {
-    tokens: { resolve: (...args: unknown[]) => tokensResolveMock(...args), upsert: vi.fn() },
+    tokens: { list: (...args: unknown[]) => tokensListMock(...args), upsert: vi.fn() },
     repos: {
       list: (...args: unknown[]) => reposListMock(...args),
       owners: (...args: unknown[]) => reposOwnersMock(...args),
@@ -94,8 +94,8 @@ describe("ReposPage filters", () => {
     mockIsWorkspaceAdmin = true;
     localStorage.clear();
     window.history.replaceState(null, "", "/repos");
-    tokensResolveMock.mockReset();
-    tokensResolveMock.mockRejectedValue(new Error("no saved token"));
+    tokensListMock.mockReset();
+    tokensListMock.mockResolvedValue([]);
     reposListMock.mockReset();
     reposOwnersMock.mockReset();
     reposOwnersMock.mockResolvedValue({});
@@ -358,8 +358,8 @@ describe("ReposPage auto-load", () => {
   beforeEach(() => {
     localStorage.clear();
     window.history.replaceState(null, "", "/repos");
-    tokensResolveMock.mockReset();
-    tokensResolveMock.mockRejectedValue(new Error("no saved token"));
+    tokensListMock.mockReset();
+    tokensListMock.mockResolvedValue([]);
     reposListMock.mockReset();
     reposListMock.mockResolvedValue({ org: "acme", total: 3, repos: REPOS });
     installationsListMock.mockReset();
@@ -387,14 +387,14 @@ describe("ReposPage auto-load", () => {
     expect(reposListMock).toHaveBeenCalledWith("acme", "");
   });
 
-  it("loads with the saved token when there is no installation", async () => {
+  it("loads when there is a saved token and no installation", async () => {
     setScope("acme");
-    tokensResolveMock.mockResolvedValue({ token: "ghp_saved" });
+    tokensListMock.mockResolvedValue([{ org: "acme" }]);
 
     renderPage();
 
     expect(await screen.findByText("api")).toBeInTheDocument();
-    expect(reposListMock).toHaveBeenCalledWith("acme", "ghp_saved");
+    expect(reposListMock).toHaveBeenCalledWith("acme", "");
   });
 
   it("does not guess: with neither an installation nor a saved token the user still clicks Load", async () => {
@@ -402,7 +402,7 @@ describe("ReposPage auto-load", () => {
 
     renderPage();
 
-    await waitFor(() => expect(tokensResolveMock).toHaveBeenCalled());
+    await waitFor(() => expect(tokensListMock).toHaveBeenCalled());
     await waitFor(() => expect(installationsListForOrgMock).toHaveBeenCalled());
     expect(reposListMock).not.toHaveBeenCalled();
   });
@@ -422,12 +422,12 @@ describe("ReposPage auto-load", () => {
 
   it("prefers the installation over a saved token that resolved first", async () => {
     setScope("acme");
-    tokensResolveMock.mockResolvedValue({ token: "ghp_legacy" });
+    tokensListMock.mockResolvedValue([{ org: "acme" }]);
     let resolveInstalls: (v: unknown) => void = () => {};
     installationsListForOrgMock.mockReturnValue(new Promise((resolve) => (resolveInstalls = resolve)));
 
     renderPage();
-    await waitFor(() => expect(tokensResolveMock).toHaveBeenCalled());
+    await waitFor(() => expect(tokensListMock).toHaveBeenCalled());
     // the saved token is in hand, but the installation lookup hasn't answered: don't decide yet
     expect(reposListMock).not.toHaveBeenCalled();
 

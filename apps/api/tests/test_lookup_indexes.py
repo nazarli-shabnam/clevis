@@ -56,11 +56,9 @@ def _plan(db, sql: str) -> str:
             "SELECT * FROM github_installations WHERE installation_id = 7",
             "ix_github_installations_installation_id",
         ),
-        # scan_results_repo's owner-scoped latest-scan read
-        (
-            "SELECT * FROM scan_results WHERE lower(owner) = 'acme' ORDER BY created_at DESC LIMIT 1",
-            "ix_scan_results_lower_owner_created_at",
-        ),
+        # (The scan_results lower(owner) index is not listed: the table's row-level policy (0122) keeps a role
+        # under RLS from using an index on a non-leakproof function like lower(). The SECURITY DEFINER badge read
+        # still uses it, and the definition test above covers it.)
         # (The audit_logs digest query and the two repo_events queries are not listed: older indexes sharing their
         # tenant_id prefix can also serve them, so which one the planner picks depends on table statistics and a
         # plan assertion would be flaky. Their indexes are covered by the definition test above.)

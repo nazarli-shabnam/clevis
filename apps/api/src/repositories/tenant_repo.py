@@ -2,7 +2,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from src.core.db import Membership, Org, Tenant
+from src.core.db import Membership, Org, Tenant, tenant_write
 from src.repositories import api_token_repo
 
 
@@ -88,13 +88,14 @@ def ensure_personal_tenant(db: Session, user_id: int, commit: bool = True) -> Te
     else:
         # Query first rather than insert unconditionally, so a commit=False caller reusing an
         # existing user_id degrades to a no-op instead of an IntegrityError.
-        existing_membership = (
-            db.query(Membership).filter(Membership.tenant_id == tenant.id, Membership.user_id == user_id).first()
-        )
-        if existing_membership is None:
-            _set_session_user(db, user_id)
-            db.add(Membership(tenant_id=tenant.id, user_id=user_id, role="admin"))
-            db.flush()
+        _set_session_user(db, user_id)
+        with tenant_write(db, tenant.id):
+            existing_membership = (
+                db.query(Membership).filter(Membership.tenant_id == tenant.id, Membership.user_id == user_id).first()
+            )
+            if existing_membership is None:
+                db.add(Membership(tenant_id=tenant.id, user_id=user_id, role="admin"))
+                db.flush()
     return tenant
 
 
@@ -149,10 +150,14 @@ def get_or_create_membership(
             .first()
         )
 
-    membership = _find()
-    if membership is not None:
-        return membership
-    return _persist_new(db, Membership(tenant_id=tenant_id, user_id=user_id, role=role, source=source), _find, commit=commit)
+    # The reads too: a session remembering another user would otherwise not see the existing row.
+    with tenant_write(db, tenant_id):
+        membership = _find()
+        if membership is not None:
+            return membership
+        return _persist_new(
+            db, Membership(tenant_id=tenant_id, user_id=user_id, role=role, source=source), _find, commit=commit
+        )
 
 
 def upsert_membership(
@@ -178,23 +183,25 @@ def update_membership_role(
     db: Session, tenant_id: int, user_id: int, role: str, *, commit: bool = True, source: str | None = None
 ) -> Membership | None:
     _set_session_user(db, user_id)
-    membership = (
+    with tenant_write(db, tenant_id):
+        membership = (
         db.query(Membership)
-        .filter(Membership.tenant_id == tenant_id, Membership.user_id == user_id)
-        .first()
-    )
-    if membership is None:
-        return None
-    membership.role = role
-    if source is not None:
-        membership.source = source
-    # commit=False: flush into the caller's transaction so its FOR UPDATE lock holds until the
-    # caller's single commit. No refresh needed; the value is current in-session.
+            .filter(Membership.tenant_id == tenant_id, Membership.user_id == user_id)
+            .first()
+        )
+        if membership is None:
+            return None
+        membership.role = role
+        if source is not None:
+            membership.source = source
+        # commit=False: flush into the caller's transaction so its FOR UPDATE lock holds until the
+        # caller's single commit. No refresh needed; the value is current in-session.
+        if commit:
+            db.commit()
+        else:
+            db.flush()
     if commit:
-        db.commit()
         db.refresh(membership)
-    else:
-        db.flush()
     return membership
 
 

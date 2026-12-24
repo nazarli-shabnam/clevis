@@ -1037,3 +1037,18 @@ def test_bulk_invite_reports_existing_members_and_applies_the_role_to_the_rest(d
     assert resp[1]["invitation"]["role"] == "admin"
     assert db.query(Invitation).count() == 1
 
+
+
+@pytest.mark.parametrize("left", ["removed", "demoted"])
+def test_an_invitation_dies_with_its_senders_admin_role(db, acme_org, left):
+    created = _client(db, acme_org["admin"]).post("/orgs/acme/invitations", json={"email": "bob@acme.com"}).json()
+    token = created["invite_link"].rsplit("/", 1)[-1]
+    org_id, admin_id = acme_org["org"].id, acme_org["admin"].id
+    if left == "removed":
+        org_membership_repo.delete(db, org_id, admin_id)
+    else:
+        org_membership_repo.update_role(db, org_id, admin_id, "member")
+
+    resp = _client(db, acme_org["invitee"]).post(f"/invitations/{token}/accept")
+    assert resp.status_code == 409 and "no longer an admin" in resp.json()["detail"]
+    assert org_membership_repo.get(db, org_id, acme_org["invitee"].id) is None

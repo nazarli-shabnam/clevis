@@ -2,21 +2,26 @@
 
 ``GET  /github-app``                    where the App's credentials come from, and what an App needs
 ``POST /github-app/manifest``           the manifest and where to POST it (the browser submits it to GitHub)
-``POST /github-app/manifest/convert``   exchange GitHub's one-time ``code`` and store the credentials
+``POST /github-app/manifest/convert``   exchange GitHub's one-time ``code`` and show which App it is
+``POST /github-app/manifest/confirm``   store that App's credentials
 
 Environment variables (``GITHUB_APP_*``) keep working and take precedence, so an instance that already has them is
 told to remove them instead of silently ignoring the new App."""
 
+import json
 import logging
 
 import httpx
 import jwt
+from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from src.core._crypto import decrypt_job_token, encrypt_job_token
 from src.core.auth import UserOut, require_workspace_admin
+from src.core.config import settings
 from src.core.db import GitHubAppCredentials, User, get_db
 from src.repositories import audit_repo, tenant_repo
 from src.routers.webhooks import SUBSCRIBED_EVENT_TYPES
@@ -25,6 +30,7 @@ from src.services.github_app_manifest import ManifestError
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/github-app", tags=["github-app"])
+_CREDENTIAL_KEYS = ("id", "slug", "client_id", "client_secret", "webhook_secret", "pem")
 
 
 class AppStatus(BaseModel):
@@ -64,6 +70,20 @@ class ConvertRequest(BaseModel):
 
 
 class ConvertResponse(BaseModel):
+    """What the admin is asked to confirm. ``pending`` is the App's credentials encrypted with JOB_SECRET_KEY, so
+    the browser can hand them back without being able to read them."""
+
+    slug: str
+    name: str | None = None
+    owner_login: str | None = None
+    pending: str
+
+
+class ConfirmRequest(BaseModel):
+    pending: str = Field(min_length=1, max_length=20000)
+
+
+class ConfirmResponse(BaseModel):
     slug: str
     app_id: str
 
@@ -163,47 +183,86 @@ def create_manifest(
     return ManifestResponse(post_url=post_url, manifest=manifest, state=state)
 
 
+def _check_state(db: Session, state: str, user: UserOut) -> dict:
+    db_user = db.get(User, user.id)
+    claims = github_app_manifest.verify_state(
+        state, user_id=user.id, token_version=db_user.token_version if db_user else 0
+    )
+    # Read from the table, not the few-seconds-old credentials cache.
+    stored_at = db.query(GitHubAppCredentials.created_at).filter(GitHubAppCredentials.id == 1).scalar()
+    if stored_at is not None:
+        if stored_at.timestamp() > claims.get("at", claims["iat"]):
+            raise ManifestError("An App was stored after this setup link was made. Start again from Settings.")
+        if not claims.get("rep"):
+            raise ManifestError("An App was already created from Settings; start again and confirm replacing it.")
+    return claims
+
+
 @router.post("/manifest/convert", response_model=ConvertResponse)
 def convert_manifest(
     body: ConvertRequest,
     user: UserOut = Depends(require_workspace_admin),
     db: Session = Depends(get_db),
 ) -> ConvertResponse:
+    """Exchange GitHub's code. Stores nothing: the admin confirms the App shown first (``/manifest/confirm``)."""
     _refuse_if_env_supplies_the_app()
-    db_user = db.get(User, user.id)
     try:
-        claims = github_app_manifest.verify_state(
-            body.state, user_id=user.id, token_version=db_user.token_version if db_user else 0
-        )
-        # One conversion at a time, from this check through the commit below: otherwise two overlapping "first App"
-        # conversions both see no App, and the slower one silently overwrites the credentials of the first. A
-        # transaction-level advisory lock (a row lock cannot cover a row that does not exist yet) is released by
-        # that commit or by the rollback; the check reads the table itself, not the few-seconds-old credentials cache.
-        db.execute(text("SELECT pg_advisory_xact_lock(hashtext('github_app_credentials'))"))
-        already_created = db.query(GitHubAppCredentials.id).filter(GitHubAppCredentials.id == 1).first() is not None
-        if already_created and not claims.get("rep"):
-            raise ManifestError("An App was already created from Settings; start again and confirm replacing it.")
+        _check_state(db, body.state, user)
         data = github_app_manifest.convert_code(body.code)
+    except ManifestError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    owner = data.get("owner")
+    pending = encrypt_job_token(
+        json.dumps({"state": body.state, "app": {k: str(data[k]) for k in _CREDENTIAL_KEYS}}),
+        settings.job_secret_key.get_secret_value(),
+    )
+    return ConvertResponse(
+        slug=str(data["slug"]),
+        name=data.get("name"),
+        owner_login=owner.get("login") if isinstance(owner, dict) else None,
+        pending=pending,
+    )
+
+
+@router.post("/manifest/confirm", response_model=ConfirmResponse)
+def confirm_manifest(
+    body: ConfirmRequest,
+    user: UserOut = Depends(require_workspace_admin),
+    db: Session = Depends(get_db),
+) -> ConfirmResponse:
+    _refuse_if_env_supplies_the_app()
+    try:
+        held = json.loads(decrypt_job_token(body.pending, settings.job_secret_key.get_secret_value()))
+        state, data = held["state"], held["app"]
+    except (InvalidToken, ValueError, KeyError, TypeError):
+        raise HTTPException(status_code=422, detail="This setup has expired or is invalid. Start again from Settings.")
+    try:
+        # One conversion at a time, from this check through the commit below: otherwise two overlapping "first App"
+        # confirmations both see no App, and the slower one silently overwrites the credentials of the first. A
+        # transaction-level advisory lock (a row lock cannot cover a row that does not exist yet) is released by
+        # that commit or by the rollback.
+        db.execute(text("SELECT pg_advisory_xact_lock(hashtext('github_app_credentials'))"))
+        claims = _check_state(db, state, user)
     except ManifestError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
 
     try:
         github_app_credentials.save(
             db,
-            app_id=str(data["id"]),
-            slug=str(data["slug"]),
-            client_id=str(data["client_id"]),
-            client_secret=str(data["client_secret"]),
-            webhook_secret=str(data["webhook_secret"]),
-            private_key=str(data["pem"]),
+            app_id=data["id"],
+            slug=data["slug"],
+            client_id=data["client_id"],
+            client_secret=data["client_secret"],
+            webhook_secret=data["webhook_secret"],
+            private_key=data["pem"],
             created_by_user_id=user.id,
         )
         audit_repo.write(
             db,
             user.email,
             "github_app.created",
-            str(data["slug"]),
-            {"app_id": str(data["id"]), "replaced": bool(claims.get("rep"))},
+            data["slug"],
+            {"app_id": data["id"], "replaced": bool(claims.get("rep"))},
             tenant_id=tenant_repo.ensure_personal_tenant(db, user.id, commit=False).id,
             commit=False,
         )
@@ -217,4 +276,4 @@ def convert_manifest(
         )
     github_app_credentials.clear_cache()
     github_app.clear_cache()
-    return ConvertResponse(slug=str(data["slug"]), app_id=str(data["id"]))
+    return ConfirmResponse(slug=data["slug"], app_id=data["id"])

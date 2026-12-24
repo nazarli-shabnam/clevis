@@ -170,12 +170,12 @@ def test_logout_revokes_a_legacy_token_without_ending_other_sessions(client, own
 
 
 def test_a_padded_legacy_signature_is_rejected_and_logout_still_revokes_the_canonical_token(client, owner_token):
-    """PyJWT rejects the padded form before logout; revoking the canonical token keeps both dead."""
+    """PyJWT 2.15 accepts the padded form; revoking the canonical token must still kill both."""
     claims = {k: v for k, v in _claims(owner_token).items() if k != "jti"}
     legacy = _encode(**claims)
     padded = legacy + "="
     assert client.get("/auth/me", headers=_bearer(legacy)).status_code == 200
-    assert client.get("/auth/me", headers=_bearer(padded)).status_code == 401  # PyJWT >= 2.14 rejects padded signatures
+    assert client.get("/auth/me", headers=_bearer(padded)).status_code == 200  # same signature, so the same session
 
     assert client.post("/auth/logout", headers=_bearer(legacy)).status_code == 200
 
@@ -185,8 +185,8 @@ def test_a_padded_legacy_signature_is_rejected_and_logout_still_revokes_the_cano
 
 def test_equivalent_signature_encodings_share_one_legacy_revocation_key():
     """The key hashes only the signed header.payload, so any encoding of the same signature (here the
-    unpadded, padded and non-canonical-final-character forms) maps to one denylist record. PyJWT >= 2.14
-    refuses the latter two before authentication, so this is the only place that property is exercised."""
+    unpadded, padded and non-canonical-final-character forms) maps to one denylist record, whichever of them
+    the installed PyJWT accepts."""
     claims = {k: v for k, v in _claims(create_access_token(1, "a@example.com", False)).items() if k != "jti"}
     canonical = _encode(**claims)
     sig = canonical.rsplit(".", 1)[1]

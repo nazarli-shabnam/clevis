@@ -55,6 +55,8 @@ def _wire(mock, *, prs, check_runs=None, status_state="success", statuses=None, 
     def request_paginated(path, params=None):
         if path.endswith("/pulls"):
             return prs
+        if path.endswith("/commits"):
+            return _commits_of(prs, path)
         if path.endswith("/reviews"):
             return reviews or []
         return []
@@ -62,6 +64,17 @@ def _wire(mock, *, prs, check_runs=None, status_state="success", statuses=None, 
     inst.request.side_effect = request
     inst.request_paginated.side_effect = request_paginated
     return inst, calls
+
+
+def _commit(message, *, sha="headsha", login="dependabot[bot]", verified=True):
+    return {"sha": sha, "author": {"login": login}, "commit": {"message": message, "verification": {"verified": verified}}}
+
+
+def _commits_of(prs, path):
+    """By default a PR carries one verified Dependabot commit whose message is its body."""
+    number = int(path.split("/")[-2])
+    pr = next(p for p in prs if p["number"] == number)
+    return pr["commits"] if "commits" in pr else [_commit(pr["body"], sha=pr["head"]["sha"])]
 
 
 # --- service: eligibility ------------------------------------------------
@@ -109,6 +122,8 @@ class _FakeClient:
 
     def request_paginated(self, path, params=None):
         self.calls.append(("GET", path, None))
+        if path.endswith("/commits"):
+            return _commits_of(self.prs, path)
         if path.endswith("/reviews"):
             return self.reviews
         if path.endswith("/pulls"):
@@ -454,6 +469,8 @@ def test_a_non_403_error_on_one_repo_does_not_abort_the_sweep(db, acme):
             raise httpx.HTTPStatusError(
                 "500", request=httpx.Request("GET", "https://api.github.com"), response=httpx.Response(500)
             )
+        if path.endswith("/commits"):
+            return _commits_of([_pr(1)], path)
         return [_pr(1)] if path.endswith("/pulls") else []
 
     with patch("src.routers.dependabot_triage.GitHubClient") as mock:
@@ -670,7 +687,9 @@ def test_run_merge_failure_audits_both_the_approval_and_the_failure(db, acme):
     with patch("src.routers.dependabot_triage.GitHubClient") as mock:
         inst = mock.return_value
         inst.request.side_effect = request
-        inst.request_paginated.side_effect = lambda p, params=None: [_pr(1)] if p.endswith("/pulls") else []
+        inst.request_paginated.side_effect = lambda p, params=None: (
+            _commits_of([_pr(1)], p) if p.endswith("/commits") else [_pr(1)] if p.endswith("/pulls") else []
+        )
         resp = client.post(
             "/orgs/acme/dependabot-triage", json={"token": "ghp_admin", "repos": ["acme/api"]}
         )
@@ -769,3 +788,38 @@ def test_skips_are_audited_as_one_summary_row_per_repo(db, acme):
     summary = rows[("dependabot_triage.skipped", "acme/api")]
     summary = json.loads(summary) if isinstance(summary, str) else summary
     assert summary == {"count": 3, "reasons": {"draft PR": 2, dependabot_triage.NOT_DEPENDABOT_REASON: 1}}
+
+
+@pytest.mark.parametrize("extra", [
+    {"login": "mallory"},
+    {"verified": False},
+])
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_a_commit_that_is_not_dependabots_blocks_the_pr(extra, dry_run):
+    pr = _pr(sha="tip")
+    pr["commits"] = [_commit(pr["body"], sha="first"), _commit("sneaky", sha="tip", **extra)]
+    client, decisions = _run([pr], mode="approve_and_merge", dry_run=dry_run)
+    assert decisions[0].action == "skipped" and "Dependabot commits" in decisions[0].reason
+    assert not [c for c in client.calls if c[0] in ("POST", "PUT")]
+
+
+@pytest.mark.parametrize("commits", [[], [_commit("Bumps foo from 1.2.3 to 1.2.4.", sha="older")]])
+def test_an_empty_or_stale_commit_list_blocks_the_pr(commits):
+    pr = _pr()
+    pr["commits"] = commits
+    client, decisions = _run([pr])
+    assert decisions[0].action == "skipped"
+    assert not [c for c in client.calls if c[0] == "POST"]
+
+
+def test_a_rewritten_body_does_not_turn_a_major_bump_into_a_patch():
+    pr = _pr(body="Bumps foo from 1.2.3 to 1.2.4.")
+    pr["commits"] = [_commit("Bumps foo from 1.2.3 to 2.0.0.")]
+    _c, decisions = _run([pr])
+    assert decisions[0].reason == "not a patch-level bump"
+
+
+def test_checks_that_were_all_skipped_are_not_green():
+    skipped = {"check_runs": [{"status": "completed", "conclusion": "skipped"}], "total_count": 1}
+    _c, decisions = _run([_pr()], check_runs=skipped, status={"state": "pending", "statuses": []})
+    assert decisions[0].reason == "checks are not all green"

@@ -2,8 +2,9 @@
 
 High-risk (approving/merging is hard to undo), so every safety rail is on by default:
 per-repo opt-in (default disabled), ``mode`` defaults to ``approve_only``, and a PR is
-only acted on when all of: author is dependabot[bot], not draft, patch-level bump only,
-all checks green, and no pending/requested human review. Capped per-run (default 5);
+only acted on when all of: author is dependabot[bot], every commit is Dependabot's own and
+signature-verified, not draft, patch-level bump only (read from those signed commit messages,
+since anyone with write access can edit the PR body), all checks green, and no pending/requested human review. Capped per-run (default 5);
 every acted-on or failed decision is audit-logged individually, skips as one summary row
 per repo (``audit_decisions``).
 
@@ -29,7 +30,7 @@ MODE_APPROVE_AND_MERGE = "approve_and_merge"
 MODES = (MODE_APPROVE_ONLY, MODE_APPROVE_AND_MERGE)
 DEFAULT_CAP = 5
 
-# Dependabot PR bodies open with e.g. "Bumps [lodash](...) from 4.17.20 to 4.17.21.".
+# Dependabot commit messages open with e.g. "Bumps [lodash](...) from 4.17.20 to 4.17.21.".
 # A grouped PR has several such lines ("Updates `x` from ... to ...", "Updates `y` ...").
 # The trailing (?![.\w-]) rejects a 4-part or pre-release target ("1.2.3.4", "1.2.3-rc1")
 # so those fall through to "undeterminable" -> skip.
@@ -77,7 +78,7 @@ def audit_decisions(db: Session, actor: str, repo: str, decisions: list[Decision
 
 
 def _bump_is_patch(body: str) -> bool | None:
-    """``True`` only when every "from X.Y.Z to X.Y.Z" line in the body is a same-major,
+    """``True`` only when every "from X.Y.Z to X.Y.Z" line in the text is a same-major,
     same-minor, non-decreasing patch bump. ``None`` when the body has no recognisable
     bump line at all (caller skips — fail closed). A grouped PR that bundles a minor/
     major bump alongside a patch one returns ``False``, not ``True``."""
@@ -112,9 +113,30 @@ def _bump_is_patch(body: str) -> bool | None:
     return True if seen_patch else None
 
 
+# GitHub lists at most this many commits of a PR, so a list this long may be cut off.
+_COMMITS_LIMIT = 250
+
+
+def _own_commit_messages(client: GitHubClient, owner: str, repo: str, pr: dict) -> str | None:
+    """The messages of the PR's commits, or ``None`` unless every one of them is Dependabot's: authored by it and
+    signature-verified (the author alone is only a claim), with the list complete and ending at the head we act on.
+    The PR author stays ``dependabot[bot]`` when someone else pushes to its branch, so it proves nothing."""
+    commits = client.request_paginated(f"/repos/{owner}/{repo}/pulls/{pr['number']}/commits")
+    if not commits or len(commits) >= _COMMITS_LIMIT:
+        return None
+    for commit in commits:
+        if (commit.get("author") or {}).get("login") != DEPENDABOT_LOGIN:
+            return None
+        if not ((commit.get("commit") or {}).get("verification") or {}).get("verified"):
+            return None
+    if commits[-1].get("sha") != (pr.get("head") or {}).get("sha"):
+        return None
+    return "\n".join((c.get("commit") or {}).get("message") or "" for c in commits)
+
+
 def _checks_all_green(client: GitHubClient, owner: str, repo: str, sha: str) -> bool:
-    """Every check-run and every classic commit status on ``sha`` is a completed success.
-    Requires at least one signal -- a head SHA with no CI at all is not-green. If GitHub
+    """Every check-run and every classic commit status on ``sha`` passed (a check-run may also be neutral or
+    skipped). Requires at least one actual success -- a head SHA with no CI, or only skipped runs, is not-green. If GitHub
     reports more check-runs than the one page fetched, they can't all be verified, so
     not green."""
     runs = client.request(
@@ -136,7 +158,7 @@ def _checks_all_green(client: GitHubClient, owner: str, repo: str, sha: str) -> 
     if statuses and state != "success":
         return False
 
-    return bool(check_runs) or state == "success"
+    return any(run.get("conclusion") == "success" for run in check_runs) or bool(statuses)
 
 
 _APPROVAL_BODY = "Auto-approved by Clevis: patch-level Dependabot bump, all checks green."
@@ -159,9 +181,12 @@ def _evaluate(client: GitHubClient, owner: str, repo: str, pr: dict) -> tuple[st
         return NOT_DEPENDABOT_REASON, False
     if pr.get("draft"):
         return "draft PR", False
-    patch = _bump_is_patch(pr.get("body", ""))
+    messages = _own_commit_messages(client, owner, repo, pr)
+    if messages is None:
+        return "has commits that are not verified Dependabot commits", False
+    patch = _bump_is_patch(messages)
     if patch is None:
-        return "could not determine the bump level from the PR body", False
+        return "could not determine the bump level from the commit messages", False
     if not patch:
         return "not a patch-level bump", False
     sha = (pr.get("head") or {}).get("sha")
@@ -245,7 +270,8 @@ def _triage_pr(
         client.request(
             "POST",
             f"/repos/{owner}/{repo}/pulls/{number}/reviews",
-            json={"event": "APPROVE", "body": _APPROVAL_BODY},
+            # Pinned: an approval must not count for a commit pushed after the checks above.
+            json={"event": "APPROVE", "body": _APPROVAL_BODY, "commit_id": (pr.get("head") or {}).get("sha")},
         )
         approved_now = True
     if will_merge:

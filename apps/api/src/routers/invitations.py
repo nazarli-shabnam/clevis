@@ -23,7 +23,7 @@ from src.core.db import Org, User, get_db
 from src.core.rate_limit import check_account_rate_limit, rate_limit
 from src.core.path_params import RowId
 from src.core.rbac import OrgContext, require_org_role
-from src.repositories import audit_repo, invitation_repo, org_membership_repo
+from src.repositories import audit_repo, invitation_repo, org_membership_repo, tenant_repo
 from src.schemas.invitation import (
     InvitationAcceptResponse,
     InvitationBulkCreate,
@@ -485,6 +485,16 @@ def accept_invitation(
             status.HTTP_403_FORBIDDEN, "Verify your email before accepting this invitation", "email_unverified"
         )
 
+    # The invitation carries its sender's authority: an admin who has since been removed or demoted must not be
+    # able to let anyone (their own second address included) back in with a link they made earlier.
+    org = db.query(Org).filter(Org.id == invitation.org_id).first()
+    inviter = tenant_repo.get_membership(db, org.tenant_id, invitation.invited_by_user_id)
+    if inviter is None or inviter.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Whoever sent this invitation is no longer an admin of the organization. Ask an admin for a new one.",
+        )
+
     # An existing membership (e.g. a GitHub-verified admin) is kept as-is: accepting an invite must
     # never demote (or promote) it.
     membership = org_membership_repo.create_if_missing(
@@ -494,7 +504,6 @@ def accept_invitation(
     invitation.status = "accepted"
     invitation.accepted_at = datetime.now(timezone.utc)
 
-    org = db.query(Org).filter(Org.id == invitation.org_id).first()
     org_login = org.github_login  # read before the commit expires the row
     # The membership, the accepted status and the audit row commit together, so a failed audit write can't
     # leave a new member that nothing retries.

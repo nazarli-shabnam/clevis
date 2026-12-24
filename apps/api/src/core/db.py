@@ -1,4 +1,5 @@
 from collections.abc import Generator
+from contextlib import contextmanager
 from datetime import date, datetime
 import logging
 
@@ -847,6 +848,8 @@ class ApiToken(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Set when the creator deleted their account, which would otherwise read as "unknown creator" (0123).
+    creator_departed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # NULL = never expires (every token created before this column existed).
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
@@ -959,6 +962,27 @@ def set_session_tenant(db: Session, tenant_id: int) -> None:
     """
     db.execute(text(f"SET LOCAL app.tenant_id = {int(tenant_id)}"))
     db.info["tenant_id"] = int(tenant_id)
+
+
+@contextmanager
+def tenant_write(db: Session, tenant_id: int):
+    """Point app.tenant_id at ``tenant_id`` for one write to a tenant other than the session's, then put it back.
+    RLS only accepts an INSERT into memberships/github_installations from the row's own tenant (0122). It is put
+    on the Session too, so a savepoint or commit inside the block does not fall back to the session's tenant."""
+    previous = db.execute(text("SELECT current_setting('app.tenant_id', true)")).scalar() or ""
+    remembered = db.info.get("tenant_id")
+    set_config = text("SELECT set_config('app.tenant_id', :value, true)")
+    db.execute(set_config, {"value": str(int(tenant_id))})
+    db.info["tenant_id"] = int(tenant_id)
+    try:
+        yield
+    finally:
+        if remembered is None:
+            db.info.pop("tenant_id", None)
+        else:
+            db.info["tenant_id"] = remembered
+    if db.in_transaction():
+        db.execute(set_config, {"value": previous})
 
 
 @event.listens_for(Session, "after_begin")

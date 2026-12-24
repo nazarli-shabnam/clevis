@@ -14,7 +14,8 @@ import { Warning, Key, CircleNotch, Lock, Star, GitPullRequest, ArrowSquareOut, 
 import { api } from "@/lib/api/client"
 import { useActiveScope } from "@/lib/active-scope"
 import { useAuth } from "@/lib/auth-context"
-import { hasOrgLogin, shouldApplyResolvedToken } from "@/lib/token-resolve"
+import { hasOrgLogin } from "@/lib/token-resolve"
+import { useSavedToken } from "@/lib/use-saved-token"
 import { invalidateTokens } from "@/lib/query-invalidation"
 import { toCsv } from "@/lib/csv"
 import { downloadTextFile } from "@/lib/download"
@@ -264,7 +265,6 @@ function ReposView() {
   const queryClient = useQueryClient()
   const [owner, setOwner] = useState("")
   const [token, setToken] = useState("")
-  const [tokenSaved, setTokenSaved] = useState(false)
   const [search, setSearch] = useState("")
   const [sort, setSort] = useState<SortKey>("pushed")
   const [filters, setFilters] = useState<RepoFilters>(NO_REPO_FILTERS)
@@ -332,32 +332,19 @@ function ReposView() {
   const hasInstallationForOwner =
     installs.some((i) => i.account_login === lookupOwner) || (orgInstallsQuery.data?.length ?? 0) > 0
 
-  const resolveMutation = useMutation({
-    mutationFn: (org: string) => api.tokens.resolve(org),
-    onSuccess: (data, org) => {
-      // Skip a legacy saved token once an installation covers this owner, or the hidden token
-      // would silently override the installation-token path.
-      if (shouldApplyResolvedToken(org, owner) && !hasInstallationForOwner) {
-        setToken(data.token)
-        setTokenSaved(true)
-      }
-    },
-    onError: () => setTokenSaved(false),
-  })
+  // A saved token is used by the API when the field is empty; an installation takes precedence over it.
+  const hasSavedToken = useSavedToken(owner)
+  const tokenSaved = hasSavedToken && !hasInstallationForOwner && !token
 
+  // A typed token belongs to the owner it was typed for.
   useEffect(() => {
-    // A token belongs to the org it was resolved for: drop it the moment the box changes...
     setToken("")
-    setTokenSaved(false)
-    // ...but only look the new one up once typing has paused on this value.
-    if (hasOrgLogin(lookupOwner) && lookupOwner === owner.trim()) resolveMutation.mutate(lookupOwner)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [owner, lookupOwner])
+  }, [owner])
 
   const saveTokenMutation = useMutation({
     mutationFn: () => api.tokens.upsert(owner.trim(), token.trim()),
     onSuccess: () => {
-      setTokenSaved(true)
+      setToken("")
       invalidateTokens(queryClient)
     },
   })
@@ -398,8 +385,7 @@ function ReposView() {
   // for a name being typed, and at most once per org so edits can't re-trigger it; the button
   // remains for refreshing or loading another org.
   const autoLoadedFor = useRef("")
-  // Don't decide before both installation lookups have answered: a saved token that resolved first
-  // must not win over an installation that is still being looked up.
+  // Don't decide before both installation lookups have answered.
   const installsSettled = installsFetched && (orgInstallsQuery.isFetched || orgInstallsQuery.isError)
   useEffect(() => {
     const org = owner.trim()
@@ -410,9 +396,8 @@ function ReposView() {
     // isPending is a dependency so an org switched to mid-request is loaded as soon as that finishes.
     if (listMutation.isPending) return
     autoLoadedFor.current = org
-    // An installation covers the org: send no token so the API uses the installation token,
-    // never a legacy saved one that happened to resolve first.
-    loadRepos(hasInstallationForOwner ? "" : token)
+    // Send no token: the API picks the installation's, or the saved one.
+    loadRepos("")
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [owner, lookupOwner, scopeOrgLogin, installsSettled, hasInstallationForOwner, tokenSaved, listMutation.isPending])
 
@@ -570,7 +555,7 @@ function ReposView() {
                 placeholder="ghp_... (leave blank to use the connected GitHub App)"
                 type="password"
                 value={token}
-                onChange={(e) => { setToken(e.target.value); setTokenSaved(false) }}
+                onChange={(e) => setToken(e.target.value)}
                 className="font-mono"
                 onKeyDown={(e) => e.key === "Enter" && owner.trim() && !listMutation.isPending && loadRepos()}
               />

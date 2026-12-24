@@ -155,9 +155,8 @@ python -m alembic check
 cd ../..
 
 # CI runs the tests as the non-superuser `clevis_api` role, so a missing table grant only fails there.
-# Provision it the way CI does (the same script operators use, see docs/self-hosting.md), then point
-# DATABASE_URL at it for the test run:
-PGHOST=localhost PGPORT=5432 PGPASSWORD=<DB_PASSWORD> POSTGRES_USER=<DB_USER> POSTGRES_DB=<DB_NAME>   API_DB_PASSWORD=<API_DB_PASSWORD> sh docker/provision-api-role-existing-deployment.sh
+# Provision it the way CI does (the same command the API container runs), then point DATABASE_URL at it:
+DATABASE_URL=postgresql+psycopg://<DB_USER>:<DB_PASSWORD>@localhost:5432/<DB_NAME>   API_DB_PASSWORD=<API_DB_PASSWORD> WORKER_DB_PASSWORD=<WORKER_DB_PASSWORD>   sh -c 'cd apps/api && python -m src.cli.provision_db_roles'
 DATABASE_URL=postgresql+psycopg://clevis_api:<API_DB_PASSWORD>@localhost:5432/<DB_NAME>   python -m pytest -q --cov=apps/api/src --cov=apps/worker/src --cov=packages/checks/src --cov-report=xml --cov-report=term --cov-fail-under=85
 python -m compileall apps/api/src apps/worker/src
 ```

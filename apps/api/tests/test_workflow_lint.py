@@ -273,7 +273,9 @@ def _github(mock, *, workflows: dict[str, str], existing_pr_url: str | None = No
         if "/git/ref/heads/" in path:
             return {"object": {"sha": "basesha"}}
         if method == "GET" and path.endswith("/pulls"):
-            return [{"html_url": existing_pr_url}] if existing_pr_url else []
+            return [{"html_url": existing_pr_url, "base": {"ref": "main"}}] if existing_pr_url else []
+        if "/compare/" in path:
+            return {"files": []}
         if method == "POST" and path.endswith("/git/refs"):
             calls["refs"].append(json)
             return {}
@@ -549,7 +551,9 @@ def test_open_fix_pr_creates_the_file_when_it_is_absent_from_the_fix_branch():
             if path.endswith("/repos/acme/api"):
                 return {"default_branch": "main"}
             if method == "GET" and path.endswith("/pulls"):
-                return [{"html_url": "https://github.com/acme/api/pull/7"}]
+                return [{"html_url": "https://github.com/acme/api/pull/7", "base": {"ref": "main"}}]
+            if "/compare/" in path:
+                return {"files": []}
             if "/contents/" in path and method == "GET":
                 raise httpx.HTTPStatusError(
                     "404", request=httpx.Request("GET", "https://api.github.com"),
@@ -634,3 +638,43 @@ def test_does_not_auto_fix_when_the_whole_secrets_context_is_passed_on(secrets_u
     text = _BAD_PRT + f"\n  call:\n    uses: ./.github/workflows/x.yml\n    {secrets_use}\n"
     result = lint(WorkflowFile("w.yml", text, "sha1"))
     assert result.findings and not result.fixable
+
+
+@pytest.mark.parametrize("pr, files", [
+    ({"base": {"ref": "main"}}, [{"filename": "backdoor.sh"}]),
+    ({"base": {"ref": "release"}}, []),
+])
+def test_a_fix_pr_that_carries_other_changes_is_not_reused(pr, files):
+    from src.services.workflow_lint import _only_touches
+
+    class Fake:
+        def request(self, method, path, params=None, json=None):
+            return {"files": files}
+
+    fixes = {".github/workflows/bad.yml": "x"}
+    assert _only_touches(Fake(), "acme", "api", pr, "main", "clevis/workflow-lint-fix", fixes) is False
+
+
+def test_a_fix_pr_that_only_changes_the_fixed_files_is_reused():
+    from src.services.workflow_lint import _only_touches
+
+    class Fake:
+        def request(self, method, path, params=None, json=None):
+            return {"files": [{"filename": ".github/workflows/bad.yml"}]}
+
+    pr, fixes = {"base": {"ref": "main"}}, {".github/workflows/bad.yml": "x"}
+    assert _only_touches(Fake(), "acme", "api", pr, "main", "clevis/workflow-lint-fix", fixes) is True
+
+
+def test_open_fix_pr_gives_up_when_both_branch_names_carry_someone_elses_pr():
+    class _Fake:
+        def request(self, method, path, params=None, json=None):
+            assert method == "GET"  # nothing is written
+            if path.endswith("/pulls"):
+                return [{"html_url": "https://github.com/acme/api/pull/7", "base": {"ref": "release"}}]
+            return {"default_branch": "main"}
+
+    result = workflow_lint.LintResult()
+    result.fixes[".github/workflows/bad.yml"] = "on: pull_request\n"
+    with pytest.raises(RuntimeError, match="could not find a branch"):
+        workflow_lint.open_fix_pr(_Fake(), "acme", "api", result)

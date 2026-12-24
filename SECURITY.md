@@ -54,11 +54,9 @@ Out of scope:
 
 A few things are already tracked and intentionally not "surprise" reports:
 
-- By default the API connects to Postgres as the bootstrap superuser (`DB_USER`), which bypasses
-  Row-Level Security outright — RLS-based tenant isolation is only actually enforced once
-  `API_DB_PASSWORD` is configured per [`docs/self-hosting.md`](docs/self-hosting.md). We still
-  welcome reports of tenant-isolation bugs at the *application* layer (missing
-  `require_org_role` checks, etc.).
+- The Compose deployment connects as roles Row-Level Security applies to; a setup that connects as the
+  Postgres superuser (local development) bypasses it. We welcome reports of tenant-isolation bugs at
+  either layer.
 - The legacy personal-access-token path (`saved_tokens`) stores a Fernet-encrypted token per org;
   prefer a GitHub App installation, which uses short-lived, per-org scoped tokens instead.
 
