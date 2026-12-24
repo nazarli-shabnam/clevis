@@ -212,6 +212,18 @@ def test_a_delivery_dropped_before_the_reason_was_recorded_lists_with_no_reason(
     assert (row["drop_reason"], row["drop_error"], row["reprocessable"]) == (None, None, False)
 
 
+def test_deliveries_dropped_by_an_uninstall_are_not_counted_as_lost(db, org, admin):
+    _dropped(db, org.tenant_id, installation_repo.INSTALLATION_REMOVED_DROP_REASON, "The GitHub App was uninstalled")
+    body = _client(db, admin).get("/orgs/acme/ingestion-health").json()
+    assert (body["received"], body["dropped"], body["lost_recent"]) == (1, 0, 0)
+
+    # A consumer reason, or none recorded, is still a loss.
+    _dropped(db, org.tenant_id, "malformed_payload")
+    _dropped(db, org.tenant_id, reason=None, error=None)
+    body = _client(db, admin).get("/orgs/acme/ingestion-health").json()
+    assert (body["received"], body["dropped"], body["lost_recent"]) == (3, 2, 2)
+
+
 def test_only_an_org_admin_can_list_or_reprocess(db, org, admin):
     member = _user(db, "member@example.com")
     org_membership_repo.get_or_create(db, org_id=org.id, user_id=member.id, role="member")
