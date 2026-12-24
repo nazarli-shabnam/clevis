@@ -520,3 +520,47 @@ def test_saved_preset_is_readable(db, acme):
     db.commit()
     assert client.get("/orgs/acme/branch-protection/preset").json()["preset"]["required_approving_review_count"] == 2
     assert _client(db, acme["member"].id, "member@e.com").get("/orgs/acme/branch-protection/preset").status_code == 403
+
+
+# --- 0 approvals (#2207) --------------------------------------------------
+
+_ZERO = {"required_pull_request_reviews": {"required_approving_review_count": 0}}
+
+
+@pytest.mark.parametrize(
+    "github",
+    [{"protection_404": True}, {"protection": _protection(required_pull_request_reviews=None)}],
+    ids=["unprotected", "protected-without-a-review-rule"],
+)
+def test_zero_approvals_adds_no_pull_request_requirement(db, acme, github):
+    client = _client(db, acme["admin"].id)
+    with patch("src.routers.branch_protection.GitHubClient") as mock:
+        inst = _fake_github(mock, **github)
+        preview = _post(client, {"repos": ["api"], "dry_run": True, "preset": {**_ZERO, "allow_deletions": True}})
+        _post(client, {"repos": ["api"], "dry_run": False, "preset": {**_ZERO, "allow_deletions": True}})
+
+    assert "required_pull_request_reviews" not in preview.json()["diffs"][0]["changes"]
+    (put,) = [c.kwargs["json"] for c in inst.request.call_args_list if c[0][0] == "PUT"]
+    assert put["required_pull_request_reviews"] is None
+
+
+def test_zero_approvals_keeps_an_existing_review_rule_and_its_options(db, acme):
+    client = _client(db, acme["admin"].id)
+    protection = _protection(
+        required_pull_request_reviews={
+            "required_approving_review_count": 2,
+            "dismiss_stale_reviews": True,
+            "require_code_owner_reviews": True,
+        }
+    )
+    with patch("src.routers.branch_protection.GitHubClient") as mock:
+        inst = _fake_github(mock, protection=protection)
+        _post(client, {"repos": ["api"], "dry_run": False, "preset": _ZERO})
+
+    (put,) = [c.kwargs["json"] for c in inst.request.call_args_list if c[0][0] == "PUT"]
+    assert put["required_pull_request_reviews"] == {
+        "required_approving_review_count": 0,
+        "dismiss_stale_reviews": True,
+        "require_code_owner_reviews": True,
+        "require_last_push_approval": False,
+    }
