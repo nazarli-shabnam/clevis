@@ -107,7 +107,7 @@ function LinkThenInstall() {
 export function EmptyStateNoAccount({ bare = false, message: messageOverride, orgOnly = false }: EmptyStateNoAccountProps) {
   // Same query as the Profile section's GitHub field. Only a loaded answer of "no linked account" changes the
   // steps: while it loads, or if it fails, the generic button is still right.
-  const me = useMe({ enabled: !orgOnly })
+  const me = useMe({ enabled: !orgOnly, retry: false })
   // An explicit null only: a response without the field (an older API) must not claim the account is unlinked.
   const needsLink = !orgOnly && me.data?.github_login === null
   const content = (

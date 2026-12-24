@@ -35,7 +35,7 @@ export function GithubLinkField() {
   const queryClient = useQueryClient()
   const [confirming, setConfirming] = useState(false)
   const [password, setPassword] = useState("")
-  const me = useMe()
+  const me = useMe({ retry: false })
   const unlink = useMutation({
     mutationFn: () => api.auth.unlinkGithub(password),
     onSuccess: (data) => {

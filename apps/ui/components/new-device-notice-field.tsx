@@ -9,7 +9,7 @@ import { api } from "@/lib/api/client"
  * resets, signing out everywhere and linking GitHub are always announced and have no switch. */
 export function NewDeviceNoticeField() {
   const queryClient = useQueryClient()
-  const me = useMe()
+  const me = useMe({ retry: false })
   const save = useMutation({
     mutationFn: (on: boolean) => api.auth.setNewDeviceNotice(on),
     onSuccess: (saved) => {
