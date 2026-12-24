@@ -30,7 +30,9 @@ def test_rejected_auth_secret_is_not_echoed_in_the_validation_error():
     assert "short-secret-xyz" not in str(exc.value)
 
 
-@pytest.mark.parametrize("origins", [["*"], ["https://ui.example.com", " * "]])
+@pytest.mark.parametrize(
+    "origins", [["*"], ["https://ui.example.com", " * "], ["*/"], ["https://ui.example.com", " *// "]]
+)
 def test_wildcard_cors_origin_is_rejected(origins):
     # With allow_credentials, a "*" entry makes Starlette echo any Origin back, so any site could read
     # cookie-authenticated responses.
@@ -42,3 +44,17 @@ def test_wildcard_cors_origin_is_rejected(origins):
 def test_explicit_cors_origins_are_accepted():
     s = _settings("x" * AUTH_SECRET_MIN_LENGTH, cors_origins=["https://ui.example.com"])
     assert s.cors_origins == ["https://ui.example.com"]
+
+
+@pytest.mark.parametrize(
+    "origins,expected",
+    [
+        (["https://ui.example.com/"], ["https://ui.example.com"]),
+        (["https://ui.example.com///", " http://localhost:3000/ "], ["https://ui.example.com", "http://localhost:3000"]),
+    ],
+)
+def test_cors_origins_trailing_slash_is_normalised(origins, expected):
+    # Browsers send Origin without a trailing slash, so a slashed entry would refuse every
+    # preflight; emailed links built on it would contain a double slash.
+    s = _settings("x" * AUTH_SECRET_MIN_LENGTH, cors_origins=origins)
+    assert s.cors_origins == expected
