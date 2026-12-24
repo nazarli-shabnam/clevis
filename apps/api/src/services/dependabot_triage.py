@@ -118,14 +118,18 @@ _COMMITS_LIMIT = 250
 
 
 def _own_commit_messages(client: GitHubClient, owner: str, repo: str, pr: dict) -> str | None:
-    """The messages of the PR's commits, or ``None`` unless every one of them is Dependabot's: authored by it and
-    signature-verified (the author alone is only a claim), with the list complete and ending at the head we act on.
+    """The messages of the PR's commits, or ``None`` unless every one of them is Dependabot's: authored by it,
+    committed by it or by GitHub, and signature-verified, with the list complete and ending at the head we act on.
+    The author is only a claim, and a signature only vouches for the committer: anyone can sign a commit of their
+    own that names ``dependabot[bot]`` as its author.
     The PR author stays ``dependabot[bot]`` when someone else pushes to its branch, so it proves nothing."""
     commits = client.request_paginated(f"/repos/{owner}/{repo}/pulls/{pr['number']}/commits")
     if not commits or len(commits) >= _COMMITS_LIMIT:
         return None
     for commit in commits:
         if (commit.get("author") or {}).get("login") != DEPENDABOT_LOGIN:
+            return None
+        if (commit.get("committer") or {}).get("login") not in (DEPENDABOT_LOGIN, "web-flow"):
             return None
         if not ((commit.get("commit") or {}).get("verification") or {}).get("verified"):
             return None

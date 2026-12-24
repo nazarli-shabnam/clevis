@@ -66,8 +66,11 @@ def _wire(mock, *, prs, check_runs=None, status_state="success", statuses=None, 
     return inst, calls
 
 
-def _commit(message, *, sha="headsha", login="dependabot[bot]", verified=True):
-    return {"sha": sha, "author": {"login": login}, "commit": {"message": message, "verification": {"verified": verified}}}
+def _commit(message, *, sha="headsha", login="dependabot[bot]", verified=True, committer="web-flow"):
+    return {
+        "sha": sha, "author": {"login": login}, "committer": {"login": committer},
+        "commit": {"message": message, "verification": {"verified": verified}},
+    }
 
 
 def _commits_of(prs, path):
@@ -793,6 +796,7 @@ def test_skips_are_audited_as_one_summary_row_per_repo(db, acme):
 @pytest.mark.parametrize("extra", [
     {"login": "mallory"},
     {"verified": False},
+    {"committer": "mallory"},  # signed with their own key, naming dependabot[bot] as author
 ])
 @pytest.mark.parametrize("dry_run", [False, True])
 def test_a_commit_that_is_not_dependabots_blocks_the_pr(extra, dry_run):

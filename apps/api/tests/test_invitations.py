@@ -1052,3 +1052,17 @@ def test_an_invitation_dies_with_its_senders_admin_role(db, acme_org, left):
     resp = _client(db, acme_org["invitee"]).post(f"/invitations/{token}/accept")
     assert resp.status_code == 409 and "no longer an admin" in resp.json()["detail"]
     assert org_membership_repo.get(db, org_id, acme_org["invitee"].id) is None
+
+
+def test_a_reissued_link_belongs_to_the_admin_who_reissued_it(db, acme_org):
+    created = _client(db, acme_org["admin"]).post("/orgs/acme/invitations", json={"email": "bob@acme.com"}).json()
+    other = User(email="second-admin@acme.com", name=None, password_hash=None, is_workspace_admin=False)
+    db.add(other)
+    db.commit()
+    org_membership_repo.get_or_create(db, org_id=acme_org["org"].id, user_id=other.id, role="admin")
+    other_out = UserOut(id=other.id, email=other.email, name=None, is_workspace_admin=False)
+
+    resp = _client(db, other_out).post(f"/orgs/acme/invitations/{created['invitation']['id']}/regenerate")
+
+    assert resp.status_code == 200
+    assert db.query(Invitation).filter(Invitation.id == created["invitation"]["id"]).one().invited_by_user_id == other.id

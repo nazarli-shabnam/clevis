@@ -300,17 +300,23 @@ def open_fix_pr(client: GitHubClient, owner: str, repo: str, result: LintResult)
     repo_meta = client.request("GET", f"/repos/{owner}/{repo}")
     default_branch = repo_meta["default_branch"]
 
-    for branch in (_FIX_BRANCH, f"{_FIX_BRANCH}-{secrets.token_hex(4)}"):
-        open_prs = client.request(
-            "GET",
-            f"/repos/{owner}/{repo}/pulls",
-            params={"head": f"{owner}:{branch}", "state": "open"},
-        )
-        existing_pr = open_prs[0] if isinstance(open_prs, list) and open_prs else None
-        if existing_pr is None or _only_touches(client, owner, repo, existing_pr, default_branch, branch, result.fixes):
-            break
+    # Every open PR on a branch of this family, so a suffixed one opened by an earlier run is found again.
+    ours = [
+        pr
+        for pr in client.request_paginated(f"/repos/{owner}/{repo}/pulls", params={"state": "open"})
+        if (pr["head"]["ref"] == _FIX_BRANCH or pr["head"]["ref"].startswith(f"{_FIX_BRANCH}-"))
+        and ((pr["head"].get("repo") or {}).get("full_name") or "").lower() == f"{owner}/{repo}".lower()
+    ]
+    existing_pr = next(
+        (pr for pr in ours if _only_touches(client, owner, repo, pr, default_branch, pr["head"]["ref"], result.fixes)),
+        None,
+    )
+    if existing_pr:
+        branch = existing_pr["head"]["ref"]
+    elif any(pr["head"]["ref"] == _FIX_BRANCH for pr in ours):
+        branch = f"{_FIX_BRANCH}-{secrets.token_hex(4)}"
     else:
-        raise RuntimeError("could not find a branch for the workflow fix")
+        branch = _FIX_BRANCH
     existing_pr_url = existing_pr["html_url"] if existing_pr else None
 
     if existing_pr_url is None:

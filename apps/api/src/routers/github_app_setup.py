@@ -10,11 +10,12 @@ told to remove them instead of silently ignoring the new App."""
 
 import json
 import logging
+import secrets
 
 import httpx
 import jwt
 from cryptography.fernet import InvalidToken
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -155,6 +156,7 @@ def installations_health(
 @router.post("/manifest", response_model=ManifestResponse)
 def create_manifest(
     body: ManifestRequest,
+    response: Response,
     request: Request,
     user: UserOut = Depends(require_workspace_admin),
     db: Session = Depends(get_db),
@@ -178,16 +180,29 @@ def create_manifest(
             user_id=user.id, token_version=db_user.token_version if db_user else 0, replace=body.replace
         )
         post_url = github_app_manifest.post_url(body.organization or None, state)
+        nonce = github_app_manifest.verify_state(
+            state, user_id=user.id, token_version=db_user.token_version if db_user else 0
+        )["nonce"]
     except ManifestError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
+    response.set_cookie(
+        key=_STATE_COOKIE, value=nonce, max_age=github_app_manifest.STATE_TTL_SECONDS, httponly=True,
+        secure=settings.session_cookie_secure, samesite="lax", domain=settings.session_cookie_domain, path="/",
+    )
     return ManifestResponse(post_url=post_url, manifest=manifest, state=state)
 
 
-def _check_state(db: Session, state: str, user: UserOut) -> dict:
+# Binds the setup ``state`` to the browser that started it, like the OAuth flow's nonce cookie.
+_STATE_COOKIE = "clevis_app_setup"
+
+
+def _check_state(db: Session, state: str, user: UserOut, browser_nonce: str | None) -> dict:
     db_user = db.get(User, user.id)
     claims = github_app_manifest.verify_state(
         state, user_id=user.id, token_version=db_user.token_version if db_user else 0
     )
+    if not browser_nonce or not secrets.compare_digest(browser_nonce, claims["nonce"]):
+        raise ManifestError("This setup was started in a different browser. Start again from Settings.")
     # Read from the table, not the few-seconds-old credentials cache.
     stored_at = db.query(GitHubAppCredentials.created_at).filter(GitHubAppCredentials.id == 1).scalar()
     if stored_at is not None:
@@ -201,13 +216,14 @@ def _check_state(db: Session, state: str, user: UserOut) -> dict:
 @router.post("/manifest/convert", response_model=ConvertResponse)
 def convert_manifest(
     body: ConvertRequest,
+    request: Request,
     user: UserOut = Depends(require_workspace_admin),
     db: Session = Depends(get_db),
 ) -> ConvertResponse:
     """Exchange GitHub's code. Stores nothing: the admin confirms the App shown first (``/manifest/confirm``)."""
     _refuse_if_env_supplies_the_app()
     try:
-        _check_state(db, body.state, user)
+        _check_state(db, body.state, user, request.cookies.get(_STATE_COOKIE))
         data = github_app_manifest.convert_code(body.code)
     except ManifestError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
@@ -227,6 +243,8 @@ def convert_manifest(
 @router.post("/manifest/confirm", response_model=ConfirmResponse)
 def confirm_manifest(
     body: ConfirmRequest,
+    request: Request,
+    response: Response,
     user: UserOut = Depends(require_workspace_admin),
     db: Session = Depends(get_db),
 ) -> ConfirmResponse:
@@ -242,7 +260,7 @@ def confirm_manifest(
         # transaction-level advisory lock (a row lock cannot cover a row that does not exist yet) is released by
         # that commit or by the rollback.
         db.execute(text("SELECT pg_advisory_xact_lock(hashtext('github_app_credentials'))"))
-        claims = _check_state(db, state, user)
+        claims = _check_state(db, state, user, request.cookies.get(_STATE_COOKIE))
     except ManifestError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
 
@@ -276,4 +294,5 @@ def confirm_manifest(
         )
     github_app_credentials.clear_cache()
     github_app.clear_cache()
+    response.delete_cookie(key=_STATE_COOKIE, domain=settings.session_cookie_domain, path="/")
     return ConfirmResponse(slug=data["slug"], app_id=data["id"])

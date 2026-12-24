@@ -97,12 +97,12 @@ def _provision(conn, role: str, password: str, tables, columns, sequence_tables,
     name = sql.Identifier(role)
     if conn.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (role,)).fetchone() is None:
         conn.execute(sql.SQL("CREATE ROLE {} LOGIN").format(name))
-    # NOBYPASSRLS matters: the point of these roles is to be subject to Row-Level Security.
-    conn.execute(
-        sql.SQL(
-            "ALTER ROLE {} WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD {}"
-        ).format(name, sql.Literal(password))
-    )
+    # Only LOGIN and PASSWORD: naming SUPERUSER, REPLICATION or BYPASSRLS needs a superuser, and an external
+    # database's owner often is not one. CREATE ROLE leaves them all off.
+    conn.execute(sql.SQL("ALTER ROLE {} WITH LOGIN PASSWORD {}").format(name, sql.Literal(password)))
+    # The point of these roles is to be subject to Row-Level Security.
+    if conn.execute("SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = %s", (role,)).fetchone()[0]:
+        raise RuntimeError(f"role {role} is a superuser or has BYPASSRLS; remove that or drop the role")
     conn.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(sql.Identifier(conn.info.dbname), name))
     conn.execute(sql.SQL("GRANT USAGE ON SCHEMA public TO {}").format(name))
     # Table names, privileges and signatures are the constants above, never input.

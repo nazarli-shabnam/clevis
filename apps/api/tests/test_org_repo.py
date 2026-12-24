@@ -253,3 +253,12 @@ def test_org_rename_keeps_an_opt_in_already_stored_under_the_new_login(db):
 
     rows = {r.repo: r.enabled for r in settings_repo.list_for_feature(db, org.tenant_id, "pr_nudge")}
     assert rows == {"old-name/api": False, "new-name/api": True}
+
+
+def test_a_linked_org_saved_without_a_github_id_gets_one(db):
+    org = org_repo.get_or_create(db, github_login="legacy-co")
+    assert org.github_org_id is None and org.tenant_id is not None
+    db.execute(text("SELECT set_config('app.tenant_id', '', true)"))  # a sign-in request has no tenant set
+    db.info.pop("tenant_id", None)
+
+    assert org_repo.get_or_create(db, github_login="legacy-co", github_org_id=4321).github_org_id == 4321

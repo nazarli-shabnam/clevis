@@ -247,6 +247,10 @@ def _blob(text):
     return {"content": base64.b64encode(text.encode()).decode(), "sha": "blobsha"}
 
 
+def _fix_pr(url, *, ref="clevis/workflow-lint-fix", base="main", repo="acme/api"):
+    return {"html_url": url, "base": {"ref": base}, "head": {"ref": ref, "repo": {"full_name": repo}}}
+
+
 def _github(mock, *, workflows: dict[str, str], existing_pr_url: str | None = None):
     """workflows: {filename: yaml text}. existing_pr_url: if set, GET .../pulls returns
     an open fix PR (the idempotent path)."""
@@ -272,8 +276,6 @@ def _github(mock, *, workflows: dict[str, str], existing_pr_url: str | None = No
             return {"default_branch": "main"}
         if "/git/ref/heads/" in path:
             return {"object": {"sha": "basesha"}}
-        if method == "GET" and path.endswith("/pulls"):
-            return [{"html_url": existing_pr_url, "base": {"ref": "main"}}] if existing_pr_url else []
         if "/compare/" in path:
             return {"files": []}
         if method == "POST" and path.endswith("/git/refs"):
@@ -290,6 +292,7 @@ def _github(mock, *, workflows: dict[str, str], existing_pr_url: str | None = No
         return {}
 
     inst.request.side_effect = request
+    inst.request_paginated.side_effect = lambda path, params=None: [_fix_pr(existing_pr_url)] if existing_pr_url else []
     return inst, calls
 
 
@@ -547,11 +550,12 @@ def test_open_fix_pr_creates_the_file_when_it_is_absent_from_the_fix_branch():
         def __init__(self):
             self.puts = []
 
+        def request_paginated(self, path, params=None):
+            return [_fix_pr("https://github.com/acme/api/pull/7")]
+
         def request(self, method, path, params=None, json=None):
             if path.endswith("/repos/acme/api"):
                 return {"default_branch": "main"}
-            if method == "GET" and path.endswith("/pulls"):
-                return [{"html_url": "https://github.com/acme/api/pull/7", "base": {"ref": "main"}}]
             if "/compare/" in path:
                 return {"files": []}
             if "/contents/" in path and method == "GET":
@@ -666,15 +670,33 @@ def test_a_fix_pr_that_only_changes_the_fixed_files_is_reused():
     assert _only_touches(Fake(), "acme", "api", pr, "main", "clevis/workflow-lint-fix", fixes) is True
 
 
-def test_open_fix_pr_gives_up_when_both_branch_names_carry_someone_elses_pr():
+@pytest.mark.parametrize("open_prs, branch", [
+    # An earlier run's suffixed PR is found again instead of a second one being opened.
+    ([_fix_pr("https://github.com/acme/api/pull/8", ref="clevis/workflow-lint-fix-abc123")], "clevis/workflow-lint-fix-abc123"),
+    # Someone else's PR on the usual name (another base), or a fork's: not reused.
+    ([_fix_pr("https://github.com/acme/api/pull/7", base="release")], "clevis/workflow-lint-fix-"),
+    ([_fix_pr("https://github.com/x/api/pull/7", repo="x/api")], "clevis/workflow-lint-fix"),
+])
+def test_open_fix_pr_picks_its_branch_from_the_open_prs(open_prs, branch):
+    puts = []
+
     class _Fake:
+        def request_paginated(self, path, params=None):
+            return open_prs
+
         def request(self, method, path, params=None, json=None):
-            assert method == "GET"  # nothing is written
+            if "/compare/" in path:
+                return {"files": []}
+            if method == "PUT":
+                puts.append(json)
             if path.endswith("/pulls"):
-                return [{"html_url": "https://github.com/acme/api/pull/7", "base": {"ref": "release"}}]
-            return {"default_branch": "main"}
+                return {"html_url": "https://github.com/acme/api/pull/99"}
+            if "/git/ref/heads/" in path:
+                return {"object": {"sha": "basesha"}}
+            return {"default_branch": "main", "sha": "s"}
 
     result = workflow_lint.LintResult()
     result.fixes[".github/workflows/bad.yml"] = "on: pull_request\n"
-    with pytest.raises(RuntimeError, match="could not find a branch"):
-        workflow_lint.open_fix_pr(_Fake(), "acme", "api", result)
+    workflow_lint.open_fix_pr(_Fake(), "acme", "api", result)
+    used = puts[0]["branch"]
+    assert used.startswith(branch) if branch.endswith("-") else used == branch

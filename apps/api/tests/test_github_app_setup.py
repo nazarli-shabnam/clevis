@@ -5,6 +5,7 @@ from itertools import count
 from unittest.mock import patch
 
 import httpx
+import jwt
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -228,7 +229,14 @@ def test_environment_credentials_block_creating_another_app(db, monkeypatch):
     assert client.get("/github-app").json()["source"] == "env"
 
 
+def _browser_of(client, state):
+    """Give the client the cookie the browser that started this setup holds."""
+    nonce = jwt.decode(state, options={"verify_signature": False}).get("nonce")
+    client.cookies.set("clevis_app_setup", nonce, domain="api.example.com")
+
+
 def _preview(client, user_state, code="abc123"):
+    _browser_of(client, user_state)
     with patch(
         "src.services.github_app_manifest.httpx.post",
         return_value=httpx.Response(201, json=GITHUB_ANSWER, request=httpx.Request("POST", "http://x")),
@@ -379,3 +387,11 @@ def test_installation_health_is_workspace_admin_only_and_reports_github_failures
         assert client.get("/github-app/installations").status_code == 502
     with patch.object(github_app, "list_installations", side_effect=github_app.GitHubAppNotConfigured("no")):
         assert client.get("/github-app/installations").status_code == 409
+
+
+def test_a_setup_started_in_another_browser_is_refused(db):
+    user = _user(db)
+    state = _manifest(_client(db, user)).json()["state"]
+    other_browser = _client(db, user)
+    resp = other_browser.post("/github-app/manifest/convert", json={"code": "abc123", "state": state})
+    assert resp.status_code == 422 and "different browser" in resp.json()["detail"]

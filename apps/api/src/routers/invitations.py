@@ -361,6 +361,8 @@ def _reissue(db: Session, ctx: OrgContext, invitation_id: int):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail="Only pending or expired invitations can be reissued"
         )
+    # Acceptance requires the sender to still be an admin; whoever sends the new link is the sender now.
+    invitation.invited_by_user_id = ctx.membership.user_id
     try:
         return invitation_repo.reissue(db, invitation)
     except invitation_repo.DuplicatePendingInvitation as exc:

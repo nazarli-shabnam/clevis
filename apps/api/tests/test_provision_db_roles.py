@@ -60,3 +60,16 @@ def test_it_needs_the_owner_url(monkeypatch, capsys):
     monkeypatch.delenv("DATABASE_URL", raising=False)
     assert provision_db_roles.main() == 1
     assert "DATABASE_URL" in capsys.readouterr().err
+
+
+def test_an_owner_that_is_not_a_superuser_can_provision(owner):
+    owner.execute("CREATE ROLE clevis_tmp_owner CREATEROLE")
+    owner.execute("SET LOCAL ROLE clevis_tmp_owner")
+    provision_db_roles._provision(owner, "clevis_tmp_role", "pw", {}, [], [])
+    assert owner.execute("SELECT rolcanlogin FROM pg_roles WHERE rolname = 'clevis_tmp_role'").fetchone()[0]
+
+
+def test_a_role_that_bypasses_rls_is_refused(owner):
+    owner.execute("CREATE ROLE clevis_tmp_role BYPASSRLS")
+    with pytest.raises(RuntimeError, match="BYPASSRLS"):
+        provision_db_roles._provision(owner, "clevis_tmp_role", "pw", {}, [], [])
