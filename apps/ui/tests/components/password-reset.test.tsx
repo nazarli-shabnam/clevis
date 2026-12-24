@@ -9,7 +9,11 @@ const setSessionMock = vi.fn()
 let searchParams = new URLSearchParams()
 
 vi.mock("next/navigation", () => ({ useSearchParams: () => searchParams }))
-vi.mock("@/lib/auth-context", () => ({ useAuth: () => ({ setSession: setSessionMock }) }))
+vi.mock("@/lib/auth-context", () => ({
+  _TOKEN_KEY: "clevis_token",
+  useAuth: () => ({ setSession: setSessionMock }),
+  useOptionalAuth: () => null,
+}))
 vi.mock("@/lib/api/client", () => ({
   api: {
     auth: {
