@@ -3,6 +3,7 @@
 from contextlib import nullcontext
 from unittest.mock import patch
 
+import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -88,3 +89,55 @@ def test_an_async_scan_job_reports_why_the_scan_was_refused(db):
 
     db.refresh(job)
     assert (job.status, job.result) == ("failed", ScanAllErrored.detail)
+
+
+_REPOS = [
+    {"name": name, "default_branch": "main", "security_and_analysis": {"secret_scanning": {"status": "enabled"}}}
+    for name in ("one", "two")
+]
+
+
+def _scan_reading(readable: set[str], failure: Exception):
+    """A scan whose repository listing works, where only the repos in `readable` can then be read."""
+
+    def check(url: str) -> None:
+        if "/repos/acme/" in url and url.split("/repos/acme/")[1].split("/")[0] not in readable:
+            raise failure
+
+    def get(url, token):
+        check(url)
+        return {"two_factor_requirement_enabled": True, "protected": True, "allow_force_pushes": {"enabled": False}}
+
+    def get_all(base_url, path, token, items_key=None):
+        check(path)
+        return []
+
+    with (
+        patch("checks.runner._get_all_pages", return_value=_REPOS),
+        patch("checks.github_checks._get", side_effect=get),
+        patch("checks.github_checks._get_all_pages", side_effect=get_all),
+    ):
+        return get_overview("acme", "tok", score_hygiene=False)
+
+
+def _refused() -> Exception:
+    request = httpx.Request("GET", "https://api.github.com")
+    return httpx.HTTPStatusError("403", request=request, response=httpx.Response(403, request=request))
+
+
+@pytest.mark.parametrize("failure", [_refused(), httpx.ConnectError("down")], ids=["403", "network"])
+def test_a_scan_that_listed_repositories_but_could_read_none_is_not_stored(db, failure):
+    """#2201: org MFA and secret scanning need no per-repository read, so not every check errors."""
+    org = org_repo.get_or_create(db, github_login="acme-unreadable")
+    result = _scan_reading(set(), failure)
+    assert any(c["status"] == "pass" and c["scored"] for c in result["checks"])
+
+    with pytest.raises(ScanAllErrored):
+        persist_scan_and_alert(db, org, result, org.tenant_id)
+    assert db.query(ScanResult).filter(ScanResult.tenant_id == org.tenant_id).count() == 0
+
+
+def test_a_scan_that_could_read_some_repositories_is_stored(db):
+    org = org_repo.get_or_create(db, github_login="acme-partly-read")
+    persist_scan_and_alert(db, org, _scan_reading({"one"}, _refused()), org.tenant_id)
+    assert db.query(ScanResult).filter(ScanResult.tenant_id == org.tenant_id).count() == 1

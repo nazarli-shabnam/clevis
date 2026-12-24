@@ -320,6 +320,8 @@ class BranchProtectionEnabled(Check):
         remediation="Enable branch protection for default branch on all active repositories.",
     )
 
+    reads_each_repo = True
+
     def run(
         self,
         owner: str,
@@ -359,7 +361,9 @@ class BranchProtectionEnabled(Check):
         if evaluable == 0:
             value = {"checked": checked, "protected": protected, "unknown": unknown}
             # Every repo was empty (nothing to protect): not applicable. Unreachable repos stay an error.
-            return {"status": "not_applicable" if unknown == 0 else "error", "value": value}
+            if unknown == 0:
+                return {"status": "not_applicable", "value": value}
+            return {"status": "error", "value": value, "unread": unknown == len(repos)}
         compliant = protected == evaluable
         value = _with_repos({"checked": checked, "protected": protected, "unknown": unknown}, owner, unprotected)
         if compliant and unknown > 0:
@@ -424,6 +428,8 @@ class DependabotAlertsCheck(Check):
         remediation="Resolve or dismiss open Dependabot alerts, prioritizing critical and high severity.",
     )
 
+    reads_each_repo = True
+
     def run(
         self,
         owner: str,
@@ -473,7 +479,7 @@ class DependabotAlertsCheck(Check):
         if disabled == len(repos):
             return {"status": "not_applicable", "value": counts}
         if forbidden and forbidden + disabled == len(repos):
-            return {"status": "error", "value": counts}
+            return {"status": "error", "value": counts, "unread": forbidden == len(repos)}
         compliant = counts["critical"] == 0 and counts["high"] == 0
         if compliant and forbidden > 0:
             # A clean result from only the reachable repos must not be reported as "pass";
@@ -489,6 +495,8 @@ class CodeScanningCheck(Check):
         severity="medium",
         remediation="Resolve open code scanning alerts surfaced by CodeQL or a connected SAST tool.",
     )
+
+    reads_each_repo = True
 
     def run(
         self,
@@ -539,7 +547,7 @@ class CodeScanningCheck(Check):
         if disabled == total_repos:
             return {"status": "not_applicable", "value": value}
         if forbidden and forbidden + disabled == total_repos:
-            return {"status": "error", "value": value}
+            return {"status": "error", "value": value, "unread": forbidden == total_repos}
         compliant = open_count == 0
         if compliant and forbidden > 0:
             # Same as DependabotAlertsCheck: don't report "pass" while some repos are unknown.
@@ -554,6 +562,8 @@ class DefaultBranchNoForcePushCheck(Check):
         severity="high",
         remediation="Disable 'Allow force pushes' in the default branch's protection rules.",
     )
+
+    reads_each_repo = True
 
     def run(
         self,
@@ -607,7 +617,9 @@ class DefaultBranchNoForcePushCheck(Check):
         value = {"repos_checked": checked, "force_push_allowed": force_push_allowed, "unknown": unknown}
         if checked == 0:
             # No repo evaluated: all empty (nothing to protect) is not applicable, unreachable is an error.
-            return {"status": "not_applicable" if unknown == 0 else "error", "value": value}
+            if unknown == 0:
+                return {"status": "not_applicable", "value": value}
+            return {"status": "error", "value": value, "unread": unknown == len(repos)}
         compliant = force_push_allowed == 0
         if compliant and unknown > 0:
             # Same as DependabotAlertsCheck: a clean result from only the reachable repos is not a pass.

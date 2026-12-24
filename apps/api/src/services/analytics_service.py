@@ -104,5 +104,6 @@ def get_overview(
         "repo_count": report["repo_count"],
         "excluded_repos": report.get("excluded_repos", []),
         "repo_list_failed": report.get("repo_list_failed", False),
+        "repo_reads_failed": report.get("repo_reads_failed", False),
         "checks": checks,
     }
