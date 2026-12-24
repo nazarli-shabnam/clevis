@@ -235,6 +235,22 @@ Tear down afterward with `docker compose -f docker-compose.yml -f docker-compose
 
 `docker-compose.ci.yml` is a CI-only override — the base `docker-compose.yml` deliberately has no host port bindings (Traefik-only, production security posture), so this override publishes `api:8080` and `ui:3000` to the runner for Playwright to reach.
 
+## Contributing with an AI agent
+
+AI coding agents are welcome here. In addition to the rules in this file, they follow [AGENTS.md](AGENTS.md); read it before starting, especially its [Guardrails for AI Agents](AGENTS.md#guardrails-for-ai-agents):
+
+- [Guardrail 1: Migrations require deliberate care, never rushed](AGENTS.md#1-migrations-require-deliberate-care-never-rushed)
+- [Guardrail 2: Don't fabricate facts](AGENTS.md#2-dont-fabricate-facts)
+- [Guardrail 3: Other irreversible actions require explicit confirmation](AGENTS.md#3-other-irreversible-actions-require-explicit-confirmation)
+- [Guardrail 4: Don't scope-creep](AGENTS.md#4-dont-scope-creep)
+- [Guardrail 5: Complete setup before your first commit or push](AGENTS.md#5-complete-setup-before-your-first-commit-or-push)
+
+Before starting, comment `taking this` on the issue so two agents do not duplicate the work. Small, well-scoped tasks use the [agent task template](.github/ISSUE_TEMPLATE/agent_task.md); if a task needs a migration, a secret, or an architectural decision, stop and comment on the issue instead of widening the scope.
+
+**Never bypass hooks.** AI agents must not commit with `--no-verify`, set `HUSKY=0`, or edit `.husky/`. The `--no-verify` exception in [Git hooks (Husky)](#git-hooks-husky) does not apply to agents: before your first commit, run [Initial setup](#initial-setup) (its root `npm ci` registers the hooks) and complete the one-time setup in [guardrail 5](AGENTS.md#5-complete-setup-before-your-first-commit-or-push), including a filled-in `.env` and a reachable Postgres before your first push; fix a failing hook instead of skipping it.
+
+In the PR description, give a detailed explanation of what changed and why, for every change included, and follow the [AI Attribution Policy](AGENTS.md#ai-attribution-policy). Run the verify command from the issue and paste its output into the PR description.
+
 ## Pull requests
 
 - Open a PR against the branch your maintainers use as the integration target (often `main`).
