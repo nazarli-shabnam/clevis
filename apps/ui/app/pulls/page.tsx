@@ -332,12 +332,12 @@ function PullRequestsView() {
     [loadedRows, sort, authorFilter, statusFilter, staleDays, minuteTick],
   )
   const pullsKey = useMemo(
-    () => filteredPulls.map((p) => `${p.repo}#${p.number}`).join(","),
-    [filteredPulls],
+    () => filteredPulls.map((p) => `${p.repo}#${p.number}:${pullStatus(p, staleDays)}`).join(","),
+    [filteredPulls, staleDays],
   )
-  // Keep array identity across minute ticks when the visible rows are unchanged so DataTable does not reset to page 1.
+  // Keep array identity across minute ticks when visible rows and statuses are unchanged so DataTable does not reset to page 1.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const pulls = useMemo(() => filteredPulls, [pullsKey])
+  const pulls = useMemo(() => filteredPulls, [pullsKey, loadedRows])
   const failedRepos = pullsQuery.data?.failedRepos ?? []
   const isLoading = reposQuery.isLoading || (reposQuery.isSuccess && pullsQuery.isLoading)
 

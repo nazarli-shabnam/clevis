@@ -755,9 +755,8 @@ describe("PullRequestsPage", () => {
       // Advance past a minute boundary and trigger a re-render via the author filter or nudge panel
       now = baseTime + 2 * 60_000;
       fireEvent.click(screen.getByRole("button", { name: /nudge stale prs/i }));
-      await waitFor(() => {
-        expect(screen.getByText(/Page 2 of 2 \u00b7 60 total/)).toBeInTheDocument();
-      });
+      await screen.findByText(/No pull requests need a nudge right now\./);
+      expect(screen.getByText(/Page 2 of 2 \u00b7 60 total/)).toBeInTheDocument();
     });
 
     it("shows a PR under 'Stale only' once it crosses the stale threshold", async () => {
