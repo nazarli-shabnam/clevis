@@ -655,3 +655,12 @@ def test_list_installations_refuses_a_listing_longer_than_max_pages(app_configur
     with patch("src.services.github_app.httpx.Client", return_value=client):
         with pytest.raises(ValueError):
             github_app.list_installations(max_pages=2)
+
+
+def test_app_snapshot_skips_the_database_when_the_environment_has_everything(monkeypatch):
+    monkeypatch.setattr(settings, "github_app_id", _APP_ID)
+    monkeypatch.setattr(settings, "github_app_private_key", SecretStr("env-key"))
+    monkeypatch.setattr(settings, "github_app_slug", "env-app")
+    credentials = github_app.github_app_credentials
+    monkeypatch.setattr(credentials, "stored", MagicMock(side_effect=AssertionError("read the database")))
+    assert credentials.app_snapshot() == (_APP_ID, "env-key", "env-app")

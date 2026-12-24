@@ -112,12 +112,15 @@ def slug() -> str | None:
 
 def app_snapshot() -> tuple[str | None, str | None, str | None]:
     """``(app_id, private_key, slug)`` from one read of the stored row, so an App replaced in between cannot
-    pair one App's slug with another's key."""
+    pair one App's slug with another's key. The row is not read when the environment supplies all three."""
+    env = (settings.github_app_id, _secret(settings.github_app_private_key), settings.github_app_slug)
+    if all(env):
+        return env
     s = stored()
     return (
-        settings.github_app_id or (s.app_id if s else None),
-        _secret(settings.github_app_private_key) or (s.private_key if s and s.private_key else None),
-        settings.github_app_slug or (s.slug if s else None),
+        env[0] or (s.app_id if s else None),
+        env[1] or (s.private_key if s and s.private_key else None),
+        env[2] or (s.slug if s else None),
     )
 
 
