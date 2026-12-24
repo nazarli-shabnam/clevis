@@ -218,10 +218,17 @@ describe("ReposPage filters", () => {
     await loadReposByHand();
     expect(reposOwnersMock).not.toHaveBeenCalled();
     expect(visibleNames()).toEqual([]);
-    expect(screen.getByRole("button", { name: "Check protection" })).toBeDisabled();
+    const check = screen.getByRole("button", { name: "Check protection" });
+    expect(check).toBeDisabled();
+    const message = "Owner filtering is unavailable for personal accounts. Clear the owner filter to see your repositories.";
+    expect(screen.getByText(message)).toBeInTheDocument();
+    expect(check).toHaveAttribute("title", message);
     expect(new URLSearchParams(window.location.search).get("owner")).toBe("@acme/web");
     fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
     await waitFor(() => expect(visibleNames()).toEqual(["api"]));
+    expect(check).toBeEnabled();
+    expect(check).not.toHaveAttribute("title");
+    expect(screen.queryByText(message)).not.toBeInTheDocument();
   });
 
   it("retains the owner when the loaded list is shorter than the reported total", async () => {
@@ -233,7 +240,10 @@ describe("ReposPage filters", () => {
     await screen.findByRole("option", { name: "@other/team" });
     expect(new URLSearchParams(window.location.search).get("owner")).toBe("@acme/web");
     expect(visibleNames()).toEqual([]);
-    expect(screen.getByRole("button", { name: "Check protection" })).toBeDisabled();
+    expect(screen.getByText(/Owner data is incomplete/)).toBeInTheDocument();
+    const check = screen.getByRole("button", { name: "Check protection" });
+    expect(check).toHaveAttribute("title", expect.stringMatching(/Waiting for a matching owner/));
+    expect(check).toBeDisabled();
   });
 
   it("keeps the shared owner when a successful scan only covers some repositories", async () => {

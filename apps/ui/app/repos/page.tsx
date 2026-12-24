@@ -428,6 +428,9 @@ function ReposView() {
   const ownerData = personalAccount ? undefined : ownersQuery.data
   const ownerMap = useMemo(() => Object.assign(Object.create(null) as Record<string, string[]>, ownerData), [ownerData]) // no prototype: a repo named "constructor" must not find an inherited member
   const ownerNames = useMemo(() => [...new Set(Object.values(ownerMap).flat())].sort(), [ownerMap])
+  const personalOwnerMessage = personalAccount
+    ? "Owner filtering is unavailable for personal accounts. Clear the owner filter to see your repositories."
+    : undefined
   // The sweep excludes archived repos. Every active repo needs an entry, even if empty.
   const ownerUnavailable = filters.owner !== "" && !ownerNames.includes(filters.owner)
   useEffect(() => {
@@ -694,7 +697,9 @@ function ReposView() {
                   size="sm"
                   variant="outline"
                   disabled={checkingProtection || ownerUnavailable}
-                  title={ownerUnavailable ? "Waiting for a matching owner. Clear filters to check all owners." : undefined}
+                  title={ownerUnavailable
+                    ? personalOwnerMessage ?? "Waiting for a matching owner. Clear filters to check all owners."
+                    : undefined}
                   onClick={checkProtection}
                 >
                   {protectionProgress
@@ -773,7 +778,7 @@ function ReposView() {
               <div className="px-4 py-8">
                 <p className="text-sm text-muted-foreground">
                   {ownerUnavailable
-                    ? "Owner data is incomplete. Clear the owner filter to see other repositories."
+                    ? personalOwnerMessage ?? "Owner data is incomplete. Clear the owner filter to see other repositories."
                     : <>No repositories match{search || filtersActive ? " your filters" : ""}</>}
                 </p>
               </div>
