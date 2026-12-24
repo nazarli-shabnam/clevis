@@ -324,6 +324,19 @@ describe("SinceLastVisitCard", () => {
     await waitFor(() => expect(screen.getByText("2 new critical alerts, 1 score drop")).toBeInTheDocument());
   });
 
+  it("says how many unread notifications are beyond the loaded page", async () => {
+    const items = Array.from({ length: 50 }, (_, i) => item(`j${i}`, "job_failed"));
+    feedMock.mockResolvedValue({ ...feed(items), unread_count: 137 });
+    wrap(<SinceLastVisitCard />);
+    expect(await screen.findByText("50 failed jobs and 87 more")).toBeInTheDocument();
+  });
+
+  it("shows the total when no unread item is on the loaded page", async () => {
+    feedMock.mockResolvedValue({ ...feed([item("a", "job_failed", true)]), unread_count: 3 });
+    wrap(<SinceLastVisitCard />);
+    expect(await screen.findByText("3 unread notifications")).toBeInTheDocument();
+  });
+
   it("links to the first unread item rather than always to Security", async () => {
     feedMock.mockResolvedValue(feed([item("a", "job_failed", false, { href: "/settings/org/acme/activity" })]));
     wrap(<SinceLastVisitCard />);
