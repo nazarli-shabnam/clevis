@@ -10,7 +10,7 @@ import { EmptyStateNoAccount } from "@/components/empty-state"
 import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
-import { Warning, Key, CircleNotch, Lock, Star, GitPullRequest, ArrowSquareOut, DownloadSimple } from "@phosphor-icons/react"
+import { Warning, Key, CircleNotch, Lock, PushPin, Star, GitPullRequest, ArrowSquareOut, DownloadSimple } from "@phosphor-icons/react"
 import { api } from "@/lib/api/client"
 import { useActiveScope } from "@/lib/active-scope"
 import { useAuth } from "@/lib/auth-context"
@@ -40,6 +40,7 @@ import {
   type RepoFilters,
   type ScoreMap,
 } from "@/lib/repo-filters"
+import { isPinned, pinnedFirst, readPinnedRepos, togglePinnedRepo } from "@/lib/pinned-repos"
 import type { InstallationMeta, RepoSecurityResponse, RepoSummary } from "@/lib/api/types"
 
 type SortKey = RepoSort
@@ -164,6 +165,8 @@ function RepoRow({
   token,
   selected,
   onToggle,
+  pinned,
+  onTogglePin,
   protection,
   owners,
   score,
@@ -174,6 +177,8 @@ function RepoRow({
   token: string
   selected: boolean
   onToggle: () => void
+  pinned: boolean
+  onTogglePin: () => void
   protection?: RepoSecurityResponse["branch_protection"]
   owners?: string[]
   score?: RepoScore
@@ -187,6 +192,16 @@ function RepoRow({
       </td>
       <td className="px-4 py-2.5 max-w-[16rem]">
         <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            aria-pressed={pinned}
+            aria-label={`${pinned ? "Unpin" : "Pin"} ${repo.name}`}
+            title={pinned ? "Unpin repository" : "Pin repository"}
+            onClick={onTogglePin}
+            className={`shrink-0 transition-colors ${pinned ? "text-primary" : "text-muted-foreground/50 hover:text-foreground"}`}
+          >
+            <PushPin className="size-3.5" weight={pinned ? "fill" : "regular"} />
+          </button>
           {repo.private && <Lock className="size-3 text-muted-foreground shrink-0" />}
           <Link
             href={`/repos/${encodeURIComponent(org)}~${encodeURIComponent(repo.name)}`}
@@ -358,6 +373,11 @@ function ReposView() {
   // see the edited values if the user types while the request is in flight.
   const [loadedOrg, setLoadedOrg] = useState("")
   const [loadedToken, setLoadedToken] = useState("")
+  // Pins belong to the loaded org and live in local storage, so they survive a reload.
+  const [pinned, setPinned] = useState<ReadonlySet<string>>(new Set())
+  useEffect(() => {
+    setPinned(readPinnedRepos(loadedOrg))
+  }, [loadedOrg])
 
   const listMutation = useMutation({
     mutationFn: (requestedToken: string) => api.repos.list(owner.trim(), requestedToken),
@@ -445,7 +465,7 @@ function ReposView() {
   const filteredRepos = filterRepos(searchMatches, effectiveFilters, Date.now(), protection, ownerMap)
   const scoresLoaded = scoredCounts !== null
   // "Worst 10" keeps the lowest-scoring of whatever the other filters leave.
-  const repos = sortRepos(worstOnly && scoresLoaded ? worstRepos(filteredRepos, scores) : filteredRepos, sort, scores)
+  const repos = pinnedFirst(sortRepos(worstOnly && scoresLoaded ? worstRepos(filteredRepos, scores) : filteredRepos, sort, scores), pinned, (r) => r.name)
   const filtersActive = hasActiveRepoFilters(effectiveFilters)
 
   // Protection is one GitHub call per repo, so it is fetched only on request, for the repos the
@@ -811,6 +831,8 @@ function ReposView() {
                         token={loadedToken}
                         selected={selected.has(r.name)}
                         onToggle={() => toggleRepo(r.name)}
+                        pinned={isPinned(pinned, r.name)}
+                        onTogglePin={() => setPinned(togglePinnedRepo(loadedOrg, r.name))}
                         protection={protection.get(r.name)}
                         owners={ownerMap[r.name]}
                         score={scores.get(r.name)}
