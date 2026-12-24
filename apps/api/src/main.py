@@ -151,14 +151,8 @@ app.add_exception_handler(CodedHTTPException, coded_http_exception_handler)
 
 
 async def _scan_all_errored_handler(_request: Request, _exc: ScanAllErrored) -> JSONResponse:
-    # Raised by scan_service.persist_scan for any scan route: nothing was assessed, so nothing was stored (#1384).
-    return JSONResponse(
-        status_code=502,
-        content={
-            "detail": "Every scored check errored (expired or revoked token, rate limit or a GitHub outage), so "
-            "the scan was not stored and the previous score stays. Check the GitHub token and try again later."
-        },
-    )
+    # Raised by scan_service.persist_scan for any scan route: GitHub could not be read, so nothing was stored.
+    return JSONResponse(status_code=502, content={"detail": ScanAllErrored.detail})
 
 
 app.add_exception_handler(ScanAllErrored, _scan_all_errored_handler)
