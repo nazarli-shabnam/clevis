@@ -1183,7 +1183,11 @@ export const api = {
     manifest: (body: { ui_origin: string; organization?: string; read_only?: boolean; name?: string; replace?: boolean }) =>
       post<GithubAppManifest>("/github-app/manifest", body),
     convert: (body: { code: string; state: string }) =>
-      post<{ slug: string; app_id: string }>("/github-app/manifest/convert", body),
+      post<{ slug: string; name: string | null; owner_login: string | null; pending: string }>(
+        "/github-app/manifest/preview",
+        body,
+      ),
+    confirm: (pending: string) => post<{ slug: string; app_id: string }>("/github-app/manifest/confirm", { pending }),
   },
   config: {
     getAll: () => get<Record<string, string>>("/config"),
