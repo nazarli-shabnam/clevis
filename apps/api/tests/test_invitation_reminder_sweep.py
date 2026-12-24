@@ -6,7 +6,7 @@ from unittest.mock import patch
 import pytest
 
 from src.core.db import User
-from src.repositories import invitation_repo, org_repo
+from src.repositories import invitation_repo, org_membership_repo, org_repo
 from src.services import invitation_reminder_sweep as sweep
 
 
@@ -52,6 +52,39 @@ def test_an_invitation_with_more_than_a_day_left_or_already_lapsed_is_left_alone
     assert not _run(db).called
     _expires_in(db, invitation, timedelta(hours=-1))
     assert not _run(db).called
+
+
+def test_only_the_non_member_is_reminded_once(db, invitation, caplog):
+    member = User(id=4, email="existing@example.com", name=None, password_hash=None, is_workspace_admin=False, email_verified=True)
+    db.add(member)
+    db.commit()
+    org_membership_repo.get_or_create(db, org_id=invitation.org_id, user_id=member.id, role="member")
+    existing = invitation_repo.create(db, invitation.org_id, member.email, invitation.invited_by_user_id)
+    _expires_in(db, existing, timedelta(hours=12))
+    _expires_in(db, invitation, timedelta(hours=12))
+
+    first = _run(db)
+    second = _run(db)
+
+    first.assert_called_once()
+    assert first.call_args.args[0] == invitation.email
+    second.assert_not_called()
+    assert not any(record.exc_info for record in caplog.records if record.name == sweep.__name__)
+    db.refresh(existing)
+    assert existing.reminder_sent_at is not None
+
+
+def test_a_failed_membership_lookup_does_not_stop_the_next_reminder(db, invitation):
+    other = invitation_repo.create(db, invitation.org_id, "other@example.com", invitation.invited_by_user_id)
+    _expires_in(db, invitation, timedelta(hours=12))
+    _expires_in(db, other, timedelta(hours=12))
+
+    with patch.object(invitation_repo, "existing_member_note", side_effect=[RuntimeError("lookup failed"), None]) as lookup:
+        send = _run(db)
+
+    assert lookup.call_count == 2
+    send.assert_called_once()
+    assert send.call_args.args[0] == lookup.call_args_list[1].args[2]
 
 
 def test_nothing_is_sent_or_stamped_without_smtp(db, invitation):
