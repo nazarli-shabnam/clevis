@@ -68,8 +68,8 @@ def org_scope_filter(org_login: str, org_tenant_id: int):
     """SQL filter for the scans that belong to a Clevis org: ``org_login``'s scans that are stored
     under the org's tenant, or that were run by a current member of it.
 
-    ``scan_results`` reads are ``USING (true)`` (migration 0033), so neither RLS nor the owner string
-    alone stops another tenant's row with the same ``owner``: ``POST /me/analytics/overview`` accepts
+    ``scan_results`` RLS (migration 0122) also shows a member's own-tenant scans to their org, and is inert for a
+    superuser, so neither it nor the owner string alone stops another tenant's row with the same ``owner``: ``POST /me/analytics/overview`` accepts
     any owner login the caller has a token for. The member clause covers scans a member ran through
     that personal route before they were stored under the org tenant; rows from non-members never
     match, and neither do a member's scans from before they joined (run with their own token, possibly
@@ -117,8 +117,8 @@ def list_recent(
             else own_scans_filter(scanned_by_user_id, personal_tenant_id)
         )
     if tenant_id is not None:
-        # Explicit, not left to RLS: scan_results reads are USING (true), and with RLS inert (default
-        # superuser deployment) another tenant's scan of the same owner login would otherwise count
+        # Explicit, not left to RLS: scan_results RLS also shows members' own-tenant scans, and with RLS
+        # inert (a superuser connection) another tenant's scan of the same owner login would otherwise count
         # as "the previous scan".
         query = query.filter(ScanResult.tenant_id == tenant_id)
     if since is not None:

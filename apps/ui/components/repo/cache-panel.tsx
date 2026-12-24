@@ -1,8 +1,8 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useState } from "react"
 import { Time } from "@/components/time"
-import { useMutation, useQuery } from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import Link from "next/link"
 import { Input } from "@/components/ui/input"
 import { Field, FieldLabel } from "@/components/ui/field"
@@ -13,7 +13,8 @@ import { toast } from "@/components/ui/toast"
 import { Warning, Eye, Key, CircleNotch, Trash } from "@phosphor-icons/react"
 import { api } from "@/lib/api/client"
 import { useAuth } from "@/lib/auth-context"
-import { shouldApplyResolvedToken } from "@/lib/token-resolve"
+import { useSavedToken } from "@/lib/use-saved-token"
+import { invalidateTokens } from "@/lib/query-invalidation"
 import { BarGroupChart } from "@/components/charts/bar-group-chart"
 import { CHART_COLORS } from "@/lib/charts/theme"
 import { formatBytes, classifyStaleness, stalenessColor } from "@/lib/format"
@@ -24,18 +25,14 @@ import type { CacheEntry, InstallationMeta, JobOut, MyOrgMembership } from "@/li
 interface CachePanelProps {
   owner: string
   repo: string
-  // The repo detail page keeps this panel mounted behind all tabs, so this defers token
-  // resolution until the tab is opened. Defaults to true for the standalone /cache route.
-  active?: boolean
 }
 
 const QUEUED_STALL_MS = 2 * 60_000
 
 /** Actions-cache list/clear UI for the /repos/{repo}/cache route and the repo detail tab. */
-export function CachePanel({ owner, repo, active = true }: CachePanelProps) {
+export function CachePanel({ owner, repo }: CachePanelProps) {
   const { user } = useAuth()
   const [token, setToken] = useState("")
-  const [tokenSaved, setTokenSaved] = useState(false)
   const [confirmOpen, setConfirmOpen] = useState(false)
   // Enqueued job id after a real clear, polled so we report the actual outcome.
   const [jobId, setJobId] = useState<number | null>(null)
@@ -65,39 +62,6 @@ export function CachePanel({ owner, repo, active = true }: CachePanelProps) {
   const hasInstallationForOwner =
     installs.some((i) => i.account_login === owner) || (orgInstallsQuery.data?.length ?? 0) > 0
 
-  const resolveMutation = useMutation({
-    mutationFn: (org: string) => api.tokens.resolve(org),
-    onSuccess: (data, org) => {
-      // Skip a legacy saved token once an installation covers this owner: the token field is
-      // hidden then, and the saved token would silently override the installation-token path.
-      if (shouldApplyResolvedToken(org, owner) && !hasInstallationForOwner) {
-        setToken(data.token)
-        setTokenSaved(true)
-      }
-    },
-    onError: () => setTokenSaved(false),
-  })
-
-  // Resolve at most once per owner, deferred until the panel is active, but not on every
-  // tab revisit, which would wipe out whatever the user typed meanwhile.
-  const resolvedForOwnerRef = useRef(false)
-
-  useEffect(() => {
-    resolvedForOwnerRef.current = false
-    if (owner) {
-      setToken("")
-      setTokenSaved(false)
-    }
-  }, [owner])
-
-  useEffect(() => {
-    if (owner && active && !resolvedForOwnerRef.current) {
-      resolvedForOwnerRef.current = true
-      resolveMutation.mutate(owner)
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [owner, active])
-
   // Reset stale table/result data and any open confirm dialog when owner/repo changes.
   useEffect(() => {
     listMutation.reset()
@@ -109,9 +73,26 @@ export function CachePanel({ owner, repo, active = true }: CachePanelProps) {
   }, [owner, repo])
 
 
+  // A saved token is used by the API when the field is empty; an installation takes precedence over it.
+  const hasSavedToken = useSavedToken(owner)
+  const tokenSaved = hasSavedToken && !hasInstallationForOwner && !token
+
+  // A typed token belongs to the owner it was typed for.
+  useEffect(() => {
+    setToken("")
+  }, [owner])
+
+  const queryClient = useQueryClient()
   const saveTokenMutation = useMutation({
-    mutationFn: () => api.tokens.upsert(owner, token.trim()),
-    onSuccess: () => setTokenSaved(true),
+    mutationFn: async () => {
+      await api.tokens.upsert(owner, token.trim())
+      return token
+    },
+    onSuccess: (saved) => {
+      // Keeps a token typed while this one was saving.
+      setToken((current) => (current === saved ? "" : current))
+      invalidateTokens(queryClient)
+    },
   })
 
   const listMutation = useMutation({
@@ -233,7 +214,7 @@ export function CachePanel({ owner, repo, active = true }: CachePanelProps) {
                 placeholder="ghp_... (leave blank to use the connected GitHub App)"
                 type="password"
                 value={token}
-                onChange={(e) => { setToken(e.target.value); setTokenSaved(false) }}
+                onChange={(e) => setToken(e.target.value)}
                 className="font-mono"
               />
             </Field>

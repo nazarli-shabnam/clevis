@@ -802,3 +802,36 @@ def test_github_signup_is_limited_to_the_allowed_domains_unless_invited(db):
     with pytest.raises(RegistrationDisabled):
         find_or_create_user(db, _identity(github_user_id=2004, login="eve", email="eve@other.example"))
     assert ok.email == "ann@corp.example" and invited.email_verified is True
+
+
+def test_a_disabled_unverified_account_is_not_replaced_by_a_github_sign_in():
+    from datetime import datetime, timezone
+
+    from src.services.account_deletion import is_unclaimed_registration
+
+    user = User(email="x@example.com", email_verified=False, is_workspace_admin=False, github_user_id=None)
+    assert is_unclaimed_registration(user) is True
+    user.disabled_at = datetime.now(timezone.utc)
+    assert is_unclaimed_registration(user) is False
+
+
+def test_an_unverified_account_cannot_start_a_github_link(gh_client, db, oauth_configured):
+    user = _password_user(db)
+    user.email_verified = False
+    db.commit()
+    resp = _start_link(gh_client, user)
+    assert resp.status_code == 409 and "Verify your email" in resp.json()["detail"]
+
+
+def test_a_link_is_refused_if_the_account_is_no_longer_verified_at_the_callback(gh_client, db, oauth_configured):
+    user = _password_user(db)
+    state = _link_state(_start_link(gh_client, user))
+    user.email_verified = False
+    db.commit()
+
+    resp, sync = _finish_link(gh_client, state)
+
+    assert resp.headers["location"].endswith("github_link_error=unverified")
+    db.refresh(user)
+    assert user.github_user_id is None
+    sync.assert_not_called()

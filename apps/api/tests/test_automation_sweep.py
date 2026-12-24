@@ -363,9 +363,7 @@ def test_a_run_longer_than_the_in_progress_window_is_not_started_again_by_anothe
     assert automation_sweep._due_since(db, auto, org.tenant_id, "daily", now) is None
 
     # Without the heartbeat the same run looks dead and is picked up again.
-    db.execute(text("DELETE FROM audit_logs WHERE action = :a AND tenant_id = :t"), {"a": f"{auto.name}.scheduled_running", "t": org.tenant_id})
-    db.commit()
-    assert automation_sweep._due_since(db, auto, org.tenant_id, "daily", now) is not None
+    assert automation_sweep._due_since(db, auto, org.tenant_id, "daily", now + window) is not None
 
 
 def test_a_running_scheduled_run_records_a_heartbeat_from_its_own_session(db, org, monkeypatch):
@@ -434,10 +432,8 @@ def test_a_failed_scheduled_run_alerts_automation_failed_destinations_once_a_day
     with stack, patch("src.services.automation_sweep.notifications.notify_scheduled_automation_failed") as alert:
         run_automation_sweep(db)
         # The retry window (6 h) passes and the run fails again: still the same day, so no second message.
-        set_session_tenant(db, org.tenant_id)  # audit_logs RLS: an UPDATE outside the tenant matches nothing
-        db.execute(text("UPDATE audit_logs SET created_at = created_at - interval '7 hours' WHERE action LIKE '%.scheduled_failed'"))
-        db.commit()
-        run_automation_sweep(db)
+        with patch.object(automation_sweep, "FAILURE_RETRY", timedelta(0)):
+            run_automation_sweep(db)
     assert [c.args[3:6] for c in alert.call_args_list if c.args[3] == "PR nudge"] == [("PR nudge", 1, "NoGitHubTokenAvailable")]
     assert _alerts_sent(db, org) == ["pr_nudge.failure_alerted"]
 

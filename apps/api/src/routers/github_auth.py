@@ -230,6 +230,9 @@ def github_link_start(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"This account is already linked to GitHub (@{row.github_login}).",
         )
+    if not row.email_verified:
+        # Anyone can register someone else's address; a link on such a row would outlive the real owner's takeover.
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Verify your email address before linking GitHub.")
     # The session that started the flow, by the id it carries (require_auth has already verified the token): the
     # callback refuses the link if that session was logged out meanwhile.
     presented = request.headers.get("authorization", "")
@@ -302,6 +305,8 @@ def _complete_link(
         return _ui_settings_redirect("github_link_error=session")
     if session_jti and db.get(RevokedToken, session_jti) is not None:
         return _ui_settings_redirect("github_link_error=session")
+    if not user.email_verified:
+        return _ui_settings_redirect("github_link_error=unverified")
     if user.github_user_id is not None and user.github_user_id != identity.github_user_id:
         # A different GitHub identity cannot replace the linked one: unlink first (POST /auth/github/unlink).
         return _ui_settings_redirect("github_link_error=other_account")
