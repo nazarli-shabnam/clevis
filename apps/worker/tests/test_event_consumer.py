@@ -1334,6 +1334,22 @@ def test_touch_heartbeat_swallows_oserror(monkeypatch):
     event_consumer._touch_heartbeat()  # must not raise
 
 
+def test_remember_error_caps_and_redacts(monkeypatch):
+    monkeypatch.setattr(event_consumer, "_LAST_ERRORS_MAX", 2)
+    event_consumer._last_errors.clear()
+    token = "ghp_" + "a" * 36
+    try:
+        event_consumer._remember_error("1-0", RuntimeError("first failure"))
+        event_consumer._remember_error("2-0", RuntimeError("second failure"))
+        event_consumer._remember_error("3-0", RuntimeError(f"third failure with {token}"))
+
+        assert list(event_consumer._last_errors) == ["2-0", "3-0"]
+        assert token not in event_consumer._last_errors["3-0"]
+        assert "[redacted]" in event_consumer._last_errors["3-0"]
+    finally:
+        event_consumer._last_errors.clear()
+
+
 def test_sweep_pending_with_nothing_pending_is_a_noop(pg_conn, redis_client):
     conn, _state = pg_conn
     event_consumer._ensure_group(redis_client)
