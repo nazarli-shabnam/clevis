@@ -35,7 +35,7 @@ from src.services.backfill_service import ALERT_SYNC_TTL
 from src.services.analytics_service import get_account_type
 from src.services.github_client import GitHubClient, github_error as _github_error, list_owner_repos
 from src.services.github_paths import quote_branch
-from src.services.token_resolution import NoGitHubTokenAvailable, resolve_owner_token
+from src.services.token_resolution import InsufficientOrgRole, NoGitHubTokenAvailable, resolve_owner_token
 
 router = APIRouter()
 
@@ -366,7 +366,13 @@ def personal_secret_scanning(
     x_github_token: str | None = Header(default=None),
 ):
     try:
-        token = resolve_owner_token(db, user_id=user.id, owner=owner, client_token=x_github_token)
+        # Admin only, as GitHub itself restricts these: a Clevis member may have no GitHub access to the repo at
+        # all, and the App's token would show them every alert anyway.
+        token = resolve_owner_token(
+            db, user_id=user.id, owner=owner, client_token=x_github_token, min_role="admin"
+        )
+    except InsufficientOrgRole as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
     except NoGitHubTokenAvailable as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 

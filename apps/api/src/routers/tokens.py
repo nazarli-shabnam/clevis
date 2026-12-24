@@ -3,20 +3,20 @@ Saved-token CRUD.
 
 Tokens are Fernet-encrypted at rest using JOB_SECRET_KEY (same key as jobs).
 The GET /tokens endpoint intentionally never returns raw tokens — only metadata
-(org name, label, created_at). The UI uses PUT to upsert and DELETE to remove.
+(org name, label, created_at). The UI uses PUT to upsert and DELETE to remove. Nothing returns a stored token:
+the API uses it itself (services/token_resolution.py).
 """
 
 from datetime import datetime
 from typing import Annotated
 
-from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, Depends, HTTPException, Path
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from sqlalchemy import func, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from src.core._crypto import decrypt_job_token, encrypt_job_token
+from src.core._crypto import encrypt_job_token
 from src.core.auth import UserOut, require_workspace_admin
 from src.core.config import settings
 from src.core.db import SavedToken, get_db
@@ -57,14 +57,6 @@ class UpsertTokenRequest(BaseModel):
         if len(v.get_secret_value()) > _MAX_TOKEN_LEN:
             raise ValueError(f"token must be at most {_MAX_TOKEN_LEN} characters")
         return v
-
-
-class VerifyTokenRequest(BaseModel):
-    org: Owner
-
-
-class VerifyTokenResponse(BaseModel):
-    token: str
 
 
 @router.get("", response_model=list[TokenMeta])
@@ -189,34 +181,6 @@ def _save_token(db: Session, org: str, body: UpsertTokenRequest, user: UserOut) 
     check_saved_token(db, row)
     db.refresh(row)
     return TokenMeta.model_validate(row)
-
-
-@router.post("/resolve", response_model=VerifyTokenResponse)
-def resolve_token(
-    body: VerifyTokenRequest,
-    db: Session = Depends(get_db),
-    user: UserOut = Depends(require_workspace_admin),
-) -> VerifyTokenResponse:
-    """Decrypt and return the saved token for an org. Returns raw secret — workspace admin only."""
-    row = _find_saved_token(db, body.org)
-    if not row:
-        raise HTTPException(status_code=404, detail="No saved token for this org")
-    try:
-        raw = decrypt_job_token(
-            row.encrypted_token,
-            settings.job_secret_key.get_secret_value(),
-        )
-    except InvalidToken:
-        # Saved under a different JOB_SECRET_KEY (rotated, or a restored database): say so instead of a bare 500.
-        raise HTTPException(
-            status_code=409,
-            detail="The saved token cannot be decrypted with the current JOB_SECRET_KEY. Save the token again.",
-        )
-    # row.tenant_id is best-effort -- falls back to the acting admin's own personal tenant
-    # when the saved token predates a matching Org, so this write always has a real tenant_id.
-    tenant_id = row.tenant_id or tenant_repo.ensure_personal_tenant(db, user.id).id
-    audit_repo.write(db, user.email, "token.resolve", body.org, {}, tenant_id=tenant_id)
-    return VerifyTokenResponse(token=raw)
 
 
 @router.delete("/{org}", status_code=204)

@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const tokensResolveMock = vi.fn();
+const tokensListMock = vi.fn();
 const tokensUpsertMock = vi.fn();
 const cacheListMock = vi.fn();
 const cacheClearMock = vi.fn();
@@ -24,7 +24,7 @@ vi.mock("@/lib/auth-context", () => ({
 vi.mock("@/lib/api/client", () => ({
   api: {
     tokens: {
-      resolve: (...args: unknown[]) => tokensResolveMock(...args),
+      list: (...args: unknown[]) => tokensListMock(...args),
       upsert: (...args: unknown[]) => tokensUpsertMock(...args),
     },
     cache: {
@@ -65,14 +65,14 @@ function renderPage() {
 describe("CachePage", () => {
   beforeEach(() => {
     currentRepoParam = "acme~demo";
-    tokensResolveMock.mockReset();
+    tokensListMock.mockReset();
     tokensUpsertMock.mockReset();
     cacheListMock.mockReset();
     cacheClearMock.mockReset();
     jobsGetMock.mockReset();
     orgsMineMock.mockReset();
     orgsMineMock.mockResolvedValue([{ org_login: "acme", role: "admin" }]);
-    tokensResolveMock.mockRejectedValue(new Error("no saved token"));
+    tokensListMock.mockResolvedValue([]);
     jobsGetMock.mockResolvedValue({
       id: 42,
       job_type: "github.clear_actions_cache",
@@ -467,20 +467,23 @@ describe("CachePage", () => {
     expect(cacheClearMock).not.toHaveBeenCalled();
   });
 
-  it("auto-applies a resolved saved token and shows the saved badge", async () => {
-    tokensResolveMock.mockReset();
-    tokensResolveMock.mockResolvedValue({ token: "ghp_saved_1234567890123456789012" });
+  it("shows the saved badge for a saved token, without fetching it", async () => {
+    tokensListMock.mockReset();
+    tokensListMock.mockResolvedValue([{ org: "acme" }]);
 
     renderPage();
 
     await waitFor(() => expect(screen.getByText(/saved/i)).toBeInTheDocument());
+    expect(screen.getByPlaceholderText(/leave blank/i)).toHaveValue("");
   });
 
   it("lets the user type and save a token, then shows the saved badge", async () => {
     tokensUpsertMock.mockResolvedValue({ org: "acme", label: null, created_at: "", updated_at: "" });
 
+    tokensListMock.mockResolvedValueOnce([]).mockResolvedValue([{ org: "acme" }]);
+
     renderPage();
-    await waitFor(() => expect(tokensResolveMock).toHaveBeenCalled());
+    await waitFor(() => expect(tokensListMock).toHaveBeenCalled());
 
     fireEvent.change(screen.getByPlaceholderText(/leave blank/i), {
       target: { value: "ghp_manual_1234567890123456789012" },
@@ -497,7 +500,6 @@ describe("CachePage", () => {
     mockIsWorkspaceAdmin = false;
     try {
       renderPage();
-      await waitFor(() => expect(tokensResolveMock).toHaveBeenCalled());
       fireEvent.change(screen.getByPlaceholderText(/leave blank/i), {
         target: { value: "ghp_manual_1234567890123456789012" },
       });
@@ -513,7 +515,7 @@ describe("CachePage", () => {
     tokensUpsertMock.mockRejectedValue(new Error("Could not save token"));
 
     renderPage();
-    await waitFor(() => expect(tokensResolveMock).toHaveBeenCalled());
+    await waitFor(() => expect(tokensListMock).toHaveBeenCalled());
 
     fireEvent.change(screen.getByPlaceholderText(/leave blank/i), {
       target: { value: "ghp_manual_1234567890123456789012" },

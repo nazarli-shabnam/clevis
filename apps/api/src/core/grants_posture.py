@@ -1,8 +1,7 @@
 """Whether the restricted `clevis_api` database role can read every table the API's models map.
 
-Migrations only grant to `clevis_api` when the role already exists. An operator who creates it later (setting
-`API_DB_PASSWORD` on an existing deployment) gets whatever `docker/provision-api-role-existing-deployment.sh`
-lists, a hand-kept copy, so a table added by a later migration can be missing and the API fails with a late,
+Migrations only grant to `clevis_api` when the role already exists. A role created later gets whatever
+`src/cli/provision_db_roles.py` lists, a hand-kept copy, so a table added by a later migration can be missing and the API fails with a late,
 confusing "permission denied". Checking SELECT on every mapped table at startup turns that into one clear error.
 Only this role is checked: any other role (the superuser of the default deployment) is not restricted.
 """
@@ -26,7 +25,7 @@ _QUERY = text(
 
 ERROR = (
     "The database role 'clevis_api' cannot read these tables, so requests that touch them will fail with "
-    "'permission denied': %s. Re-run docker/provision-api-role-existing-deployment.sh against the database "
+    "'permission denied': %s. Re-run python -m src.cli.provision_db_roles as the database owner "
     "(see 'Enabling Row-Level Security enforcement' in docs/self-hosting.md)."
 )
 

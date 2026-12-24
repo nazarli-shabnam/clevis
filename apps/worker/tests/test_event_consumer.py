@@ -8,6 +8,8 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import os
+
 import psycopg
 import pytest
 import redis
@@ -20,6 +22,13 @@ from _crypto import encrypt_job_token
 from config import settings
 
 _DB_URL = settings.database_url.get_secret_value().replace("postgresql+psycopg://", "postgresql://")
+
+
+def _purge_audit_logs(where, params):
+    """Audit rows are append-only for the runtime roles (0122), so cleanup connects as the owner."""
+    url = os.environ.get("TEST_OWNER_DATABASE_URL", _DB_URL).replace("+psycopg", "")
+    with psycopg.connect(url, autocommit=True) as conn:
+        conn.execute(f"DELETE FROM audit_logs WHERE {where}", params)
 
 
 @pytest.fixture()
@@ -912,9 +921,9 @@ def test_organization_member_removed_revokes_github_sourced_membership_only(pg_c
         with conn.cursor() as cur:
             cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
             cur.execute("DELETE FROM memberships WHERE user_id = ANY(%s)", (user_ids,))
-            cur.execute("DELETE FROM audit_logs WHERE action = 'membership.github_revoked' AND target IN ('revoke-gh', 'revoke-inv')")
             cur.execute("DELETE FROM users WHERE id = ANY(%s)", (user_ids,))
         conn.commit()
+        _purge_audit_logs("action = 'membership.github_revoked' AND target IN ('revoke-gh', 'revoke-inv')", ())
 
 
 def test_organization_member_invited_is_a_noop_for_org_members(pg_conn, tenant_id):

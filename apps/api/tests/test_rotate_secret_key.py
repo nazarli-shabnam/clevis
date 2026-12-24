@@ -5,12 +5,12 @@ from contextlib import contextmanager
 import os
 
 import pytest
-from sqlalchemy import event
+from sqlalchemy import event, text
 
 from checks.crypto import decrypt_job_token, encrypt_job_token
 from src.cli import rotate_secret_key
 from src.core.config import settings
-from src.core.db import GitHubAppCredentials, NotificationDestination, SavedToken
+from src.core.db import GitHubAppCredentials, NotificationDestination, SavedToken, set_session_tenant
 from src.repositories import org_repo
 
 _OLD = "an-older-job-secret-key-0000000000000"
@@ -26,6 +26,9 @@ def cli(db, monkeypatch):
 
     @contextmanager
     def session():
+        # A new process starts with no tenant; the fixture's one transaction still holds the setup's.
+        db.info.pop("tenant_id", None)
+        db.execute(text("SELECT set_config('app.tenant_id', '', true)"))
         yield db
 
     monkeypatch.setattr("src.core.db.SessionLocal", session)
@@ -51,7 +54,12 @@ def stored(db):
         id=1, app_id="1", private_key_enc=encrypt_job_token("pem", _OLD),
         client_secret_enc=encrypt_job_token("cs", _OLD), webhook_secret_enc=None,
     )
-    db.add_all([saved, legacy, dest, creds])
+    # The row with no tenant goes in without one set, the others under theirs.
+    db.execute(text("SELECT set_config('app.tenant_id', '', true)"))
+    db.add(legacy)
+    db.flush()
+    set_session_tenant(db, org.tenant_id)
+    db.add_all([saved, dest, creds])
     db.commit()
     return saved, legacy, dest, creds
 
@@ -79,9 +87,12 @@ def test_report_mode_counts_what_it_would_do_and_changes_nothing(cli, stored, ca
 def test_apply_rewrites_every_stored_secret_with_the_current_key(cli, stored, db, capsys):
     saved, legacy, dest, creds = stored
     assert cli("--apply") == 0
+    tenant_id = dest.tenant_id
     db.expire_all()
-    assert _opens_with_current_key_only(saved.encrypted_token, "ghp_saved")
+    db.execute(text("SELECT set_config('app.tenant_id', '', true)"))  # each row is read under its own tenant
     assert _opens_with_current_key_only(legacy.encrypted_token, "ghp_legacy")
+    set_session_tenant(db, tenant_id)
+    assert _opens_with_current_key_only(saved.encrypted_token, "ghp_saved")
     assert _opens_with_current_key_only(dest.encrypted_url, "https://hooks.example.com/x")
     assert _opens_with_current_key_only(dest.encrypted_secret, "signing")
     assert _opens_with_current_key_only(creds.private_key_enc, "pem")

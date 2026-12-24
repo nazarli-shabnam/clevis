@@ -417,7 +417,7 @@ class SecretScanningPushProtection(Check):
         if not active:
             return {"status": "not_applicable", "value": {"enabled": 0, "total": 0}}
         enabled = unknown = 0
-        disabled: list[str] = []
+        disabled: list[dict] = []
         for repo in active:
             sec = repo.get("security_and_analysis")
             if not sec:
@@ -426,12 +426,12 @@ class SecretScanningPushProtection(Check):
             if (sec.get("secret_scanning_push_protection") or {}).get("status") == "enabled":
                 enabled += 1
             else:
-                disabled.append(repo["name"])
+                disabled.append(repo)
         total = enabled + len(disabled)
         value = {"enabled": enabled, "total": total}
         if unknown:
             value["unknown"] = unknown
-        value = _gh._with_repos(value, disabled)
+        value = _gh._with_repos(value, owner, disabled)
         if total == 0 or (not disabled and unknown):
             # A clean result from only the repos we could read (or from none of them) is not a pass.
             return {"status": "error", "value": value}
