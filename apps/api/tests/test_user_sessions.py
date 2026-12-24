@@ -354,8 +354,9 @@ def test_activity_survives_audit_payloads_that_are_not_the_expected_json(client,
     set_session_tenant(db, tenant.id)
     rows = db.query(AuditLog).filter(AuditLog.tenant_id == tenant.id, AuditLog.action.like("auth.%")).order_by(AuditLog.id).all()
     assert len(rows) >= 2
-    rows[0].payload = "not json{"
-    rows[1].payload = '["a list, not an object"]'
+    rows = [AuditLog(actor=rows[0].actor, action="auth.login", target=rows[0].target, tenant_id=tenant.id, payload=payload)
+            for payload in ("not json{", '["a list, not an object"]')]
+    db.add_all(rows)
     db.commit()
     set_session_tenant(db, tenant.id)
 

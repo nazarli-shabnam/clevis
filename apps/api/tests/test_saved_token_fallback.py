@@ -1,5 +1,5 @@
 """The saved-PAT fallback in token_resolution (#792): the server uses a workspace admin's saved token itself, so
-the browser no longer fetches the plaintext (and `token.resolve` is only audited for a deliberate reveal)."""
+the browser no longer fetches the plaintext (nothing returns it)."""
 
 import pytest
 from sqlalchemy import text
@@ -25,6 +25,8 @@ def _user(db, email: str, *, admin: bool) -> User:
 
 
 def _save(db, org: str = "Acme", token: str = "ghp_saved") -> None:
+    # The fixture's one transaction keeps the tenant its setup set; a real request's ends with the commit.
+    db.execute(text("SELECT set_config('app.tenant_id', '', true)"))
     db.add(SavedToken(org=org, label="t", encrypted_token=encrypt_job_token(token, settings.job_secret_key.get_secret_value())))
     db.commit()
 
@@ -81,6 +83,7 @@ def test_saved_token_for_another_org_is_not_used(db, acme):
 
 
 def test_undecryptable_saved_token_is_treated_as_absent(db, acme):
+    db.execute(text("SELECT set_config('app.tenant_id', '', true)"))
     db.add(SavedToken(org="acme", label="t", encrypted_token="not-a-valid-ciphertext"))
     db.commit()
     set_session_user(db, acme["admin"].id)
@@ -98,9 +101,9 @@ def test_owner_and_personal_paths_use_it_too(db, acme):
 def test_resolving_via_fallback_writes_no_audit_row(db, acme):
     _save(db)
     set_session_user(db, acme["admin"].id)
-    before = db.query(AuditLog).filter(AuditLog.action == "token.resolve").count()
+    before = db.query(AuditLog).count()
     resolve_org_token(db, org_id=acme["org"].id, account_login="acme", client_token=None)
-    assert db.query(AuditLog).filter(AuditLog.action == "token.resolve").count() == before
+    assert db.query(AuditLog).count() == before
 
 
 def test_a_connection_level_user_id_is_not_proof_of_a_session_user(db, acme):
