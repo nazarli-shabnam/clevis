@@ -78,7 +78,9 @@ def list_tokens(ctx: OrgContext = Depends(require_org_role(min_role="admin")), d
     out = []
     for row in api_token_repo.list_for_tenant(db, ctx.org.tenant_id):
         item = ApiTokenOut.model_validate(row)
-        item.creator_left = row.created_by_user_id is not None and row.created_by_user_id not in members
+        item.creator_left = row.creator_departed_at is not None or (
+            row.created_by_user_id is not None and row.created_by_user_id not in members
+        )
         out.append(item)
     return out
 

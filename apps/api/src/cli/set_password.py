@@ -52,7 +52,7 @@ def main(argv: list[str]) -> int:
 
     from src.core.db import SessionLocal, User
     from src.repositories import session_repo
-    from src.routers.auth import _check_new_password, _hash_password
+    from src.routers.auth import _check_new_password, _drop_unproven_github_link, _hash_password
     from src.services import auth_audit
 
     email = argv[1].strip()
@@ -73,7 +73,11 @@ def main(argv: list[str]) -> int:
         user.password_hash = _hash_password(password)
         user.token_version += 1
         session_repo.forget_all(db, user.id)
-        auth_audit.record(db, user, "auth.password_reset", extra={"via": "operator-cli"}, commit=False)
+        # The operator is handing the account to its owner, so a link nobody proved must not survive it.
+        unlinked = _drop_unproven_github_link(db, user)
+        auth_audit.record(
+            db, user, "auth.password_reset", extra={"via": "operator-cli", **(unlinked or {})}, commit=False
+        )
         db.commit()
     print(f"Password set for {email}; all their sessions were signed out.")
     return 0

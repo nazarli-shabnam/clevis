@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 
 from src.core.auth import UserOut, require_auth
-from src.core.db import AuditLog, Job, User, get_db
+from src.core.db import tenant_write, AuditLog, Job, User, get_db
 from src.repositories import audit_repo, job_repo, org_membership_repo, org_repo
 from src.routers.org_activity import router
 from src.schemas.cache import CacheClearInput
@@ -46,11 +46,12 @@ def _client(db, user: User):
 
 
 def _audit(db, tenant_id, action, actor="x@e.com", target="acme", when=None):
-    audit_repo.write(db, actor, action, target, {"k": "v"}, tenant_id=tenant_id)
-    if when is not None:
-        row = db.query(AuditLog).order_by(AuditLog.id.desc()).first()
-        row.created_at = when
-        db.commit()
+    if when is None:
+        audit_repo.write(db, actor, action, target, {"k": "v"}, tenant_id=tenant_id)
+    else:  # dated at insert: the API role cannot update an audit row
+        with tenant_write(db, tenant_id):
+            db.add(AuditLog(actor=actor, action=action, target=target, payload='{"k": "v"}', tenant_id=tenant_id, created_at=when))
+            db.commit()
     return db.query(AuditLog).order_by(AuditLog.id.desc()).first().id
 
 

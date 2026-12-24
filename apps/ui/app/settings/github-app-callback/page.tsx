@@ -8,15 +8,30 @@ import { Button } from "@/components/ui/button"
 import { api } from "@/lib/api/client"
 
 // GitHub redirects here (the manifest's redirect_url) after the admin clicks Create. The one-time `code` is
-// exchanged by the API for the App's credentials, which it stores; nothing secret reaches the browser.
-type Status = "working" | "success" | "error"
+// exchanged by the API, which says which App it got; nothing is stored until the admin confirms it, because a
+// link to this page can be made by someone else. Nothing readable and secret reaches the browser.
+type Status = "working" | "confirm" | "success" | "error"
+type PendingApp = { slug: string; name: string | null; owner_login: string | null; pending: string }
+
+// The code is single-use and nothing is stored server-side yet, so a reload must not lose what it returned.
+// `pending` is encrypted by the API.
+const storageKey = (state: string) => `clevis.github-app-setup:${state}`
+
+// Best effort: a browser that blocks storage must still finish the setup.
+function storage<T>(access: (s: Storage) => T): T | null {
+  try {
+    return access(window.sessionStorage)
+  } catch {
+    return null
+  }
+}
 
 function GithubAppCallbackContent() {
   const router = useRouter()
   const searchParams = useSearchParams()
   const [status, setStatus] = useState<Status>("working")
   const [message, setMessage] = useState("")
-  const [slug, setSlug] = useState<string | null>(null)
+  const [app, setApp] = useState<PendingApp | null>(null)
   const ranRef = useRef(false)
   const mountedRef = useRef(false)
 
@@ -40,12 +55,19 @@ function GithubAppCallbackContent() {
       setMessage("GitHub didn't send a setup code. Start again from Settings.")
       return
     }
+    const kept = storage((s) => JSON.parse(s.getItem(storageKey(state)) ?? "null") as PendingApp | null)
+    if (kept) {
+      setApp(kept)
+      setStatus("confirm")
+      return
+    }
     api.githubApp
       .convert({ code, state })
       .then((res) => {
+        storage((s) => s.setItem(storageKey(state), JSON.stringify(res)))
         if (!mountedRef.current) return
-        setSlug(res.slug)
-        setStatus("success")
+        setApp(res)
+        setStatus("confirm")
       })
       .catch((err) => {
         if (!mountedRef.current) return
@@ -54,6 +76,26 @@ function GithubAppCallbackContent() {
       })
   }, [searchParams])
 
+  function forget() {
+    storage((s) => s.removeItem(storageKey(searchParams.get("state") ?? "")))
+  }
+
+  function store() {
+    if (!app) return
+    setStatus("working")
+    api.githubApp
+      .confirm(app.pending)
+      .then(() => {
+        forget()
+        if (mountedRef.current) setStatus("success")
+      })
+      .catch((err) => {
+        if (!mountedRef.current) return
+        setStatus("error")
+        setMessage(err instanceof Error ? err.message : "Couldn't finish creating the GitHub App.")
+      })
+  }
+
   return (
     <div className="max-w-md mx-auto mt-16">
       <PageHeader title="Creating your GitHub App" description="Finishing the setup GitHub just completed." />
@@ -61,13 +103,35 @@ function GithubAppCallbackContent() {
         <div className="p-4 flex flex-col gap-3">
           {status === "working" && (
             <div className="flex items-center gap-2 text-sm text-muted-foreground">
-              <CircleNotch className="size-3.5 animate-spin" /> Storing the App&apos;s credentials…
+              <CircleNotch className="size-3.5 animate-spin" /> Finishing the App&apos;s setup…
             </div>
+          )}
+          {status === "confirm" && app && (
+            <>
+              <p className="text-sm">
+                Use the GitHub App <strong>{app.name ?? app.slug}</strong> (<code>{app.slug}</code>), owned by{" "}
+                <strong>{app.owner_login ?? "an unknown account"}</strong>?
+              </p>
+              <p className="text-xs text-muted-foreground">
+                Continue only if you just created this App and that account is yours or your organization&apos;s.
+              </p>
+              <div className="flex gap-2">
+                <Button size="sm" onClick={store}>
+                  Use this App
+                </Button>
+                <Button size="sm" variant="outline" onClick={() => {
+                  forget()
+                  router.replace("/settings")
+                }}>
+                  Cancel
+                </Button>
+              </div>
+            </>
           )}
           {status === "success" && (
             <>
               <p className="text-sm text-primary flex items-center gap-1.5">
-                <CheckCircle className="size-3.5" /> Created <strong>{slug}</strong>. Clevis is using it now, with no restart.
+                <CheckCircle className="size-3.5" /> Created <strong>{app?.slug}</strong>. Clevis is using it now, with no restart.
               </p>
               <p className="text-xs text-muted-foreground">Next, install it on your organization or personal account from Settings.</p>
               <Button size="sm" onClick={() => router.replace("/settings")}>
