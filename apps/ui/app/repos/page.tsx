@@ -434,6 +434,12 @@ function ReposView() {
   })
   const ownerMap = useMemo(() => Object.assign(Object.create(null) as Record<string, string[]>, ownersQuery.data), [ownersQuery.data]) // no prototype: a repo named "constructor" must not find an inherited member
   const ownerNames = useMemo(() => [...new Set(Object.values(ownerMap).flat())].sort(), [ownerMap])
+  // A pending or failed lookup cannot tell us whether a shared owner is missing.
+  useEffect(() => {
+    if (filters.owner && ownersQuery.isSuccess && !ownersQuery.isFetching && !ownerNames.includes(filters.owner)) {
+      setFilters((f) => ({ ...f, owner: "" }))
+    }
+  }, [filters.owner, ownersQuery.isSuccess, ownersQuery.isFetching, ownerNames])
   const effectiveFilters: RepoFilters = {
     ...filters,
     language: languages.includes(filters.language) ? filters.language : "",
