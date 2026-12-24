@@ -11,7 +11,7 @@ the identity provider there and has its own second factor."""
 
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -20,7 +20,7 @@ from src.core.db import User, get_db
 from src.core.rate_limit import check_account_rate_limit, rate_limit
 from src.repositories import session_repo
 from src.routers.auth import _verify_password
-from src.services import auth_audit, mfa, totp
+from src.services import auth_audit, mfa, security_notice, totp
 
 router = APIRouter()
 _limited = [Depends(rate_limit())]  # on the changes only: the status check is read on every Settings visit
@@ -134,7 +134,11 @@ def enable(
 
 @router.post("/me/mfa/disable", dependencies=_limited)
 def disable(
-    body: DisableRequest, request: Request, current: UserOut = Depends(require_auth), db: Session = Depends(get_db)
+    body: DisableRequest,
+    request: Request,
+    background: BackgroundTasks,
+    current: UserOut = Depends(require_auth),
+    db: Session = Depends(get_db),
 ):
     mfa.throttle(current.id)
     user = _locked(db, current)
@@ -148,4 +152,5 @@ def disable(
     mfa.clear(user)
     auth_audit.record(db, user, "auth.mfa_disabled", request=request, commit=False)
     db.commit()
+    security_notice.queue(background, user, "mfa_disabled", request)
     return {"ok": True}

@@ -12,7 +12,8 @@ from src.core.db import User, get_db
 from src.core.rate_limit import _account_buckets, _buckets
 from src.routers.auth import _hash_password
 from src.routers.auth import router as auth_router
-from src.services import password_reset
+from src.routers.auth_mfa import router as mfa_router
+from src.services import password_reset, totp
 
 PASSWORD = "supersecret1234"
 
@@ -38,6 +39,7 @@ def sent(monkeypatch):
 def client(db):
     app = FastAPI()
     app.include_router(auth_router, prefix="/auth")
+    app.include_router(mfa_router, prefix="/auth")
     app.dependency_overrides[get_db] = lambda: db
     return TestClient(app)
 
@@ -187,3 +189,43 @@ def test_an_email_change_does_not_forget_the_known_devices(client, db, sent):
     ).status_code == 200
 
     assert _subjects(sent) == ["New sign-in to your Clevis account"]
+
+
+def test_setting_a_first_password_is_announced_as_set_not_reset(client, db, sent):
+    user = User(email="owner@example.com", name=None, password_hash=None, email_verified=True)
+    db.add(user)
+    db.commit()
+    token = password_reset.make_setup_token(user.id, user.email)
+
+    assert client.post("/auth/reset-password", json={"token": token, "password": "another-pass-1234"}).status_code == 200
+
+    assert _subjects(sent) == ["A password was set for your Clevis account"]
+
+
+def test_signing_out_other_devices_is_announced(client, db, sent):
+    user = _user(db)
+
+    assert client.post("/auth/me/revoke-other-sessions", headers=_headers(user)).status_code == 200
+
+    assert _subjects(sent) == ["Your other Clevis sessions were signed out"]
+
+
+def test_turning_two_factor_off_is_announced(client, db, sent):
+    user = _user(db)
+    setup = client.post("/auth/me/mfa/setup", headers=_headers(user), json={"password": PASSWORD})
+    assert setup.status_code == 200, setup.text
+    secret = setup.json()["secret"]
+    code = totp._code_at(secret, totp.current_step())
+    enable = client.post("/auth/me/mfa/enable", headers=_headers(user), json={"code": code})
+    assert enable.status_code == 200, enable.text
+    fresh = {"Authorization": f"Bearer {enable.json()['access_token']}"}
+    sent.reset_mock()
+
+    resp = client.post(
+        "/auth/me/mfa/disable",
+        headers=fresh,
+        json={"password": PASSWORD, "code": totp._code_at(secret, totp.current_step() + 1)},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert _subjects(sent) == ["Two-factor authentication was turned off for your Clevis account"]

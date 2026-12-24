@@ -24,7 +24,16 @@ logger = logging.getLogger(__name__)
 _EVENTS = {
     "password_changed": ("Your Clevis password was changed", "The password of your Clevis account was changed."),
     "password_reset": ("Your Clevis password was reset", "The password of your Clevis account was reset with an emailed link."),
+    "password_set": ("A password was set for your Clevis account", "A password was set for your Clevis account with an emailed link."),
     "sessions_revoked_all": ("You were signed out of Clevis everywhere", "Every session of your Clevis account was signed out."),
+    "sessions_revoked_others": (
+        "Your other Clevis sessions were signed out",
+        "Every other session of your Clevis account was signed out; the device that asked stays signed in.",
+    ),
+    "mfa_disabled": (
+        "Two-factor authentication was turned off for your Clevis account",
+        "Two-factor authentication was turned off for your Clevis account.",
+    ),
     "github_linked": ("A GitHub account was linked to your Clevis account", "A GitHub account was linked to your Clevis account."),
     "new_device": ("New sign-in to your Clevis account", "Your Clevis account was signed in from a device we have not seen before."),
 }
