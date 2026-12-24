@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from src.core.config import settings
 from src.core.db import Invitation, set_session_tenant
+from src.repositories import invitation_repo
 from src.services import email
 from src.services.sweep_lock import try_acquire_sweep_slot
 
@@ -60,6 +61,9 @@ def run_invitation_reminder_sweep(db: Session) -> None:
                 if expires_at <= datetime.now(timezone.utc):
                     continue  # lapsed while the earlier emails were going out
                 try:
+                    if invitation_repo.existing_member_note(db, tenant_id, address) is not None:
+                        db.rollback()
+                        continue  # already a member through another path
                     still_pending = db.query(Invitation.id).filter(Invitation.token == token, Invitation.status == "pending").first()
                     db.rollback()  # no transaction held open across the send
                     if still_pending is None:
