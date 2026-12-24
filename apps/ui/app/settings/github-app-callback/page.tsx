@@ -18,9 +18,9 @@ type PendingApp = { slug: string; name: string | null; owner_login: string | nul
 const storageKey = (state: string) => `clevis.github-app-setup:${state}`
 
 // Best effort: a browser that blocks storage must still finish the setup.
-function storage<T>(use: (s: Storage) => T): T | null {
+function storage<T>(access: (s: Storage) => T): T | null {
   try {
-    return use(window.sessionStorage)
+    return access(window.sessionStorage)
   } catch {
     return null
   }
