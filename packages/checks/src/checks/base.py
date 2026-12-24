@@ -25,7 +25,7 @@ class Check:
     # only the checks that need the prefetched repo list when that prefetch fails.
     requires_repos: bool = True
     # True for a check that asks GitHub about every repo in turn. It returns "unread": True when not one of them
-    # answered, so the runner can tell a scan that read nothing from one with some unreadable repos.
+    # answered (None when it cannot tell), so the runner can tell a scan that read nothing from one with some unreadable repos.
     reads_each_repo: bool = False
 
     def run(

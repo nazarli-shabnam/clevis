@@ -120,12 +120,14 @@ def _scan_reading(readable: set[str], failure: Exception):
         return get_overview("acme", "tok", score_hygiene=False)
 
 
-def _refused() -> Exception:
+def _refused(status: int = 403) -> Exception:
     request = httpx.Request("GET", "https://api.github.com")
-    return httpx.HTTPStatusError("403", request=request, response=httpx.Response(403, request=request))
+    return httpx.HTTPStatusError(str(status), request=request, response=httpx.Response(status, request=request))
 
 
-@pytest.mark.parametrize("failure", [_refused(), httpx.ConnectError("down")], ids=["403", "network"])
+@pytest.mark.parametrize(
+    "failure", [_refused(), _refused(404), httpx.ConnectError("down")], ids=["403", "404", "network"]
+)
 def test_a_scan_that_listed_repositories_but_could_read_none_is_not_stored(db, failure):
     """#2201: org MFA and secret scanning need no per-repository read, so not every check errors."""
     org = org_repo.get_or_create(db, github_login="acme-unreadable")
@@ -140,4 +142,53 @@ def test_a_scan_that_listed_repositories_but_could_read_none_is_not_stored(db, f
 def test_a_scan_that_could_read_some_repositories_is_stored(db):
     org = org_repo.get_or_create(db, github_login="acme-partly-read")
     persist_scan_and_alert(db, org, _scan_reading({"one"}, _refused()), org.tenant_id)
+    assert db.query(ScanResult).filter(ScanResult.tenant_id == org.tenant_id).count() == 1
+
+
+def test_a_scan_of_empty_repositories_is_stored(db):
+    """An empty repository answers 404 for its branch and for code scanning, but its alert list is readable."""
+    org = org_repo.get_or_create(db, github_login="acme-empty")
+
+    def get(url, token):
+        if "/repos/" in url:
+            raise _refused(404)
+        return {"two_factor_requirement_enabled": True}
+
+    def get_all(base_url, path, token, items_key=None):
+        if "code-scanning" in path or "/rules/" in path:
+            raise _refused(404)
+        return []
+
+    with (
+        patch("checks.runner._get_all_pages", return_value=_REPOS),
+        patch("checks.github_checks._get", side_effect=get),
+        patch("checks.github_checks._get_all_pages", side_effect=get_all),
+    ):
+        result = get_overview("acme", "tok", score_hygiene=False)
+
+    persist_scan_and_alert(db, org, result, org.tenant_id)
+    assert db.query(ScanResult).filter(ScanResult.tenant_id == org.tenant_id).count() == 1
+
+
+def test_one_network_error_does_not_discard_the_repositories_already_read(db):
+    org = org_repo.get_or_create(db, github_login="acme-blip")
+
+    def get(url, token):
+        if "/repos/" in url:
+            raise _refused()
+        return {"two_factor_requirement_enabled": True}
+
+    def get_all(base_url, path, token, items_key=None):
+        if "/two/" in path:
+            raise httpx.ConnectError("blip")
+        return []
+
+    with (
+        patch("checks.runner._get_all_pages", return_value=_REPOS),
+        patch("checks.github_checks._get", side_effect=get),
+        patch("checks.github_checks._get_all_pages", side_effect=get_all),
+    ):
+        result = get_overview("acme", "tok", score_hygiene=False)
+
+    persist_scan_and_alert(db, org, result, org.tenant_id)
     assert db.query(ScanResult).filter(ScanResult.tenant_id == org.tenant_id).count() == 1
