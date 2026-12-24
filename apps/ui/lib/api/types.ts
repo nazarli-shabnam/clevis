@@ -484,6 +484,7 @@ export interface RepoSummary {
 
 export interface RepoListResponse {
   org: string
+  account_type?: string
   total: number
   repos: RepoSummary[]
 }
