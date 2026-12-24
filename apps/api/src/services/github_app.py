@@ -399,37 +399,56 @@ def credentials_configured() -> bool:
 
 
 # GET /app is cached because the slug is requested by an unauthenticated endpoint: a hit lasts an
-# hour (a slug rarely changes), a miss a minute so an outage is retried without a request flood.
+# hour (so a deleted App is noticed within that), a failure or rejection a minute so it is rechecked
+# without a request flood.
 _SLUG_TTL_SECONDS = 3600
 _SLUG_MISS_TTL_SECONDS = 60
-_slug_cache: tuple[str | None, float] | None = None  # (slug, monotonic expiry)
+# (App credentials it was read with, slug, rejected, monotonic expiry). Keyed by credentials so a lookup
+# for a replaced App is never served for its successor, also when it was replaced by another process.
+_slug_cache: tuple[tuple[str | None, str | None], str | None, bool, float] | None = None
 # Serialises the GET /app lookup itself (not just the cache value) so concurrent misses share one call.
 # Separate from _lock, which must never be held across an HTTP request.
 _slug_lookup_lock = threading.Lock()
 
 
-def _fresh_cached_slug() -> tuple[str | None] | None:
+def is_rejection(exc: Exception) -> bool:
+    """Whether GitHub refused the App's own JWT: the App was deleted (404) or its key revoked (401).
+    An outage or rate limit is not a rejection."""
+    return isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (401, 404)
+
+
+def _fresh_cached_slug(app: tuple[str | None, str | None]) -> tuple[str | None, bool] | None:
     with _lock:
         cached = _slug_cache
-    return (cached[0],) if cached is not None and time.monotonic() < cached[1] else None
+    if cached is None or cached[0] != app or time.monotonic() >= cached[3]:
+        return None
+    return cached[1], cached[2]
 
 
 def get_app_slug() -> str | None:
-    """The App's public slug: ``GITHUB_APP_SLUG`` if set, else asked from GitHub with the App JWT.
+    """The App's public slug, or None. See ``get_app_slug_status``."""
+    return get_app_slug_status()[0]
 
-    None when the App is not configured or GitHub can't be asked; never raises."""
+
+def get_app_slug_status() -> tuple[str | None, bool]:
+    """``(slug, rejected)`` from one lookup. The slug is ``GITHUB_APP_SLUG`` (or the stored one), else asked from
+    GitHub with the App JWT; ``rejected`` is whether GitHub no longer accepts the App.
+
+    With credentials, GitHub is asked even when the slug is known, so a deleted App yields no install link.
+    The slug is None when the App is not configured, rejected, or its slug is unknown and GitHub can't be asked;
+    never raises."""
     global _slug_cache
-    if configured_slug := github_app_credentials.slug():
-        return configured_slug
+    configured_slug = github_app_credentials.slug()
     if not credentials_configured():
-        return None
-    if (hit := _fresh_cached_slug()) is not None:
-        return hit[0]
+        return configured_slug, False
+    app = (github_app_credentials.app_id(), github_app_credentials.private_key())
+    if (hit := _fresh_cached_slug(app)) is not None:
+        return hit
     with _slug_lookup_lock:
         # A peer may have filled (or negative-cached) the slug while this thread waited.
-        if (hit := _fresh_cached_slug()) is not None:
-            return hit[0]
-        slug: str | None = None
+        if (hit := _fresh_cached_slug(app)) is not None:
+            return hit
+        slug, rejected, ttl = configured_slug, False, _SLUG_MISS_TTL_SECONDS
         try:
             headers = {
                 "Authorization": f"Bearer {generate_app_jwt()}",
@@ -439,14 +458,17 @@ def get_app_slug() -> str | None:
             with httpx.Client(timeout=5) as client:
                 resp = client.get(f"{settings.github_api_base}/app", headers=headers)
             resp.raise_for_status()
-            slug = resp.json().get("slug") or None
+            slug = configured_slug or resp.json().get("slug") or None
+            if slug:
+                ttl = _SLUG_TTL_SECONDS
         # TypeError: an encrypted PEM (jwt loads the key without a password).
-        except (httpx.HTTPError, ValueError, TypeError, jwt.PyJWTError, GitHubAppNotConfigured):
-            logger.warning("could not read the GitHub App slug from GitHub", exc_info=True)
-        ttl = _SLUG_TTL_SECONDS if slug else _SLUG_MISS_TTL_SECONDS
+        except (httpx.HTTPError, ValueError, TypeError, jwt.PyJWTError, GitHubAppNotConfigured) as exc:
+            logger.warning("could not read the GitHub App from GitHub", exc_info=True)
+            if is_rejection(exc):
+                slug, rejected = None, True
         with _lock:
-            _slug_cache = (slug, time.monotonic() + ttl)
-        return slug
+            _slug_cache = (app, slug, rejected, time.monotonic() + ttl)
+        return slug, rejected
 
 
 def clear_cache() -> None:
