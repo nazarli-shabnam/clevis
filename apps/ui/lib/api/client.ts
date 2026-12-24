@@ -1154,8 +1154,6 @@ export const api = {
     list: () => get<SavedTokenMeta[]>("/tokens"),
     upsert: (org: string, token: string, label?: string) =>
       put<SavedTokenMeta>(`/tokens/${encodeURIComponent(org)}`, { token, label }),
-    resolve: (org: string) =>
-      post<{ token: string }>("/tokens/resolve", { org }),
     delete: (org: string) => del(`/tokens/${encodeURIComponent(org)}`),
   },
   // Workspace admin only: worker, queue, webhooks, Redis, SMTP and GitHub reachability in one read.

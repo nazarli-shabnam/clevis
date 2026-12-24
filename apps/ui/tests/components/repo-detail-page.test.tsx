@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const tokensResolveMock = vi.fn();
+const tokensListMock = vi.fn();
 const tokensUpsertMock = vi.fn();
 const cacheListMock = vi.fn();
 const cacheClearMock = vi.fn();
@@ -29,7 +29,7 @@ vi.mock("@/lib/auth-context", () => ({
 vi.mock("@/lib/api/client", () => ({
   api: {
     tokens: {
-      resolve: (...args: unknown[]) => tokensResolveMock(...args),
+      list: (...args: unknown[]) => tokensListMock(...args),
       upsert: (...args: unknown[]) => tokensUpsertMock(...args),
     },
     cache: {
@@ -117,7 +117,7 @@ function waiver(over: Record<string, unknown>) {
 describe("RepoDetailPage", () => {
   beforeEach(() => {
     currentRepoParam = "acme~demo";
-    tokensResolveMock.mockReset();
+    tokensListMock.mockReset();
     orgsMineMock.mockReset();
     orgsMineMock.mockResolvedValue([{ org_login: "acme", role: "admin" }]);
     tokensUpsertMock.mockReset();
@@ -135,7 +135,7 @@ describe("RepoDetailPage", () => {
     installationsListMock.mockResolvedValue([]);
     installationsListForOrgMock.mockReset();
     installationsListForOrgMock.mockResolvedValue([]);
-    tokensResolveMock.mockRejectedValue(new Error("no saved token"));
+    tokensListMock.mockResolvedValue([]);
     reposStatsMock.mockResolvedValue({
       repository: "acme/demo",
       commit_activity: [],
@@ -513,17 +513,6 @@ describe("RepoDetailPage", () => {
     expect(await screen.findByLabelText(/github token/i)).toHaveAttribute("type", "password");
   });
 
-  it("defers the Actions Cache tab's own token-resolve call until the tab is opened", async () => {
-    renderPage();
-    // The page itself resolves nothing on mount (#1082): the API picks the installation token server-side.
-    await waitFor(() => expect(reposStatsMock).toHaveBeenCalled());
-    expect(tokensResolveMock).not.toHaveBeenCalled();
-
-    fireEvent.click(screen.getByRole("tab", { name: /actions cache/i }));
-    // Opening the tab fires CachePanel's own resolve call.
-    await waitFor(() => expect(tokensResolveMock).toHaveBeenCalledTimes(1));
-  });
-
   it("keeps a token typed into the Actions Cache tab after switching to another tab and back", async () => {
     renderPage();
 
@@ -550,16 +539,15 @@ describe("RepoDetailPage", () => {
     await waitFor(() => expect(screen.getByText(/7 open prs/i)).toBeInTheDocument());
   });
 
-  it("never resolves a saved PAT for the page's own calls, which pass an empty token (#1082)", async () => {
-    tokensResolveMock.mockReset();
-    tokensResolveMock.mockResolvedValue({ token: "ghp_resolved_1234567890123456789" });
+  it("passes an empty token on the page's own calls, leaving a saved one to the API (#1082)", async () => {
+    tokensListMock.mockReset();
+    tokensListMock.mockResolvedValue([{ org: "acme" }]);
 
     renderPage();
 
     await waitFor(() => expect(reposStatsMock).toHaveBeenCalledWith("acme", "demo", ""));
     await waitFor(() => expect(reposPullsMock).toHaveBeenCalledWith("acme", "demo", ""));
     expect(reposStatsMock).toHaveBeenCalledTimes(1); // no second round trip once a token "settles"
-    expect(tokensResolveMock).not.toHaveBeenCalled();
   });
 
   it("does not carry a requested flow-metrics card over to the next repo", async () => {
