@@ -1,5 +1,6 @@
 """Unit tests for the GitHub App installation-token service (no DB, httpx mocked)."""
 
+import threading
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
@@ -310,11 +311,19 @@ def _slug_response(slug):
     return resp
 
 
+def _rechecked_slug_status():
+    """The status once the background recheck of a configured slug has finished."""
+    github_app.get_app_slug_status()
+    with github_app._slug_lookup_lock:  # held until the recheck is done
+        pass
+    return github_app.get_app_slug_status()
+
+
 def test_app_slug_setting_wins_over_githubs_answer(app_configured, monkeypatch):
     monkeypatch.setattr(settings, "github_app_slug", "from-env")
     with patch("src.services.github_app.httpx.Client") as mock_cls:
         mock_cls.return_value = _mock_get_client(_slug_response("other"))
-        assert github_app.get_app_slug_status() == ("from-env", False)
+        assert _rechecked_slug_status() == ("from-env", False)
 
 
 @pytest.mark.parametrize(
@@ -326,7 +335,27 @@ def test_configured_slug_is_dropped_only_when_github_rejects_the_app(app_configu
     resp = httpx.Response(status, request=httpx.Request("GET", "https://api.github.com/app"))
     with patch("src.services.github_app.httpx.Client") as mock_cls:
         mock_cls.return_value = _mock_get_client(resp)
-        assert github_app.get_app_slug_status() == (slug, rejected)
+        assert _rechecked_slug_status() == (slug, rejected)
+
+
+def test_a_configured_slug_is_answered_without_waiting_for_github(app_configured, monkeypatch):
+    monkeypatch.setattr(settings, "github_app_slug", "from-env")
+    release = threading.Event()
+    rejection = httpx.Response(404, request=httpx.Request("GET", "https://api.github.com/app"))
+
+    def slow(*_args, **_kwargs):
+        release.wait(10)
+        return rejection
+
+    with patch("src.services.github_app.httpx.Client") as mock_cls:
+        mock_client = _mock_get_client(rejection)
+        mock_client.get.side_effect = slow
+        mock_cls.return_value = mock_client
+        assert github_app.get_app_slug_status() == ("from-env", False)
+        assert github_app.get_app_slug_status() == ("from-env", False)
+        release.set()
+        assert _rechecked_slug_status() == (None, True)
+    assert mock_client.get.call_count == 1
 
 
 def test_cached_slug_status_is_not_reused_for_other_credentials(app_configured, monkeypatch):
