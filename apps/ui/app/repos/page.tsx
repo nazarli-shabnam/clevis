@@ -599,9 +599,9 @@ function ReposView() {
 
         {(listMutation.data || listMutation.isPending) && (
           <div className="card">
-            <div className="px-4 py-3 border-b border-border flex items-center justify-between gap-3">
+            <div className="px-4 py-3 border-b border-border flex flex-wrap items-center justify-between gap-3">
               <span className="section-title">Repositories</span>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {listMutation.data && (
                   <>
                     <Input

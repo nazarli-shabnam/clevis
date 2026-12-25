@@ -147,6 +147,15 @@ describe("PullRequestsPage", () => {
     expect(rows[1]).toContain("Older PR");
   });
 
+  it("lets the header controls wrap on narrow screens (#2402)", async () => {
+    localStorage.setItem("default_org", "acme");
+    reposListMock.mockResolvedValue({ org: "acme", total: 0, repos: [] });
+    renderPage();
+
+    await screen.findByText("No open pull requests");
+    expect(screen.getByLabelText("Filter by status").parentElement).toHaveClass("flex-wrap");
+  });
+
   it("still renders other repos' pull requests when one repo's fetch fails", async () => {
     localStorage.setItem("default_org", "acme");
     reposListMock.mockResolvedValue({

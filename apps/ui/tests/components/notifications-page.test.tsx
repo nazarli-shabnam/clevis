@@ -85,6 +85,14 @@ describe("NotificationsPage", () => {
     expect(feedMock).toHaveBeenCalledWith("acme", { days: 90, limit: 50 });
   });
 
+  it("lets the filter and action controls wrap on narrow screens (#2402)", async () => {
+    feedMock.mockResolvedValue(feed([item("a", "score_drop")]));
+    renderPage();
+
+    await screen.findByText("title a");
+    expect(screen.getByRole("button", { name: "Mark all read" }).parentElement).toHaveClass("flex-wrap");
+  });
+
   it("offers the SLA breach kind as a filter and lists its items (#834)", async () => {
     feedMock.mockResolvedValue(feed([item("a", "sla_breach", false, { title: "Critical Dependabot alert past its 7-day SLA in acme/api" }), item("b", "score_drop")]));
     renderPage();
