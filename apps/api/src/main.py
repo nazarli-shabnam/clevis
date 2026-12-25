@@ -5,6 +5,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import DataError
 
 from src.core.config import settings
 from src.core.db import engine
@@ -156,6 +157,17 @@ async def _scan_all_errored_handler(_request: Request, _exc: ScanAllErrored) -> 
 
 
 app.add_exception_handler(ScanAllErrored, _scan_all_errored_handler)
+
+
+async def _nul_byte_data_error_handler(_request: Request, exc: DataError) -> JSONResponse:
+    # Postgres text cannot hold NUL (0x00), so the driver refuses such a value from a body field or a query
+    # parameter; that is the client's input, not a server fault (#2184, #1838). Any other DataError is re-raised.
+    if "NUL (0x00)" not in str(exc.orig):
+        raise exc
+    return JSONResponse(status_code=422, content={"detail": "Text fields cannot contain NUL (0x00) characters."})
+
+
+app.add_exception_handler(DataError, _nul_byte_data_error_handler)
 # Each add_middleware wraps the ones before it. The cookie-origin check goes in first so it sits inside all
 # the others: a refusal then still gets the request id and the security headers, and (being inside CORS) the
 # CORS headers the UI needs to read it.

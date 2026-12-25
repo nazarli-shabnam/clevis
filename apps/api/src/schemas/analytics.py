@@ -49,7 +49,11 @@ class CheckResult(BaseModel):
     scored: bool | None = None
     status: Literal["pass", "fail", "error", "not_applicable"]
     # Counters, plus the capped affected-repo names a failing repo-level check adds under "repos".
-    value: bool | str | dict[str, int | list[str]] | None = None
+    # The workflow-token hygiene check instead reports the org setting it read
+    # ({"default_workflow_permissions": "read" | "write" | None,
+    # "can_approve_pull_request_reviews": bool}), so dict values may also be
+    # bool/str/None. int stays first so counters remain ints.
+    value: bool | str | dict[str, int | bool | str | list[str] | None] | None = None
 
 
 class CacheSizePointOut(BaseModel):

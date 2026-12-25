@@ -485,7 +485,12 @@ function normalizeCheckValueShape(id: string, raw: unknown): CheckValue {
     const r = raw as Record<string, unknown>
     if ("checked" in r && "missing" in r) {
       // Hygiene checks: repos that have the thing / repos evaluated.
-      return { type: "ratio", numerator: Number(r.checked) - Number(r.missing), denominator: Number(r.checked) }
+      return {
+        type: "ratio",
+        numerator: Number(r.checked) - Number(r.missing),
+        denominator: Number(r.checked),
+        ...(Number(r.unknown) > 0 && { unknown: Number(r.unknown) }),
+      }
     }
     if ("checked" in r && "protected" in r) {
       return {
@@ -509,7 +514,12 @@ function normalizeCheckValueShape(id: string, raw: unknown): CheckValue {
     }
     if ("repos_checked" in r && "force_push_allowed" in r) {
       const total = Number(r.repos_checked)
-      return { type: "ratio", numerator: total - Number(r.force_push_allowed), denominator: total }
+      return {
+        type: "ratio",
+        numerator: total - Number(r.force_push_allowed),
+        denominator: total,
+        ...(Number(r.unknown) > 0 && { unknown: Number(r.unknown) }),
+      }
     }
   }
   return null

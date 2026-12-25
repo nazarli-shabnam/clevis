@@ -155,42 +155,44 @@ export default function DependabotBurndownPage() {
                 {totalBreaches} SLA breach{totalBreaches === 1 ? "" : "es"}
               </span>
             </div>
-            <table className="w-full text-xs">
-              <thead>
-                <tr className="border-b border-border text-muted-foreground">
-                  <th className="font-medium px-4 py-2 text-left">Severity</th>
-                  <th className="font-medium px-4 py-2 text-right">Open</th>
-                  <th className="font-medium px-4 py-2 text-right">Median age</th>
-                  <th className="font-medium px-4 py-2 text-right">Oldest</th>
-                  <th className="font-medium px-4 py-2 text-right">SLA</th>
-                  <th className="font-medium px-4 py-2 text-right">Breaches</th>
-                  <th className="font-medium px-4 py-2 text-right">Breach within {data.forecast_days}d</th>
-                  <th className="font-medium px-4 py-2 text-right" title={`Mean open-to-fixed time of alerts fixed in the last ${data.window_days} days`}>
-                    Mean time to fix
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border">
-                {data.severities.map((s) => (
-                  <tr key={s.severity}>
-                    <td className="px-4 py-2.5 capitalize">{s.severity}</td>
-                    <td className="px-4 py-2.5 text-right font-mono">{s.open}</td>
-                    <td className="px-4 py-2.5 text-right font-mono">{days(s.median_age_days)}</td>
-                    <td className="px-4 py-2.5 text-right font-mono">{days(s.oldest_age_days)}</td>
-                    <td className="px-4 py-2.5 text-right font-mono">{days(s.sla_days)}</td>
-                    {/* "Both" with differing windows has no single SLA to show, yet each alert is still judged against its
-                        own kind's window: keep a count, and dash only a severity nothing is measured for. */}
-                    <td className={`px-4 py-2.5 text-right font-mono ${s.breaches > 0 ? "text-destructive" : ""}`}>
-                      {s.sla_days == null && s.breaches === 0 ? "—" : s.breaches}
-                    </td>
-                    <td className={`px-4 py-2.5 text-right font-mono ${s.at_risk > 0 ? "text-yellow-400" : ""}`}>
-                      {s.sla_days == null && s.at_risk === 0 ? "—" : s.at_risk}
-                    </td>
-                    <td className="px-4 py-2.5 text-right font-mono" title={`${s.fixed_count} fixed`}>{days(s.mttr_days)}</td>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="border-b border-border text-muted-foreground">
+                    <th className="font-medium px-4 py-2 text-left">Severity</th>
+                    <th className="font-medium px-4 py-2 text-right">Open</th>
+                    <th className="font-medium px-4 py-2 text-right">Median age</th>
+                    <th className="font-medium px-4 py-2 text-right">Oldest</th>
+                    <th className="font-medium px-4 py-2 text-right">SLA</th>
+                    <th className="font-medium px-4 py-2 text-right">Breaches</th>
+                    <th className="font-medium px-4 py-2 text-right">Breach within {data.forecast_days}d</th>
+                    <th className="font-medium px-4 py-2 text-right" title={`Mean open-to-fixed time of alerts fixed in the last ${data.window_days} days`}>
+                      Mean time to fix
+                    </th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {data.severities.map((s) => (
+                    <tr key={s.severity}>
+                      <td className="px-4 py-2.5 capitalize">{s.severity}</td>
+                      <td className="px-4 py-2.5 text-right font-mono">{s.open}</td>
+                      <td className="px-4 py-2.5 text-right font-mono">{days(s.median_age_days)}</td>
+                      <td className="px-4 py-2.5 text-right font-mono">{days(s.oldest_age_days)}</td>
+                      <td className="px-4 py-2.5 text-right font-mono">{days(s.sla_days)}</td>
+                      {/* "Both" with differing windows has no single SLA to show, yet each alert is still judged against its
+                          own kind's window: keep a count, and dash only a severity nothing is measured for. */}
+                      <td className={`px-4 py-2.5 text-right font-mono ${s.breaches > 0 ? "text-destructive" : ""}`}>
+                        {s.sla_days == null && s.breaches === 0 ? "—" : s.breaches}
+                      </td>
+                      <td className={`px-4 py-2.5 text-right font-mono ${s.at_risk > 0 ? "text-yellow-400" : ""}`}>
+                        {s.sla_days == null && s.at_risk === 0 ? "—" : s.at_risk}
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-mono" title={`${s.fixed_count} fixed`}>{days(s.mttr_days)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
 
           <div className="card">
@@ -223,14 +225,14 @@ export default function DependabotBurndownPage() {
             ) : (
               <ul className="divide-y divide-border">
                 {repos.map((r) => (
-                  <li key={r.repo} className="px-4 py-2.5 flex items-center justify-between gap-3 text-xs">
-                    <span className="flex items-center gap-3 min-w-0">
+                  <li key={r.repo} className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs">
+                    <span className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
                       {burndownRepoHref(r.repo) ? (
-                        <Link href={burndownRepoHref(r.repo)!} className="font-mono text-primary hover:underline truncate">
+                        <Link href={burndownRepoHref(r.repo)!} className="font-mono text-primary hover:underline break-all">
                           {r.repo}
                         </Link>
                       ) : (
-                        <span className="font-mono truncate">{r.repo}</span>
+                        <span className="font-mono break-all">{r.repo}</span>
                       )}
                       <a
                         href={githubWebUrl(`${r.repo}/security/${ALERT_PATH[r.oldest_alert_kind]}/${r.oldest_alert_number}`)}
@@ -242,7 +244,7 @@ export default function DependabotBurndownPage() {
                         oldest alert ↗
                       </a>
                     </span>
-                    <span className="text-muted-foreground whitespace-nowrap">
+                    <span className="text-muted-foreground">
                       {r.open.critical} critical · {r.open.high} high · oldest {days(r.oldest_age_days)}
                       {r.breaches > 0 && <span className="text-destructive"> · {r.breaches} breaching SLA</span>}
                     </span>
