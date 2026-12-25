@@ -702,7 +702,8 @@ def notify_scheduled_automation_failed(
     dispatch, so a destination subscribed to ``automation_failed`` hears about both."""
 
     def render(safe) -> str:
-        why = f": {safe(reason)}" if reason else ""
+        # Longer than the default: this is a sentence of ours with the recovery step at its end, not a name.
+        why = f": {safe(reason, 300)}" if reason else ""
         return (
             f"Clevis: scheduled {safe(label)} has failed {consecutive} time{'s' if consecutive != 1 else ''} "
             f"in {safe(org_login)}{why}."

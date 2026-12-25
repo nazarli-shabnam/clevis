@@ -288,7 +288,8 @@ def _failure_reason(exc: Exception) -> str:
     are in the server log."""
     if isinstance(exc, (AutomationRunFailed, NoGitHubTokenAvailable)):
         # The alert and the feed put the reason inside a sentence of their own.
-        return sanitize_error(str(exc)).rstrip(".")
+        # Scheduled runs never use a saved token, so don't suggest adding one.
+        return sanitize_error(str(exc)).replace(", or add a personal access token in Settings", "").rstrip(".")
     return type(exc).__name__
 
 
