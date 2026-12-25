@@ -420,6 +420,9 @@ def test_the_setup_cookie_follows_the_session_cookie_samesite(db, monkeypatch, s
         ("https://api.octocorp.ghe.com/", "https://octocorp.ghe.com"),
         # anything else is returned unchanged
         ("https://github.com", "https://github.com"),
+        # a path that happens to end in .ghe.com is not a data-residency host: only a DNS label may be the subdomain
+        ("https://api.internal/proxy.ghe.com", "https://api.internal/proxy.ghe.com"),
+        ("https://api.octocorp.ghe.com.evil.com", "https://api.octocorp.ghe.com.evil.com"),
     ],
 )
 def test_web_base_maps_each_api_host_to_the_people_facing_origin(api_base, expected):

@@ -21,7 +21,9 @@ def web_base(api_base: str) -> str:
     enterprise_server = re.sub(r"/api/v3$", "", base)  # https://host/api/v3 -> https://host
     if enterprise_server != base:
         return enterprise_server
-    return re.sub(r"^https://api\.([^.]+\.ghe\.com)$", r"https://\1", base)
+    # The subdomain is a DNS label: only letters, digits and hyphens, so a base whose path merely ends in
+    # `.ghe.com` (e.g. https://api.internal/proxy.ghe.com) falls through to "unchanged" rather than matching.
+    return re.sub(r"^https://api\.([A-Za-z0-9-]+\.ghe\.com)$", r"https://\1", base)
 
 
 def quote_branch(branch: str, safe: str = "") -> str:
