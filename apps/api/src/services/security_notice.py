@@ -32,6 +32,9 @@ _EVENTS = {
     "workspace_admin_granted": ("You are now a Clevis workspace admin", "Your Clevis account was made a workspace admin."),
     "workspace_admin_removed": ("Your Clevis workspace admin access was removed", "Workspace admin access was removed from your Clevis account."),
 }
+# Notices about a change a workspace admin made to someone else's account. The request details
+# belong to the acting admin, so they stay out of the email to the affected person.
+_ADMIN_EVENTS = {"account_disabled", "account_enabled", "workspace_admin_granted", "workspace_admin_removed"}
 
 
 def _sessions_url() -> str:
@@ -39,9 +42,15 @@ def _sessions_url() -> str:
     return f"{base}/settings#sessions"
 
 
-def _body(what: str, when: str, ip: str | None, agent: str | None, *, opt_out: bool) -> str:
-    lines = [what, "", f"When: {when}", f"IP address: {ip or 'unknown'}", f"Browser or app: {agent or 'unknown'}", ""]
-    lines.append(f"If this was you, nothing more is needed. If it was not, review your sessions and change your password: {_sessions_url()}")
+def _body(what: str, when: str, ip: str | None, agent: str | None, *, opt_out: bool, admin_action: bool = False) -> str:
+    lines = [what, "", f"When: {when}"]
+    if not admin_action:
+        lines += [f"IP address: {ip or 'unknown'}", f"Browser or app: {agent or 'unknown'}"]
+    lines.append("")
+    if admin_action:
+        lines.append("If you did not expect this change, contact a workspace admin.")
+    else:
+        lines.append(f"If this was you, nothing more is needed. If it was not, review your sessions and change your password: {_sessions_url()}")
     if opt_out:
         lines += ["", "You can turn this notice off under Settings, Profile."]
     return "\n".join(lines)
@@ -50,7 +59,7 @@ def _body(what: str, when: str, ip: str | None, agent: str | None, *, opt_out: b
 def _send(to_email: str, event: str, when: str, ip: str | None, agent: str | None) -> None:
     subject, what = _EVENTS[event]
     try:
-        send_email(to_email, subject, _body(what, when, ip, agent, opt_out=event == "new_device"))
+        send_email(to_email, subject, _body(what, when, ip, agent, opt_out=event == "new_device", admin_action=event in _ADMIN_EVENTS))
     except EmailNotConfigured:
         logger.warning("SMTP not configured -- cannot send a %s notice to %s", event, to_email)
     except Exception:
@@ -68,8 +77,8 @@ def queue(background: BackgroundTasks, user: User, event: str, request: Request)
         if event == "new_device" and not user.notify_new_device:
             return
         when = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-        ip = request.client.host if request.client else None
-        agent = (request.headers.get("user-agent") or "")[:200] or None
+        ip = None if event in _ADMIN_EVENTS else (request.client.host if request.client else None)
+        agent = None if event in _ADMIN_EVENTS else ((request.headers.get("user-agent") or "")[:200] or None)
         background.add_task(_send, user.email, event, when, ip, agent)
     except Exception:
         logger.exception("could not prepare a %s notice", event)
