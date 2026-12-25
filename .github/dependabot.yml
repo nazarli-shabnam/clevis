@@ -1,34 +1,45 @@
 # Weekly update PRs, grouped per ecosystem to keep review volume low. Actions are pinned to commit
-# SHAs (with a version comment); Dependabot keeps both the SHA and the comment current.
+# SHAs (with a version comment); Dependabot keeps both the SHA and the comment current. A version update waits
+# until its release is a week old, so a compromised one has time to be pulled; security updates do not wait.
 version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
     groups:
       actions: { patterns: ["*"] }
 
   - package-ecosystem: pip
     directories: [/apps/api, /apps/worker, /packages/checks, /]
     schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
     groups:
       python: { patterns: ["*"] }
 
   - package-ecosystem: bun
     directory: /apps/ui
     schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
     groups:
       ui: { patterns: ["*"] }
 
   - package-ecosystem: npm
     directory: / # commitlint + husky only
     schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
     groups:
       root-tooling: { patterns: ["*"] }
 
   - package-ecosystem: docker
     directories: [/apps/api, /apps/worker, /apps/ui]
     schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
+    # The Python images must stay on the minor version CI tests and the lock compiler use
+    # (apps/api/tests/test_python_version.py); a minor bump is a deliberate upgrade.
+    ignore:
+      - dependency-name: "python"
+        update-types: ["version-update:semver-minor"]
     groups:
       docker: { patterns: ["*"] }
 
@@ -37,6 +48,7 @@ updates:
   - package-ecosystem: docker-compose
     directory: /
     schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
     # A PostgreSQL major bump cannot start on existing data; do it as a planned migration.
     ignore:
       - dependency-name: "postgres"

@@ -1,59 +1,71 @@
 "use client"
 
-import { Suspense, useEffect, useRef, useState } from "react"
+import { Suspense, useState } from "react"
 import Link from "next/link"
 import { useSearchParams } from "next/navigation"
-import { CheckCircle, CircleNotch, Warning } from "@phosphor-icons/react"
+import { useMutation } from "@tanstack/react-query"
+import { CheckCircle, Warning } from "@phosphor-icons/react"
 import { PageHeader } from "@/components/page-header"
+import { Button } from "@/components/ui/button"
+import { Field, FieldLabel } from "@/components/ui/field"
+import { Input } from "@/components/ui/input"
 import { api } from "@/lib/api/client"
 
 function ConfirmEmailChange() {
   const token = useSearchParams().get("token")
-  const [state, setState] = useState<"pending" | "success" | "error">("pending")
-  const [message, setMessage] = useState("")
-  // The link works once and Strict Mode runs effects twice: remember the token already sent.
-  const attempted = useRef<string | null>(null)
-
-  useEffect(() => {
-    if (!token) {
-      setState("error")
-      setMessage("This confirmation link is missing its token.")
-      return
-    }
-    if (attempted.current === token) return
-    attempted.current = token
-    api.auth
-      .confirmEmailChange(token)
-      .then(() => setState("success"))
-      .catch((err) => {
-        setState("error")
-        setMessage(err instanceof Error ? err.message : "Confirmation failed")
-      })
-  }, [token])
+  const [password, setPassword] = useState("")
+  // Nothing is sent on load: whoever opens the link must prove they are the account that asked.
+  const confirm = useMutation({ mutationFn: () => api.auth.confirmEmailChange(token ?? "", password) })
 
   return (
     <main className="max-w-md mx-auto mt-16 px-4">
       <PageHeader title="Confirm your new email" description="Changing the email address on your Clevis account." />
       <div className="card">
         <div className="p-4 flex flex-col gap-3">
-          {state === "pending" ? (
-            <div className="flex items-center gap-2 text-sm text-muted-foreground">
-              <CircleNotch className="size-3.5 animate-spin" /> Confirming…
-            </div>
-          ) : state === "success" ? (
+          {!token ? (
+            <p role="alert" className="text-sm text-destructive flex items-center gap-1.5">
+              <Warning className="size-3.5" /> This confirmation link is missing its token.
+            </p>
+          ) : confirm.isSuccess ? (
             <>
-              <p className="text-sm text-primary flex items-center gap-1.5">
+              <p role="status" className="text-sm text-primary flex items-center gap-1.5">
                 <CheckCircle className="size-3.5" /> Your email is changed. Sign in again with the new address.
               </p>
               <Link href="/login" className="text-sm text-primary hover:underline">Sign in</Link>
             </>
           ) : (
-            <>
-              <p className="text-sm text-destructive flex items-center gap-1.5">
-                <Warning className="size-3.5" /> {message}
+            <form
+              className="flex flex-col gap-3"
+              onSubmit={(e) => {
+                e.preventDefault()
+                confirm.mutate()
+              }}
+            >
+              <p className="text-sm text-muted-foreground">
+                Enter the password of the account that asked for this change. If you didn&apos;t ask for it, close
+                this page: nothing changes.
               </p>
+              <Field>
+                <FieldLabel htmlFor="confirm-email-password">Password</FieldLabel>
+                <Input
+                  id="confirm-email-password"
+                  type="password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  required
+                  autoComplete="current-password"
+                />
+              </Field>
+              {confirm.isError && (
+                <p role="alert" className="text-xs text-destructive">
+                  {confirm.error.message}
+                </p>
+              )}
+              <Button type="submit" disabled={confirm.isPending}>
+                {confirm.isPending ? "Confirming…" : "Confirm new email"}
+              </Button>
               <Link href="/settings" className="text-sm text-primary hover:underline">Back to settings</Link>
-            </>
+            </form>
           )}
         </div>
       </div>

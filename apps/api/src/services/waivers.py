@@ -107,8 +107,13 @@ def _waiver_for(check: dict, waivers: list[CheckWaiver]) -> dict | None:
     if org_wide:
         best = max(org_wide, key=lambda w: _aware(w.expires_at))
         return _stamp([best], best.expires_at, None)
-    failing = (check.get("value") or {}).get("repos") if isinstance(check.get("value"), dict) else None
-    if not failing or len(failing) >= MAX_AFFECTED_REPOS:
+    value = check.get("value")
+    if not isinstance(value, dict):
+        return None
+    failing = value.get("repos")
+    # The count is recorded when the original list reached the cap, even if deduplication
+    # brought it below the cap. Keep those checks ineligible for repo-scoped waivers.
+    if not failing or len(failing) >= MAX_AFFECTED_REPOS or "affected_repo_count" in value:
         return None
     scoped = [w for w in mine if w.repos]
     covered = {r.lower() for w in scoped for r in w.repos}

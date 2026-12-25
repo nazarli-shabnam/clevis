@@ -5,6 +5,7 @@ from unittest.mock import patch
 import pytest
 from sqlalchemy.orm import Query
 
+from sqlalchemy import text
 from src.core.db import Tenant
 from src.repositories import org_repo
 
@@ -66,13 +67,14 @@ def test_org_rename_resolves_by_github_org_id_instead_of_crashing(db):
 
 
 def test_org_rename_moves_installation_and_scan_history_to_the_new_login(db):
-    from src.core.db import ScanResult
+    from src.core.db import ScanResult, set_session_tenant
     from src.repositories import installation_repo
 
     org = org_repo.get_or_create(db, github_login="old-name", github_org_id=98)
     installation_repo.upsert(
         db, account_login="old-name", account_type="Organization", auth_mode="app", installation_id=5, org_id=org.id
     )
+    set_session_tenant(db, org.tenant_id)
     db.add(ScanResult(owner="old-name", score=80, total_checks=5, failed_checks=1, checks_json="[]", tenant_id=org.tenant_id))
     from src.core.db import User
     from src.repositories import tenant_repo
@@ -91,11 +93,13 @@ def test_org_rename_moves_installation_and_scan_history_to_the_new_login(db):
 
     org_repo.get_or_create(db, github_login="new-name", github_org_id=98)
 
+    set_session_tenant(db, org.tenant_id)
     installation = installation_repo.get_for_org(db, org.id, "new-name")
     assert installation is not None and installation.token_ref == "tok_new-name"
     assert installation_repo.get_for_org(db, org.id, "old-name") is None
     assert db.query(ScanResult).filter(ScanResult.tenant_id == org.tenant_id).one().owner == "new-name"
     # A scan an org member ran from their personal tenant is deliberately left alone (documented).
+    set_session_tenant(db, personal_tenant_id)
     assert db.query(ScanResult).filter(ScanResult.tenant_id == personal_tenant_id).one().owner == "old-name"
 
 
@@ -203,16 +207,23 @@ def test_org_rename_moves_the_saved_token_to_the_new_login(db):
 
 
 def test_org_rename_keeps_a_token_already_saved_under_the_new_login(db):
-    from src.core.db import SavedToken
+    from src.core.db import SavedToken, set_session_tenant
 
     org = org_repo.get_or_create(db, github_login="old-name", github_org_id=96)
-    db.add(SavedToken(org="old-name", encrypted_token="old", tenant_id=org.tenant_id))
+    db.execute(text("SELECT set_config('app.tenant_id', '', true)"))  # the row with no tenant goes in first
     db.add(SavedToken(org="new-name", encrypted_token="new"))
+    db.flush()
+    set_session_tenant(db, org.tenant_id)
+    db.add(SavedToken(org="old-name", encrypted_token="old", tenant_id=org.tenant_id))
     db.commit()
 
     org_repo.get_or_create(db, github_login="new-name", github_org_id=96)
 
-    assert {t.org: t.encrypted_token for t in db.query(SavedToken)} == {"old-name": "old", "new-name": "new"}
+    set_session_tenant(db, org.tenant_id)
+    tokens = {t.org: t.encrypted_token for t in db.query(SavedToken)}
+    db.execute(text("SELECT set_config('app.tenant_id', '', true)"))  # the row with no tenant
+    tokens |= {t.org: t.encrypted_token for t in db.query(SavedToken)}
+    assert tokens == {"old-name": "old", "new-name": "new"}
 
 
 def test_org_rename_moves_automation_opt_ins_to_the_new_login(db):
@@ -242,3 +253,12 @@ def test_org_rename_keeps_an_opt_in_already_stored_under_the_new_login(db):
 
     rows = {r.repo: r.enabled for r in settings_repo.list_for_feature(db, org.tenant_id, "pr_nudge")}
     assert rows == {"old-name/api": False, "new-name/api": True}
+
+
+def test_a_linked_org_saved_without_a_github_id_gets_one(db):
+    org = org_repo.get_or_create(db, github_login="legacy-co")
+    assert org.github_org_id is None and org.tenant_id is not None
+    db.execute(text("SELECT set_config('app.tenant_id', '', true)"))  # a sign-in request has no tenant set
+    db.info.pop("tenant_id", None)
+
+    assert org_repo.get_or_create(db, github_login="legacy-co", github_org_id=4321).github_org_id == 4321

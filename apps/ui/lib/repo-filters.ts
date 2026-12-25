@@ -34,6 +34,8 @@ export function worstRepos(repos: readonly RepoSummary[], scores: ScoreMap, n: n
 export interface RepoFilters {
   /** "" = any language */
   language: string
+  /** CODEOWNERS handle or team, or "" for any owner. */
+  owner: string
   visibility: VisibilityFilter
   status: StatusFilter
   /** Only repos with no push in the last STALE_DAYS days (or never pushed). */
@@ -42,7 +44,7 @@ export interface RepoFilters {
   protection: ProtectionFilter
 }
 
-export const NO_REPO_FILTERS: RepoFilters = { language: "", visibility: "all", status: "all", stale: false, protection: "all" }
+export const NO_REPO_FILTERS: RepoFilters = { language: "", owner: "", visibility: "all", status: "all", stale: false, protection: "all" }
 
 export const STALE_DAYS = 90
 
@@ -50,7 +52,8 @@ const DAY_MS = 24 * 60 * 60 * 1000
 
 export function hasActiveRepoFilters(filters: RepoFilters): boolean {
   return (
-    filters.language !== "" || filters.visibility !== "all" || filters.status !== "all" || filters.stale || filters.protection !== "all"
+    filters.language !== "" || filters.owner !== "" || filters.visibility !== "all" ||
+    filters.status !== "all" || filters.stale || filters.protection !== "all"
   )
 }
 
@@ -72,8 +75,10 @@ export function filterRepos(
   filters: RepoFilters,
   now: number = Date.now(),
   protection: ProtectionMap = new Map(),
+  owners?: Readonly<Record<string, readonly string[]>>,
 ): RepoSummary[] {
   return repos.filter((r) => {
+    if (filters.owner && !owners?.[r.name]?.includes(filters.owner)) return false
     if (filters.language && r.language !== filters.language) return false
     if (filters.visibility === "private" && !r.private) return false
     if (filters.visibility === "public" && r.private) return false
@@ -129,6 +134,7 @@ export function repoViewToParams(view: RepoView): URLSearchParams {
   if (view.search) params.set("q", view.search)
   if (view.sort !== DEFAULT_REPO_SORT && view.sort !== "score") params.set("sort", view.sort)
   if (filters.language) params.set("lang", filters.language)
+  if (filters.owner) params.set("owner", filters.owner)
   if (filters.visibility !== "all") params.set("visibility", filters.visibility)
   if (filters.status !== "all") params.set("status", filters.status)
   if (filters.stale) params.set("stale", "1")
@@ -147,6 +153,7 @@ export function repoViewFromParams(params: URLSearchParams): RepoView {
     filters: {
       ...NO_REPO_FILTERS,
       language: params.get("lang") ?? "",
+      owner: params.get("owner") ?? "",
       visibility: pick<VisibilityFilter>("visibility", ["public", "private"], "all"),
       status: pick<StatusFilter>("status", ["active", "archived"], "all"),
       stale: params.get("stale") === "1",

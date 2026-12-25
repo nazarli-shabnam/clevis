@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const tokensResolveMock = vi.fn();
+const tokensListMock = vi.fn();
 const workflowsMock = vi.fn();
 const runsMock = vi.fn();
 const dispatchMock = vi.fn();
@@ -24,7 +24,7 @@ vi.mock("@/lib/auth-context", () => ({
 vi.mock("@/lib/api/client", () => ({
   api: {
     tokens: {
-      resolve: (...args: unknown[]) => tokensResolveMock(...args),
+      list: (...args: unknown[]) => tokensListMock(...args),
       upsert: vi.fn(),
     },
     automation: {
@@ -87,7 +87,7 @@ async function enterOwnerAndSelectRepo(owner: string, name: string) {
 describe("AutomationPage", () => {
   beforeEach(() => {
     mockIsWorkspaceAdmin = true;
-    tokensResolveMock.mockReset();
+    tokensListMock.mockReset();
     workflowsMock.mockReset();
     runsMock.mockReset();
     dispatchMock.mockReset();
@@ -171,7 +171,7 @@ describe("AutomationPage", () => {
     expect(reposListMock).toHaveBeenCalledTimes(1);
   });
 
-  it("waits for typing in the owner box to pause before resolving, listing and looking up installations (#548)", async () => {
+  it("waits for typing in the owner box to pause before listing and looking up installations (#548)", async () => {
     renderPage();
     const ownerInput = screen.getByPlaceholderText("e.g. octocat");
     for (const partial of ["a", "ac", "acm", "acme"]) {
@@ -180,8 +180,7 @@ describe("AutomationPage", () => {
 
     await waitFor(() => expect(reposListMock).toHaveBeenCalledWith("acme", ""));
     expect(reposListMock).toHaveBeenCalledTimes(1);
-    expect(tokensResolveMock).toHaveBeenCalledTimes(1);
-    expect(tokensResolveMock).toHaveBeenCalledWith("acme");
+    expect(tokensListMock).toHaveBeenCalledTimes(1);
     expect(installationsListForOrgMock).toHaveBeenCalledTimes(1);
   });
 
@@ -294,7 +293,7 @@ describe("AutomationPage", () => {
   });
 
   it("loads workflows and run history for the selected owner/repo", async () => {
-    tokensResolveMock.mockResolvedValue({ token: "ghp_test" });
+    tokensListMock.mockResolvedValue([{ org: "acme" }]);
     workflowsMock.mockResolvedValue({
       repository: "acme/demo",
       workflows: [
@@ -311,13 +310,13 @@ describe("AutomationPage", () => {
     renderPage();
 
     await enterOwnerAndSelectRepo("acme", "demo");
-    // Waiting for the repo dropdown also lets token-resolve settle before "Load workflows".
+    // Waiting for the repo dropdown also lets the saved-token list settle before "Load workflows".
     await waitFor(() => expect(screen.getByText("saved")).toBeInTheDocument());
     fireEvent.click(screen.getByText("Load workflows"));
 
     await waitFor(() => {
-      expect(workflowsMock).toHaveBeenCalledWith("acme", "demo", "ghp_test");
-      expect(runsMock).toHaveBeenCalledWith("acme", "demo", "ghp_test");
+      expect(workflowsMock).toHaveBeenCalledWith("acme", "demo", "");
+      expect(runsMock).toHaveBeenCalledWith("acme", "demo", "");
     });
 
     await waitFor(() => {

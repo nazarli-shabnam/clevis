@@ -1,6 +1,7 @@
 """Security notices emailed to the account owner (#1405): password changed/reset, signed out everywhere, GitHub
 linked, and a sign-in from a new device (with its per-account opt-out)."""
 
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
 import pytest
@@ -187,3 +188,35 @@ def test_an_email_change_does_not_forget_the_known_devices(client, db, sent):
     ).status_code == 200
 
     assert _subjects(sent) == ["New sign-in to your Clevis account"]
+
+
+@pytest.mark.parametrize(("agent", "notices"), [("Firefox/1", 0), ("Chrome/2", 1)])
+@pytest.mark.parametrize("path", ["setup", "register"])
+def test_first_sign_in_after_sign_up_is_compared_with_the_signing_up_device(client, db, sent, monkeypatch, path, agent, notices):
+    monkeypatch.setattr("src.routers.auth.email_verification_required", lambda _db: False)
+    monkeypatch.setattr("src.routers.auth._send_verification_email_best_effort", lambda _user: None)
+    if path == "register":
+        _user(db)  # registration needs setup to have happened
+    email = "new@example.com"
+    body = {"email": email, "password": PASSWORD}
+    assert client.post(f"/auth/{path}", json=body, headers={"user-agent": "Firefox/1"}).status_code == 201
+    db.query(User).filter(User.email == email).update({"email_verified": True})
+    db.commit()
+
+    assert client.post("/auth/login", json=body, headers={"user-agent": agent}).status_code == 200
+
+    assert sent.call_count == notices
+
+
+@pytest.mark.parametrize(("agent", "notices"), [("Firefox/1", 0), ("Chrome/2", 1)])
+def test_first_sign_in_after_email_verification_is_compared_with_the_verifying_device(client, db, sent, agent, notices):
+    user = _user(db, verified=False)
+    user.email_verify_token = "verify-me"
+    user.email_verify_token_expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
+    db.commit()
+    body = {"token": "verify-me", "password": PASSWORD}
+    assert client.post("/auth/verify-email", json=body, headers={"user-agent": "Firefox/1"}).status_code == 200
+
+    assert _login(client, agent=agent).status_code == 200
+
+    assert sent.call_count == notices

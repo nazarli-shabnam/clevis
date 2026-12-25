@@ -8,6 +8,8 @@ import os
 from urllib.parse import quote, urlsplit, urlunsplit
 
 import pytest
+from audit_cleanup import purge_audit_logs
+from sqlalchemy.exc import ProgrammingError
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 
@@ -25,7 +27,7 @@ def _clevis_api_engine():
     if not password:
         pytest.skip(
             "neither DATABASE_URL nor API_DB_PASSWORD point at clevis_api -- "
-            "provision the role (docker/provision-api-role-existing-deployment.sh) "
+            "provision the role (python -m src.cli.provision_db_roles) "
             "and set API_DB_PASSWORD to exercise this test locally"
         )
     port = f":{url.port}" if url.port is not None else ""
@@ -69,15 +71,11 @@ def test_rls_blocks_cross_tenant_audit_log_access():
                 visible_ids = {row[0] for row in session.execute(text("SELECT id FROM audit_logs")).all()}
                 assert visible_ids == {log_a.id}
 
-                update_result = session.execute(
-                    text("UPDATE audit_logs SET action = 'tampered' WHERE id = :id"), {"id": log_b.id}
-                )
-                assert update_result.rowcount == 0
-                session.commit()
-
-                delete_result = session.execute(text("DELETE FROM audit_logs WHERE id = :id"), {"id": log_b.id})
-                assert delete_result.rowcount == 0
-                session.commit()
+                # Append-only for the API role (0122): not even its own tenant's rows can be changed.
+                for statement in ("UPDATE audit_logs SET action = 'tampered' WHERE id = :id", "DELETE FROM audit_logs WHERE id = :id"):
+                    with pytest.raises(ProgrammingError, match="permission denied"):
+                        session.execute(text(statement), {"id": log_a.id})
+                    session.rollback()
 
                 # And the reverse, confirming isolation isn't just a one-directional fluke.
                 set_tenant_session_context(session, tenant_b.id, user_b.id)
@@ -86,14 +84,9 @@ def test_rls_blocks_cross_tenant_audit_log_access():
             finally:
                 # RLS applies to DELETE too, so clean up per tenant; roll back first in case of a prior error.
                 session.rollback()
-                if log_a is not None:
-                    set_tenant_session_context(session, tenant_a.id, user_a.id)
-                    session.execute(text("DELETE FROM audit_logs WHERE id = :id"), {"id": log_a.id})
-                    session.commit()
-                if log_b is not None:
-                    set_tenant_session_context(session, tenant_b.id, user_b.id)
-                    session.execute(text("DELETE FROM audit_logs WHERE id = :id"), {"id": log_b.id})
-                    session.commit()
+                for tenant in (tenant_a, tenant_b):
+                    if tenant is not None:
+                        purge_audit_logs("tenant_id = :t", {"t": tenant.id})
                 session.execute(text("RESET app.tenant_id"))
                 session.execute(text("RESET app.user_id"))
                 if tenant_a is not None:
