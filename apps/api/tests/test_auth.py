@@ -69,7 +69,7 @@ def test_setup_required_reports_github_app_slug_and_configuration(auth_client, m
 
     monkeypatch.setattr(settings, "github_app_id", "123")
     monkeypatch.setattr(settings, "github_app_private_key", SecretStr("pem"))
-    monkeypatch.setattr(github_app, "get_app_slug_status", lambda: ("clevis-app", False))
+    monkeypatch.setattr(github_app, "get_app_slug_state", lambda: ("clevis-app", False, False))
     body = auth_client.get("/auth/setup-required").json()
     assert body["github_app_configured"] is True
     assert body["github_app_slug"] == "clevis-app"
