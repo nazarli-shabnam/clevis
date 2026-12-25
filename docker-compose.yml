@@ -13,7 +13,6 @@ services:
   # kernel OOM-killer, which doesn't necessarily pick the actual offender. Revisit if the
   # host's RAM budget changes.
   db:
-    container_name: db
     # Pinned by digest (the tag stays for readability); Dependabot's docker-compose ecosystem bumps both.
     image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
     mem_limit: 1g
@@ -45,7 +44,6 @@ services:
   # shared `clevis` network read, delete, or inject stream entries. REDIS_PASSWORD is
   # required, mirroring DB_PASSWORD.
   redis:
-    container_name: redis
     image: redis:8-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
     mem_limit: 256m
     # Hardening (#1689): no setuid escalation inside the container and a cap on process count. Capabilities stay
@@ -77,7 +75,6 @@ services:
   # (the entrypoints only read the files when the variable is empty). The job secret is shared with the worker;
   # the auth secret is mounted into the api only, so the worker still never receives AUTH_SECRET.
   init-secrets:
-    container_name: init-secrets
     image: busybox:1.38@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5
     mem_limit: 32m
     security_opt:
@@ -110,7 +107,6 @@ services:
       - clevis
 
   api:
-    container_name: api
     build:
       context: .
       dockerfile: apps/api/Dockerfile
@@ -150,7 +146,6 @@ services:
       - clevis
 
   worker:
-    container_name: worker
     build:
       context: .
       dockerfile: apps/worker/Dockerfile
@@ -209,7 +204,6 @@ services:
       - clevis
 
   ui:
-    container_name: ui
     build:
       context: apps/ui
       args:
