@@ -154,9 +154,10 @@ def _no_token_error(
         # Only a workspace admin can add a personal access token in Settings, and a saved token is
         # only used for a workspace-admin caller -- so telling a member to "add a token" (their own
         # or via an admin) would not unblock them. The GitHub App is what a member can rely on.
+        install_target = "this personal account" if personal else "this organization"
         return NoGitHubTokenAvailable(
             f"No GitHub App installation found for '{account_login}' and no token was provided. "
-            f"Ask a workspace admin to install the GitHub App for this organization."
+            f"Ask a workspace admin to install the GitHub App for {install_target}."
         )
     return NoGitHubTokenAvailable(
         f"No GitHub App installation found for '{account_login}' and no token was provided. "

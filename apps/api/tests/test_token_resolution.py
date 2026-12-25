@@ -346,3 +346,6 @@ def test_personal_account_error_for_non_admin_does_not_point_at_settings(db, app
     assert "Settings" not in message
     assert "personal access token" not in message
     assert "install the GitHub App" in message
+    # A personal account is not an organization, so the hint must not say "this organization".
+    assert "this organization" not in message
+    assert "this personal account" in message
