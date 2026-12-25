@@ -54,6 +54,8 @@ class Decision:
 
 _MAX_SKIP_REASONS = 10
 
+_REVIEW_VERDICTS = frozenset({"APPROVED", "CHANGES_REQUESTED", "DISMISSED"})
+
 
 def audit_decisions(db: Session, actor: str, repo: str, decisions: list[Decision], tenant_id: int) -> None:
     """Audit one repo's run: each acted-on or failed decision as its own row, every skip together as a single
@@ -174,7 +176,14 @@ def _review_state(client: GitHubClient, owner: str, repo: str, pr: dict) -> tupl
     if pr.get("requested_reviewers") or pr.get("requested_teams"):
         return True, False
     reviews = client.request_paginated(f"/repos/{owner}/{repo}/pulls/{pr['number']}/reviews")
-    blocked = any(r.get("state") == "CHANGES_REQUESTED" for r in reviews)
+    # The list is chronological and a comment does not change a reviewer's verdict, so the last verdict per reviewer
+    # stands. A deleted account has no login: its review is kept on its own, or one could cancel another's.
+    verdicts = {
+        (r.get("user") or {}).get("login") or i: r["state"]
+        for i, r in enumerate(reviews)
+        if r.get("state") in _REVIEW_VERDICTS
+    }
+    blocked = "CHANGES_REQUESTED" in verdicts.values()
     approved = any(r.get("state") == "APPROVED" and r.get("body") == _APPROVAL_BODY for r in reviews)
     return blocked, approved
 

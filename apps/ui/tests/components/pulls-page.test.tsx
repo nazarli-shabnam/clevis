@@ -718,4 +718,83 @@ describe("PullRequestsPage", () => {
       expect(screen.getByLabelText("Sort pull requests")).toHaveValue("oldest");
     });
   });
+
+  describe("minute boundary pagination (#2383)", () => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it("stays on page 2 after a minute boundary when rows are unchanged", async () => {
+      const baseTime = new Date("2026-07-10T12:00:10Z").getTime();
+      let now = baseTime;
+      vi.spyOn(Date, "now").mockImplementation(() => now);
+
+      localStorage.setItem("default_org", "acme");
+      tokensResolveMock.mockResolvedValue({ stale_after_days: 7 });
+      reposListMock.mockResolvedValue({ org: "acme", total: 1, repos: [{ name: "demo", full_name: "acme/demo" }] });
+      reposPullsMock.mockResolvedValue({
+        repository: "acme/demo",
+        total: 60,
+        pulls: Array.from({ length: 60 }, (_, i) =>
+          pull({
+            number: i + 1,
+            title: `PR #${i + 1}`,
+            created_at: new Date(baseTime - 3_600_000).toISOString(),
+            updated_at: new Date(baseTime - 3_600_000).toISOString(),
+          }),
+        ),
+      });
+      prNudgesSweepMock.mockResolvedValue({ mode: "comment", stale_days: 7, results: [] });
+
+      renderPage();
+      await screen.findByText(/Page 1 of 2/);
+
+      fireEvent.click(screen.getByRole("button", { name: /next/i }));
+      expect(await screen.findByText(/Page 2 of 2 \u00b7 60 total/)).toBeInTheDocument();
+
+      // Advance past a minute boundary and trigger a re-render via the author filter or nudge panel
+      now = baseTime + 2 * 60_000;
+      fireEvent.click(screen.getByRole("button", { name: /nudge stale prs/i }));
+      await screen.findByText(/No pull requests need a nudge right now\./);
+      expect(screen.getByText(/Page 2 of 2 \u00b7 60 total/)).toBeInTheDocument();
+    });
+
+    it("shows a PR under 'Stale only' once it crosses the stale threshold", async () => {
+      const baseTime = new Date("2026-07-10T12:00:10Z").getTime();
+      let now = baseTime;
+      vi.spyOn(Date, "now").mockImplementation(() => now);
+
+      // 7 days minus 1 minute old -> not stale yet
+      const almostStale = new Date(baseTime - (3 * 24 * 60 - 1) * 60_000).toISOString();
+
+      localStorage.setItem("default_org", "acme");
+      tokensResolveMock.mockResolvedValue({ stale_after_days: 7 });
+      reposListMock.mockResolvedValue({ org: "acme", total: 1, repos: [{ name: "demo", full_name: "acme/demo" }] });
+      reposPullsMock.mockResolvedValue({
+        repository: "acme/demo",
+        total: 1,
+        pulls: [
+          pull({
+            number: 42,
+            title: "Almost stale PR",
+            created_at: almostStale,
+            updated_at: almostStale,
+          }),
+        ],
+      });
+      prNudgesSweepMock.mockResolvedValue({ mode: "comment", stale_days: 7, results: [] });
+
+      renderPage();
+      await screen.findByText(/Almost stale PR/);
+
+      fireEvent.change(screen.getByLabelText("Filter by status"), { target: { value: "stale" } });
+      expect(screen.queryByText(/Almost stale PR/)).not.toBeInTheDocument();
+
+      // Advance 2 minutes past the stale threshold and trigger a re-render
+      now = baseTime + 2 * 60_000;
+      fireEvent.click(screen.getByRole("button", { name: /nudge stale prs/i }));
+
+      expect(await screen.findByText(/Almost stale PR/)).toBeInTheDocument();
+    });
+  });
 });

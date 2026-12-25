@@ -234,6 +234,19 @@ describe("NotificationsPage", () => {
     expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
   });
 
+  it("does not claim every kind is switched off while older pages are unloaded (#2218)", async () => {
+    window.history.replaceState(null, "", "/notifications?org=acme&kind=sla_breach");
+    const full = Array.from({ length: 50 }, (_, i) => item(`n${i}`, "job_failed"));
+    feedMock.mockResolvedValue(feed(full));
+    renderPage();
+
+    expect(
+      await screen.findByText("None in the notifications loaded so far. Load more to look further back."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/every kind that has items is switched off/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Load more" })).toBeInTheDocument();
+  });
+
   it("shows no Load more when the first page is short", async () => {
     feedMock.mockResolvedValue(feed([item("a", "score_drop")]));
     renderPage();

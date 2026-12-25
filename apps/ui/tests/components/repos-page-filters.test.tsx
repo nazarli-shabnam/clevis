@@ -219,6 +219,13 @@ describe("ReposPage filters", () => {
     expect(reposOwnersMock).not.toHaveBeenCalled();
     expect(visibleNames()).toEqual([]);
     expect(screen.getByRole("button", { name: "Check protection" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Check protection" })).toHaveAttribute(
+      "title",
+      "Owner filtering isn't available for personal accounts. Clear filters to check protection.",
+    );
+    expect(
+      screen.getByText("Owner filtering isn't available for personal accounts. Clear the owner filter to see repositories."),
+    ).toBeInTheDocument();
     expect(new URLSearchParams(window.location.search).get("owner")).toBe("@acme/web");
     fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
     await waitFor(() => expect(visibleNames()).toEqual(["api"]));

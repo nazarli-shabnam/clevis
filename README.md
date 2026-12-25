@@ -41,7 +41,7 @@ Clevis is three independently deployable services around one shared check librar
 | Component | Stack | Responsibility |
 |-----------|-------|----------------|
 | **`apps/api`** | FastAPI · SQLAlchemy 2 · Alembic | REST backend — auth, analytics, RBAC, and job enqueueing. |
-| **`apps/worker`** | Python · psycopg3 | Polls the job queue (`SELECT … FOR UPDATE SKIP LOCKED`) and executes GitHub API tasks. Safe to run as multiple replicas; to scale with Docker Compose, remove the fixed `container_name: worker` from `docker-compose.yml` first, then `docker compose up --scale worker=N`. |
+| **`apps/worker`** | Python · psycopg3 | Polls the job queue (`SELECT … FOR UPDATE SKIP LOCKED`) and executes GitHub API tasks. Safe to run as multiple replicas; to scale with Docker Compose, run `docker compose up --scale worker=N`. |
 | **`apps/ui`** | Next.js 16 · React 19 · TanStack Query | The dashboard — dense, dark, keyboard-friendly. |
 | **`packages/checks`** | `clevis-checks` (Python) | The security-check engine — six core checks (MFA, branch protection, secret scanning, Dependabot alerts, code scanning alerts, default-branch force-push protection) plus ten optional repo-hygiene checks — with built-in GitHub pagination. |
 
