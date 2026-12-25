@@ -431,7 +431,12 @@ def get_app_slug() -> str | None:
 
 
 def get_app_slug_status() -> tuple[str | None, bool]:
-    """``(slug, rejected)`` from one lookup. The slug is ``GITHUB_APP_SLUG`` (or the stored one), else asked from
+    """``(slug, rejected)``: ``get_app_slug_state`` without the in-progress flag."""
+    return get_app_slug_state()[:2]
+
+
+def get_app_slug_state() -> tuple[str | None, bool, bool]:
+    """``(slug, rejected, checking)`` from one lookup; ``checking`` is whether this answer is about to be rechecked. The slug is ``GITHUB_APP_SLUG`` (or the stored one), else asked from
     GitHub with the App JWT; ``rejected`` is whether GitHub no longer accepts the App.
 
     With credentials, GitHub is asked even when the slug is known, so a deleted App yields no install link.
@@ -441,30 +446,28 @@ def get_app_slug_status() -> tuple[str | None, bool]:
     never raises."""
     app_id, private_key, configured_slug = github_app_credentials.app_snapshot()
     if not app_id or not private_key:
-        return configured_slug, False
+        return configured_slug, False, False
     app = (app_id, private_key)
     if (hit := _fresh_cached_slug(app)) is not None:
-        return hit
+        return *hit, False
     if configured_slug:
         with _lock:
             last = _slug_cache
+        checking = True
         if _slug_lookup_lock.acquire(blocking=False):  # else a recheck is already running
             try:
                 threading.Thread(target=_recheck_slug, args=(app, configured_slug), daemon=True).start()
             except RuntimeError:  # no thread to be had: _recheck_slug will never release the lock
                 _slug_lookup_lock.release()
+                checking = False
                 logger.warning("could not start the GitHub App recheck", exc_info=True)
-        return (last[1], last[2]) if last is not None and last[0] == app else (configured_slug, False)
+        status = (last[1], last[2]) if last is not None and last[0] == app else (configured_slug, False)
+        return *status, checking
     with _slug_lookup_lock:
         # A peer may have filled (or negative-cached) the slug while this thread waited.
         if (hit := _fresh_cached_slug(app)) is not None:
-            return hit
-        return _look_up_slug(app, configured_slug)
-
-
-def slug_check_pending() -> bool:
-    """Whether GitHub is being asked right now, so the last slug status may be about to change."""
-    return _slug_lookup_lock.locked()
+            return *hit, False
+        return *_look_up_slug(app, configured_slug), False
 
 
 def _recheck_slug(app: tuple[str, str], configured_slug: str) -> None:

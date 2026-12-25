@@ -377,7 +377,14 @@ def test_a_recheck_thread_that_cannot_start_releases_the_lock(app_configured, mo
     monkeypatch.setattr(settings, "github_app_slug", "from-env")
     with patch.object(github_app.threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
         assert github_app.get_app_slug_status() == ("from-env", False)
-    assert not github_app.slug_check_pending()
+    assert not github_app._slug_lookup_lock.locked()
+
+
+def test_a_stale_answer_says_it_is_being_rechecked(app_configured, monkeypatch):
+    monkeypatch.setattr(settings, "github_app_slug", "from-env")
+    # The recheck finishing before the caller reads the answer must not clear the flag.
+    with patch.object(github_app.threading.Thread, "start", lambda self: github_app._slug_lookup_lock.release()):
+        assert github_app.get_app_slug_state() == ("from-env", False, True)
 
 
 def test_cached_slug_status_is_not_reused_for_other_credentials(app_configured, monkeypatch):
