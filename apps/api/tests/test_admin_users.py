@@ -245,6 +245,10 @@ def test_disabling_and_enabling_a_verified_account_are_announced_once(client, db
         ("squat@example.com", "Your Clevis account was disabled"),
         ("squat@example.com", "Your Clevis account was enabled"),
     ]
+    for call in sent.call_args_list:
+        assert "IP address:" not in call.args[2]
+        assert "Browser or app:" not in call.args[2]
+        assert "change your password" not in call.args[2]
 
 
 def test_no_notice_for_an_unverified_account_or_without_smtp(client, db, admin, victim, sent, monkeypatch):
