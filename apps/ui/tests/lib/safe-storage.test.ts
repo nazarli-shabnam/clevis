@@ -40,4 +40,15 @@ describe("safeStorage (#1121)", () => {
     safeStorage.setItem("k", "new");
     expect(safeStorage.getItem("k")).toBe("new");
   });
+
+  it("drops its unsaved copy once another tab writes the key", () => {
+    localStorage.setItem("k", "old");
+    vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    safeStorage.setItem("k", "unsaved");
+    localStorage.setItem("k", "other tab");
+    window.dispatchEvent(new StorageEvent("storage", { key: "k" }));
+    expect(safeStorage.getItem("k")).toBe("other tab");
+  });
 });
