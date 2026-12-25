@@ -14,6 +14,8 @@ export function useGithubAppSlug(): { slug: string | null; appConfigured: boolea
     queryFn: () => api.auth.setupRequired(),
     staleTime: 5 * 60_000,
     retry: false,
+    // The API answers before GitHub does, so ask again until its check is over.
+    refetchInterval: (query) => (query.state.data?.github_app_checking ? 3_000 : false),
   })
   const rejected = data?.github_app_rejected === true
   const slug = rejected ? null : data?.github_app_slug || process.env.NEXT_PUBLIC_GITHUB_APP_SLUG || null

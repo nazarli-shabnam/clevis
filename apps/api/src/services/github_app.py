@@ -449,13 +449,22 @@ def get_app_slug_status() -> tuple[str | None, bool]:
         with _lock:
             last = _slug_cache
         if _slug_lookup_lock.acquire(blocking=False):  # else a recheck is already running
-            threading.Thread(target=_recheck_slug, args=(app, configured_slug), daemon=True).start()
+            try:
+                threading.Thread(target=_recheck_slug, args=(app, configured_slug), daemon=True).start()
+            except RuntimeError:  # no thread to be had: _recheck_slug will never release the lock
+                _slug_lookup_lock.release()
+                logger.warning("could not start the GitHub App recheck", exc_info=True)
         return (last[1], last[2]) if last is not None and last[0] == app else (configured_slug, False)
     with _slug_lookup_lock:
         # A peer may have filled (or negative-cached) the slug while this thread waited.
         if (hit := _fresh_cached_slug(app)) is not None:
             return hit
         return _look_up_slug(app, configured_slug)
+
+
+def slug_check_pending() -> bool:
+    """Whether GitHub is being asked right now, so the last slug status may be about to change."""
+    return _slug_lookup_lock.locked()
 
 
 def _recheck_slug(app: tuple[str, str], configured_slug: str) -> None:
@@ -470,7 +479,7 @@ def _recheck_slug(app: tuple[str, str], configured_slug: str) -> None:
 def _look_up_slug(app: tuple[str, str], configured_slug: str | None) -> tuple[str | None, bool]:
     """Ask GitHub about the App and cache the answer. The caller holds ``_slug_lookup_lock``."""
     global _slug_cache
-    slug, rejected, ttl = configured_slug, False, _SLUG_MISS_TTL_SECONDS
+    slug, rejected, answered, ttl = configured_slug, False, False, _SLUG_MISS_TTL_SECONDS
     try:
         headers = {
             "Authorization": f"Bearer {generate_app_jwt(credentials=app)}",
@@ -480,6 +489,7 @@ def _look_up_slug(app: tuple[str, str], configured_slug: str | None) -> tuple[st
         with httpx.Client(timeout=5) as client:
             resp = client.get(f"{settings.github_api_base}/app", headers=headers)
         resp.raise_for_status()
+        answered = True
         slug = configured_slug or resp.json().get("slug") or None
         if slug:
             ttl = _SLUG_TTL_SECONDS
@@ -489,6 +499,9 @@ def _look_up_slug(app: tuple[str, str], configured_slug: str | None) -> tuple[st
         if is_rejection(exc):
             slug, rejected = None, True
     with _lock:
+        # An outage or rate limit says nothing about the App, so it must not undo a rejection.
+        if not answered and _slug_cache is not None and _slug_cache[0] == app and _slug_cache[2]:
+            slug, rejected = None, True
         _slug_cache = (app, slug, rejected, time.monotonic() + ttl)
     return slug, rejected
 

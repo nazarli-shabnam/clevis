@@ -358,6 +358,28 @@ def test_a_configured_slug_is_answered_without_waiting_for_github(app_configured
     assert mock_client.get.call_count == 1
 
 
+def test_an_outage_does_not_bring_back_a_rejected_app(app_configured, monkeypatch):
+    monkeypatch.setattr(settings, "github_app_slug", "from-env")
+    request = httpx.Request("GET", "https://api.github.com/app")
+    answers = [httpx.Response(404, request=request), httpx.Response(500, request=request)]
+    client = _mock_get_client(MagicMock())
+    client.get.side_effect = answers
+    with patch.object(github_app.httpx, "Client", return_value=client):
+        github_app.get_app_slug_status()
+        assert _rechecked_slug_status() == (None, True)
+        with github_app._lock:  # expire the rejection so GitHub is asked again
+            github_app._slug_cache = (*github_app._slug_cache[:3], 0.0)
+        github_app.get_app_slug_status()
+        assert _rechecked_slug_status() == (None, True)
+
+
+def test_a_recheck_thread_that_cannot_start_releases_the_lock(app_configured, monkeypatch):
+    monkeypatch.setattr(settings, "github_app_slug", "from-env")
+    with patch.object(github_app.threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
+        assert github_app.get_app_slug_status() == ("from-env", False)
+    assert not github_app.slug_check_pending()
+
+
 def test_cached_slug_status_is_not_reused_for_other_credentials(app_configured, monkeypatch):
     monkeypatch.setattr(settings, "github_app_slug", None)
     gone = httpx.Response(404, request=httpx.Request("GET", "https://api.github.com/app"))

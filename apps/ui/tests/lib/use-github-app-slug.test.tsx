@@ -21,4 +21,12 @@ describe("useGithubAppSlug", () => {
     await waitFor(() => expect(result.current.rejected).toBe(true))
     expect(result.current.slug).toBeNull()
   })
+
+  it("asks again while the API is still checking the App with GitHub", async () => {
+    setupRequired
+      .mockResolvedValueOnce({ github_app_configured: true, github_app_slug: "old-app", github_app_checking: true })
+      .mockResolvedValue({ github_app_configured: true, github_app_slug: null, github_app_rejected: true })
+    const { result } = renderHook(() => useGithubAppSlug(), { wrapper })
+    await waitFor(() => expect(result.current.rejected).toBe(true), { timeout: 5_000 })
+  }, 10_000)
 })
