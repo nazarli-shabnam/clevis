@@ -376,7 +376,11 @@ function ReposView() {
   // Pins belong to the loaded org and live in local storage, so they survive a reload.
   const [pinned, setPinned] = useState<ReadonlySet<string>>(new Set())
   useEffect(() => {
-    setPinned(readPinnedRepos(loadedOrg))
+    const sync = () => setPinned(readPinnedRepos(loadedOrg))
+    sync()
+    // Another tab may pin or unpin; a stale button here would do the opposite of what it says.
+    window.addEventListener("storage", sync)
+    return () => window.removeEventListener("storage", sync)
   }, [loadedOrg])
 
   const listMutation = useMutation({

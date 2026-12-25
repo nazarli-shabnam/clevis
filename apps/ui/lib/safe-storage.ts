@@ -12,7 +12,8 @@ export const safeStorage = {
     } catch {
       // blocked: fall through to the in-memory copy
     }
-    return stored ?? memory.get(key) ?? null
+    // A key is only in memory when its latest write failed, so that copy is newer than the stored one.
+    return memory.get(key) ?? stored
   },
   setItem(key: string, value: string): void {
     try {

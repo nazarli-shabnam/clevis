@@ -31,4 +31,13 @@ describe("safeStorage (#1121)", () => {
     safeStorage.removeItem("k");
     expect(safeStorage.getItem("k")).toBeNull();
   });
+
+  it("prefers the latest value when a write fails over an older stored one", () => {
+    safeStorage.setItem("k", "old");
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    safeStorage.setItem("k", "new");
+    expect(safeStorage.getItem("k")).toBe("new");
+  });
 });
