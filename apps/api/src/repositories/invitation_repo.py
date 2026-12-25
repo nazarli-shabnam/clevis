@@ -137,14 +137,20 @@ def reissue(db: Session, invitation: Invitation) -> Invitation:
     return invitation
 
 
+def set_tenant_by_token(db: Session, token: str) -> int | None:
+    """Point the session at the tenant of the invitation with this token, without reading the invitation."""
+    tenant_id = db.execute(text("SELECT invitation_tenant_by_token(:t)"), {"t": token}).scalar()
+    if tenant_id is not None:
+        set_session_tenant(db, tenant_id)
+    return tenant_id
+
+
 def get_by_token(db: Session, token: str, *, for_update: bool = False) -> Invitation | None:
     # Token holders (preview/accept) have no tenant context yet; under the non-owner clevis_api
     # role RLS would hide the row. Resolve its tenant via the narrow SECURITY DEFINER lookup
     # (migration 0047) and set it first. The token itself is the capability.
-    tenant_id = db.execute(text("SELECT invitation_tenant_by_token(:t)"), {"t": token}).scalar()
-    if tenant_id is None:
+    if set_tenant_by_token(db, token) is None:
         return None
-    set_session_tenant(db, tenant_id)
     query = db.query(Invitation).filter(Invitation.token == token)
     if for_update:
         # Serialises accept against revoke/regenerate: whoever locks second re-reads the new status.

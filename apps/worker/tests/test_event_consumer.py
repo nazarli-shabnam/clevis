@@ -8,6 +8,8 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import os
+
 import psycopg
 import pytest
 import redis
@@ -20,6 +22,13 @@ from _crypto import encrypt_job_token
 from config import settings
 
 _DB_URL = settings.database_url.get_secret_value().replace("postgresql+psycopg://", "postgresql://")
+
+
+def _purge_audit_logs(where, params):
+    """Audit rows are append-only for the runtime roles (0122), so cleanup connects as the owner."""
+    url = os.environ.get("TEST_OWNER_DATABASE_URL", _DB_URL).replace("+psycopg", "")
+    with psycopg.connect(url, autocommit=True) as conn:
+        conn.execute(f"DELETE FROM audit_logs WHERE {where}", params)
 
 
 @pytest.fixture()
@@ -912,9 +921,9 @@ def test_organization_member_removed_revokes_github_sourced_membership_only(pg_c
         with conn.cursor() as cur:
             cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
             cur.execute("DELETE FROM memberships WHERE user_id = ANY(%s)", (user_ids,))
-            cur.execute("DELETE FROM audit_logs WHERE action = 'membership.github_revoked' AND target IN ('revoke-gh', 'revoke-inv')")
             cur.execute("DELETE FROM users WHERE id = ANY(%s)", (user_ids,))
         conn.commit()
+        _purge_audit_logs("action = 'membership.github_revoked' AND target IN ('revoke-gh', 'revoke-inv')", ())
 
 
 def test_organization_member_invited_is_a_noop_for_org_members(pg_conn, tenant_id):
@@ -1323,6 +1332,22 @@ def test_touch_heartbeat_swallows_oserror(monkeypatch):
         event_consumer._HEARTBEAT_FILE.__class__, "write_text", MagicMock(side_effect=OSError("disk full"))
     )
     event_consumer._touch_heartbeat()  # must not raise
+
+
+def test_remember_error_caps_and_redacts(monkeypatch):
+    monkeypatch.setattr(event_consumer, "_LAST_ERRORS_MAX", 2)
+    event_consumer._last_errors.clear()
+    token = "ghp_" + "a" * 36
+    try:
+        event_consumer._remember_error("1-0", RuntimeError("first failure"))
+        event_consumer._remember_error("2-0", RuntimeError("second failure"))
+        event_consumer._remember_error("3-0", RuntimeError(f"third failure with {token}"))
+
+        assert list(event_consumer._last_errors) == ["2-0", "3-0"]
+        assert token not in event_consumer._last_errors["3-0"]
+        assert "[redacted]" in event_consumer._last_errors["3-0"]
+    finally:
+        event_consumer._last_errors.clear()
 
 
 def test_sweep_pending_with_nothing_pending_is_a_noop(pg_conn, redis_client):

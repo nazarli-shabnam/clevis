@@ -485,7 +485,12 @@ function normalizeCheckValueShape(id: string, raw: unknown): CheckValue {
     const r = raw as Record<string, unknown>
     if ("checked" in r && "missing" in r) {
       // Hygiene checks: repos that have the thing / repos evaluated.
-      return { type: "ratio", numerator: Number(r.checked) - Number(r.missing), denominator: Number(r.checked) }
+      return {
+        type: "ratio",
+        numerator: Number(r.checked) - Number(r.missing),
+        denominator: Number(r.checked),
+        ...(Number(r.unknown) > 0 && { unknown: Number(r.unknown) }),
+      }
     }
     if ("checked" in r && "protected" in r) {
       return {
@@ -509,7 +514,12 @@ function normalizeCheckValueShape(id: string, raw: unknown): CheckValue {
     }
     if ("repos_checked" in r && "force_push_allowed" in r) {
       const total = Number(r.repos_checked)
-      return { type: "ratio", numerator: total - Number(r.force_push_allowed), denominator: total }
+      return {
+        type: "ratio",
+        numerator: total - Number(r.force_push_allowed),
+        denominator: total,
+        ...(Number(r.unknown) > 0 && { unknown: Number(r.unknown) }),
+      }
     }
   }
   return null
@@ -1154,8 +1164,6 @@ export const api = {
     list: () => get<SavedTokenMeta[]>("/tokens"),
     upsert: (org: string, token: string, label?: string) =>
       put<SavedTokenMeta>(`/tokens/${encodeURIComponent(org)}`, { token, label }),
-    resolve: (org: string) =>
-      post<{ token: string }>("/tokens/resolve", { org }),
     delete: (org: string) => del(`/tokens/${encodeURIComponent(org)}`),
   },
   // Workspace admin only: worker, queue, webhooks, Redis, SMTP and GitHub reachability in one read.
@@ -1185,7 +1193,11 @@ export const api = {
     manifest: (body: { ui_origin: string; organization?: string; read_only?: boolean; name?: string; replace?: boolean }) =>
       post<GithubAppManifest>("/github-app/manifest", body),
     convert: (body: { code: string; state: string }) =>
-      post<{ slug: string; app_id: string }>("/github-app/manifest/convert", body),
+      post<{ slug: string; name: string | null; owner_login: string | null; pending: string }>(
+        "/github-app/manifest/preview",
+        body,
+      ),
+    confirm: (pending: string) => post<{ slug: string; app_id: string }>("/github-app/manifest/confirm", { pending }),
   },
   config: {
     getAll: () => get<Record<string, string>>("/config"),
@@ -1272,7 +1284,8 @@ export const api = {
       post<{ ok: boolean; already_verified: boolean }>("/auth/admin/verify-email", { email }),
     requestEmailChange: (newEmail: string, password: string) =>
       post<{ ok: boolean }>("/auth/me/email", { new_email: newEmail, password }),
-    confirmEmailChange: (token: string) => post<{ ok: boolean }>("/auth/confirm-email-change", { token }),
+    confirmEmailChange: (token: string, password: string) =>
+      post<{ ok: boolean }>("/auth/confirm-email-change", { token, password }),
     deleteAccount: (confirmEmail: string, password?: string) =>
       post<void>("/auth/me/delete", { confirm_email: confirmEmail, password }),
     forgotPassword: (email: string) => post<{ ok: boolean }>("/auth/forgot-password", { email }),

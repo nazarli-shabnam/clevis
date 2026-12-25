@@ -62,7 +62,7 @@ def _rls() -> Check:
     return Check(
         "rls", "Row-Level Security", WARN,
         f"Not enforced: {role} is a superuser, has BYPASSRLS or owns the tables, so tenant isolation relies on application filters only.",
-        "Set API_DB_PASSWORD (and WORKER_DB_PASSWORD) to run as a restricted role; see 'Enabling Row-Level Security enforcement' in docs/self-hosting.md.",
+        "Run the API and worker as their restricted roles: docker compose does by default, elsewhere set API_DB_PASSWORD and WORKER_DB_PASSWORD. See the Security notes in docs/self-hosting.md.",
     )
 
 

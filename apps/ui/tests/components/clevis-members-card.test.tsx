@@ -103,12 +103,12 @@ describe("ClevisMembersCard", () => {
     renderCard()
 
     expect(await screen.findByText("gh@example.com", { exact: false })).toBeInTheDocument()
-    expect(screen.getByText("Managed by GitHub")).toBeInTheDocument()
+    expect(screen.getAllByText("Managed by GitHub").length).toBeGreaterThan(1) // row label plus filter option
     expect(screen.getByText("@gh-user")).toBeInTheDocument()
     expect(screen.queryByLabelText("Role of gh@example.com")).not.toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "Remove gh@example.com" })).not.toBeInTheDocument()
 
-    expect(screen.getByText("Invited")).toBeInTheDocument()
+    expect(screen.getAllByText("Invited").length).toBeGreaterThan(1)
     expect(screen.getByLabelText("Role of contractor@example.com")).toHaveValue("member")
     expect(screen.getByRole("button", { name: "Remove contractor@example.com" })).toBeInTheDocument()
   })
@@ -210,6 +210,30 @@ describe("ClevisMembersCard", () => {
 
     expect(await screen.findByText(/Couldn't load members: nope/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole("button", { name: /retry/i }))
-    expect(await screen.findByText("Managed by GitHub")).toBeInTheDocument()
+    expect((await screen.findAllByText("Managed by GitHub")).length).toBeGreaterThan(1)
+  })
+  it("searches and filters the access list, with a clear empty message (#2321)", async () => {
+    listMock.mockResolvedValue([member({ name: "Grace Hopper" }), contractor()])
+    renderCard()
+    const search = await screen.findByLabelText("Search Clevis access")
+    expect(screen.getByText("2 of 2")).toBeInTheDocument()
+
+    fireEvent.change(search, { target: { value: "hopper" } })
+    expect(screen.getByText("@gh-user")).toBeInTheDocument()
+    expect(screen.queryByText("contractor@example.com", { exact: false })).not.toBeInTheDocument()
+
+    fireEvent.change(search, { target: { value: "" } })
+    fireEvent.change(screen.getByLabelText("Filter by role"), { target: { value: "member" } })
+    expect(screen.getByText("contractor@example.com", { exact: false })).toBeInTheDocument()
+    expect(screen.queryByText("@gh-user")).not.toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText("Filter by role"), { target: { value: "all" } })
+    fireEvent.change(screen.getByLabelText("Filter by source"), { target: { value: "github" } })
+    expect(screen.getByText("@gh-user")).toBeInTheDocument()
+    expect(screen.queryByText("contractor@example.com", { exact: false })).not.toBeInTheDocument()
+
+    fireEvent.change(search, { target: { value: "nobody" } })
+    expect(screen.getByText("No members match your search.")).toBeInTheDocument()
+    expect(screen.getByText("0 of 2")).toBeInTheDocument()
   })
 })

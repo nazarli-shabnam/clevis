@@ -1080,22 +1080,78 @@ def test_get_all_pages_reuses_the_scan_client_and_still_works_outside_a_scan():
 # --- affected repos on failing results -----------------------------------------------------------
 
 
-def test_branch_protection_names_the_unprotected_repos_and_caps_the_list():
-    from checks.github_checks import MAX_AFFECTED_REPOS
-
-    repos = [{"name": f"r{i:03d}", "default_branch": "main"} for i in range(MAX_AFFECTED_REPOS + 10)]
-    repos.append({"name": "safe", "default_branch": "main"})
+@pytest.mark.parametrize("affected", [0, 2, 25, 26, 60])
+def test_branch_protection_names_the_unprotected_repos_and_caps_the_list(
+    monkeypatch, affected
+):
+    names = [f"r{i:03d}" for i in range(affected)]
+    repos = [
+        {"name": name, "default_branch": "main"} for name in [*reversed(names), "safe"]
+    ]
 
     def fake_get(url, token):
         return {"protected": url.endswith("/safe/branches/main")}
 
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr("checks.github_checks._get", fake_get)
-        result = BranchProtectionEnabled().run(owner="acme", token="tok", repos=repos)
+    monkeypatch.setattr("checks.github_checks._get", fake_get)
+    result = BranchProtectionEnabled().run(owner="acme", token="tok", repos=repos)
+
+    assert result["status"] == ("fail" if affected else "pass")
+    assert result["value"].get("repos", []) == names[:25]
+    assert result["value"].get("affected_repo_count") == (
+        affected if affected >= 25 else None
+    )
+
+
+@pytest.mark.parametrize(
+    "check",
+    [
+        BranchProtectionEnabled,
+        SecretScanningEnabled,
+        DependabotAlertsCheck,
+        CodeScanningCheck,
+        DefaultBranchNoForcePushCheck,
+    ],
+)
+def test_affected_repos_at_cap_are_deduplicated_by_id_or_path(monkeypatch, check):
+    names = [f"r{i:03d}" for i in range(24)]
+    repos = [
+        {
+            "id": index + 1,
+            "name": name,
+            "default_branch": "main",
+            "security_and_analysis": {"secret_scanning": {"status": "disabled"}},
+        }
+        for index, name in enumerate(names)
+    ]
+    # A rename keeps the same ID. An ID-less copy of a known path is also the same repo.
+    repos.extend(
+        [{**repos[0], "name": "renamed"}, {**repos[1], "id": None, "name": "R001"}]
+    )
+    partial = {**repos[2], "id": None, "name": "legacy", "full_name": "acme/legacy"}
+    repos.extend([partial, {**partial, "full_name": "ACME/LEGACY"}])
+
+    def fake_pages(base_url, path, token):
+        if "/rules/" in path:
+            return []
+        return [
+            {"security_advisory": {"severity": "high"}},
+            {"security_advisory": {"severity": "high"}},
+        ]
+
+    monkeypatch.setattr(
+        "checks.github_checks._get",
+        lambda url, token: {
+            "protected": False,
+            "allow_force_pushes": {"enabled": True},
+        },
+    )
+    monkeypatch.setattr("checks.github_checks._get_all_pages", fake_pages)
+
+    result = check().run(owner="acme", token="tok", repos=repos)
+
     assert result["status"] == "fail"
-    assert len(result["value"]["repos"]) == MAX_AFFECTED_REPOS
-    assert result["value"]["repos"] == sorted(result["value"]["repos"])
-    assert "safe" not in result["value"]["repos"]
+    assert result["value"]["affected_repo_count"] == 25
+    assert result["value"]["repos"] == ["legacy", *names]
 
 
 def test_passing_results_keep_their_exact_shape_without_a_repos_key():

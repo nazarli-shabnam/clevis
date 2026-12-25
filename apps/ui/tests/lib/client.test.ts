@@ -1664,8 +1664,13 @@ describe("waivers, notification preferences and evidence endpoints", () => {
 
     const convert = stub({ slug: "x", app_id: "1" })
     await api.githubApp.convert({ code: "c", state: "s" })
-    expect(convert()[0]).toMatch(/\/github-app\/manifest\/convert$/)
+    expect(convert()[0]).toMatch(/\/github-app\/manifest\/preview$/)
     expect(JSON.parse(String(convert()[1].body))).toEqual({ code: "c", state: "s" })
+
+    const confirm = stub({ slug: "x", app_id: "1" })
+    await api.githubApp.confirm("sealed")
+    expect(confirm()[0]).toMatch(/\/github-app\/manifest\/confirm$/)
+    expect(JSON.parse(String(confirm()[1].body))).toEqual({ pending: "sealed" })
 
     const installations = stub([])
     await api.githubApp.installations()
@@ -1933,7 +1938,7 @@ describe("api.auth account and password endpoints", () => {
   const cases: [string, () => Promise<unknown>, string, string, unknown][] = [
     ["adminVerifyEmail", () => api.auth.adminVerifyEmail("a@b.c"), "POST", "/auth/admin/verify-email", { email: "a@b.c" }],
     ["requestEmailChange", () => api.auth.requestEmailChange("n@b.c", "pw"), "POST", "/auth/me/email", { new_email: "n@b.c", password: "pw" }],
-    ["confirmEmailChange", () => api.auth.confirmEmailChange("tok"), "POST", "/auth/confirm-email-change", { token: "tok" }],
+    ["confirmEmailChange", () => api.auth.confirmEmailChange("tok", "pw"), "POST", "/auth/confirm-email-change", { token: "tok", password: "pw" }],
     ["deleteAccount", () => api.auth.deleteAccount("a@b.c", "pw"), "POST", "/auth/me/delete", { confirm_email: "a@b.c", password: "pw" }],
     ["register", () => api.auth.register("a@b.c", "pw", "Ann", "inv"), "POST", "/auth/register", { email: "a@b.c", password: "pw", name: "Ann", invite_token: "inv" }],
     ["forgotPassword", () => api.auth.forgotPassword("a@b.c"), "POST", "/auth/forgot-password", { email: "a@b.c" }],
@@ -2076,4 +2081,28 @@ it("ignores a 401 for a token that was replaced while the request was in flight"
   window.removeEventListener("clevis:unauthorized", onUnauthorized)
   localStorage.removeItem("clevis:token")
   vi.unstubAllGlobals()
+})
+
+describe("normalizeCheckValue unknown count preservation (#2406)", () => {
+  it("preserves unknown > 0 for hygiene and force-push ratio shapes", async () => {
+    const { normalizeCheckValue } = await import("@/lib/api/client")
+    expect(normalizeCheckValue("repository_readme_present", { checked: 0, missing: 0, unknown: 4 })).toEqual({
+      type: "ratio",
+      numerator: 0,
+      denominator: 0,
+      unknown: 4,
+    })
+    expect(
+      normalizeCheckValue("repository_default_branch_no_force_push", {
+        repos_checked: 0,
+        force_push_allowed: 0,
+        unknown: 3,
+      }),
+    ).toEqual({
+      type: "ratio",
+      numerator: 0,
+      denominator: 0,
+      unknown: 3,
+    })
+  })
 })

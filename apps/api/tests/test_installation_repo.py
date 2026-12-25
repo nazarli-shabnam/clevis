@@ -6,6 +6,7 @@ import pytest
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Query
 
+from src.core.db import GitHubInstallation
 from src.repositories import installation_repo, org_repo
 
 
@@ -88,6 +89,8 @@ def test_upsert_falls_back_to_update_on_concurrent_sync_race(db):
     calls = {"n": 0}
 
     def racy_first(self):
+        if self.column_descriptions[0]["entity"] is not GitHubInstallation:
+            return original_first(self)
         calls["n"] += 1
         if calls["n"] == 1:
             return None

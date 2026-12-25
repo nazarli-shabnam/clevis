@@ -6,9 +6,17 @@ import { CircleNotch, DownloadSimple } from "@phosphor-icons/react"
 import { api } from "@/lib/api/client"
 import { SectionError } from "@/components/section-error"
 import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
 import { ConfirmDialog } from "@/components/ui/confirm-dialog"
 import { downloadBlob } from "@/lib/download"
 import { useAuth } from "@/lib/auth-context"
+import {
+  filterMembers,
+  NO_MEMBER_ACCESS_FILTERS,
+  type MemberAccessFilters,
+  type MemberRoleFilter,
+  type MemberSourceFilter,
+} from "@/lib/member-access-filter"
 import type { OrgMembership } from "@/lib/api/types"
 
 type Role = "member" | "admin"
@@ -23,6 +31,8 @@ export function ClevisMembersCard({ orgLogin }: { orgLogin: string }) {
   const [removing, setRemoving] = useState<OrgMembership | null>(null)
   // A role picked in the select waits here until confirmed; the select is controlled, so cancelling leaves it unchanged.
   const [pendingRole, setPendingRole] = useState<{ member: OrgMembership; role: Role } | null>(null)
+  const [filters, setFilters] = useState<MemberAccessFilters>(NO_MEMBER_ACCESS_FILTERS)
+  const visible = query.data ? filterMembers(query.data, filters) : []
 
   // The caller may be the member they just changed (an admin demoting or removing themselves while another admin
   // remains), and ["my-orgs"] is where every page reads the caller's own role for admin gating; leaving it stale
@@ -45,7 +55,7 @@ export function ClevisMembersCard({ orgLogin }: { orgLogin: string }) {
     if (role === "admin") {
       return {
         title: `Make ${name} an admin?`,
-        description: "Admins can change everyone's Clevis role, remove members and change organization settings.",
+        description: "Admins can change the roles of invited members, remove them and change organization settings.",
       }
     }
     if (me?.id === member.user_id) {
@@ -101,8 +111,42 @@ export function ClevisMembersCard({ orgLogin }: { orgLogin: string }) {
           retrying={query.isFetching}
         />
       ) : (
+        <>
+        <div className="px-4 pt-3 flex flex-wrap items-center gap-2">
+          <Input
+            aria-label="Search Clevis access"
+            placeholder="Search login, email or name…"
+            value={filters.query}
+            onChange={(e) => setFilters((f) => ({ ...f, query: e.target.value }))}
+            className="h-7 w-56 text-xs"
+          />
+          <select
+            aria-label="Filter by role"
+            value={filters.role}
+            onChange={(e) => setFilters((f) => ({ ...f, role: e.target.value as MemberRoleFilter }))}
+            className="text-xs card text-muted-foreground px-2 py-1 focus:outline-none focus:ring-1 focus:ring-ring"
+          >
+            <option value="all">All roles</option>
+            <option value="member">Member</option>
+            <option value="admin">Admin</option>
+          </select>
+          <select
+            aria-label="Filter by source"
+            value={filters.source}
+            onChange={(e) => setFilters((f) => ({ ...f, source: e.target.value as MemberSourceFilter }))}
+            className="text-xs card text-muted-foreground px-2 py-1 focus:outline-none focus:ring-1 focus:ring-ring"
+          >
+            <option value="all">All sources</option>
+            <option value="invite">Invited</option>
+            <option value="github">Managed by GitHub</option>
+          </select>
+          <span className="text-xs text-muted-foreground">{visible.length} of {query.data.length}</span>
+        </div>
+        {visible.length === 0 ? (
+          <p role="status" className="px-4 py-4 text-xs text-muted-foreground">No members match your search.</p>
+        ) : (
         <ul className="divide-y divide-border">
-          {query.data.map((m) => (
+          {visible.map((m) => (
             <li key={m.user_id} className="px-4 py-2 flex items-center justify-between gap-3 text-xs">
               <div className="min-w-0">
                 <p className="font-medium text-foreground truncate">
@@ -133,6 +177,8 @@ export function ClevisMembersCard({ orgLogin }: { orgLogin: string }) {
             </li>
           ))}
         </ul>
+        )}
+        </>
       )}
       {setRole.isError && (
         <p role="alert" className="px-4 pb-2 text-xs text-destructive">

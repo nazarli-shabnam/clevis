@@ -41,6 +41,13 @@ def _code(secret, offset=0):
     return totp._code_at(secret, totp.current_step() + offset)
 
 
+@pytest.mark.parametrize(("step", "code"), [(1, "287082"), (37037036, "081804")])
+def test_codes_match_the_rfc_6238_vectors(step, code):
+    # Appendix B, SHA-1 seed "12345678901234567890", cut to 6 digits. The other tests build their codes with
+    # _code_at itself, so only fixed vectors catch a wrong algorithm.
+    assert totp._code_at("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", step) == code
+
+
 @pytest.fixture()
 def owner(client):
     resp = client.post("/auth/setup", json={"email": EMAIL, "password": PASSWORD})

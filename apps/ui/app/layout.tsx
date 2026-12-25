@@ -1,4 +1,5 @@
 import "@/app/globals.css"
+import { headers } from "next/headers"
 import { Geist, JetBrains_Mono } from "next/font/google"
 import { cn } from "@/lib/utils"
 import { TooltipProvider } from "@/components/ui/tooltip"
@@ -31,7 +32,9 @@ export const metadata = {
 // preference is "system". Keep in sync with normalizeTheme/resolveTheme in lib/theme.ts.
 const themeScript = `(function(){var m=window.matchMedia('(prefers-color-scheme: dark)'),r=document.documentElement;function pref(){try{var t=localStorage.getItem('clevis:theme');return t==='light'||t==='system'||t==='dark'?t:(t==='paper'||t==='ash'?'light':'dark')}catch(e){return'dark'}}function paint(){var p=pref(),d=p==='system'?m.matches:p==='dark';r.setAttribute('data-theme',d?'dark':'light');r.classList.toggle('dark',d);r.classList.toggle('light',!d)}paint();m.addEventListener('change',function(){if(pref()==='system')paint()})})();`
 
-export default function RootLayout({ children }: { children: React.ReactNode }) {
+export default async function RootLayout({ children }: { children: React.ReactNode }) {
+  // Set by proxy.ts. Reading it also makes every page render per request, which the nonce needs.
+  const nonce = (await headers()).get("x-nonce") ?? undefined
   return (
     <html
       lang="en"
@@ -44,7 +47,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       suppressHydrationWarning
     >
       <head>
-        <script dangerouslySetInnerHTML={{ __html: themeScript }} />
+        {/* Browsers hide the nonce attribute after use, so React would report a mismatch. */}
+        <script nonce={nonce} suppressHydrationWarning dangerouslySetInnerHTML={{ __html: themeScript }} />
       </head>
       <body className="min-h-screen bg-background">
         <QueryProvider>

@@ -390,13 +390,14 @@ def test_production_environment_check():
     assert res["value"]["missing"] == 2 and res["value"]["unprotected_environments"] == 2
 
 
-def _run_review(repos, rules=(), protection=None, protection_status=None, branch_exists=True):
-    """/rules/branches answers `rules`; /branches/<b>/protection answers `protection` or raises `protection_status`."""
+def _run_review(repos, rules=(), protection=None, protection_status=None, branch_exists=True, classic=False):
+    """/rules/branches answers `rules`; /branches/<b>/protection answers `protection` or raises `protection_status`;
+    `classic` is what /branches/<b> says about classic protection."""
     def get(url, token):
         if not url.endswith("/protection"):
             if not branch_exists:
                 raise _status_error(404)
-            return {}
+            return {"protected": classic, "protection": {"enabled": classic}}
         if protection_status is not None:
             raise _status_error(protection_status)
         return protection
@@ -431,6 +432,9 @@ def test_required_review_fails_when_protected_without_a_review_or_not_protected(
 def test_required_review_is_unknown_when_protection_cannot_be_read_and_skips_empty_repos():
     out = _run_review([_repo()], protection_status=403)
     assert out["status"] == "error" and out["value"]["unknown"] == 1
+    # A token without admin on the repo gets 404, not 403, while the branch itself says it is protected.
+    hidden = _run_review([_repo()], protection_status=404, classic=True)
+    assert hidden["status"] == "error" and hidden["value"]["unknown"] == 1
     empty = _run_review([_repo(default_branch=None)], protection_status=403)
     assert empty["status"] == "pass"
 

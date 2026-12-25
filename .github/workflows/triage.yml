@@ -3,7 +3,8 @@ name: Triage
 on:
   issues:
     types: [opened, reopened]
-  pull_request_target:
+  # Safe: no PR code is checked out or run, and PR fields are only read as data.
+  pull_request_target: # zizmor: ignore[dangerous-triggers]
     types: [opened, reopened]
 
 permissions: {}

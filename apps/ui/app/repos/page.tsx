@@ -14,7 +14,8 @@ import { Warning, Key, CircleNotch, Lock, Star, GitPullRequest, ArrowSquareOut, 
 import { api } from "@/lib/api/client"
 import { useActiveScope } from "@/lib/active-scope"
 import { useAuth } from "@/lib/auth-context"
-import { hasOrgLogin, shouldApplyResolvedToken } from "@/lib/token-resolve"
+import { hasOrgLogin } from "@/lib/token-resolve"
+import { useSavedToken } from "@/lib/use-saved-token"
 import { invalidateTokens } from "@/lib/query-invalidation"
 import { toCsv } from "@/lib/csv"
 import { downloadTextFile } from "@/lib/download"
@@ -264,7 +265,6 @@ function ReposView() {
   const queryClient = useQueryClient()
   const [owner, setOwner] = useState("")
   const [token, setToken] = useState("")
-  const [tokenSaved, setTokenSaved] = useState(false)
   const [search, setSearch] = useState("")
   const [sort, setSort] = useState<SortKey>("pushed")
   const [filters, setFilters] = useState<RepoFilters>(NO_REPO_FILTERS)
@@ -332,32 +332,23 @@ function ReposView() {
   const hasInstallationForOwner =
     installs.some((i) => i.account_login === lookupOwner) || (orgInstallsQuery.data?.length ?? 0) > 0
 
-  const resolveMutation = useMutation({
-    mutationFn: (org: string) => api.tokens.resolve(org),
-    onSuccess: (data, org) => {
-      // Skip a legacy saved token once an installation covers this owner, or the hidden token
-      // would silently override the installation-token path.
-      if (shouldApplyResolvedToken(org, owner) && !hasInstallationForOwner) {
-        setToken(data.token)
-        setTokenSaved(true)
-      }
-    },
-    onError: () => setTokenSaved(false),
-  })
+  // A saved token is used by the API when the field is empty; an installation takes precedence over it.
+  const hasSavedToken = useSavedToken(owner)
+  const tokenSaved = hasSavedToken && !hasInstallationForOwner && !token
 
+  // A typed token belongs to the owner it was typed for.
   useEffect(() => {
-    // A token belongs to the org it was resolved for: drop it the moment the box changes...
     setToken("")
-    setTokenSaved(false)
-    // ...but only look the new one up once typing has paused on this value.
-    if (hasOrgLogin(lookupOwner) && lookupOwner === owner.trim()) resolveMutation.mutate(lookupOwner)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [owner, lookupOwner])
+  }, [owner])
 
   const saveTokenMutation = useMutation({
-    mutationFn: () => api.tokens.upsert(owner.trim(), token.trim()),
-    onSuccess: () => {
-      setTokenSaved(true)
+    mutationFn: async () => {
+      await api.tokens.upsert(owner.trim(), token.trim())
+      return token
+    },
+    onSuccess: (saved) => {
+      // Keeps a token typed while this one was saving.
+      setToken((current) => (current === saved ? "" : current))
       invalidateTokens(queryClient)
     },
   })
@@ -377,7 +368,7 @@ function ReposView() {
     const requestedOrg = owner.trim()
     const requestedToken = tokenOverride ?? token
     listMutation.mutate(requestedToken, {
-      onSuccess: () => {
+      onSuccess: (data) => {
         setLoadedOrg(requestedOrg)
         setLoadedToken(requestedToken)
         // Both describe a specific org's repos, so they must not outlive a reload.
@@ -388,7 +379,10 @@ function ReposView() {
         setWorstOnly(false)
         setSort((current) => (current === "score" ? "pushed" : current))
         // The protection select is disabled without results, so a leftover choice would hide every repo.
-        setFilters((f) => ({ ...f, protection: "all" }))
+        // Personal accounts have no org owner map. Drop a carried filter only on a switch,
+        // so the first load of an owner-scoped link still requires an explicit choice.
+        const switchedToUser = data.account_type === "User" && loadedOrg !== "" && loadedOrg.toLowerCase() !== requestedOrg.toLowerCase()
+        setFilters((f) => ({ ...f, protection: "all", owner: switchedToUser ? "" : f.owner }))
       },
     })
   }
@@ -398,8 +392,7 @@ function ReposView() {
   // for a name being typed, and at most once per org so edits can't re-trigger it; the button
   // remains for refreshing or loading another org.
   const autoLoadedFor = useRef("")
-  // Don't decide before both installation lookups have answered: a saved token that resolved first
-  // must not win over an installation that is still being looked up.
+  // Don't decide before both installation lookups have answered.
   const installsSettled = installsFetched && (orgInstallsQuery.isFetched || orgInstallsQuery.isError)
   useEffect(() => {
     const org = owner.trim()
@@ -410,45 +403,46 @@ function ReposView() {
     // isPending is a dependency so an org switched to mid-request is loaded as soon as that finishes.
     if (listMutation.isPending) return
     autoLoadedFor.current = org
-    // An installation covers the org: send no token so the API uses the installation token,
-    // never a legacy saved one that happened to resolve first.
-    loadRepos(hasInstallationForOwner ? "" : token)
+    // Send no token: the API picks the installation's, or the saved one.
+    loadRepos("")
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [owner, lookupOwner, scopeOrgLogin, installsSettled, hasInstallationForOwner, tokenSaved, listMutation.isPending])
 
   const allRepos = useMemo(() => listMutation.data?.repos ?? [], [listMutation.data])
   const languages = useMemo(() => repoLanguages(allRepos), [allRepos])
-  // A language picked for one org may not exist in the next org's list; fall back to "any".
-  const effectiveFilters: RepoFilters = languages.includes(filters.language)
-    ? filters
-    : { ...filters, language: "" }
-  // ...and forget it for good, so it can't silently re-apply when a later org has that language.
+  // Forget a language missing from the next org so it can't silently re-apply later.
   useEffect(() => {
     if (filters.language && listMutation.data && !languages.includes(filters.language)) {
       setFilters((f) => ({ ...f, language: "" }))
     }
   }, [languages, filters.language, listMutation.data])
-  // Owners come from each repo's CODEOWNERS (org members only, so a failure just leaves the column empty).
+  // Only organizations participate in the CODEOWNERS sweep.
+  const personalAccount = listMutation.data?.account_type === "User"
   const ownersQuery = useQuery({
     queryKey: ["repo-owners", loadedOrg],
     queryFn: () => api.repos.owners(loadedOrg),
-    enabled: loadedOrg !== "",
+    enabled: loadedOrg !== "" && !!listMutation.data && !personalAccount,
     retry: false,
     structuralSharing: false, // sharing can put a "__proto__" repo's new owners on the prototype, which the null-prototype copy below drops
   })
-  const ownerMap = useMemo(() => Object.assign(Object.create(null) as Record<string, string[]>, ownersQuery.data), [ownersQuery.data]) // no prototype: a repo named "constructor" must not find an inherited member
+  const ownerData = personalAccount ? undefined : ownersQuery.data
+  const ownerMap = useMemo(() => Object.assign(Object.create(null) as Record<string, string[]>, ownerData), [ownerData]) // no prototype: a repo named "constructor" must not find an inherited member
   const ownerNames = useMemo(() => [...new Set(Object.values(ownerMap).flat())].sort(), [ownerMap])
-  const [ownerFilter, setOwnerFilter] = useState("")
-  const activeOwner = ownerNames.includes(ownerFilter) ? ownerFilter : ""
-  const filteredRepos = filterRepos(
-    allRepos.filter(
-      (r) =>
-        r.name.toLowerCase().includes(search.toLowerCase()) && (!activeOwner || (ownerMap[r.name] ?? []).includes(activeOwner)),
-    ),
-    effectiveFilters,
-    Date.now(),
-    protection,
-  )
+  // The sweep excludes archived repos. Every active repo needs an entry, even if empty.
+  const ownerUnavailable = filters.owner !== "" && !ownerNames.includes(filters.owner)
+  useEffect(() => {
+    if (!ownerUnavailable || personalAccount || !ownersQuery.isSuccess || ownersQuery.isFetching) return
+    if (listMutation.data?.total === allRepos.length && allRepos.every((r) => r.archived || r.name in ownerMap)) {
+      setFilters((f) => ({ ...f, owner: "" }))
+    }
+  }, [ownerUnavailable, personalAccount, ownersQuery.isSuccess, ownersQuery.isFetching, listMutation.data, allRepos, ownerMap])
+  // Keep unresolved owners in the filter so exports and Automation cannot widen the selection.
+  const effectiveFilters: RepoFilters = {
+    ...filters,
+    language: languages.includes(filters.language) ? filters.language : "",
+  }
+  const searchMatches = allRepos.filter((r) => r.name.toLowerCase().includes(search.toLowerCase()))
+  const filteredRepos = filterRepos(searchMatches, effectiveFilters, Date.now(), protection, ownerMap)
   const scoresLoaded = scoredCounts !== null
   // "Worst 10" keeps the lowest-scoring of whatever the other filters leave.
   const repos = sortRepos(worstOnly && scoresLoaded ? worstRepos(filteredRepos, scores) : filteredRepos, sort, scores)
@@ -461,10 +455,7 @@ function ReposView() {
   loadedOrgRef.current = loadedOrg
   async function checkProtection() {
     const org = loadedOrg
-    const targets = filterRepos(
-      allRepos.filter((r) => r.name.toLowerCase().includes(search.toLowerCase())),
-      { ...effectiveFilters, protection: "all" },
-    )
+    const targets = filterRepos(searchMatches, { ...effectiveFilters, protection: "all" }, Date.now(), protection, ownerMap)
       .map((r) => r.name)
       .filter((name) => (protection.get(name) ?? "unknown") === "unknown")
     setProtectionProgress({ done: 0, total: targets.length })
@@ -570,7 +561,7 @@ function ReposView() {
                 placeholder="ghp_... (leave blank to use the connected GitHub App)"
                 type="password"
                 value={token}
-                onChange={(e) => { setToken(e.target.value); setTokenSaved(false) }}
+                onChange={(e) => setToken(e.target.value)}
                 className="font-mono"
                 onKeyDown={(e) => e.key === "Enter" && owner.trim() && !listMutation.isPending && loadRepos()}
               />
@@ -653,14 +644,15 @@ function ReposView() {
                     <option key={l} value={l}>{l}</option>
                   ))}
                 </select>
-                {ownerNames.length > 0 && (
+                {(ownerNames.length > 0 || ownerUnavailable) && (
                   <select
                     aria-label="Filter by owner"
-                    value={activeOwner}
-                    onChange={(e) => setOwnerFilter(e.target.value)}
+                    value={effectiveFilters.owner}
+                    onChange={(e) => setFilters((f) => ({ ...f, owner: e.target.value }))}
                     className="card text-muted-foreground px-2 py-1 focus:outline-none focus:ring-1 focus:ring-ring"
                   >
                     <option value="">Any owner</option>
+                    {ownerUnavailable && <option value={filters.owner}>{filters.owner} (unverified)</option>}
                     {ownerNames.map((o) => (
                       <option key={o} value={o}>{o}</option>
                     ))}
@@ -698,7 +690,13 @@ function ReposView() {
                   <option value="unprotected">Unprotected only</option>
                   <option value="protected">Protected only</option>
                 </select>
-                <Button size="sm" variant="outline" disabled={checkingProtection} onClick={checkProtection}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={checkingProtection || ownerUnavailable}
+                  title={!ownerUnavailable ? undefined : personalAccount ? "Owner filtering isn't available for personal accounts. Clear filters to check protection." : "Waiting for a matching owner. Clear filters to check all owners."}
+                  onClick={checkProtection}
+                >
                   {protectionProgress
                     ? `Checking ${protectionProgress.done}/${protectionProgress.total}…`
                     : "Check protection"}
@@ -774,7 +772,11 @@ function ReposView() {
             ) : repos.length === 0 ? (
               <div className="px-4 py-8">
                 <p className="text-sm text-muted-foreground">
-                  No repositories match{search || filtersActive ? " your filters" : ""}
+                  {ownerUnavailable
+                    ? personalAccount
+                      ? "Owner filtering isn't available for personal accounts. Clear the owner filter to see repositories."
+                      : "Owner data is incomplete. Clear the owner filter to see other repositories."
+                    : <>No repositories match{search || filtersActive ? " your filters" : ""}</>}
                 </p>
               </div>
             ) : (

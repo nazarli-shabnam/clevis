@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Fail a CI job when an org's Clevis score is below a threshold or a named check fails.
+"""Fail a CI job when an org's Clevis score is below a threshold, a named check fails or the scan is too old.
 
 Standard library only, so the action needs no install step. Configuration comes from the
 environment (set by action.yml); the API token is read from CLEVIS_TOKEN and is never printed.
 
-Exit codes: 0 = gate passed, 1 = gate failed (score/check), 2 = could not get a score.
+Exit codes: 0 = gate passed, 1 = gate failed (score/check/scan age), 2 = could not get a score.
 """
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ def check_api_url(api_url: str) -> None:
     raise ValueError("api-url must be an https URL")
 
 
-def evaluate(data: dict, threshold: int, required_checks: list[str]) -> list[str]:
+def evaluate(data: dict, threshold: int, required_checks: list[str], max_scan_age: int | None = None) -> list[str]:
     """Return human-readable gate failures (empty list = pass)."""
     problems: list[str] = []
     score = data.get("score")
@@ -46,6 +46,12 @@ def evaluate(data: dict, threshold: int, required_checks: list[str]) -> list[str
         return ["response did not contain a numeric score"]
     if score < threshold:
         problems.append(f"score {score} is below the threshold {threshold}")
+    if max_scan_age is not None:
+        age = data.get("scan_age_seconds")
+        if not isinstance(age, int):  # an unknown age must not pass a gate that asks for a fresh scan
+            problems.append(f"the response has no scan age, so max-scan-age ({max_scan_age} s) cannot be checked")
+        elif age > max_scan_age:
+            problems.append(f"the scan is {age} s old, more than max-scan-age ({max_scan_age} s)")
     checks = data.get("checks")
     by_id = {c.get("id"): c for c in (checks if isinstance(checks, list) else []) if isinstance(c, dict)}
     for check_id in required_checks:
@@ -106,6 +112,11 @@ def main(env: dict[str, str] | None = None) -> int:
         print("threshold must be an integer", file=sys.stderr)
         return 2
     try:
+        max_scan_age = int(env["CLEVIS_MAX_SCAN_AGE"]) if env.get("CLEVIS_MAX_SCAN_AGE") else None
+    except ValueError:
+        print("max-scan-age must be an integer", file=sys.stderr)
+        return 2
+    try:
         check_api_url(api_url)
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
@@ -133,7 +144,7 @@ def main(env: dict[str, str] | None = None) -> int:
         print(f"Clevis has no score for {_workflow_command_text(org)}: no scored checks yet", file=sys.stderr)
         return 2
 
-    problems = evaluate(data, threshold, required)
+    problems = evaluate(data, threshold, required, max_scan_age)
     print(f"Clevis score for {_workflow_command_text(org)}: {_workflow_command_text(data.get('score'))} (threshold {threshold})")
     out = env.get("GITHUB_OUTPUT")
     if out and isinstance(data.get("score"), int):
