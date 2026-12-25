@@ -303,7 +303,7 @@ Back up three things together: the Postgres database, your `.env` (the `DB_*` va
 **The scripts.** `scripts/backup.sh` and `scripts/restore.sh` do all of this in one step, for the Compose deployment:
 
 ```bash
-sh scripts/backup.sh [output-dir]              # default ./backups; writes clevis-backup-<UTC timestamp>.tgz (0600)
+sh scripts/backup.sh [output-dir]              # default: backups/ in the repo; writes clevis-backup-<UTC timestamp>.tgz (0600)
 sh scripts/restore.sh backups/clevis-backup-20260101T000000Z.tgz   # onto a fresh host, with the same .env
 ```
 
