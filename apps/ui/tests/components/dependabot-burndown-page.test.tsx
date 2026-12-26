@@ -61,6 +61,18 @@ afterEach(() => {
 })
 
 describe("DependabotBurndownPage", () => {
+  it("keeps wide severity columns scrollable and lets repository details wrap", async () => {
+    const repo = "acme/" + "long-repository-name".repeat(4)
+    burndownMock.mockResolvedValue({ ...DATA, repos: [{ ...DATA.repos[0], repo }] })
+    renderPage()
+
+    expect((await screen.findByRole("table")).parentElement).toHaveClass("overflow-x-auto")
+    const name = screen.getByRole("link", { name: repo })
+    expect(name).toHaveClass("break-all")
+    expect(name.closest("li")).toHaveClass("flex-wrap")
+    expect(screen.getByText(/3 critical · 1 high/)).not.toHaveClass("whitespace-nowrap")
+  })
+
   it("shows severity stats, SLA breaches, the trend and a link to the oldest alert", async () => {
     burndownMock.mockResolvedValue(DATA)
     renderPage()
