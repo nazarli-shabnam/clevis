@@ -173,7 +173,7 @@ def _nudge_pr(
         return 0
     # Label mode must be idempotent on Clevis's side too: an already-labelled PR is not an action (no audit row,
     # no alert) and must not use up the per-sweep cap, or the same oldest PRs would starve the rest forever.
-    if mode == "label" and any(label.get("name") == _NUDGE_LABEL for label in pr.get("labels") or []):
+    if mode == "label" and any((label.get("name") or "").lower() == _NUDGE_LABEL for label in pr.get("labels") or []):
         results.append(NudgeResult(number, title, "skipped-already-labeled"))
         return 0
     if cap_reached:

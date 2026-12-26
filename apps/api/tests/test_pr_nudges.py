@@ -496,6 +496,17 @@ def test_label_mode_skips_already_labelled_prs_and_they_do_not_use_the_cap():
     assert actions[pr_nudge._MAX_PER_SWEEP :] == ["labeled"] * 5
 
 
+def test_label_mode_treats_a_differently_cased_existing_label_as_already_labelled():
+    now = datetime.now(timezone.utc)
+    old = (now - timedelta(days=30)).isoformat()
+    prs = [{"number": 1, "title": "PR 1", "draft": False, "created_at": old, "updated_at": old,
+            "labels": [{"name": "Needs-Review"}]}]
+    fake = _FakeClient(prs)
+    results = pr_nudge.run_nudge_sweep(fake, "o", "r", stale_days=3, mode="label")
+    assert [r.action for r in results] == ["skipped-already-labeled"]
+    assert fake.writes == []
+
+
 @pytest.mark.parametrize(
     "comment, nudged",
     [
