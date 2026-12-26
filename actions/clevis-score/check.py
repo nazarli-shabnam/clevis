@@ -111,6 +111,14 @@ def main(env: dict[str, str] | None = None) -> int:
     except ValueError:
         print("threshold must be an integer", file=sys.stderr)
         return 2
+    if not 0 <= threshold <= 100:
+        print("threshold must be from 0 to 100", file=sys.stderr)
+        return 2
+    refresh = (env.get("CLEVIS_REFRESH") or "").strip().lower()
+    if refresh not in ("", "true", "false"):
+        # A typo must not quietly gate on an old stored scan.
+        print('refresh must be "true" or "false"', file=sys.stderr)
+        return 2
     try:
         max_scan_age = int(env["CLEVIS_MAX_SCAN_AGE"]) if env.get("CLEVIS_MAX_SCAN_AGE") else None
     except ValueError:
@@ -122,10 +130,9 @@ def main(env: dict[str, str] | None = None) -> int:
         print(str(exc), file=sys.stderr)
         return 2
     required = [c.strip() for c in (env.get("CLEVIS_FAIL_ON_CHECKS") or "").split(",") if c.strip()]
-    refresh = (env.get("CLEVIS_REFRESH") or "").lower() == "true"
 
     try:
-        data = fetch_score(api_url, org, token, refresh)
+        data = fetch_score(api_url, org, token, refresh == "true")
     except urllib.error.HTTPError as exc:
         print(f"Clevis API returned HTTP {exc.code}{_error_detail(exc)}", file=sys.stderr)
         return 2

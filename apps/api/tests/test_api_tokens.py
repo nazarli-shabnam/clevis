@@ -456,6 +456,27 @@ def test_action_max_scan_age(capsys):
             assert "has no scan age" in capsys.readouterr().out
 
 
+def test_action_rejects_mistyped_refresh_and_impossible_threshold(capsys):
+    check = _load_check()
+    env = {"CLEVIS_API_URL": "https://c.example", "CLEVIS_ORG": "acme", "CLEVIS_TOKEN": "clv_x"}
+
+    with patch.object(check, "fetch_score", return_value={"score": 100, "checks": []}) as fetch:
+        for refresh in ("yes", "1", "ture", "true false"):
+            assert check.main({**env, "CLEVIS_REFRESH": refresh}) == 2, refresh
+            assert capsys.readouterr().err == 'refresh must be "true" or "false"\n'
+        for threshold in ("150", "101", "-5"):
+            assert check.main({**env, "CLEVIS_THRESHOLD": threshold}) == 2, threshold
+            assert capsys.readouterr().err == "threshold must be from 0 to 100\n"
+        fetch.assert_not_called()
+
+        for refresh, fresh in (("", False), ("false", False), ("False", False), ("true", True), ("TRUE", True), ("True ", True)):
+            fetch.reset_mock()
+            assert check.main({**env, "CLEVIS_REFRESH": refresh}) == 0, refresh
+            fetch.assert_called_once_with("https://c.example", "acme", "clv_x", fresh)
+        for threshold in ("", "0", "100"):
+            assert check.main({**env, "CLEVIS_THRESHOLD": threshold}) == 0, threshold
+
+
 def test_action_main_exit_codes(tmp_path):
     check = _load_check()
     env = {"CLEVIS_API_URL": "https://c.example", "CLEVIS_ORG": "acme", "CLEVIS_TOKEN": "clv_x", "CLEVIS_THRESHOLD": "75",
