@@ -31,4 +31,24 @@ describe("safeStorage (#1121)", () => {
     safeStorage.removeItem("k");
     expect(safeStorage.getItem("k")).toBeNull();
   });
+
+  it("prefers the latest value when a write fails over an older stored one", () => {
+    safeStorage.setItem("k", "old");
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    safeStorage.setItem("k", "new");
+    expect(safeStorage.getItem("k")).toBe("new");
+  });
+
+  it("drops its unsaved copy once another tab writes the key", () => {
+    localStorage.setItem("k", "old");
+    vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    safeStorage.setItem("k", "unsaved");
+    localStorage.setItem("k", "other tab");
+    window.dispatchEvent(new StorageEvent("storage", { key: "k" }));
+    expect(safeStorage.getItem("k")).toBe("other tab");
+  });
 });
