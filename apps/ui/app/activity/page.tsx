@@ -38,7 +38,7 @@ const queryErrorMessage = (error: unknown, fallback: string) => (error instanceo
 
 // A heatmap cell can show activity the week's list cannot (#2217); the API says why.
 const WEEK_NOTE_MESSAGES: Record<string, string> = {
-  before_retention: "— that week's events are no longer stored; only the heatmap count remains",
+  before_retention: "— some of that week's events are no longer stored; only the heatmap count remains for them",
   bots_only: "— only bot activity that week, which this list hides",
   beyond_live_history: "— that week is older than the events GitHub returned",
   partial_live_history: "— GitHub only returned part of that week; earlier events may be missing",
