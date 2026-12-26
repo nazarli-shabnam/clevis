@@ -33,7 +33,8 @@ _EVENTS = {
     "workspace_admin_removed": ("Your Clevis workspace admin access was removed", "Workspace admin access was removed from your Clevis account."),
 }
 # Notices about a change a workspace admin made to someone else's account. The request details
-# belong to the acting admin, so they stay out of the email to the affected person.
+# belong to the acting admin, so they stay out of the email to the affected person. When the admin acts on 
+# their own account, the details are theirs and the notice carries them.
 _ADMIN_EVENTS = {"account_disabled", "account_enabled", "workspace_admin_granted", "workspace_admin_removed"}
 
 
@@ -56,17 +57,17 @@ def _body(what: str, when: str, ip: str | None, agent: str | None, *, opt_out: b
     return "\n".join(lines)
 
 
-def _send(to_email: str, event: str, when: str, ip: str | None, agent: str | None) -> None:
+def _send(to_email: str, event: str, when: str, ip: str | None, agent: str | None, admin_action: bool) -> None:
     subject, what = _EVENTS[event]
     try:
-        send_email(to_email, subject, _body(what, when, ip, agent, opt_out=event == "new_device", admin_action=event in _ADMIN_EVENTS))
+        send_email(to_email, subject, _body(what, when, ip, agent, opt_out=event == "new_device", admin_action=admin_action))
     except EmailNotConfigured:
         logger.warning("SMTP not configured -- cannot send a %s notice to %s", event, to_email)
     except Exception:
         logger.exception("failed to send a %s notice to %s", event, to_email)
 
 
-def queue(background: BackgroundTasks, user: User, event: str, request: Request) -> None:
+def queue(background: BackgroundTasks, user: User, event: str, request: Request, *, own_action: bool = False) -> None:
     """Send the ``event`` notice to ``user`` once the response is out. Values are read here, so the task does not
     touch the database session. ``new_device`` also honours the account's opt-out."""
     try:
@@ -77,9 +78,9 @@ def queue(background: BackgroundTasks, user: User, event: str, request: Request)
         if event == "new_device" and not user.notify_new_device:
             return
         when = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-        ip = None if event in _ADMIN_EVENTS else (request.client.host if request.client else None)
-        agent = None if event in _ADMIN_EVENTS else ((request.headers.get("user-agent") or "")[:200] or None)
-        background.add_task(_send, user.email, event, when, ip, agent)
+        ip = None if event in _ADMIN_EVENTS and not own_action else (request.client.host if request.client else None)
+        agent = None if event in _ADMIN_EVENTS and not own_action else ((request.headers.get("user-agent") or "")[:200] or None)
+        background.add_task(_send, user.email, event, when, ip, agent, event in _ADMIN_EVENTS and not own_action)
     except Exception:
         logger.exception("could not prepare a %s notice", event)
 
