@@ -92,11 +92,12 @@ def test_admin_downloads_a_zip_with_every_section_and_a_manifest(db, world):
     z, manifest = _bundle(resp)
     assert sorted(z.namelist()) == [
         "audit_log.csv", "control_mapping.csv", "failed_checks.csv", "manifest.json", "members.csv",
-        "outside_collaborators.csv", "scan_history.csv", "waivers.csv",
+        "outside_collaborators.csv", "remediation_timeline.csv", "scan_history.csv", "waivers.csv",
     ]
     assert manifest["org"] == "acme-ev" and manifest["generated_by"] == "ev-admin@e.com"
     assert manifest["clevis_version"] and manifest["truncated"] is False
     assert manifest["files"]["scan_history.csv"] == {"rows": 2, "truncated": False}
+    assert manifest["files"]["remediation_timeline.csv"] == {"rows": 1, "truncated": False}
 
     assert [r["score"] for r in _rows(z, "scan_history.csv")] == ["50", "90"]  # newest first
     failed = _rows(z, "failed_checks.csv")
@@ -553,3 +554,45 @@ def test_evidence_repo_truncation_validates_retained_names_and_counters(
 def test_evidence_repo_truncation_for_checks_that_only_count_misses(missing, expected):
     value = {"checked": 5, "missing": missing}
     assert evidence_bundle._repos_truncated("repository_default_branch_ruleset_required", value) == expected
+
+
+def test_remediation_timeline_tracks_episodes_errors_fixes_and_truncation(db, world, monkeypatch):
+    acme = world["acme"]
+
+    def chk(check_id, status, *, waived=False):
+        item = {"id": check_id, "title": check_id, "severity": "high", "status": status, "scored": True, "value": {}}
+        if waived:
+            item["waived"] = {"until": "2030-01-01T00:00:00+00:00", "owner": "sec", "reason": "accepted"}
+        return item
+
+    # Chronological order (oldest -> newest):
+    # - day 10: a=fail (ep1 start), b=fail (waived ep start)
+    # - day 8:  a=error (must keep ep1 open), b=not_applicable (closes b)
+    # - day 6:  a=fail (still ep1), c=error (must NOT open an episode)
+    # - day 4:  a=pass (closes ep1 after 6 days)
+    # - day 2:  a=fail (opens ep2, still open)
+    _scan(db, acme, 50, age_days=10, checks=[chk("a", "fail"), chk("b", "fail", waived=True)])
+    _scan(db, acme, 50, age_days=8, checks=[chk("a", "error"), chk("b", "not_applicable")])
+    _scan(db, acme, 50, age_days=6, checks=[chk("a", "fail"), chk("c", "error"), {"id": "", "status": "fail"}])
+    _scan(db, acme, 100, age_days=4, checks=[chk("a", "pass")])
+    _scan(db, acme, 50, age_days=2, checks=[chk("a", "fail")])
+
+    resp = _client(db, world["users"]["admin"]).get("/orgs/acme-ev/evidence")
+    z, manifest = _bundle(resp)
+    rows = _rows(z, "remediation_timeline.csv")
+
+    assert manifest["files"]["remediation_timeline.csv"] == {"rows": 3, "truncated": False}
+    assert [(r["check_id"], r["waived"], bool(r["first_passing_scan_at"])) for r in rows] == [
+        ("a", "false", True),
+        ("b", "true", True),
+        ("a", "false", False),
+    ]
+    assert float(rows[0]["days_open"]) == pytest.approx(6.0, abs=0.05)
+    assert float(rows[1]["days_open"]) == pytest.approx(2.0, abs=0.05)
+    assert rows[2]["first_passing_scan_at"] == ""
+    assert float(rows[2]["days_open"]) == pytest.approx(2.0, abs=0.05)
+
+    # When scans are capped at SCAN_LIMIT, manifest flags remediation_timeline.csv truncated too.
+    monkeypatch.setattr(evidence_bundle, "SCAN_LIMIT", 2)
+    _, capped_manifest = _bundle(_client(db, world["users"]["admin"]).get("/orgs/acme-ev/evidence"))
+    assert capped_manifest["files"]["remediation_timeline.csv"]["truncated"] is True
