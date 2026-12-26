@@ -81,6 +81,15 @@ describe("NotificationDestinationsCard", () => {
     expect(await screen.findByRole("status")).toHaveTextContent("Paused after repeated failed sends in a row. Fix the destination")
   })
 
+  it.each([
+    ["!sandbox-*", "in all repositories except those matching sandbox-*"],
+    [" !svc-legacy, svc-*, !svc-test ", "in repositories matching svc-* except those matching svc-legacy, svc-test"],
+  ])("explains the saved repository filter %s", async (repo_glob, summary) => {
+    listMock.mockResolvedValue([dest({ events: ["sla_breach"], repo_glob })])
+    renderCard()
+    expect(await screen.findByText(/Security alerts here are limited/)).toHaveTextContent(summary)
+  })
+
   it("says which security alerts a filtered destination is limited to", async () => {
     listMock.mockResolvedValue([dest({ events: ["new_critical_alert"], min_severity: "high", repo_glob: "api-*" })])
     renderCard()

@@ -210,6 +210,19 @@ function EditForm({
   )
 }
 
+function repositorySummary(filter: string) {
+  const included: string[] = []
+  const excluded: string[] = []
+  for (const raw of filter.split(",")) {
+    const pattern = raw.trim()
+    if (pattern.startsWith("!") && pattern.length > 1) excluded.push(pattern.slice(1))
+    else if (pattern) included.push(pattern)
+  }
+  if (!excluded.length) return `in repositories matching ${filter}`
+  const scope = included.length ? `repositories matching ${included.join(", ")}` : "all repositories"
+  return `in ${scope} except those matching ${excluded.join(", ")}`
+}
+
 /** One row owns its mutations, so a slow or failing action on one destination never disables or flags another. */
 function DestinationRow({ orgLogin, dest, selected, onToggle }: { orgLogin: string; dest: NotificationDestination; selected: boolean; onToggle: () => void }) {
   const queryClient = useQueryClient()
@@ -300,7 +313,7 @@ function DestinationRow({ orgLogin, dest, selected, onToggle }: { orgLogin: stri
           {(dest.min_severity || dest.repo_glob) && (dest.events.includes("new_critical_alert") || dest.events.includes("sla_breach")) && (
             <p className="text-muted-foreground">
               Security alerts here are limited to{dest.min_severity ? ` ${dest.min_severity === "critical" ? "critical" : `${dest.min_severity} and above`}` : " any severity"}
-              {dest.repo_glob ? ` in repositories matching ${dest.repo_glob}` : ""}; anything else is not sent to this destination.
+              {dest.repo_glob ? ` ${repositorySummary(dest.repo_glob)}` : ""}; anything else is not sent to this destination.
             </p>
           )}
           {dest.events.includes("score_drop") && (

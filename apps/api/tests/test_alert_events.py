@@ -359,6 +359,9 @@ def test_sla_breaches_must_pass_both_the_severity_floor_and_repo_filter(db, acme
     with patch("src.services.notifications.send", return_value=(True, "HTTP 200")) as send:
         notifications.notify_sla_breaches(db, org.tenant_id, "acme", breaches)
     assert send.call_args.args[3]["breaches"] == [breaches[2]]
+    message = send.call_args.args[2]
+    assert "acme/web #3" in message
+    assert "sandbox-api" not in message and "acme/api" not in message
 
 
 def test_sla_breaches_are_filtered_too(db, acme):
@@ -371,6 +374,8 @@ def test_sla_breaches_are_filtered_too(db, acme):
     with patch("src.services.notifications.send", return_value=(True, "HTTP 200")) as send:
         notifications.notify_sla_breaches(db, org.tenant_id, "acme", breaches)
     assert [b["number"] for b in send.call_args.args[3]["breaches"]] == [1]
+    message = send.call_args.args[2]
+    assert "api #1" in message and "web #2" not in message
     assert dest.id == send.call_args.args[0].id
 
 
