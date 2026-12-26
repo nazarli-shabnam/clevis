@@ -99,6 +99,18 @@ describe("navigation without a link click", () => {
     confirm.mockRestore()
   })
 
+  it("asks once for one link click even with two dirty consumers", () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true)
+    renderHook(() => useUnsavedGuard(true))
+    renderHook(() => useUnsavedGuard(true))
+    const link = document.body.appendChild(Object.assign(document.createElement("a"), { href: "/elsewhere" }))
+    link.addEventListener("click", (e) => e.preventDefault()) // jsdom cannot navigate
+    link.click()
+    link.remove()
+    expect(confirm).toHaveBeenCalledTimes(1)
+    confirm.mockRestore()
+  })
+
   it("asks once for one traversal even with two dirty consumers", () => {
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(true)
     renderHook(() => useUnsavedGuard(true))

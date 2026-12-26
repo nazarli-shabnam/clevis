@@ -3,8 +3,8 @@ import { useEffect } from "react"
 export const UNSAVED_MESSAGE = "You have unsaved changes. Leave without saving?"
 
 let dirtyGuards = 0
-// Traversals already asked about, so two dirty consumers on one page ask once.
-const askedTraversals = new WeakSet<Event>()
+// Clicks and traversals already asked about, so two dirty consumers on one page ask once.
+const asked = new WeakSet<Event>()
 
 /** A destination on this page (only the #section differs) keeps the unsaved state. */
 function staysOnPage(href: string) {
@@ -33,7 +33,8 @@ export function useUnsavedGuard(dirty: boolean) {
       const link = (e.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null
       if (!link || (link.target && link.target !== "_self") || link.hasAttribute("download")) return
       const url = new URL(link.href, window.location.href)
-      if (url.origin !== window.location.origin || staysOnPage(url.href)) return
+      if (url.origin !== window.location.origin || staysOnPage(url.href) || asked.has(e)) return
+      asked.add(e)
       if (!window.confirm(UNSAVED_MESSAGE)) {
         e.preventDefault()
         e.stopPropagation()
@@ -41,9 +42,9 @@ export function useUnsavedGuard(dirty: boolean) {
     }
     const onTraverse = (e: Event) => {
       const { navigationType, destination } = e as Event & { navigationType?: string; destination?: { url: string } }
-      if (navigationType !== "traverse" || !e.cancelable || e.defaultPrevented || askedTraversals.has(e)) return
+      if (navigationType !== "traverse" || !e.cancelable || e.defaultPrevented || asked.has(e)) return
       if (destination && staysOnPage(destination.url)) return
-      askedTraversals.add(e)
+      asked.add(e)
       if (!window.confirm(UNSAVED_MESSAGE)) e.preventDefault()
     }
     const navigation = (window as Window & { navigation?: EventTarget }).navigation
