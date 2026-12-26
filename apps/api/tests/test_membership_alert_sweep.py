@@ -195,3 +195,49 @@ def test_repo_made_public_delivery_does_not_run_inside_membership_sweep(db, org)
     with patch.object(notifications, "notify_repo_made_public") as notify:
         run_membership_alert_sweep(db)
     notify.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_repo_made_public_cancelled_loop_leaves_later_claims_to_successor(db, org):
+    import asyncio
+
+    from src.services.membership_alert_loop import repository_alert_loop
+
+    for repo in ("acme-m/first", "acme-m/second"):
+        _row(db, org, "repository.made_public", target=repo)
+
+    started = asyncio.Event()
+    resume = asyncio.Event()
+    finished = asyncio.Event()
+    loop = asyncio.get_running_loop()
+
+    def hold_first_send(*args):
+        loop.call_soon_threadsafe(started.set)
+        asyncio.run_coroutine_threadsafe(resume.wait(), loop).result(timeout=5)
+
+    async def run_tick(*, sweep_fn, **kwargs):
+        def tick():
+            try:
+                sweep_fn(db)
+            finally:
+                loop.call_soon_threadsafe(finished.set)
+        await asyncio.to_thread(tick)
+
+    with patch("src.services.membership_alert_loop.run_sweep_loop", run_tick), patch.object(
+        notifications, "notify_repo_made_public", side_effect=hold_first_send
+    ) as notify:
+        task = asyncio.create_task(repository_alert_loop())
+        try:
+            await asyncio.wait_for(started.wait(), timeout=5)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            resume.set()
+            await asyncio.wait_for(finished.wait(), timeout=5)
+        notify.assert_called_once()
+        assert notify.call_args.args[3] == "acme-m/first"
+    with patch.object(notifications, "notify_repo_made_public") as successor:
+        run_repository_alert_sweep(db)
+    successor.assert_called_once()
+    assert successor.call_args.args[3] == "acme-m/second"

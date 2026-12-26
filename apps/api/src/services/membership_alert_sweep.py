@@ -17,6 +17,7 @@ row whose transaction committed late is not passed over. Shape follows waiver_ex
 import json
 import logging
 from datetime import datetime, timedelta, timezone
+from threading import Event
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -105,9 +106,11 @@ def _newest_membership_id(db: Session, tenant_id: int) -> int:
     return row[0] if row else 0
 
 
-def _publicized_repositories(db: Session, tenant_id: int, org_login: str, cutoff: datetime) -> None:
+def _publicized_repositories(db: Session, tenant_id: int, org_login: str, cutoff: datetime, stop: Event) -> None:
     cursor = "repository_alerts.cursor"
     for _ in range(_MAX_PER_TICK):
+        if stop.is_set():
+            return
         # Each cursor commit releases the transaction lock. Reclaim it and reread the cursor
         # in case another replica advanced it while this one was sending.
         if not try_acquire_sweep_slot(db, REPOSITORY_ALERTS, tenant_id):
@@ -119,7 +122,7 @@ def _publicized_repositories(db: Session, tenant_id: int, org_login: str, cutoff
             .order_by(AuditLog.id)
             .first()
         )
-        if row is None or row.created_at is None or row.created_at > cutoff:
+        if stop.is_set() or row is None or row.created_at is None or row.created_at > cutoff:
             db.commit()
             return
         # Claim only this attempt. A shutdown during delivery must leave later rows pending.
@@ -134,16 +137,19 @@ def _publicized_repositories(db: Session, tenant_id: int, org_login: str, cutoff
             logger.exception("Repository visibility notification failed for audit row %d", row.id)
 
 
-def run_repository_alert_sweep(db: Session) -> None:
+def run_repository_alert_sweep(db: Session, *, stop: Event | None = None) -> None:
+    stop = stop or Event()
     cutoff = datetime.now(timezone.utc) - timedelta(seconds=_SETTLE_SECONDS)
     tenants = db.execute(
         text("SELECT t.id, o.github_login FROM tenants t JOIN orgs o ON o.id = t.org_id WHERE t.kind = 'org'")
     ).fetchall()
 
     for tenant_id, org_login in tenants:
+        if stop.is_set():
+            return
         try:
             set_session_tenant(db, tenant_id)
-            _publicized_repositories(db, tenant_id, org_login, cutoff)
+            _publicized_repositories(db, tenant_id, org_login, cutoff, stop)
         except Exception:
             db.rollback()
             logger.exception("Repository alert sweep failed for tenant %d", tenant_id)

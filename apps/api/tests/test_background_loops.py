@@ -59,6 +59,10 @@ async def test_each_loop_passes_its_sweep_label_and_config_to_run_sweep_loop(
     sweep = getattr(importlib.import_module(f"src.services.{sweep_module}"), sweep_fn)
     with patch.object(module, "run_sweep_loop", new=AsyncMock()) as run:
         await getattr(module, loop_fn)()
+    if loop_fn == "repository_alert_loop":
+        bound = run.await_args.kwargs["sweep_fn"]
+        assert bound.func is sweep and bound.keywords["stop"].is_set()
+        sweep = bound
     run.assert_awaited_once_with(
         label=label, sweep_fn=sweep, config_key=config_key, default_seconds=default, min_seconds=low, max_seconds=high
     )
