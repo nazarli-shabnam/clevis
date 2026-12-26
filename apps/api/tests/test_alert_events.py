@@ -342,7 +342,7 @@ def test_filters_can_be_set_and_cleared_through_the_api(db, acme):
 
 
 def test_repo_made_public_is_selectable_and_filters_by_repo(db, acme):
-    from src.services.membership_alert_sweep import run_membership_alert_sweep
+    from src.services.membership_alert_sweep import run_repository_alert_sweep
 
     org = acme["org"]
     event = "repo_made_public"
@@ -354,11 +354,11 @@ def test_repo_made_public_is_selectable_and_filters_by_repo(db, acme):
     db.add(AuditLog(tenant_id=org.tenant_id, action="repository.made_public", target="acme/api", actor="alice", payload="{}"))
     db.commit()
     with patch("src.services.notifications.send", return_value=(True, "HTTP 200")) as send:
-        run_membership_alert_sweep(db)
+        run_repository_alert_sweep(db)
         send.assert_not_called()
         with patch("src.services.membership_alert_sweep._SETTLE_SECONDS", 0):
-            run_membership_alert_sweep(db)
-            run_membership_alert_sweep(db)
+            run_repository_alert_sweep(db)
+            run_repository_alert_sweep(db)
     send.assert_called_once()
     dest, name, message, data = send.call_args.args
     assert (dest.id, name) == (target.id, event)

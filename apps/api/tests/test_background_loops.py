@@ -14,6 +14,10 @@ from src.main import lifespan
 
 # (loop module, loop function, sweep module, sweep function, label, config key, default, min, max)
 LOOPS = [
+    (
+        "membership_alert_loop", "repository_alert_loop", "membership_alert_sweep", "run_repository_alert_sweep",
+        "repository-alert", "repository_alert_poll_seconds", 300, 300, 300,
+    ),
     ("gap_heal_loop", "gap_heal_loop", "gap_heal_sweep", "run_gap_heal_sweep", "gap-heal", "gap_heal_poll_seconds", 900, 60, 3600),
     (
         "membership_reconcile_loop", "membership_reconcile_loop", "membership_reconcile_sweep",

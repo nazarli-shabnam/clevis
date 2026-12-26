@@ -9,7 +9,7 @@ import pytest
 from src.core.db import AuditLog, User
 from src.repositories import notification_repo, org_repo
 from src.services import notifications
-from src.services.membership_alert_sweep import CURSOR_ACTION, run_membership_alert_sweep
+from src.services.membership_alert_sweep import CURSOR_ACTION, run_membership_alert_sweep, run_repository_alert_sweep
 
 OLD = datetime.now(timezone.utc) - timedelta(minutes=10)
 
@@ -180,10 +180,18 @@ def test_repo_made_public_interruption_leaves_unattempted_rows_for_next_tick(db,
 
     with patch.object(notifications, "notify_repo_made_public", side_effect=Shutdown) as interrupted:
         with pytest.raises(Shutdown):
-            run_membership_alert_sweep(db)
+            run_repository_alert_sweep(db)
+    db.rollback()  # A restarted worker cannot see uncommitted cursor writes.
     assert interrupted.call_args.args[3] == "acme-m/first"
     with patch.object(notifications, "notify_repo_made_public") as notify:
-        run_membership_alert_sweep(db)
-        run_membership_alert_sweep(db)
+        run_repository_alert_sweep(db)
+        run_repository_alert_sweep(db)
     notify.assert_called_once()
     assert notify.call_args.args[3] == "acme-m/second"
+
+
+def test_repo_made_public_delivery_does_not_run_inside_membership_sweep(db, org):
+    _row(db, org, "repository.made_public", target="acme-m/api")
+    with patch.object(notifications, "notify_repo_made_public") as notify:
+        run_membership_alert_sweep(db)
+    notify.assert_not_called()

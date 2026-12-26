@@ -106,8 +106,6 @@ def _newest_membership_id(db: Session, tenant_id: int) -> int:
 
 
 def _publicized_repositories(db: Session, tenant_id: int, org_login: str, cutoff: datetime) -> None:
-    # Reuse the access-change tick, but keep an independent cursor. A webhook can arrive before the
-    # tenant's first tick and must not be discarded when the membership history is initialized.
     cursor = "repository_alerts.cursor"
     for _ in range(_MAX_PER_TICK):
         # Each cursor commit releases the transaction lock. Reclaim it and reread the cursor
@@ -136,6 +134,21 @@ def _publicized_repositories(db: Session, tenant_id: int, org_login: str, cutoff
             logger.exception("Repository visibility notification failed for audit row %d", row.id)
 
 
+def run_repository_alert_sweep(db: Session) -> None:
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=_SETTLE_SECONDS)
+    tenants = db.execute(
+        text("SELECT t.id, o.github_login FROM tenants t JOIN orgs o ON o.id = t.org_id WHERE t.kind = 'org'")
+    ).fetchall()
+
+    for tenant_id, org_login in tenants:
+        try:
+            set_session_tenant(db, tenant_id)
+            _publicized_repositories(db, tenant_id, org_login, cutoff)
+        except Exception:
+            db.rollback()
+            logger.exception("Repository alert sweep failed for tenant %d", tenant_id)
+
+
 def run_membership_alert_sweep(db: Session) -> None:
     cutoff = datetime.now(timezone.utc) - timedelta(seconds=_SETTLE_SECONDS)
     tenants = db.execute(
@@ -145,11 +158,6 @@ def run_membership_alert_sweep(db: Session) -> None:
     for tenant_id, org_login in tenants:
         try:
             set_session_tenant(db, tenant_id)
-            try:
-                _publicized_repositories(db, tenant_id, org_login, cutoff)
-            except Exception:
-                db.rollback()
-                logger.exception("Repository alert sweep failed for tenant %d", tenant_id)
             if not try_acquire_sweep_slot(db, _SWEEP_KEY, tenant_id):
                 continue
             last = _cursor(db, tenant_id)

@@ -29,7 +29,10 @@ export function SinceLastVisitCard() {
 
   const counts = new Map<NotificationItem["kind"], number>()
   for (const n of items) if (!n.read) counts.set(n.kind, (counts.get(n.kind) ?? 0) + 1)
-  const parts = [...counts.entries()].map(([kind, n]) => `${n} ${NOUN[kind][n === 1 ? 0 : 1]}`)
+  const parts = [...counts.entries()].map(([kind, n]) => {
+    const labels = NOUN[kind] ?? ["notification", "notifications"]
+    return `${n} ${labels[n === 1 ? 0 : 1]}`
+  })
 
   return (
     <div className="card mb-6 px-4 py-3 flex items-center justify-between gap-3 text-sm">
