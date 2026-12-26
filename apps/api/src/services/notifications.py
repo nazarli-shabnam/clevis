@@ -474,9 +474,22 @@ def passes_filter(dest: NotificationDestination, item: dict) -> bool:
     if dest.repo_glob:
         repo = str(item.get("repo") or "").lower()
         short = repo.rsplit("/", 1)[-1]  # alerts carry "owner/name"; a pattern without "/" matches the bare name
-        globs = [g.strip().lower() for g in dest.repo_glob.split(",") if g.strip()]
-        if not any(fnmatch.fnmatchcase(repo if "/" in g else short, g) for g in globs):
+        includes, excludes = [], []
+        for raw in dest.repo_glob.split(","):
+            pattern = raw.strip().lower()
+            # A bare "!" must not turn a non-matching filter into a subscription to everything.
+            if pattern.startswith("!") and len(pattern) > 1:
+                excludes.append(pattern[1:])
+            elif pattern:
+                includes.append(pattern)
+
+        def matches(pattern: str) -> bool:
+            return fnmatch.fnmatchcase(repo if "/" in pattern else short, pattern)
+
+        if any(matches(pattern) for pattern in excludes):
             return False
+        # Exclusions alone start from all repos. A comma-only filter still matches nothing.
+        return any(matches(pattern) for pattern in includes) if includes else bool(excludes)
     return True
 
 

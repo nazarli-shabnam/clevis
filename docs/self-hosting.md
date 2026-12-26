@@ -324,6 +324,8 @@ To restore onto a fresh volume: set the same `.env` (the same `DB_*`, any role p
 
 ### Upgrading
 
+**Review saved notification filters before upgrading.** Older versions treated a leading `!` in a repository pattern literally. A destination filtered to `!sandbox-*` previously matched no GitHub repositories. It now receives alerts from every repository except those matching `sandbox-*`. To limit delivery to a specific set, include a positive pattern, for example `svc-*, !svc-legacy`. Exclusions take precedence in any order.
+
 1. Back up the database (above) and note the current commit.
 2. `git pull`, then `docker compose up -d --build`. The UI image bakes in `NEXT_PUBLIC_*` values at build time, so rebuild it rather than only pulling.
 3. Database migrations run automatically when the API container starts (`alembic upgrade head` in `apps/api/entrypoint.sh`, as the `DB_USER` credential). The worker only starts once the API reports healthy, but that ordering does not stop a worker that is already running while the API container is replaced and migrates. Stop it first with `docker compose stop worker` (before step 2), and start it again with `docker compose up -d worker` once the API reports healthy; watch the API logs (`docker compose logs -f api`) until `/healthz` is ok.
