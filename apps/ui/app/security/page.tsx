@@ -57,8 +57,15 @@ function ScoreGauge({ score, failed, total, change, waivers }: { score: number |
   const r = 38
   const circumference = 2 * Math.PI * r
   const progress = ((score ?? 0) / 100) * circumference
-  // Use CSS custom property so it respects the theme's primary blue
-  const color = score === null ? "var(--muted-foreground)" : score >= 80 ? "#4ade80" : score >= 50 ? "#facc15" : "#f87171"
+  // Use Tailwind palette custom properties so the light-theme remap in globals.css applies.
+  const color =
+    score === null
+      ? "var(--muted-foreground)"
+      : score >= 80
+        ? "var(--color-green-400)"
+        : score >= 50
+          ? "var(--color-yellow-400)"
+          : "var(--color-red-400)"
 
   return (
     <div className="flex items-center gap-5 px-4 py-4 border-b border-border">

@@ -210,6 +210,29 @@ describe("SecurityPage", () => {
     expect(await screen.findByRole("button", { name: /run scan|rescan/i })).not.toBeDisabled();
   });
 
+  it.each([
+    [90, "var(--color-green-400)"],
+    [50, "var(--color-yellow-400)"],
+    [20, "var(--color-red-400)"],
+    [null, "var(--muted-foreground)"],
+  ] as const)("uses theme-aware CSS variable for score %s gauge ring and number (#2404)", async (score, expectedColor) => {
+    localStorage.setItem("active_scope", JSON.stringify({ kind: "org", login: "acme" }));
+    analyticsOverviewMock.mockResolvedValue({ owner: "acme", score, total_checks: score === null ? 0 : 10, failed_checks: 0, repo_count: 1, checks: [] });
+    renderPage();
+    const scanButton = screen.getByRole("button", { name: /run scan/i });
+    await waitFor(() => expect(scanButton).not.toBeDisabled());
+    fireEvent.click(scanButton);
+
+    const label = score === null ? "n/a" : String(score);
+    const valueEl = await screen.findByText(label);
+    expect(valueEl.getAttribute("style")).toContain(`color: ${expectedColor}`);
+    const gaugeSvg = screen.getByRole("img", {
+      name: score === null ? "Security score: not available" : `Security score: ${score} out of 100`,
+    });
+    const progressCircle = gaugeSvg.querySelectorAll("circle")[1];
+    expect(progressCircle?.getAttribute("stroke")).toBe(expectedColor);
+  });
+
   it("shows the score's change since the previous scan under the gauge (#1285)", async () => {
     localStorage.setItem("active_scope", JSON.stringify({ kind: "org", login: "acme" }));
     analyticsOverviewMock.mockResolvedValue({ owner: "acme", score: 85, total_checks: 0, failed_checks: 0, repo_count: 0, checks: [] });
