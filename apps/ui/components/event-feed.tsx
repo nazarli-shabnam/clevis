@@ -93,7 +93,9 @@ export function EventFeed({ events, isLoading, emptyMessage = "— no events yet
         </div>
       ) : visible.length === 0 ? (
         <div className="px-4 py-8">
-          <p className="text-sm text-muted-foreground font-mono">{emptyMessage}</p>
+          <p className="text-sm text-muted-foreground font-mono">
+            {events.length > 0 ? "— no events match this filter" : emptyMessage}
+          </p>
         </div>
       ) : (
         <div className="divide-y divide-border">

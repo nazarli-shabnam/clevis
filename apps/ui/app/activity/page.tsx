@@ -36,6 +36,15 @@ const HEATMAP_COLOR_SCALE = [CHART_COLORS.grid, "#1d4ed8", "#3b82f6", "#60a5fa",
 
 const queryErrorMessage = (error: unknown, fallback: string) => (error instanceof Error ? error.message : fallback)
 
+// A heatmap cell can show activity the week's list cannot (#2217); the API says why.
+const WEEK_NOTE_MESSAGES: Record<string, string> = {
+  before_retention: "— some of that week's events are no longer stored; only the heatmap count remains for them",
+  bots_only: "— only bot activity that week, which this list hides",
+  beyond_live_history: "— that week is older than the events GitHub returned",
+  partial_live_history: "— GitHub only returned part of that week; earlier events may be missing",
+  capped: "— showing the newest events that week; there are more",
+}
+
 function ActivityView() {
   const { scope } = useActiveScope()
   const scopeKind = scope?.kind
@@ -110,6 +119,13 @@ function ActivityView() {
     retry: false,
     refetchInterval: EVENTS_REFRESH_SECONDS * 1000,
   })
+
+  // The week note goes under the list, separate from the empty/filter-empty
+  // message, whether or not the week listed anything (#2217).
+  const weekNoteMessage = week ? WEEK_NOTE_MESSAGES[eventsQuery.data?.window_note ?? ""] : undefined
+  const weekNote = weekNoteMessage ? (
+    <p className="px-4 py-2 text-xs text-muted-foreground">{weekNoteMessage}</p>
+  ) : null
 
   // Heatmap comes from the personal cockpit endpoint (no org membership needed); the same
   // resolved token works for it and the org-scoped calls below.
@@ -188,11 +204,14 @@ function ActivityView() {
               retrying={eventsQuery.isFetching}
             />
           ) : (
-            <EventFeed
-              events={eventsQuery.data?.events ?? []}
-              isLoading={eventsQuery.isLoading}
-              emptyMessage={week ? "— no events in that week" : undefined}
-            />
+            <>
+              <EventFeed
+                events={eventsQuery.data?.events ?? []}
+                isLoading={eventsQuery.isLoading}
+                emptyMessage={week ? "— no events in that week" : undefined}
+              />
+              {weekNote}
+            </>
           )}
         </div>
 
