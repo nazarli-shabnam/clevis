@@ -325,8 +325,9 @@ describe("ActivityPage", () => {
     const cells = await screen.findAllByRole("button", { name: /^Week of .*: \d+$/ });
     fireEvent.click(cells[50]);
 
+    // The note is separate from the empty message: both show for an empty week.
     expect(await screen.findByText("— only bot activity that week, which this list hides")).toBeInTheDocument();
-    expect(screen.queryByText("— no events in that week")).not.toBeInTheDocument();
+    expect(screen.getByText("— no events in that week")).toBeInTheDocument();
   });
 
   it.each([
@@ -357,6 +358,37 @@ describe("ActivityPage", () => {
 
     expect(await screen.findByText(message)).toBeInTheDocument();
     expect(screen.getByText(/pushed 3 commits to main/)).toBeInTheDocument();
+  });
+
+  it("keeps the week note separate from the filter-empty state (#2217)", async () => {
+    window.history.replaceState(null, "", "/activity");
+    localStorage.setItem("default_org", "acme");
+    tokensResolveMock.mockResolvedValue({ token: "ghp_test" });
+    githubEventsMock.mockResolvedValue({
+      org: "acme",
+      events: [
+        { id: "1", type: "PushEvent", actor: "alice", actor_avatar: "https://avatars/alice.png", repo: "acme/api", summary: "pushed 3 commits to main", created_at: new Date().toISOString() },
+      ],
+      window_note: "capped",
+    });
+    analyticsCockpitMock.mockResolvedValue({
+      repo_count: 1, member_count: 1, latest_score: null, score_trend: [], recent_events: [],
+      open_pr_count: 0, pr_merge_rate_4w: [], commit_activity_4w: [], total_cache_size_bytes: 0,
+      cache_job_success_rate: 0, commit_heatmap_52w: Array.from({ length: 52 }, (_, i) => (i === 50 ? 3 : 0)),
+    });
+    Element.prototype.scrollIntoView = vi.fn();
+
+    renderPage();
+
+    const cells = await screen.findAllByRole("button", { name: /^Week of .*: \d+$/ });
+    fireEvent.click(cells[50]);
+    expect(await screen.findByText("— showing the newest events that week; there are more")).toBeInTheDocument();
+
+    // Filtering to a type with no events is its own state; the note stays put.
+    fireEvent.click(screen.getByRole("button", { name: "Pull Requests" }));
+    expect(await screen.findByText("— no events match this filter")).toBeInTheDocument();
+    expect(screen.getByText("— showing the newest events that week; there are more")).toBeInTheDocument();
+    expect(screen.queryByText("— no events in that week")).not.toBeInTheDocument();
   });
 
   it("opens straight on a week from the URL, and ignores a week that is not on the heatmap (#1286)", async () => {

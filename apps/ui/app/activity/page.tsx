@@ -120,13 +120,12 @@ function ActivityView() {
     refetchInterval: EVENTS_REFRESH_SECONDS * 1000,
   })
 
-  // A capped/partial week still lists events, so its note goes under the list, not in
-  // the empty message (#2217).
+  // The week note goes under the list, separate from the empty/filter-empty
+  // message, whether or not the week listed anything (#2217).
   const weekNoteMessage = week ? WEEK_NOTE_MESSAGES[eventsQuery.data?.window_note ?? ""] : undefined
-  const weekNote =
-    weekNoteMessage && (eventsQuery.data?.events.length ?? 0) > 0 ? (
-      <p className="px-4 py-2 text-xs text-muted-foreground">{weekNoteMessage}</p>
-    ) : null
+  const weekNote = weekNoteMessage ? (
+    <p className="px-4 py-2 text-xs text-muted-foreground">{weekNoteMessage}</p>
+  ) : null
 
   // Heatmap comes from the personal cockpit endpoint (no org membership needed); the same
   // resolved token works for it and the org-scoped calls below.
@@ -209,11 +208,7 @@ function ActivityView() {
               <EventFeed
                 events={eventsQuery.data?.events ?? []}
                 isLoading={eventsQuery.isLoading}
-                emptyMessage={
-                  week
-                    ? (WEEK_NOTE_MESSAGES[eventsQuery.data?.window_note ?? ""] ?? "— no events in that week")
-                    : undefined
-                }
+                emptyMessage={week ? "— no events in that week" : undefined}
               />
               {weekNote}
             </>
