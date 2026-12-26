@@ -11,7 +11,12 @@ Contents (all scoped to one org's tenant, over an optional date range):
   failing check; a revoked waiver is deleted, so its revocation is in ``audit_log.csv`` instead;
 - ``audit_log.csv``: the org's audit slice, read server-side with the same tenant filter as
   ``GET /orgs/{org}/audit`` (not whatever rows a browser happened to load);
-- ``manifest.json``: when, for whom, what range, which Clevis version, row counts and truncation flags.
+- ``manifest.json``: when, for whom, what range, which Clevis version, row counts, truncation flags and the
+  SHA-256 of every CSV;
+- ``SHA256SUMS``: the SHA-256 of every other file, manifest included, for ``sha256sum -c SHA256SUMS``.
+
+The hashes inside the zip can be recomputed by whoever edits it, so the caller records the manifest's own hash in
+the ``evidence.export`` audit row: matching it proves the manifest, and through it every CSV, is unchanged.
 
 Known omissions due to a list cap are flagged ``truncated`` in the manifest.
 ``failed_checks.csv`` marks repository-list completeness as ``unknown`` when the stored evidence is
@@ -22,6 +27,7 @@ CSV cells get the same spreadsheet formula-injection defence as ``apps/ui/lib/cs
 """
 
 import csv
+import hashlib
 import io
 import json
 import re
@@ -213,9 +219,10 @@ def build_bundle(
     generated_by: str,
     since: datetime | None,
     until: datetime | None,
-) -> tuple[bytes, dict]:
-    """The zip bytes and the manifest dict. `until` is an inclusive end-of-day instant; the caller must
-    have set the tenant session context (the roster tables are row-level secured)."""
+) -> tuple[bytes, dict, str]:
+    """The zip bytes, the manifest dict and the SHA-256 of manifest.json as written. `until` is an inclusive
+    end-of-day instant; the caller must have set the tenant session context (the roster tables are row-level
+    secured)."""
     now = datetime.now(timezone.utc)
     files: dict[str, dict] = {}
     contents: dict[str, str] = {}
@@ -316,11 +323,16 @@ def build_bundle(
         "when the date range and row limit include it.",
         "audit_log.csv lists the rows that existed when this export was generated; the export itself is "
         "recorded as an evidence.export row afterwards.",
+        "sha256 lists the hash of each CSV, and SHA256SUMS adds this manifest's. To check that the bundle was not edited "
+        "after export, compare the SHA-256 of manifest.json with manifest_sha256 in the evidence.export audit row in "
+        "Clevis, then check the files against SHA256SUMS or the hashes here.",
     ]
     if unclassified:
         notes.append(
             f"{unclassified} collaborator grant(s) are not yet classified as outside or member and are not listed."
         )
+    encoded = {name: text.encode("utf-8") for name, text in contents.items()}
+    hashes = {name: hashlib.sha256(data).hexdigest() for name, data in encoded.items()}
     manifest = {
         "generated_at": now.isoformat(),
         "generated_by": generated_by,
@@ -330,12 +342,18 @@ def build_bundle(
         "roster_last_synced_at": _iso(cursor.last_synced_at) if cursor and cursor.last_synced_at else None,
         "truncated": any(f["truncated"] for f in files.values()),
         "files": files,
+        "sha256": hashes,
         "notes": notes,
     }
 
+    manifest_bytes = json.dumps(manifest, indent=2).encode("utf-8")
+    manifest_sha256 = hashlib.sha256(manifest_bytes).hexdigest()
+    sums = "".join(f"{digest}  {name}\n" for name, digest in {"manifest.json": manifest_sha256, **hashes}.items())
+
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("manifest.json", json.dumps(manifest, indent=2))
-        for name, text in contents.items():
-            z.writestr(name, text)
-    return buf.getvalue(), manifest
+        z.writestr("manifest.json", manifest_bytes)
+        z.writestr("SHA256SUMS", sums)
+        for name, data in encoded.items():
+            z.writestr(name, data)
+    return buf.getvalue(), manifest, manifest_sha256

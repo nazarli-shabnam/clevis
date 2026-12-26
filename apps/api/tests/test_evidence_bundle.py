@@ -1,6 +1,7 @@
 """Compliance evidence bundle: contents, range, tenant scoping, caps, formula defence, audit."""
 
 import csv
+import hashlib
 import io
 import json
 import zipfile
@@ -91,7 +92,7 @@ def test_admin_downloads_a_zip_with_every_section_and_a_manifest(db, world):
     assert "clevis-evidence-acme-ev-" in resp.headers["content-disposition"]
     z, manifest = _bundle(resp)
     assert sorted(z.namelist()) == [
-        "audit_log.csv", "control_mapping.csv", "failed_checks.csv", "manifest.json", "members.csv",
+        "SHA256SUMS", "audit_log.csv", "control_mapping.csv", "failed_checks.csv", "manifest.json", "members.csv",
         "outside_collaborators.csv", "scan_history.csv", "waivers.csv",
     ]
     assert manifest["org"] == "acme-ev" and manifest["generated_by"] == "ev-admin@e.com"
@@ -200,6 +201,26 @@ def test_the_export_is_audited_after_the_slice_is_taken(db, world):
     row = db.query(AuditLog).filter(AuditLog.action == "evidence.export").one()
     assert row.actor == "ev-admin@e.com" and row.tenant_id == world["acme"].tenant_id
     assert json.loads(row.payload)["rows"]["scan_history.csv"] == 0
+
+
+def test_hashes_cover_every_file_and_the_audit_row_pins_the_manifest(db, world):
+    acme = world["acme"]
+    _scan(db, acme, 50)
+    db.add(OrgMember(tenant_id=acme.tenant_id, login="zoë", avatar_url="", role="member", added_at=NOW))
+    db.commit()
+
+    z, manifest = _bundle(_client(db, world["users"]["admin"]).get("/orgs/acme-ev/evidence"))
+    actual = {n: hashlib.sha256(z.read(n)).hexdigest() for n in z.namelist()}
+
+    assert manifest["sha256"] == {n: h for n, h in actual.items() if n.endswith(".csv")}
+    assert set(manifest["sha256"]) == set(manifest["files"])
+    sums = dict(reversed(line.split("  ", 1)) for line in z.read("SHA256SUMS").decode().splitlines())
+    assert sums == {n: h for n, h in actual.items() if n != "SHA256SUMS"}
+
+    row = db.query(AuditLog).filter(AuditLog.action == "evidence.export").one()
+    payload = json.loads(row.payload)
+    assert payload["manifest_sha256"] == actual["manifest.json"]
+    assert row.actor == "ev-admin@e.com" and payload["range"] == manifest["range"]
 
 
 def test_spreadsheet_formulas_in_cells_are_defanged(db, world):
