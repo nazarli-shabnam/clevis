@@ -223,6 +223,24 @@ def test_hashes_cover_every_file_and_the_audit_row_pins_the_manifest(db, world):
     assert row.actor == "ev-admin@e.com" and payload["range"] == manifest["range"]
 
 
+def test_a_csv_edited_together_with_sha256sums_is_caught_by_the_manifest_hashes(db, world):
+    z, manifest = _bundle(_client(db, world["users"]["admin"]).get("/orgs/acme-ev/evidence"))
+    files = {n: z.read(n) for n in z.namelist()}
+    original = hashlib.sha256(files["members.csv"]).hexdigest()
+    files["members.csv"] += b"mallory,admin,true,\r\n"
+    forged = hashlib.sha256(files["members.csv"]).hexdigest()
+    files["SHA256SUMS"] = files["SHA256SUMS"].replace(original.encode(), forged.encode())
+
+    # SHA256SUMS agrees with the edited CSV, and the untouched manifest still matches the audit row...
+    assert f"{forged}  members.csv" in files["SHA256SUMS"].decode().splitlines()
+    row = db.query(AuditLog).filter(AuditLog.action == "evidence.export").one()
+    assert hashlib.sha256(files["manifest.json"]).hexdigest() == json.loads(row.payload)["manifest_sha256"]
+    # ...so only the manifest's own map exposes the edit, and the notes must send auditors there.
+    assert manifest["sha256"]["members.csv"] != forged
+    note = next(n for n in manifest["notes"] if "manifest_sha256" in n)
+    assert "entry under sha256 here" in note and "SHA256SUMS is only a quick check for accidental corruption" in note
+
+
 def test_spreadsheet_formulas_in_cells_are_defanged(db, world):
     acme = world["acme"]
     audit_repo.write(db, actor="=HYPERLINK(\"http://evil\")", action="@cmd", target="+1+1", payload={}, tenant_id=acme.tenant_id)

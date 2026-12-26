@@ -13,10 +13,12 @@ Contents (all scoped to one org's tenant, over an optional date range):
   ``GET /orgs/{org}/audit`` (not whatever rows a browser happened to load);
 - ``manifest.json``: when, for whom, what range, which Clevis version, row counts, truncation flags and the
   SHA-256 of every CSV;
-- ``SHA256SUMS``: the SHA-256 of every other file, manifest included, for ``sha256sum -c SHA256SUMS``.
+- ``SHA256SUMS``: the SHA-256 of every other file, manifest included, for ``sha256sum -c SHA256SUMS``. It only
+  catches accidental corruption: whoever edits a CSV can edit its line here too.
 
-The hashes inside the zip can be recomputed by whoever edits it, so the caller records the manifest's own hash in
-the ``evidence.export`` audit row: matching it proves the manifest, and through it every CSV, is unchanged.
+To detect tampering, the caller records the manifest's own hash in the ``evidence.export`` audit row. Match
+``manifest.json`` to that row first, then each CSV to the manifest's ``sha256`` map (never to ``SHA256SUMS``, which
+nothing outside the zip vouches for).
 
 Known omissions due to a list cap are flagged ``truncated`` in the manifest.
 ``failed_checks.csv`` marks repository-list completeness as ``unknown`` when the stored evidence is
@@ -323,9 +325,10 @@ def build_bundle(
         "when the date range and row limit include it.",
         "audit_log.csv lists the rows that existed when this export was generated; the export itself is "
         "recorded as an evidence.export row afterwards.",
-        "sha256 lists the hash of each CSV, and SHA256SUMS adds this manifest's. To check that the bundle was not edited "
-        "after export, compare the SHA-256 of manifest.json with manifest_sha256 in the evidence.export audit row in "
-        "Clevis, then check the files against SHA256SUMS or the hashes here.",
+        "To check that the bundle was not edited after export, first compare the SHA-256 of manifest.json with "
+        "manifest_sha256 in the evidence.export audit row in Clevis, then compare the SHA-256 of every CSV with its "
+        "entry under sha256 here. SHA256SUMS is only a quick check for accidental corruption: someone who edits a "
+        "CSV can edit that file to match.",
     ]
     if unclassified:
         notes.append(
