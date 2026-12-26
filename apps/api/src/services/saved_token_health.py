@@ -25,7 +25,12 @@ logger = logging.getLogger(__name__)
 
 _TIMEOUT_SECONDS = 10
 # GitHub's own header for a token that expires, e.g. "2026-12-31 00:00:00 UTC". Absent for a token that never does.
+# Some tokens send a numeric offset instead of the "UTC" name ("2026-12-31 14:05:00 -0500"), which go-github also
+# parses; both forms name the same instant.
 _EXPIRY_HEADER = "github-authentication-token-expiration"
+# ``"%Y-%m-%d %H:%M:%S UTC"`` names UTC by name (strptime leaves it naive, so it is pinned to UTC below);
+# ``"%Y-%m-%d %H:%M:%S %z"`` carries a numeric offset that strptime makes tz-aware, so it is converted to UTC.
+_EXPIRY_FORMATS = (("%Y-%m-%d %H:%M:%S UTC", False), ("%Y-%m-%d %H:%M:%S %z", True))
 
 
 @dataclass(frozen=True)
@@ -39,10 +44,14 @@ class Probe:
 def _parse_expiry(value: str | None) -> datetime | None:
     if not value:
         return None
-    try:
-        return datetime.strptime(value.strip(), "%Y-%m-%d %H:%M:%S UTC").replace(tzinfo=timezone.utc)
-    except ValueError:
-        return None
+    text = value.strip()
+    for fmt, aware in _EXPIRY_FORMATS:
+        try:
+            parsed = datetime.strptime(text, fmt)
+        except ValueError:
+            continue
+        return parsed.astimezone(timezone.utc) if aware else parsed.replace(tzinfo=timezone.utc)
+    return None
 
 
 def probe_token(token: str) -> Probe:
