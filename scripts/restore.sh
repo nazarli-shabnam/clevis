@@ -34,11 +34,23 @@ docker compose up --no-start init-secrets >/dev/null
 
 for v in job-secret auth-secret; do
   name="${project}_$v"
-  existing=$(docker run --rm -v "$name:/v:ro" "$HELPER_IMAGE" sh -c 'cat /v/* 2>/dev/null || true')
-  incoming=$(tar xOf "$work/$v.tar" 2>/dev/null || true)
-  if [ -n "$existing" ] && [ "$existing" != "$incoming" ] && [ "$force" != "--force" ]; then
-    echo "restore: volume $name already holds a different secret; refusing to replace it (use --force to overwrite)" >&2
-    exit 1
+  if docker run --rm -v "$name:/v:ro" "$HELPER_IMAGE" sh -c '[ -n "$(ls -A /v 2>/dev/null)" ]'; then
+    if [ "$force" != "--force" ]; then
+      match=true
+      for f_path in $(docker run --rm -v "$name:/v:ro" "$HELPER_IMAGE" sh -c 'cd /v && find . -maxdepth 1 -type f'); do
+        fname="$(basename "$f_path")"
+        existing_file=$(docker run --rm -v "$name:/v:ro" "$HELPER_IMAGE" cat "/v/$fname")
+        incoming_file=$(tar xOf "$work/$v.tar" "./$fname" 2>/dev/null || tar xOf "$work/$v.tar" "$fname" 2>/dev/null || true)
+        if [ "$existing_file" != "$incoming_file" ]; then
+          match=false
+          break
+        fi
+      done
+      if [ "$match" = "false" ]; then
+        echo "restore: volume $name already holds a different secret; refusing to replace it (use --force to overwrite)" >&2
+        exit 1
+      fi
+    fi
   fi
 done
 for v in job-secret auth-secret; do
