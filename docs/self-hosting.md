@@ -303,11 +303,11 @@ Back up three things together: the Postgres database, your `.env` (the `DB_*` va
 **The scripts.** `scripts/backup.sh` and `scripts/restore.sh` do all of this in one step, for the Compose deployment:
 
 ```bash
-sh scripts/backup.sh [output-dir]              # default: backups/ in the repo; writes clevis-backup-<UTC timestamp>.tgz (0600)
+sh scripts/backup.sh [--keep N] [output-dir]     # default: backups/ in the repo; writes clevis-backup-<UTC timestamp>.tgz (0600)
 sh scripts/restore.sh backups/clevis-backup-20260101T000000Z.tgz   # onto a fresh host, with the same .env
 ```
 
-The archive holds the `pg_dump` and the `job-secret` and `auth-secret` volumes together (so it contains both secrets: store it like a password, next to your `.env`, which is not included). `backup.sh` refuses to overwrite an existing archive and prints what it saved. `restore.sh` restores the two volumes before anything starts (so `init-secrets` keeps them instead of generating new ones), starts only `db`, waits for it to accept connections, then loads the dump, and stops if a secret volume already holds a different secret or the database already has tables (`--force` overrides both). Afterwards run `docker compose up -d`. If you start the stack with override files, export `COMPOSE_FILE` (for example `COMPOSE_FILE=docker-compose.yml:docker-compose.local.yml`) before running them. CI backs a stack up, destroys it with `docker compose down -v`, restores it and checks the data and both secrets came back. The manual commands the scripts replace:
+The archive holds the `pg_dump` and the `job-secret` and `auth-secret` volumes together (so it contains both secrets: store it like a password, next to your `.env`, which is not included). `backup.sh` refuses to overwrite an existing archive and prints what it saved; pass `--keep N` (a positive integer) to prune older `clevis-backup-*.tgz` archives in the output directory after a successful write. `restore.sh` restores the two volumes before anything starts (so `init-secrets` keeps them instead of generating new ones), starts only `db`, waits for it to accept connections, then loads the dump, and stops if a secret volume already holds a different secret or the database already has tables (`--force` overrides both). Afterwards run `docker compose up -d`. If you start the stack with override files, export `COMPOSE_FILE` (for example `COMPOSE_FILE=docker-compose.yml:docker-compose.local.yml`) before running them. CI backs a stack up, destroys it with `docker compose down -v`, restores it and checks the data and both secrets came back. The manual commands the scripts replace:
 
 ```bash
 # Backup (run on the host; writes a plain-SQL dump)
