@@ -28,3 +28,14 @@ def test_a_later_ownerless_catch_all_clears_ownership():
     assert parse_owners("/docs/ @alice\n*\n") == []
     assert parse_owners("* @a\n* @b\n") == ["@b"]
     assert parse_owners("*\n* @b\n") == ["@b"]
+
+
+def test_a_double_star_rule_is_a_catch_all_too():
+    assert parse_owners("* @old\n** @new\n") == ["@new"]
+    assert parse_owners("** @all\ndocs/ @docs\n") == ["@all"]
+    assert parse_owners("** @alice\n* @bob\n") == ["@bob"]
+    assert parse_owners("* @alice\n**\n") == []
+
+
+def test_a_double_star_inside_a_longer_pattern_is_not_a_catch_all():
+    assert parse_owners("**/docs @docs\nsrc/** @src\n") == ["@docs", "@src"]
