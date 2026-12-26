@@ -303,7 +303,7 @@ Back up three things together: the Postgres database, your `.env` (the `DB_*` va
 **The scripts.** `scripts/backup.sh` and `scripts/restore.sh` do all of this in one step, for the Compose deployment:
 
 ```bash
-sh scripts/backup.sh [output-dir]              # default ./backups; writes clevis-backup-<UTC timestamp>.tgz (0600)
+sh scripts/backup.sh [output-dir]              # default: backups/ in the repo; writes clevis-backup-<UTC timestamp>.tgz (0600)
 sh scripts/restore.sh backups/clevis-backup-20260101T000000Z.tgz   # onto a fresh host, with the same .env
 ```
 
@@ -332,6 +332,7 @@ To restore onto a fresh volume: set the same `.env` (the same `DB_*`, any role p
 
 ## Observability
 
+- The six bundled Compose services use Docker’s `json-file` driver, which overrides the daemon’s default log driver. Each rotates its logs at `10m` and keeps at most three files, including the active log. A service you add yourself (such as the Caddy example) needs its own `logging` setting.
 - The API has request-ID-tagged logs and a health endpoint at `/healthz`.
 - The worker logs each job's outcome (done/failed) as it processes the queue.
 

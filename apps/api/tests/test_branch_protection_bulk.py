@@ -564,3 +564,33 @@ def test_zero_approvals_keeps_an_existing_review_rule_and_its_options(db, acme):
         "require_code_owner_reviews": True,
         "require_last_push_approval": False,
     }
+
+
+# --- archived repos -------------------------------------------------------
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_archived_repos_are_reported_without_a_write_or_permission_hint(db, acme, dry_run):
+    def request(method, path, params=None, json=None):
+        if method == "GET" and path.count("/") == 3:
+            return {"default_branch": "main", "archived": True}
+        # GitHub keeps archived repos readable but refuses writes to them.
+        code = 404 if method == "GET" else 403
+        raise httpx.HTTPStatusError(
+            str(code), request=httpx.Request(method, "https://api.github.com"), response=httpx.Response(code)
+        )
+
+    client = _client(db, acme["admin"].id)
+    with patch("src.routers.branch_protection.GitHubClient") as mock:
+        mock.return_value.request.side_effect = request
+        resp = _post(client, {"repos": ["old", "older"], "dry_run": dry_run, "preset": {"enforce_admins": True}})
+        methods = [c.args[0] for c in mock.return_value.request.call_args_list]
+
+    assert resp.status_code == 200
+    rows = resp.json()["diffs" if dry_run else "results"]
+    assert [r["repo"] for r in rows] == ["old", "older"]
+    assert all(r["error"] == "repository is archived" for r in rows)
+    assert not any(r["would_change" if dry_run else "applied"] for r in rows)
+    if dry_run:
+        assert not any(r["currently_protected"] for r in rows)
+    assert set(methods) == {"GET"}

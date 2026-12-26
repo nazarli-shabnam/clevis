@@ -4,6 +4,14 @@
 
 const memory = new Map<string, string>()
 
+// A write from another tab is newer than this tab's unsaved copy.
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (e) => {
+    if (e.key === null) memory.clear()
+    else memory.delete(e.key)
+  })
+}
+
 export const safeStorage = {
   getItem(key: string): string | null {
     let stored: string | null = null
@@ -12,7 +20,8 @@ export const safeStorage = {
     } catch {
       // blocked: fall through to the in-memory copy
     }
-    return stored ?? memory.get(key) ?? null
+    // A key is only in memory when its latest write failed, so that copy is newer than the stored one.
+    return memory.get(key) ?? stored
   },
   setItem(key: string, value: string): void {
     try {

@@ -1013,3 +1013,62 @@ def test_the_alert_message_links_to_pages_that_list_the_alerts_it_names(monkeypa
     with patch("src.services.notifications._notify_event") as notify:
         notifications.notify_new_critical_alerts(None, 1, "acme", alerts)
     assert notify.call_args.args[4].endswith(f". Review: {review}")
+
+
+def test_manual_test_and_resend_failures_do_not_advance_auto_pause_but_success_resets_it(db, acme):
+    org = acme["org"]
+    dest = _dest(db, org, events=("waiver_expired", "score_drop"))
+    admin = _client(db, acme["admin"])
+
+    with patch("src.routers.notifications.check_account_rate_limit"), patch(
+        "src.services.notifications.send", return_value=(False, "HTTP 404")
+    ):
+        for _ in range(notifications.PAUSE_AFTER_FAILURES + 2):
+            resp = admin.post(f"/orgs/acme/notification-destinations/{dest.id}/test")
+            assert resp.status_code == 200 and resp.json()["ok"] is False
+
+    db.expire_all()
+    row = db.get(NotificationDestination, dest.id)
+    assert (row.enabled, row.last_status, row.consecutive_failures) == (True, "failed", 0)
+    assert row.last_error == "HTTP 404"
+
+    failed_alert = _failed_score_drop(db, org, dest)
+    db.expire_all()
+    assert db.get(NotificationDestination, dest.id).consecutive_failures == 1
+
+    with patch("src.routers.notifications.check_account_rate_limit"), patch(
+        "src.services.notifications.send", return_value=(False, "HTTP 502")
+    ):
+        resp = admin.post(f"/orgs/acme/notification-destinations/{dest.id}/deliveries/{failed_alert.id}/resend")
+        assert resp.status_code == 200 and resp.json()["ok"] is False
+
+    db.expire_all()
+    row = db.get(NotificationDestination, dest.id)
+    assert (row.enabled, row.last_status, row.consecutive_failures) == (True, "failed", 1)
+    assert row.last_error == "HTTP 502"
+
+    # A successful manual Test still resets the real failure streak.
+    with patch("src.routers.notifications.check_account_rate_limit"), patch(
+        "src.services.notifications.send", return_value=(True, "HTTP 200")
+    ):
+        resp = admin.post(f"/orgs/acme/notification-destinations/{dest.id}/test")
+        assert resp.status_code == 200 and resp.json()["ok"] is True
+
+    db.expire_all()
+    row = db.get(NotificationDestination, dest.id)
+    assert (row.enabled, row.last_status, row.consecutive_failures, row.last_error) == (True, "ok", 0, None)
+
+    # Real alert-send failures still pause at the tenth in a row even with failed Test clicks in between.
+    _fail_n_times(db, org, notifications.PAUSE_AFTER_FAILURES - 1)
+    with patch("src.routers.notifications.check_account_rate_limit"), patch(
+        "src.services.notifications.send", return_value=(False, "HTTP 404")
+    ):
+        admin.post(f"/orgs/acme/notification-destinations/{dest.id}/test")
+    db.expire_all()
+    assert (db.get(NotificationDestination, dest.id).enabled, db.get(NotificationDestination, dest.id).consecutive_failures) == (True, 9)
+
+    _fail_n_times(db, org, 1)
+    db.expire_all()
+    paused = db.get(NotificationDestination, dest.id)
+    assert (paused.enabled, paused.last_status, paused.consecutive_failures) == (False, "paused", 10)
+

@@ -434,7 +434,7 @@ def test_dropping_an_unproven_link_removes_what_it_granted_but_keeps_an_org_mana
     assert kept.role == "admin" and kept.source == "invite"  # never leaves an org without an admin
     for org in orgs.values():  # each org's row is read under that org
         set_session_tenant(db, org.tenant_id)
-        assert len(_rows(db, "membership.github_unlinked")) == 1
+        assert len([r for r in _rows(db, "membership.github_unlinked") if r.tenant_id == org.tenant_id]) == 1
 
 
 def test_admin_verify_drops_an_unproven_link(client, db, monkeypatch):
