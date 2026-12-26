@@ -173,7 +173,7 @@ export function CommandPalette() {
       toast.info(`Scanning ${org}…`)
       scanMutation.mutate(org)
     } else if (cmd.action === "mark-notifications-read") markReadMutation.mutate(org)
-    else if (cmd.href && confirmLeave()) router.push(cmd.href)
+    else if (cmd.href && confirmLeave(cmd.href)) router.push(cmd.href)
   }
 
   function onInputKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {

@@ -47,7 +47,7 @@ export function KeyboardShortcuts() {
       const target = GO_TO[e.key]
       if (target && now - chordAt.current < CHORD_WINDOW_MS) {
         e.preventDefault()
-        if (confirmLeave()) router.push(target.href)
+        if (confirmLeave(target.href)) router.push(target.href)
       }
       chordAt.current = 0
     }

@@ -72,8 +72,8 @@ describe("navigation without a link click", () => {
   beforeEach(() => { Object.defineProperty(window, "navigation", { value: navigation, configurable: true }) })
   afterEach(() => { Reflect.deleteProperty(window, "navigation") })
 
-  const go = (navigationType: string) => {
-    const event = Object.assign(new Event("navigate", { cancelable: true }), { navigationType })
+  const go = (navigationType: string, url = `${window.location.origin}/elsewhere`) => {
+    const event = Object.assign(new Event("navigate", { cancelable: true }), { navigationType, destination: { url } })
     navigation.dispatchEvent(event)
     return event.defaultPrevented
   }
@@ -83,10 +83,28 @@ describe("navigation without a link click", () => {
     const { unmount } = renderHook(() => useUnsavedGuard(true))
     expect(go("traverse")).toBe(true)
     expect(go("replace")).toBe(false)
-    expect(confirmLeave()).toBe(false)
+    expect(confirmLeave("/elsewhere")).toBe(false)
     unmount()
     expect(go("traverse")).toBe(false)
-    expect(confirmLeave()).toBe(true)
+    expect(confirmLeave("/elsewhere")).toBe(true)
+    confirm.mockRestore()
+  })
+
+  it("does not ask when only the #section changes", () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false)
+    renderHook(() => useUnsavedGuard(true))
+    expect(go("traverse", `${window.location.href.split("#")[0]}#profile`)).toBe(false)
+    expect(confirmLeave(`${window.location.pathname}${window.location.search}#profile`)).toBe(true)
+    expect(confirm).not.toHaveBeenCalled()
+    confirm.mockRestore()
+  })
+
+  it("asks once for one traversal even with two dirty consumers", () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true)
+    renderHook(() => useUnsavedGuard(true))
+    renderHook(() => useUnsavedGuard(true))
+    go("traverse")
+    expect(confirm).toHaveBeenCalledTimes(1)
     confirm.mockRestore()
   })
 })
