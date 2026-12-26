@@ -25,7 +25,14 @@ def enqueue(
     commit=False flushes into the caller's transaction instead, so the job only becomes visible to
     the worker (which polls for queued rows) when the caller commits -- e.g. together with the audit
     row that records why it exists."""
-    job = Job(job_type=job_type, payload=json.dumps(payload), status=status, tenant_id=tenant_id)
+    # Not now(), the start of a transaction that may be older than an installation it enqueues for (backfill_service).
+    job = Job(
+        job_type=job_type,
+        payload=json.dumps(payload),
+        status=status,
+        tenant_id=tenant_id,
+        created_at=func.clock_timestamp(),
+    )
     db.add(job)
     db.flush()
     field = job_refresh.ACCOUNT_FIELD.get(job_type)
