@@ -515,6 +515,20 @@ jobs:
           docker compose up init-secrets
           docker run --rm -v "${project}_job-secret:/v:ro" busybox:1.38 cat /v/job_secret | cmp - "$RUNNER_TEMP/job_secret.before"
 
+      # Only the database is lost, and the archive lists the job-secret files in another order than the volume does.
+      - name: Restore the database onto the same secrets
+        run: |
+          project=$(docker compose config | sed -n 's/^name: *//p' | head -n 1)
+          mkdir "$RUNNER_TEMP/reordered"
+          tar xzf "$RUNNER_TEMP"/backups/*.tgz -C "$RUNNER_TEMP/reordered"
+          docker run --rm -v "${project}_job-secret:/v:ro" busybox:1.38 tar cf - -C /v ./worker_db_password ./job_secret > "$RUNNER_TEMP/reordered/job-secret.tar"
+          tar czf "$RUNNER_TEMP/reordered.tgz" -C "$RUNNER_TEMP/reordered" .
+          docker compose down
+          docker volume rm "${project}_pgdata"
+          sh scripts/restore.sh "$RUNNER_TEMP/reordered.tgz"
+          test "$(docker compose exec -T db psql -At -U clevis clevis -c 'SELECT v FROM backup_smoke')" = survives
+          docker run --rm -v "${project}_job-secret:/v:ro" busybox:1.38 cat /v/job_secret | cmp - "$RUNNER_TEMP/job_secret.before"
+
       - name: Logs (on failure)
         if: failure()
         run: docker compose logs
