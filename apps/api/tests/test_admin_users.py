@@ -298,3 +298,10 @@ def test_a_hand_over_announces_the_grant_and_the_removal(client, db, admin, vict
         ("squat@example.com", "You are now a Clevis workspace admin"),
         ("root@example.com", "Your Clevis workspace admin access was removed"),
     ]
+        grant_body = sent.call_args_list[0].args[2]
+        removal_body = sent.call_args_list[1].args[2]
+        assert "IP address:" not in grant_body
+        assert "Browser or app:" not in grant_body
+        assert "IP address:" in removal_body
+        assert "Browser or app:" in removal_body
+        assert "If this was you" in removal_body
