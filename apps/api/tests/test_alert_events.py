@@ -207,6 +207,27 @@ def test_announce_open_alerts_sends_the_open_critical_backlog_without_restamping
     assert db.query(AuditLog).filter(AuditLog.action == "notification.open_alerts_announced").count() == 1
 
 
+def test_announce_open_alerts_caps_the_backlog_and_reports_truncation(db, acme, monkeypatch):
+    monkeypatch.setattr("src.routers.notifications._MAX_ANNOUNCED_ALERTS", 2)
+    org = acme["org"]
+    for number in (1, 2, 3):
+        _alert(db, org, number)
+    _dest(db, org, events=("new_critical_alert",))
+
+    with patch("src.services.notifications.send", return_value=(True, "HTTP 200")) as send:
+        resp = _client(db, acme["admin"]).post("/orgs/acme/notification-destinations/announce-open-alerts")
+
+    assert resp.status_code == 200 and resp.json() == {"announced": 2, "truncated": True}
+    message = send.call_args.args[2]
+    assert "#1" in message and "#2" in message and "#3" not in message
+    db.execute(text(f"SET app.tenant_id = {int(org.tenant_id)}"))
+    stamps = db.execute(
+        text("SELECT count(*) FROM security_alerts WHERE tenant_id = :t AND alert_notified_at IS NOT NULL"),
+        {"t": org.tenant_id},
+    ).scalar_one()
+    assert stamps == 0
+
+
 def test_announce_open_alerts_is_admin_only_and_empty_sends_nothing(db, acme):
     assert _client(db, acme["member"]).post("/orgs/acme/notification-destinations/announce-open-alerts").status_code == 403
     _dest(db, acme["org"], events=("new_critical_alert",))
