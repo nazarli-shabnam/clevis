@@ -122,6 +122,74 @@ def test_org_overview_serialises_a_failing_check_that_names_affected_repos(http,
     assert resp.json()["checks"][0]["value"]["repos"] == ["a", "b"]
 
 
+def _overview_with_workflow_token_value(permissions):
+    return {
+        **MOCK_OVERVIEW,
+        "checks": [
+            {
+                **MOCK_OVERVIEW["checks"][0],
+                "id": "org_workflow_token_permissions",
+                "status": "pass" if permissions == "read" else "fail",
+                "value": {
+                    "default_workflow_permissions": permissions,
+                    "can_approve_pull_request_reviews": False,
+                },
+            }
+        ],
+    }
+
+
+@pytest.mark.parametrize("permissions", ["read", "write", None])
+def test_check_result_accepts_the_workflow_token_value_shapes(permissions):
+    from src.schemas.analytics import CheckResult
+
+    result = CheckResult(**_overview_with_workflow_token_value(permissions)["checks"][0])
+    assert result.value == {
+        "default_workflow_permissions": permissions,
+        "can_approve_pull_request_reviews": False,
+    }
+
+
+def test_check_result_counter_values_stay_integers():
+    from src.schemas.analytics import CheckResult
+
+    result = CheckResult(**_OVERVIEW_WITH_REPOS["checks"][0])
+    assert result.value["checked"] == 3
+    assert type(result.value["checked"]) is int
+    assert result.value["repos"] == ["a", "b"]
+
+
+def test_personal_overview_serialises_the_workflow_token_check_value(http):
+    with (
+        patch("src.routers.analytics.get_account_type", return_value="Organization"),
+        patch(
+            "src.routers.analytics.get_overview",
+            return_value=_overview_with_workflow_token_value("read"),
+        ),
+    ):
+        resp = http.post("/me/analytics/overview", json={"owner": "acme", "token": "ghp_test"})
+    assert resp.status_code == 200
+    assert resp.json()["checks"][0]["value"] == {
+        "default_workflow_permissions": "read",
+        "can_approve_pull_request_reviews": False,
+    }
+
+
+def test_org_overview_serialises_the_workflow_token_check_value(http, db, mock_user):
+    org = org_repo.get_or_create(db, github_login="acme")
+    org_membership_repo.get_or_create(db, org_id=org.id, user_id=mock_user.id, role="admin")
+    with patch(
+        "src.routers.analytics.get_overview",
+        return_value=_overview_with_workflow_token_value("read"),
+    ):
+        resp = http.post("/orgs/acme/analytics/overview", json={"owner": "acme", "token": "ghp_test"})
+    assert resp.status_code == 200
+    assert resp.json()["checks"][0]["value"] == {
+        "default_workflow_permissions": "read",
+        "can_approve_pull_request_reviews": False,
+    }
+
+
 def test_overview_github_http_error_returns_400(http):
     import httpx
 

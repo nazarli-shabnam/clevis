@@ -18,6 +18,7 @@ from src.routers.github_app_setup import router
 from src.routers.webhooks import SUBSCRIBED_EVENT_TYPES
 from src.services import app_permissions, github_app, github_app_credentials, github_app_manifest
 from src.services.github_app_manifest import ManifestError
+from src.services.github_paths import web_base
 
 UI = "http://localhost:3000"
 PEM = "-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----"
@@ -402,3 +403,33 @@ def test_the_setup_cookie_follows_the_session_cookie_samesite(db, monkeypatch, s
     monkeypatch.setattr(settings, "session_cookie_samesite", samesite)
     resp = _manifest(_client(db, _user(db)))
     assert f"samesite={samesite}" in resp.headers["set-cookie"].lower()
+
+
+# --- the web origin derived from the API base (shared by OAuth and the manifest) ---------------------------------
+
+@pytest.mark.parametrize(
+    ("api_base", "expected"),
+    [
+        ("https://api.github.com", "https://github.com"),
+        ("https://api.github.com/", "https://github.com"),
+        # GitHub Enterprise Server: the API sits under /api/v3, people use the bare host (trailing slash optional)
+        ("https://ghe.acme.com/api/v3", "https://ghe.acme.com"),
+        ("https://ghe.acme.com/api/v3/", "https://ghe.acme.com"),
+        # GitHub Enterprise Cloud with data residency: API on api.<sub>.ghe.com, people use <sub>.ghe.com
+        ("https://api.octocorp.ghe.com", "https://octocorp.ghe.com"),
+        ("https://api.octocorp.ghe.com/", "https://octocorp.ghe.com"),
+        # anything else is returned unchanged
+        ("https://github.com", "https://github.com"),
+        # a path that happens to end in .ghe.com is not a data-residency host: only a DNS label may be the subdomain
+        ("https://api.internal/proxy.ghe.com", "https://api.internal/proxy.ghe.com"),
+        ("https://api.octocorp.ghe.com.evil.com", "https://api.octocorp.ghe.com.evil.com"),
+    ],
+)
+def test_web_base_maps_each_api_host_to_the_people_facing_origin(api_base, expected):
+    assert web_base(api_base) == expected
+
+
+def test_the_manifest_web_origin_follows_the_shared_helper(monkeypatch):
+    # The manifest form is posted to the web host; on data residency that is <sub>.ghe.com, not the API host.
+    monkeypatch.setattr(settings, "github_api_base", "https://api.octocorp.ghe.com")
+    assert github_app_manifest.web_base() == "https://octocorp.ghe.com"

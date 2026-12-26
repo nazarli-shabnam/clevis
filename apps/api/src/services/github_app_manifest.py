@@ -20,7 +20,7 @@ import jwt
 
 from src.core.config import settings
 from src.routers.webhooks import SUBSCRIBED_EVENT_TYPES
-from src.services import app_permissions
+from src.services import app_permissions, github_paths
 
 STATE_PURPOSE = "github_app_manifest"
 STATE_TTL_SECONDS = 3600  # GitHub's conversion code is valid for one hour
@@ -35,11 +35,7 @@ class ManifestError(RuntimeError):
 
 def web_base() -> str:
     """GitHub's web origin (where the manifest is posted), derived from the configured API base."""
-    api = settings.github_api_base.rstrip("/")
-    if api == "https://api.github.com":
-        return "https://github.com"
-    # GitHub Enterprise: https://host/api/v3 -> https://host
-    return re.sub(r"/api/v3$", "", api)
+    return github_paths.web_base(settings.github_api_base)
 
 
 def check_ui_origin(ui_origin: str) -> str:

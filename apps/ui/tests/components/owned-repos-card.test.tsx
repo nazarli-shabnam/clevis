@@ -25,7 +25,7 @@ describe("OwnedReposCard (#1351)", () => {
     renderCard();
     const link = await screen.findByRole("link", { name: "2 critical · 1 high" });
     expect(link).toHaveAttribute("href", "/security/burndown?kind=all&repo=acme%2Fapi");
-    expect(screen.getByRole("link", { name: "api" })).toHaveAttribute("href", "/repos/acme~api/cache");
+    expect(screen.getByRole("link", { name: "api" })).toHaveAttribute("href", "/repos/acme~api?tab=security");
     expect(screen.getByText("0 critical · 0 high")).toBeInTheDocument();
   });
 

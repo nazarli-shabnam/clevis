@@ -8,6 +8,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { SectionError } from "@/components/section-error"
 import { api } from "@/lib/api/client"
 import { useAuth } from "@/lib/auth-context"
+import { useUnsavedGuard } from "@/lib/use-unsaved-guard"
 
 const KEY = ["auth.mfa"] as const
 
@@ -22,6 +23,8 @@ export function MfaCard() {
   const [enrolment, setEnrolment] = useState<{ secret: string; otpauth_uri: string } | null>(null)
   const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null)
   const [turningOff, setTurningOff] = useState(false)
+  // Recovery codes live only in state and are shown once, so warn before leaving while they are on screen.
+  useUnsavedGuard(recoveryCodes !== null)
 
   const done = () => {
     setPassword("")

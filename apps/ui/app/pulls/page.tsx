@@ -319,7 +319,8 @@ function PullRequestsView() {
   const columns = useMemo(() => pullColumns(staleDays), [staleDays])
   const loadedRows = pullsQuery.data?.rows
   const authors = useMemo(() => [...new Set((loadedRows ?? []).map((p) => p.user ?? "unknown"))].sort((a, b) => a.localeCompare(b)), [loadedRows])
-  const pulls = useMemo(
+  const minuteTick = Math.floor(Date.now() / 60_000)
+  const filteredPulls = useMemo(
     () =>
       sortPulls(loadedRows ?? [], sort).filter(
         (p) =>
@@ -328,8 +329,15 @@ function PullRequestsView() {
       ),
     // The status filter reads the clock, so a PR can turn stale while the page stays open: the minute re-runs it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [loadedRows, sort, authorFilter, statusFilter, staleDays, Math.floor(Date.now() / 60_000)],
+    [loadedRows, sort, authorFilter, statusFilter, staleDays, minuteTick],
   )
+  const pullsKey = useMemo(
+    () => filteredPulls.map((p) => `${p.repo}#${p.number}:${pullStatus(p, staleDays)}`).join(","),
+    [filteredPulls, staleDays],
+  )
+  // Keep array identity across minute ticks when visible rows and statuses are unchanged so DataTable does not reset to page 1.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const pulls = useMemo(() => filteredPulls, [pullsKey, loadedRows])
   const failedRepos = pullsQuery.data?.failedRepos ?? []
   const isLoading = reposQuery.isLoading || (reposQuery.isSuccess && pullsQuery.isLoading)
 
