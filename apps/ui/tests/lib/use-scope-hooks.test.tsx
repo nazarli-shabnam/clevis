@@ -94,6 +94,20 @@ describe("useSavedToken", () => {
     rerender({ owner: "   " })
     expect(result.current).toBe(false)
   })
+
+  it("returns false for a blank owner even when ['tokens'] contains an empty org entry", async () => {
+    const qc = makeClient()
+    useAuthMock.mockReturnValue({ user: { is_workspace_admin: true } })
+    tokensListMock.mockResolvedValue([tokenMeta("")])
+
+    const { result } = renderHook(({ owner }) => useSavedToken(owner), {
+      wrapper: makeWrapper(qc),
+      initialProps: { owner: "   " },
+    })
+
+    await waitFor(() => expect(qc.getQueryState(["tokens"])?.status).toBe("success"))
+    expect(result.current).toBe(false)
+  })
 })
 
 describe("useNonMemberOrg", () => {
@@ -162,5 +176,15 @@ describe("usePersonalOnly", () => {
     const member = renderHook(() => usePersonalOnly(), { wrapper: makeWrapper(qcMember) })
     await waitFor(() => expect(qcMember.getQueryState(["my-orgs"])?.status).toBe("success"))
     expect(member.result.current).toBe(false)
+  })
+
+  it("is false on an org scope even when cached memberships are empty", () => {
+    const qc = makeClient()
+    qc.setQueryData<MyOrgMembership[]>(["my-orgs"], [])
+    useActiveScopeMock.mockReturnValue({ scope: { kind: "org", login: "acme" } })
+
+    const { result } = renderHook(() => usePersonalOnly(), { wrapper: makeWrapper(qc) })
+    expect(result.current).toBe(false)
+    expect(orgsMineMock).not.toHaveBeenCalled()
   })
 })
