@@ -77,6 +77,15 @@ class IngestionHealth(BaseModel):
     last_membership_reconcile_at: datetime | None
 
 
+def _not_removed_by_uninstall():
+    """An uninstall drops the rows still waiting. That is not a loss to investigate, so neither the counts nor the
+    dropped list include them (a NULL reason predates the column and stays in)."""
+    return or_(
+        WebhookDelivery.drop_reason.is_(None),
+        WebhookDelivery.drop_reason != installation_repo.INSTALLATION_REMOVED_DROP_REASON,
+    )
+
+
 @router.get("/orgs/{org_login}/ingestion-health", response_model=IngestionHealth)
 def ingestion_health(
     ctx: OrgContext = Depends(require_org_role(min_role="admin")),
@@ -94,7 +103,8 @@ def ingestion_health(
             func.min(delivery.received_at),
             func.count(),
             func.count().filter(delivery.received_at >= now - _WINDOW),
-            func.count().filter(delivery.received_at >= now - _LOSS_LOOKBACK),
+            func.count().filter(delivery.received_at >= now - _WINDOW, _not_removed_by_uninstall()),
+            func.count().filter(delivery.received_at >= now - _LOSS_LOOKBACK, _not_removed_by_uninstall()),
         )
         .filter(delivery.tenant_id == tenant_id)
         .group_by(delivery.event_type, delivery.status)
@@ -104,10 +114,13 @@ def ingestion_health(
     last_processed = None
     backlog = 0
     oldest_backlog = None
+    dropped = 0
     lost_recent = 0
-    for event_type, outcome, newest, oldest, total, recent, in_loss_window in rows:
+    for event_type, outcome, newest, oldest, total, recent, recent_loss, in_loss_window in rows:
         last_received_by_event_type[event_type] = max(newest, last_received_by_event_type.get(event_type, newest))
         by_status[outcome] += recent
+        if outcome == "dropped":
+            dropped += recent_loss
         if outcome == "processed":
             last_processed = max(newest, last_processed or newest)
         elif outcome in ("queued", "queue_failed"):
@@ -141,7 +154,7 @@ def ingestion_health(
         received=sum(by_status.values()),
         queue_failed=by_status.get("queue_failed", 0),
         queue_abandoned=by_status.get("queue_abandoned", 0),
-        dropped=by_status.get("dropped", 0),
+        dropped=dropped,
         pending=by_status.get("queued", 0),
         backlog=backlog,
         oldest_backlog_at=oldest_backlog,
@@ -184,11 +197,7 @@ def list_dropped_deliveries(
             WebhookDelivery.tenant_id == ctx.org.tenant_id,
             WebhookDelivery.status == "dropped",
             WebhookDelivery.received_at >= datetime.now(timezone.utc) - _LOSS_LOOKBACK,
-            # An uninstall is not a loss to investigate (and its rows are never reprocessable).
-            or_(
-                WebhookDelivery.drop_reason.is_(None),
-                WebhookDelivery.drop_reason != installation_repo.INSTALLATION_REMOVED_DROP_REASON,
-            ),
+            _not_removed_by_uninstall(),
         )
         .order_by(WebhookDelivery.id.desc())
         .limit(_DROPPED_LIST_LIMIT)

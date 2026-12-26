@@ -8,8 +8,19 @@ creation nor the leadership digest may fail because email sending isn't set up.
 import smtplib
 import ssl
 from email.message import EmailMessage
+from email.utils import formatdate, make_msgid, parseaddr
 
 from src.core.config import settings
+
+
+def _from_domain(smtp_from: str | None) -> str | None:
+    if not smtp_from:
+        return None
+    _, addr = parseaddr(smtp_from)
+    if "@" not in addr:
+        return None
+    domain = addr.rsplit("@", 1)[1].strip()
+    return domain or None
 
 
 class EmailNotConfigured(RuntimeError):
@@ -31,6 +42,8 @@ def send_email(to_email: str, subject: str, text_body: str, html_body: str | Non
     message["Subject"] = subject
     message["From"] = settings.smtp_from
     message["To"] = to_email
+    message["Date"] = formatdate(usegmt=True)
+    message["Message-ID"] = make_msgid(domain=_from_domain(settings.smtp_from))
     message.set_content(text_body)
     if html_body is not None:
         message.add_alternative(html_body, subtype="html")

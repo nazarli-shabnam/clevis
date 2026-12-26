@@ -25,6 +25,12 @@ agency-agents/
 # Local SQLite + runtime dir (Docker Compose mounts ../data → do not commit)
 /data/
 
+# Backups (scripts/backup.sh and the manual commands in docs/self-hosting.md): they hold both secrets and the database
+/backups/
+clevis-backup-*.tgz
+clevis-secrets-*.tgz
+clevis-*.sql
+
 # C extensions
 *.so
 

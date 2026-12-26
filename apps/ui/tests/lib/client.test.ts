@@ -2082,3 +2082,27 @@ it("ignores a 401 for a token that was replaced while the request was in flight"
   localStorage.removeItem("clevis:token")
   vi.unstubAllGlobals()
 })
+
+describe("normalizeCheckValue unknown count preservation (#2406)", () => {
+  it("preserves unknown > 0 for hygiene and force-push ratio shapes", async () => {
+    const { normalizeCheckValue } = await import("@/lib/api/client")
+    expect(normalizeCheckValue("repository_readme_present", { checked: 0, missing: 0, unknown: 4 })).toEqual({
+      type: "ratio",
+      numerator: 0,
+      denominator: 0,
+      unknown: 4,
+    })
+    expect(
+      normalizeCheckValue("repository_default_branch_no_force_push", {
+        repos_checked: 0,
+        force_push_allowed: 0,
+        unknown: 3,
+      }),
+    ).toEqual({
+      type: "ratio",
+      numerator: 0,
+      denominator: 0,
+      unknown: 3,
+    })
+  })
+})

@@ -429,6 +429,10 @@ export interface ScanExportCheck {
   title: string
   severity: string
   status: "pass" | "fail" | "error" | "not_applicable"
+  scored?: boolean | null
+  waived?: CheckWaivedStamp | null
+  // History exports return the stored value before the client normalizes it.
+  value?: unknown
 }
 
 export interface ScanExportEntry extends ScanHistoryEntry {
@@ -485,6 +489,7 @@ export interface RepoSummary {
 
 export interface RepoListResponse {
   org: string
+  account_type?: string
   total: number
   repos: RepoSummary[]
 }

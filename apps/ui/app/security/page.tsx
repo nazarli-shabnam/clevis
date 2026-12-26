@@ -112,6 +112,19 @@ function sortChecks(checks: CheckResult[]): CheckResult[] {
   })
 }
 
+// Export names from the check, since its waiver can cover the entire organization.
+function scanHistoryRepos(value: unknown) {
+  if (!value || typeof value !== "object") return { repos: "", partial: false }
+  const stored = "repos" in value && Array.isArray(value.repos) ? value.repos : []
+  const names = stored.filter((name): name is string => typeof name === "string")
+  const count = "affected_repo_count" in value ? value.affected_repo_count : undefined
+  // New scans count distinct repositories before capping the list. Older scans only have the names.
+  const partial = typeof count === "number" && Number.isSafeInteger(count) && count >= 0
+    ? count !== new Set(names.map((name) => name.toLowerCase())).size
+    : stored.length >= 25
+  return { repos: names.join("; "), partial }
+}
+
 export default function SecurityPage() {
   const router = useRouter()
   const searchParams = useSearchParams()
@@ -302,7 +315,9 @@ export default function SecurityPage() {
     onSuccess: (res) => {
       const flat = res.entries.flatMap((scanRow) => {
         const checks = scanRow.checks ?? []
-        return (checks.length ? checks : [null]).map((check) => ({ scanRow, check }))
+        return (checks.length ? checks : [null]).map((check) => ({
+          scanRow, check, ...scanHistoryRepos(check?.value),
+        }))
       })
       const csv = toCsv(flat, [
         { header: "scanned_at", value: ({ scanRow }) => scanRow.created_at },
@@ -314,6 +329,12 @@ export default function SecurityPage() {
         { header: "check_title", value: ({ check }) => check?.title ?? "" },
         { header: "severity", value: ({ check }) => check?.severity ?? "" },
         { header: "status", value: ({ check }) => check?.status ?? "" },
+        { header: "scored", value: ({ check }) => check?.scored ?? "" },
+        { header: "waived", value: ({ check }) => check ? !!check.waived : "" },
+        { header: "waived_until", value: ({ check }) => check?.waived?.until ?? "" },
+        { header: "waived_reason", value: ({ check }) => check?.waived?.reason ?? "" },
+        { header: "repos", value: ({ repos }) => repos },
+        { header: "repos_may_be_partial", value: ({ check, partial }) => check ? partial : "" },
       ])
       const stamp = new Date().toISOString().slice(0, 10)
       downloadTextFile(`clevis-scan-history-${owner.trim()}-${stamp}.csv`, csv, "text/csv")
