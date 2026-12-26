@@ -1092,7 +1092,9 @@ def revoke_other_sessions(
         db, user, "auth.sessions_revoked_others", request=request, extra={"count": others}, commit=False
     )
     db.commit()
-    security_notice.queue(background, user, "sessions_revoked_others", request)
+    # Nothing else was signed out, so there is no event to announce.
+    if others:
+        security_notice.queue(background, user, "sessions_revoked_others", request, revoked_count=others)
     db.refresh(user)
     # Issued for the version committed above, not the one just read back: a sign-out-all landing in between must
     # also end this token.
