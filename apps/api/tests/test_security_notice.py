@@ -230,8 +230,8 @@ def test_turning_two_factor_off_is_announced(client, db, sent):
 
     assert resp.status_code == 200, resp.text
     assert _subjects(sent) == ["Two-factor authentication was turned off for your Clevis account"]
-    
-    
+
+
 @pytest.mark.parametrize(("agent", "notices"), [("Firefox/1", 0), ("Chrome/2", 1)])
 @pytest.mark.parametrize("path", ["setup", "register"])
 def test_first_sign_in_after_sign_up_is_compared_with_the_signing_up_device(client, db, sent, monkeypatch, path, agent, notices):
