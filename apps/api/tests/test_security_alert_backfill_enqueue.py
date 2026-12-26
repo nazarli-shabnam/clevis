@@ -157,3 +157,14 @@ def test_both_jobs_are_committed_together_so_a_sweep_lock_spans_them(db, monkeyp
 
     # One commit, taken only after both jobs were added (the first one would end the lock's transaction).
     assert commits == [2]
+
+
+def test_a_job_enqueued_in_a_transaction_older_than_the_installation_still_counts(db):
+    """As when a gap-heal pass is under way while the App is installed: now() there is before the installation."""
+    org = org_repo.get_or_create(db, github_login="acme")
+    _install(db, org, 111)
+    db.execute(text("UPDATE github_installations SET created_at = clock_timestamp()"))
+    _enqueue(db, org)
+    _enqueue(db, org)
+
+    assert len(_alert_jobs(db)) == 1
