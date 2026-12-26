@@ -31,12 +31,12 @@ project=$(docker compose config | sed -n 's/^name: *//p' | head -n 1)
 
 # Creates the stack's volumes with Compose's labels (so Compose adopts them), without starting anything.
 docker compose up --no-start init-secrets >/dev/null
-for v in job-secret auth-secret;
+for v in job-secret auth-secret; do
   name="${project}_$v"
-  if ! has_files=$(docker run --rm -v "$name:/v:ro" "$HELPER_IMAGE" sh -c '[ -n "$(ls -A /v 2>/dev/null)" ] && echo true || echo false'); then
+  has_files=$(docker run --rm -v "$name:/v:ro" "$HELPER_IMAGE" sh -c '[ -n "$(ls -A /v 2>/dev/null)" ] && echo true || echo false') || {
     echo "restore: failed to check volume $name" >&2
     exit 1
-  fi
+  }
   if [ "$has_files" = "true" ]; then
     if [ "$force" != "--force" ]; then
       match=true
