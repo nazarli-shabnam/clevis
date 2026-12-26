@@ -54,10 +54,16 @@ describe("MfaCard (#1509)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Turn on" }))
 
     expect(await screen.findByText("aaaaa-bbbbb")).toBeInTheDocument()
+    const leaving = new Event("beforeunload", { cancelable: true })
+    window.dispatchEvent(leaving)
+    expect(leaving.defaultPrevented).toBe(true)
     expect(enableMock).toHaveBeenCalledWith("123456")
     expect(setSessionMock).toHaveBeenCalledWith("fresh", { id: 1, email: "a@b.c" }) // the old token was ended
     fireEvent.click(screen.getByRole("button", { name: "I saved them" }))
     expect(screen.queryByText("aaaaa-bbbbb")).toBeNull()
+    const leavingAfterSave = new Event("beforeunload", { cancelable: true })
+    window.dispatchEvent(leavingAfterSave)
+    expect(leavingAfterSave.defaultPrevented).toBe(false)
     expect(await screen.findByText(/10 recovery codes left/)).toBeInTheDocument()
   })
 
