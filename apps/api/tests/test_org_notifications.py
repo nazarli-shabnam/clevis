@@ -994,3 +994,32 @@ def test_manual_test_or_resend_on_paused_destination_keeps_dismissed_item_read(d
     paused_items = [i for i in feed["items"] if i["kind"] == "destination_paused"]
     assert len(paused_items) == 1 and paused_items[0]["read"] is True
 
+
+
+def test_repo_made_public_feed_is_scoped_and_dismissible(db, world):
+    for name in ("acme", "globex"):
+        audit_repo.write(db, actor="alice", action="repository.made_public", target=f"{name}/api",
+                         payload={}, tenant_id=world[name].tenant_id)
+    admin = _client(db, world["users"]["admin"])
+    url = "/orgs/acme/notifications"
+    response = admin.get(url)
+    assert _kinds(response) == ["repo_made_public"]
+    item = response.json()["items"][0]
+    assert "acme/api" in item["title"] and "alice" in item["detail"]
+    assert admin.post(f"{url}/{item['id']}/dismiss").is_success
+    assert admin.get(url).json()["unread_count"] == 0
+    member = _client(db, world["users"]["member"])
+    assert _kinds(member.get(url)) == []
+    assert not member.post(f"{url}/{item['id']}/dismiss").is_success
+
+
+def test_repo_made_public_snooze_ignores_case_in_list_and_count(db, world):
+    tenant = world["acme"].tenant_id
+    for repo in ("Acme/API", "acme/worker"):
+        audit_repo.write(db, actor="alice", action="repository.made_public", target=repo, payload={}, tenant_id=tenant)
+    admin = _client(db, world["users"]["admin"])
+    url = "/orgs/acme/notifications"
+    assert admin.put(f"{url}/snoozes", json={"scope": "repo", "target": "ACME/api", "days": 7}).is_success
+    feed = admin.get(url).json()
+    assert feed["unread_count"] == 1
+    assert [item["title"] for item in feed["items"]] == ["acme/worker was made public"]

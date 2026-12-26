@@ -9,7 +9,7 @@ import pytest
 from src.core.db import AuditLog, User
 from src.repositories import notification_repo, org_repo
 from src.services import notifications
-from src.services.membership_alert_sweep import CURSOR_ACTION, run_membership_alert_sweep
+from src.services.membership_alert_sweep import CURSOR_ACTION, run_membership_alert_sweep, run_repository_alert_sweep
 
 OLD = datetime.now(timezone.utc) - timedelta(minutes=10)
 
@@ -169,3 +169,75 @@ def test_a_failing_tenant_iteration_is_logged_and_does_not_raise(db, org):
 
 def test_notify_membership_changes_with_no_changes_sends_nothing(db, org):
     assert notifications.notify_membership_changes(db, org.tenant_id, "acme-m", []) is None
+
+
+def test_repo_made_public_interruption_leaves_unattempted_rows_for_next_tick(db, org):
+    for repo in ("acme-m/first", "acme-m/second"):
+        _row(db, org, "repository.made_public", target=repo)
+
+    class Shutdown(BaseException):
+        pass
+
+    with patch.object(notifications, "notify_repo_made_public", side_effect=Shutdown) as interrupted:
+        with pytest.raises(Shutdown):
+            run_repository_alert_sweep(db)
+    db.rollback()  # A restarted worker cannot see uncommitted cursor writes.
+    assert interrupted.call_args.args[3] == "acme-m/first"
+    with patch.object(notifications, "notify_repo_made_public") as notify:
+        run_repository_alert_sweep(db)
+        run_repository_alert_sweep(db)
+    notify.assert_called_once()
+    assert notify.call_args.args[3] == "acme-m/second"
+
+
+def test_repo_made_public_delivery_does_not_run_inside_membership_sweep(db, org):
+    _row(db, org, "repository.made_public", target="acme-m/api")
+    with patch.object(notifications, "notify_repo_made_public") as notify:
+        run_membership_alert_sweep(db)
+    notify.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_repo_made_public_cancelled_loop_leaves_later_claims_to_successor(db, org):
+    import asyncio
+
+    from src.services.membership_alert_loop import repository_alert_loop
+
+    for repo in ("acme-m/first", "acme-m/second"):
+        _row(db, org, "repository.made_public", target=repo)
+
+    started = asyncio.Event()
+    resume = asyncio.Event()
+    finished = asyncio.Event()
+    loop = asyncio.get_running_loop()
+
+    def hold_first_send(*args):
+        loop.call_soon_threadsafe(started.set)
+        asyncio.run_coroutine_threadsafe(resume.wait(), loop).result(timeout=5)
+
+    async def run_tick(*, sweep_fn, **kwargs):
+        def tick():
+            try:
+                sweep_fn(db)
+            finally:
+                loop.call_soon_threadsafe(finished.set)
+        await asyncio.to_thread(tick)
+
+    with patch("src.services.membership_alert_loop.run_sweep_loop", run_tick), patch.object(
+        notifications, "notify_repo_made_public", side_effect=hold_first_send
+    ) as notify:
+        task = asyncio.create_task(repository_alert_loop())
+        try:
+            await asyncio.wait_for(started.wait(), timeout=5)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            resume.set()
+            await asyncio.wait_for(finished.wait(), timeout=5)
+        notify.assert_called_once()
+        assert notify.call_args.args[3] == "acme-m/first"
+    with patch.object(notifications, "notify_repo_made_public") as successor:
+        run_repository_alert_sweep(db)
+    successor.assert_called_once()
+    assert successor.call_args.args[3] == "acme-m/second"

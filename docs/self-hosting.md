@@ -163,6 +163,10 @@ score-drop alert. It is **off by default**.
   check, so a large instance spreads its GitHub API usage across checks. Each run is recorded in
   the audit log as `scan.scheduled`.
 
+## Repository visibility alerts
+
+In Settings, subscribe a destination to **Repository made public**. If an existing receiver handles membership or security alerts, use a separate destination until you verify that it accepts `repo_made_public`. Ten consecutive failed sends pause the whole destination across all its subscriptions. Re-enabling resumes future sends. Check the audit log for events missed during the pause.
+
 ## Verifying webhook signatures (generic destinations)
 
 A notification destination of kind **generic webhook** that has a signing secret sends three headers with each
@@ -323,6 +327,12 @@ docker compose exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > c
 To restore onto a fresh volume: set the same `.env` (the same `DB_*`, any role passwords you set yourself, and both secrets), and if the secrets were on the volumes, put them back **before the first start** so `init-secrets` finds them instead of generating new ones (`docker volume create clevis_job-secret; docker volume create clevis_auth-secret; docker run --rm -v clevis_job-secret:/job -v clevis_auth-secret:/auth -v "$PWD":/backup busybox tar xzf /backup/clevis-secrets-YYYY-MM-DD.tgz -C /`; the files keep their app-uid ownership). Then start only the database, wait until it has finished initializing (`docker compose up -d db`, then wait for the *second* "ready to accept connections" line in `docker compose logs db`: the first one is the temporary server the image runs during initialization), and create the roles the dump's `GRANT`s name (`docker compose exec db sh -c 'psql -U "$POSTGRES_USER" "$POSTGRES_DB" -c "CREATE ROLE clevis_api; CREATE ROLE clevis_worker"'`; the API gives them their passwords when it starts). Load the dump only once that has appeared, and stop if the load reports an error instead of carrying on to the next step (`docker compose exec -T db sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" "$POSTGRES_DB"' < clevis-YYYY-MM-DD.sql`), then `docker compose up -d`. Test a restore before you need one.
 
 ### Upgrading
+
+**Repository visibility alerts.** When upgrading from a version without `repo_made_public`, drain old API replicas before serving the new version. Older APIs cannot read preferences that mute this new kind. Deploy the matching UI and refresh open dashboards before resuming traffic, as older summaries cannot display the new feed item. For rollback, restore the matching backup as described below. Restoring the backup also reverts preferences saved after it was taken.
+
+**Webhook recovery.** After the API is healthy, check the GitHub App's recent deliveries for failures during the outage. Clevis cannot requeue requests it never received. Follow [GitHub’s redelivery instructions](https://docs.github.com/en/webhooks/testing-and-troubleshooting-webhooks/redelivering-webhooks) promptly. GitHub retains deliveries for redelivery for three days.
+
+Before restoring an older backup, preserve a separate snapshot of the current database for reconciliation. A restore loses publication and delivery records created since the backup. Older versions ignore publication events, and a surviving Redis replay marker can suppress a repeat delivery for up to seven days. Compare the preserved audit records with GitHub's delivery history instead of relying on automatic replay.
 
 1. Back up the database (above) and note the current commit.
 2. `git pull`, then `docker compose up -d --build`. The UI image bakes in `NEXT_PUBLIC_*` values at build time, so rebuild it rather than only pulling.

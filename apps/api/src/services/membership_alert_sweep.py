@@ -1,4 +1,7 @@
-"""Per-tick work for the membership-change alert loop (#1516).
+"""Per-tick work for membership changes (#1516) and repositories made public (#2187).
+
+The repository stream has its own advisory slot and cursor. It starts at zero because the webhook
+writer and sweep ship together, so unlike membership rows there is no pre-feature history to skip.
 
 Membership removals, demotions, GitHub-driven revocations and refused last-admin revocations are audited by
 three different writers (the API's member routes, the OAuth-login reconcile, and the worker process, which cannot
@@ -14,6 +17,7 @@ row whose transaction committed late is not passed over. Shape follows waiver_ex
 import json
 import logging
 from datetime import datetime, timedelta, timezone
+from threading import Event
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -21,7 +25,7 @@ from sqlalchemy.orm import Session
 from src.core.db import AuditLog, User, set_session_tenant
 from src.repositories import audit_repo
 from src.services import notifications
-from src.services.sweep_lock import try_acquire_sweep_slot
+from src.services.sweep_lock import REPOSITORY_ALERTS, try_acquire_sweep_slot
 
 logger = logging.getLogger(__name__)
 
@@ -81,10 +85,10 @@ def _describe(db: Session, row: AuditLog, org_login: str) -> dict | None:
     return out
 
 
-def _cursor(db: Session, tenant_id: int) -> int | None:
+def _cursor(db: Session, tenant_id: int, action: str = CURSOR_ACTION) -> int | None:
     row = (
         db.query(AuditLog)
-        .filter(AuditLog.tenant_id == tenant_id, AuditLog.action == CURSOR_ACTION)
+        .filter(AuditLog.tenant_id == tenant_id, AuditLog.action == action)
         .order_by(AuditLog.id.desc())
         .first()
     )
@@ -100,6 +104,55 @@ def _newest_membership_id(db: Session, tenant_id: int) -> int:
         .first()
     )
     return row[0] if row else 0
+
+
+def _publicized_repositories(db: Session, tenant_id: int, org_login: str, cutoff: datetime, stop: Event) -> None:
+    cursor = "repository_alerts.cursor"
+    for _ in range(_MAX_PER_TICK):
+        if stop.is_set():
+            return
+        # Each cursor commit releases the transaction lock. Reclaim it and reread the cursor
+        # in case another replica advanced it while this one was sending.
+        if not try_acquire_sweep_slot(db, REPOSITORY_ALERTS, tenant_id):
+            return
+        last = _cursor(db, tenant_id, cursor) or 0
+        row = (
+            db.query(AuditLog.id, AuditLog.target, AuditLog.actor, AuditLog.created_at)
+            .filter(AuditLog.tenant_id == tenant_id, AuditLog.action == "repository.made_public", AuditLog.id > last)
+            .order_by(AuditLog.id)
+            .first()
+        )
+        if stop.is_set() or row is None or row.created_at is None or row.created_at > cutoff:
+            db.commit()
+            return
+        # Claim only this attempt. A shutdown during delivery must leave later rows pending.
+        audit_repo.write(
+            db, actor="system:repository_alerts", action=cursor, target=org_login,
+            payload={"through_id": row.id}, tenant_id=tenant_id,
+        )
+        try:
+            notifications.notify_repo_made_public(db, tenant_id, org_login, row.target, row.actor)
+        except Exception:
+            db.rollback()
+            logger.exception("Repository visibility notification failed for audit row %d", row.id)
+
+
+def run_repository_alert_sweep(db: Session, *, stop: Event | None = None) -> None:
+    stop = stop or Event()
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=_SETTLE_SECONDS)
+    tenants = db.execute(
+        text("SELECT t.id, o.github_login FROM tenants t JOIN orgs o ON o.id = t.org_id WHERE t.kind = 'org'")
+    ).fetchall()
+
+    for tenant_id, org_login in tenants:
+        if stop.is_set():
+            return
+        try:
+            set_session_tenant(db, tenant_id)
+            _publicized_repositories(db, tenant_id, org_login, cutoff, stop)
+        except Exception:
+            db.rollback()
+            logger.exception("Repository alert sweep failed for tenant %d", tenant_id)
 
 
 def run_membership_alert_sweep(db: Session) -> None:

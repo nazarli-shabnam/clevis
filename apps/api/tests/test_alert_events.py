@@ -339,3 +339,28 @@ def test_filters_can_be_set_and_cleared_through_the_api(db, acme):
     cleared = client.patch(url, json={"min_severity": None, "repo_glob": "  "}).json()
     assert (cleared["min_severity"], cleared["repo_glob"]) == (None, None)
     assert client.patch(url, json={"min_severity": "urgent"}).status_code == 422
+
+
+def test_repo_made_public_is_selectable_and_filters_by_repo(db, acme):
+    from src.services.membership_alert_sweep import run_repository_alert_sweep
+
+    org = acme["org"]
+    event = "repo_made_public"
+    assert _create(_client(db, acme["admin"]), events=[event], repo_glob="docs").is_success
+    target = _dest(db, org, events=[event], repo_glob="API*", min_severity="critical")
+    _dest(db, org, events=[event], enabled=False)
+    _dest(db, org)
+    db.execute(text(f"SET app.tenant_id = {org.tenant_id}"))
+    db.add(AuditLog(tenant_id=org.tenant_id, action="repository.made_public", target="acme/api", actor="alice", payload="{}"))
+    db.commit()
+    with patch("src.services.notifications.send", return_value=(True, "HTTP 200")) as send:
+        run_repository_alert_sweep(db)
+        send.assert_not_called()
+        with patch("src.services.membership_alert_sweep._SETTLE_SECONDS", 0):
+            run_repository_alert_sweep(db)
+            run_repository_alert_sweep(db)
+    send.assert_called_once()
+    dest, name, message, data = send.call_args.args
+    assert (dest.id, name) == (target.id, event)
+    assert "acme/api" in message and "alice" in message
+    assert data["repo"] == "acme/api" and data["actor"] == "alice"
