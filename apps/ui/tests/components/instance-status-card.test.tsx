@@ -34,7 +34,10 @@ describe("InstanceStatusCard (#1346)", () => {
     expect(screen.getByLabelText("OK")).toBeInTheDocument();
     const links = screen.getAllByRole("link", { name: "Troubleshooting" });
     expect(links).toHaveLength(1);
-    expect(links[0]).toHaveAttribute("href", expect.stringContaining("docs/self-hosting.md#observability"));
+    expect(links[0]).toHaveAttribute(
+      "href",
+      "https://github.com/nazarli-shabnam/clevis/blob/main/docs/self-hosting.md#observability",
+    );
     expect(links[0].closest("li")).toHaveClass("flex-wrap");
     expect(screen.getByText("github.clear_actions_caches: GitHub said 502")).toBeInTheDocument();
   });

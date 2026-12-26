@@ -7,7 +7,7 @@ import { SectionError } from "@/components/section-error"
 import { api } from "@/lib/api/client"
 import type { InstanceStatusRow } from "@/lib/api/types"
 
-const DOCS_BASE = "https://github.com/nazarli-shabam/clevis/blob/main/"
+const DOCS_BASE = "https://github.com/nazarli-shabnam/clevis/blob/main/"
 const TONE: Record<InstanceStatusRow["status"], string> = {
   ok: "bg-success",
   warn: "bg-yellow-400",
