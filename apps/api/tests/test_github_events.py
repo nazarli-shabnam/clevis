@@ -642,9 +642,9 @@ def test_a_live_week_is_not_partial_when_the_page_reaches_before_it(events_clien
     assert resp.json()["window_note"] is None
 
 
-def test_a_live_page_reaching_exactly_the_window_start_is_not_partial(events_client, acme_org):
+def test_a_live_page_reaching_exactly_the_window_start_is_partial(events_client, acme_org):
     # Boundary: the oldest fetched event sits exactly at since 00:00 UTC, so the
-    # window start was reached (and it is itself included in the list).
+    # window start was reached, but more events may share that timestamp.
     at_start = {**_PUSH_EVENT, "id": "25", "created_at": "2026-07-13T00:00:00Z"}
     newer = {**_PUSH_EVENT, "id": "26", "created_at": "2026-07-20T10:00:00Z"}
     mid = {**_PUSH_EVENT, "id": "27", "created_at": "2026-07-17T10:00:00Z"}
@@ -653,7 +653,24 @@ def test_a_live_page_reaching_exactly_the_window_start_is_not_partial(events_cli
     )
 
     assert [e["id"] for e in resp.json()["events"]] == ["27", "25"]
-    assert resp.json()["window_note"] is None
+    # A full page ending exactly at the start may hide more events at that
+    # same timestamp, so the week cannot be called complete.
+    assert resp.json()["window_note"] == "partial_live_history"
+
+
+def test_a_short_live_page_straddling_the_age_limit_is_partial(events_client, acme_org):
+    # The documented 30-day age limit falls inside this week: the one surviving
+    # event makes the page short, but the week's first days were never searched.
+    today = datetime.now(timezone.utc).date()
+    since = today - timedelta(days=33)
+    until = today - timedelta(days=27)
+    survivor = {**_PUSH_EVENT, "created_at": f"{(today - timedelta(days=28)).isoformat()}T10:00:00Z"}
+    resp = _live_window(
+        events_client, [survivor], {"since": since.isoformat(), "until": until.isoformat()}
+    )
+
+    assert len(resp.json()["events"]) == 1
+    assert resp.json()["window_note"] == "partial_live_history"
 
 
 def test_an_empty_live_page_for_an_old_window_is_beyond_live_history(events_client, acme_org):
@@ -695,7 +712,7 @@ def test_a_retained_event_from_the_era_clears_the_retention_note(
     assert resp.json()["events"] == [] and resp.json()["window_note"] is None
 
 
-def test_a_window_straddling_the_retention_cutoff_is_not_before_retention(
+def test_a_window_straddling_the_retention_cutoff_is_before_retention(
     events_client, acme_org_with_installation
 ):
     from src.services.retention_sweep import REPO_EVENTS, retention_days
@@ -707,4 +724,27 @@ def test_a_window_straddling_the_retention_cutoff_is_not_before_retention(
         "/github/orgs/acme/events", json={"since": since.isoformat(), "until": until.isoformat()}
     )
 
-    assert resp.json()["events"] == [] and resp.json()["window_note"] is None
+    assert resp.json()["events"] == [] and resp.json()["window_note"] == "before_retention"
+
+
+def test_a_survivor_after_the_retention_cutoff_still_flags_the_week(
+    events_client, db, acme_org_with_installation
+):
+    # A human event surviving after the cutoff does not make the week complete:
+    # its earlier days may have aged out of the stored history.
+    from src.services.retention_sweep import REPO_EVENTS, retention_days
+
+    days = retention_days(REPO_EVENTS)
+    until = datetime.now(timezone.utc).date() - timedelta(days=days) + timedelta(days=2)
+    since = until - timedelta(days=6)
+    _insert_repo_event(
+        db, acme_org_with_installation.tenant_id, delivery_id="survivor1", event_type="push",
+        actor="alice", repo="acme/api", summary="pushed",
+        occurred_at=datetime(until.year, until.month, until.day, 12, tzinfo=timezone.utc),
+    )
+    resp = events_client.post(
+        "/github/orgs/acme/events", json={"since": since.isoformat(), "until": until.isoformat()}
+    )
+
+    assert len(resp.json()["events"]) == 1
+    assert resp.json()["window_note"] == "before_retention"
