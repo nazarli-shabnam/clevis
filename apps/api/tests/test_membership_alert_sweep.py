@@ -169,3 +169,21 @@ def test_a_failing_tenant_iteration_is_logged_and_does_not_raise(db, org):
 
 def test_notify_membership_changes_with_no_changes_sends_nothing(db, org):
     assert notifications.notify_membership_changes(db, org.tenant_id, "acme-m", []) is None
+
+
+def test_repo_made_public_interruption_leaves_unattempted_rows_for_next_tick(db, org):
+    for repo in ("acme-m/first", "acme-m/second"):
+        _row(db, org, "repository.made_public", target=repo)
+
+    class Shutdown(BaseException):
+        pass
+
+    with patch.object(notifications, "notify_repo_made_public", side_effect=Shutdown) as interrupted:
+        with pytest.raises(Shutdown):
+            run_membership_alert_sweep(db)
+    assert interrupted.call_args.args[3] == "acme-m/first"
+    with patch.object(notifications, "notify_repo_made_public") as notify:
+        run_membership_alert_sweep(db)
+        run_membership_alert_sweep(db)
+    notify.assert_called_once()
+    assert notify.call_args.args[3] == "acme-m/second"

@@ -29,6 +29,7 @@ from src.repositories import (
     waiver_repo,
 )
 from src.services import github_app, github_app_credentials, webhook_rejections
+from src.services.sweep_lock import lock_repository_alert_writer
 
 logger = logging.getLogger(__name__)
 
@@ -423,6 +424,7 @@ def _handle_repository_publicized(db: Session, payload: dict) -> bool:
     if tenant_id is None:
         return False
     sender = _as_login((payload.get("sender") or {}).get("login"))
+    lock_repository_alert_writer(db, tenant_id)
     audit_repo.write(
         db, tenant_id=tenant_id, actor=sender or "unknown", action="repository.made_public",
         target=repo, payload={"installation_id": installation_id},

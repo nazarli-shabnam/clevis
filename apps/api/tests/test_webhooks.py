@@ -1262,3 +1262,24 @@ def test_publicized_is_once_per_signed_body_and_installation(db, webhook_client,
     set_session_tenant(db, org.tenant_id)
     row = rows.one()
     assert (row.tenant_id, row.target, row.actor) == (org.tenant_id, "acme/api", "alice")
+
+
+def test_publicized_writer_holds_sweep_slot_before_allocating_audit_id(db, webhook_client, monkeypatch):
+    from src.services.sweep_lock import try_acquire_sweep_slot
+
+    org = org_repo.get_or_create(db, github_login="acme")
+    installation_repo.create(
+        db, account_login="acme", account_type="Organization", auth_mode="app", installation_id=42, org_id=org.id
+    )
+    write = webhooks_module.audit_repo.write
+    slots = []
+
+    def observed_write(session, **kwargs):
+        with SessionLocal() as other:
+            slots.append(try_acquire_sweep_slot(other, "repository_alerts", kwargs["tenant_id"]))
+        return write(session, **kwargs)
+
+    monkeypatch.setattr(webhooks_module.audit_repo, "write", observed_write)
+    payload = {"action": "publicized", "installation": {"id": 42}, "repository": {"full_name": "acme/api"}}
+    assert _post(webhook_client, "repository", payload).status_code == 200
+    assert slots == [False]

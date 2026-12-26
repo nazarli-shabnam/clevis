@@ -1011,3 +1011,15 @@ def test_repo_made_public_feed_is_scoped_and_dismissible(db, world):
     member = _client(db, world["users"]["member"])
     assert _kinds(member.get(url)) == []
     assert not member.post(f"{url}/{item['id']}/dismiss").is_success
+
+
+def test_repo_made_public_snooze_ignores_case_in_list_and_count(db, world):
+    tenant = world["acme"].tenant_id
+    for repo in ("Acme/API", "acme/worker"):
+        audit_repo.write(db, actor="alice", action="repository.made_public", target=repo, payload={}, tenant_id=tenant)
+    admin = _client(db, world["users"]["admin"])
+    url = "/orgs/acme/notifications"
+    assert admin.put(f"{url}/snoozes", json={"scope": "repo", "target": "ACME/api", "days": 7}).is_success
+    feed = admin.get(url).json()
+    assert feed["unread_count"] == 1
+    assert [item["title"] for item in feed["items"]] == ["acme/worker was made public"]

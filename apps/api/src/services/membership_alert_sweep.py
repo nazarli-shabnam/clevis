@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 from src.core.db import AuditLog, User, set_session_tenant
 from src.repositories import audit_repo
 from src.services import notifications
-from src.services.sweep_lock import try_acquire_sweep_slot
+from src.services.sweep_lock import REPOSITORY_ALERTS, try_acquire_sweep_slot
 
 logger = logging.getLogger(__name__)
 
@@ -108,30 +108,27 @@ def _newest_membership_id(db: Session, tenant_id: int) -> int:
 def _publicized_repositories(db: Session, tenant_id: int, org_login: str, cutoff: datetime) -> None:
     # Reuse the access-change tick, but keep an independent cursor. A webhook can arrive before the
     # tenant's first tick and must not be discarded when the membership history is initialized.
-    if not try_acquire_sweep_slot(db, "repository_alerts", tenant_id):
-        return
     cursor = "repository_alerts.cursor"
-    last = _cursor(db, tenant_id, cursor) or 0
-    rows = (
-        db.query(AuditLog.id, AuditLog.target, AuditLog.actor, AuditLog.created_at)
-        .filter(AuditLog.tenant_id == tenant_id, AuditLog.action == "repository.made_public", AuditLog.id > last)
-        .order_by(AuditLog.id)
-        .limit(_MAX_PER_TICK)
-        .all()
-    )
-    ready = []
-    for row in rows:
-        if row.created_at is None or row.created_at > cutoff:
-            break
-        ready.append(row)
-    if not ready:
-        db.commit()
-        return
-    audit_repo.write(
-        db, actor="system:repository_alerts", action=cursor, target=org_login,
-        payload={"through_id": ready[-1].id}, tenant_id=tenant_id,
-    )
-    for row in ready:
+    for _ in range(_MAX_PER_TICK):
+        # Each cursor commit releases the transaction lock. Reclaim it and reread the cursor
+        # in case another replica advanced it while this one was sending.
+        if not try_acquire_sweep_slot(db, REPOSITORY_ALERTS, tenant_id):
+            return
+        last = _cursor(db, tenant_id, cursor) or 0
+        row = (
+            db.query(AuditLog.id, AuditLog.target, AuditLog.actor, AuditLog.created_at)
+            .filter(AuditLog.tenant_id == tenant_id, AuditLog.action == "repository.made_public", AuditLog.id > last)
+            .order_by(AuditLog.id)
+            .first()
+        )
+        if row is None or row.created_at is None or row.created_at > cutoff:
+            db.commit()
+            return
+        # Claim only this attempt. A shutdown during delivery must leave later rows pending.
+        audit_repo.write(
+            db, actor="system:repository_alerts", action=cursor, target=org_login,
+            payload={"through_id": row.id}, tenant_id=tenant_id,
+        )
         try:
             notifications.notify_repo_made_public(db, tenant_id, org_login, row.target, row.actor)
         except Exception:

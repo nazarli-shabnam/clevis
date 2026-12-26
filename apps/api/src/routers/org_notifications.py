@@ -673,7 +673,7 @@ def get_notifications(
         raw += _failed_job_items(db, org_login, tenant_id, since, per_source, cursor)
     public_filters = [AuditLog.tenant_id == tenant_id, AuditLog.action == "repository.made_public", AuditLog.created_at >= since]
     if snoozed_repos:
-        public_filters.append(AuditLog.target.notin_(list(snoozed_repos)))
+        public_filters.append(func.lower(AuditLog.target).notin_([repo.lower() for repo in snoozed_repos]))
     if is_admin and "repo_made_public" not in muted:
         raw += _public_repo_items(db, public_filters, per_source, cursor)
     if is_admin and "permission_drift" not in muted:
