@@ -7,7 +7,7 @@ import pytest
 from pydantic import SecretStr
 
 from src.core.config import settings
-from src.core.db import User
+from src.core.db import User, set_session_user
 from src.repositories import installation_repo, org_membership_repo, org_repo
 from src.services import github_app
 from src.services.token_resolution import (
@@ -19,8 +19,8 @@ from src.services.token_resolution import (
 )
 
 
-def _make_user(db, email: str) -> User:
-    user = User(email=email, name=None, password_hash=None, is_workspace_admin=False)
+def _make_user(db, email: str, *, admin: bool = False) -> User:
+    user = User(email=email, name=None, password_hash=None, is_workspace_admin=admin)
     db.add(user)
     db.commit()
     db.refresh(user)
@@ -311,3 +311,40 @@ def test_unknown_granted_permissions_never_narrow_the_token(db, app_configured):
     with patch("src.services.token_resolution.github_app.get_installation_token", return_value="ghs_full") as mint:
         resolve_org_token(db, org_id=org.id, account_login="acme", client_token=None, for_scan=True)
     assert "read_only_permissions" not in mint.call_args.kwargs
+
+
+def test_non_admin_member_error_does_not_point_at_settings(db, app_configured):
+    # A saved token is only used for a workspace-admin caller, so a member is told to get the App
+    # installed -- not to add a token (their own, or one an admin saves), which would not unblock them.
+    member = _make_user(db, "member@example.com", admin=False)
+    set_session_user(db, member.id)
+    org = org_repo.get_or_create(db, github_login="acme")
+    with pytest.raises(NoGitHubTokenAvailable) as exc_info:
+        resolve_org_token(db, org_id=org.id, account_login="acme", client_token=None)
+    message = str(exc_info.value)
+    assert "Settings" not in message
+    assert "personal access token" not in message
+    assert "Ask an organization owner to install the GitHub App" in message
+
+
+def test_workspace_admin_error_still_points_at_settings(db, app_configured):
+    # A workspace admin does have the Settings form, so the original wording is unchanged for them.
+    admin = _make_user(db, "admin@example.com", admin=True)
+    set_session_user(db, admin.id)
+    org = org_repo.get_or_create(db, github_login="acme")
+    with pytest.raises(NoGitHubTokenAvailable, match="add a personal access token in Settings"):
+        resolve_org_token(db, org_id=org.id, account_login="acme", client_token=None)
+
+
+def test_personal_account_error_for_non_admin_does_not_point_at_settings(db, app_configured):
+    # The personal-account path must follow the same rule: a non-admin is not told to add a token in Settings.
+    member = _make_user(db, "member2@example.com", admin=False)
+    set_session_user(db, member.id)
+    with pytest.raises(NoGitHubTokenAvailable) as exc_info:
+        resolve_personal_token(db, owner_user_id=member.id, account_login="octo", client_token=None)
+    message = str(exc_info.value)
+    assert "Settings" not in message
+    assert "personal access token" not in message
+    # Whoever owns a personal account installs the App themselves; there is no admin to ask.
+    assert "Install the GitHub App for this personal account." in message
+    assert "admin" not in message and "organization" not in message
