@@ -89,10 +89,10 @@ def _from_installation(
 def _saved_token(db: Session, account_login: str) -> str | None:
     """The PAT saved for `account_login` in Settings, but only for a workspace admin.
 
-    Saving and revealing tokens is workspace-admin-only (`routers/tokens.py`), so the fallback keeps that
+    Saving tokens is workspace-admin-only (`routers/tokens.py`), so the fallback keeps that
     boundary: it applies only when the request's session user (the `app.user_id` that `require_auth` set
     on this session) is a workspace admin. Anyone else, and the background sweeps, which have no session
-    user, never get it. Not audited: unlike `POST /tokens/resolve` nothing is revealed to the caller."""
+    user, never get it. Not audited: nothing is revealed to the caller."""
     user_id = session_user_id(db)
     if user_id is None:
         return None

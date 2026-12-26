@@ -512,3 +512,64 @@ def test_a_sync_close_is_marked_and_a_later_webhook_for_the_alert_clears_the_mar
 
     assert marked() is None
 
+
+
+def _state_and_mark(conn, tenant_id, number):
+    with conn.cursor() as cur:
+        cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
+        cur.execute(
+            "SELECT state, details ? 'closed_by_sync' FROM security_alerts "
+            "WHERE tenant_id = %s AND repo = 'acme/api' AND kind = 'dependabot' AND number = %s",
+            (tenant_id, number),
+        )
+        return cur.fetchone()
+
+
+def test_an_alert_closed_while_its_repo_was_unlisted_reopens_when_listed_again(pg_conn, tenant_id):
+    """#2200: GitHub's updated_at is older than the inferred close, so the listing itself must count as newer."""
+    _run(pg_conn, _Client(_routes()), tenant_id)
+    _run(pg_conn, _Client(_routes(**{"/orgs/acme/repos": _Resp([{"full_name": "acme/locked"}])})), tenant_id)
+    assert _state_and_mark(pg_conn, tenant_id, 1) == ("fixed", True)
+
+    _run(pg_conn, _Client(_routes()), tenant_id)
+
+    assert _state_and_mark(pg_conn, tenant_id, 1) == ("open", False)
+
+
+@pytest.mark.parametrize(
+    "listed_offset",
+    [None, timedelta(hours=-1)],
+    ids=["late-webhook", "listing-read-before-the-close"],
+)
+def test_a_sync_close_is_not_reopened_by_older_evidence(pg_conn, tenant_id, listed_offset):
+    _insert_open_alert(pg_conn, tenant_id, 98, "now() - interval '2 days'", "now() - interval '2 days'")
+    with pg_conn.cursor() as cur:
+        cur.execute("SELECT now()")
+        closed_at = cur.fetchone()[0]
+        cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
+        sab.close_missing(cur, tenant_id=tenant_id, repo="acme/api", kind="dependabot", open_numbers=[], fetched_before=closed_at)
+        old = closed_at - timedelta(days=1)
+        security_alerts_store.upsert_security_alert(
+            cur, tenant_id=tenant_id, repo="acme/api", kind="dependabot", number=98, state="open",
+            severity="critical", details={}, created_at=old, updated_at=old,
+            listed_at=None if listed_offset is None else closed_at + listed_offset,
+        )
+    pg_conn.commit()
+
+    assert _state_and_mark(pg_conn, tenant_id, 98) == ("fixed", True)
+
+
+def test_a_listing_does_not_reopen_an_alert_github_itself_closed(pg_conn, tenant_id):
+    _insert_open_alert(pg_conn, tenant_id, 99, "now() - interval '2 days'", "now() - interval '2 days'")
+    with pg_conn.cursor() as cur:
+        cur.execute("SELECT now()")
+        now_ = cur.fetchone()[0]
+        cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
+        for state, at, listed_at in (("fixed", now_ - timedelta(hours=1), None), ("open", now_ - timedelta(days=1), now_)):
+            security_alerts_store.upsert_security_alert(
+                cur, tenant_id=tenant_id, repo="acme/api", kind="dependabot", number=99, state=state,
+                severity="critical", details={}, created_at=now_ - timedelta(days=2), updated_at=at, listed_at=listed_at,
+            )
+    pg_conn.commit()
+
+    assert _state_and_mark(pg_conn, tenant_id, 99) == ("fixed", False)

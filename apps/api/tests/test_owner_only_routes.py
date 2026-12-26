@@ -7,9 +7,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
-from src.core._crypto import encrypt_job_token
 from src.core.auth import UserOut, require_auth
-from src.core.db import User, get_db
+from src.core.db import get_db
 from src.routers.actions_cache import router as cache_router
 from src.routers.audit import router as audit_router
 from src.routers.jobs import router as jobs_router
@@ -144,44 +143,9 @@ def test_tokens_list_non_owner_forbidden(db):
     assert resp.status_code == 403
 
 
-def test_tokens_resolve_non_owner_forbidden(db):
-    resp = _client(tokens_router, db, _NON_OWNER, prefix="/tokens").post(
-        "/tokens/resolve", json={"org": "acme"}
-    )
-    assert resp.status_code == 403
-
-
-def test_tokens_resolve_writes_audit_log(db):
-    from src.core.db import AuditLog
-
-    # No org "acme", so the token falls back to _OWNER's personal tenant, which needs a real users row.
-    db.add(User(id=_OWNER.id, email=_OWNER.email, name=None, password_hash=None, is_workspace_admin=True))
-    db.commit()
-
+def test_saved_tokens_cannot_be_read_back(db):
     client = _client(tokens_router, db, _OWNER, prefix="/tokens")
-    client.put("/tokens/acme", json={"token": "ghp_test", "label": "acme"})
-
-    resp = client.post("/tokens/resolve", json={"org": "acme"})
-    assert resp.status_code == 200
-    assert resp.json()["token"] == "ghp_test"
-
-    logs = db.query(AuditLog).filter(AuditLog.action == "token.resolve").all()
-    assert len(logs) == 1
-    assert logs[0].actor == _OWNER.email
-    assert logs[0].target == "acme"
-
-
-def test_tokens_resolve_reports_a_token_the_current_key_cannot_decrypt(db):
-    from src.core.db import AuditLog, SavedToken
-
-    db.add(SavedToken(org="acme", label="acme", encrypted_token=encrypt_job_token("ghp_test", "some-other-key-entirely")))
-    db.commit()
-
-    resp = _client(tokens_router, db, _OWNER, prefix="/tokens").post("/tokens/resolve", json={"org": "acme"})
-
-    assert resp.status_code == 409
-    assert "JOB_SECRET_KEY" in resp.json()["detail"]
-    assert db.query(AuditLog).filter(AuditLog.action == "token.resolve").count() == 0  # nothing was revealed
+    assert client.post("/tokens/resolve", json={"org": "acme"}).status_code == 405  # only PUT and DELETE match the path
 
 
 # ── actions cache ─────────────────────────────────────────────────────────────

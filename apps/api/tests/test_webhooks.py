@@ -409,6 +409,39 @@ def test_installation_new_permissions_accepted_unknown_install_is_a_noop(db, web
     assert db.query(AuditLog).filter(AuditLog.action == "installation.permissions_accepted").count() == 0
 
 
+@pytest.mark.parametrize(
+    "installation",
+    [
+        {"id": "1", "permissions": {"issues": "write"}},
+        {"id": True, "permissions": {"issues": "write"}},
+        {"id": 1},
+    ],
+)
+def test_installation_new_permissions_accepted_malformed_payload_changes_nothing(db, webhook_client, installation):
+    # Installation 1 makes the boolean case meaningful, since True would otherwise
+    # look like that id if the type check were removed.
+    org = org_repo.get_or_create(db, github_login="acme")
+    row = installation_repo.create(
+        db, account_login="acme", account_type="Organization", auth_mode="app", installation_id=1, org_id=org.id
+    )
+    known_permissions = {"issues": "read", "metadata": "read"}
+    row.granted_permissions = known_permissions
+    db.commit()
+
+    resp = _post(
+        webhook_client,
+        "installation",
+        {"action": "new_permissions_accepted", "installation": installation},
+    )
+
+    assert resp.status_code == 200
+    db.expire_all()
+    stored = installation_repo.list_for_org(db, org_id=org.id)[0]
+    assert stored.granted_permissions == known_permissions
+    assert stored.permissions_synced_at is None
+    assert db.query(AuditLog).filter(AuditLog.action == "installation.permissions_accepted").count() == 0
+
+
 def test_installation_suspend_and_unsuspend_return_200_without_side_effects(db, webhook_client):
     org = org_repo.get_or_create(db, github_login="acme")
     installation_repo.create(

@@ -143,7 +143,7 @@ _CAROL = {"login": "carol", "avatar_url": "https://avatars/carol.png", "site_adm
 # ---------------------------------------------------------------------------
 
 
-def test_members_returns_role_annotated_list(collab_client):
+def test_members_returns_role_annotated_list(admin_collab_client):
     with patch("src.routers.collab.resolve_org_token", return_value="ghp_test"), patch(
         "src.routers.collab.GitHubClient"
     ) as mock_client:
@@ -152,7 +152,7 @@ def test_members_returns_role_annotated_list(collab_client):
             [_ALICE, _BOB],  # role=all
             [_BOB],  # 2fa_disabled
         ]
-        resp = collab_client.get("/github/orgs/acme/members")
+        resp = admin_collab_client.get("/github/orgs/acme/members")
     assert resp.status_code == 200
     body = resp.json()
     members = {m["login"]: m for m in body["members"]}
@@ -181,7 +181,7 @@ def test_members_role_filter_member_only_still_fetches_admin_set_for_annotation(
     assert resp.json()["members"][0]["role"] == "member"
 
 
-def test_members_role_filter_admin_reuses_admin_set_without_a_third_call(collab_client):
+def test_members_role_filter_admin_reuses_admin_set_without_a_third_call(admin_collab_client):
     with patch("src.routers.collab.resolve_org_token", return_value="ghp_test"), patch(
         "src.routers.collab.GitHubClient"
     ) as mock_client:
@@ -189,13 +189,13 @@ def test_members_role_filter_admin_reuses_admin_set_without_a_third_call(collab_
             [_ALICE],  # role=admin (reused as target set too)
             [],  # 2fa_disabled
         ]
-        resp = collab_client.get("/github/orgs/acme/members?role=admin")
+        resp = admin_collab_client.get("/github/orgs/acme/members?role=admin")
     assert resp.status_code == 200
     assert mock_client.return_value.request_paginated.call_count == 2
     assert resp.json()["members"][0]["login"] == "alice"
 
 
-def test_members_2fa_overlay_degrades_gracefully_on_403(collab_client):
+def test_members_2fa_overlay_degrades_gracefully_on_403(admin_collab_client):
     with patch("src.routers.collab.resolve_org_token", return_value="ghp_test"), patch(
         "src.routers.collab.GitHubClient"
     ) as mock_client:
@@ -204,14 +204,15 @@ def test_members_2fa_overlay_degrades_gracefully_on_403(collab_client):
             [_ALICE, _BOB],
             _FORBIDDEN_ERROR,
         ]
-        resp = collab_client.get("/github/orgs/acme/members")
+        resp = admin_collab_client.get("/github/orgs/acme/members")
+        assert mock_client.return_value.request_paginated.call_count == 3  # the 2FA request was made
     assert resp.status_code == 200
     body = resp.json()
     assert body["two_factor_overlay_available"] is False
     assert all(m["two_factor_enabled"] is None for m in body["members"])
 
 
-def test_members_2fa_overlay_degrades_gracefully_on_404(collab_client):
+def test_members_2fa_overlay_degrades_gracefully_on_404(admin_collab_client):
     with patch("src.routers.collab.resolve_org_token", return_value="ghp_test"), patch(
         "src.routers.collab.GitHubClient"
     ) as mock_client:
@@ -220,12 +221,13 @@ def test_members_2fa_overlay_degrades_gracefully_on_404(collab_client):
             [_ALICE],
             _NOT_FOUND_ERROR,
         ]
-        resp = collab_client.get("/github/orgs/acme/members")
+        resp = admin_collab_client.get("/github/orgs/acme/members")
+        assert mock_client.return_value.request_paginated.call_count == 3  # the 2FA request was made
     assert resp.status_code == 200
     assert resp.json()["two_factor_overlay_available"] is False
 
 
-def test_members_2fa_overlay_degrades_gracefully_on_other_http_errors(collab_client):
+def test_members_2fa_overlay_degrades_gracefully_on_other_http_errors(admin_collab_client):
     # The overlay is optional context on top of member data that already succeeded --
     # any error fetching it (not just a 403/404 scope issue) should degrade rather
     # than fail the whole response.
@@ -237,14 +239,15 @@ def test_members_2fa_overlay_degrades_gracefully_on_other_http_errors(collab_cli
             [_ALICE],
             _SERVER_ERROR,
         ]
-        resp = collab_client.get("/github/orgs/acme/members")
+        resp = admin_collab_client.get("/github/orgs/acme/members")
+        assert mock_client.return_value.request_paginated.call_count == 3  # the 2FA request was made
     assert resp.status_code == 200
     body = resp.json()
     assert body["two_factor_overlay_available"] is False
     assert body["members"][0]["two_factor_enabled"] is None
 
 
-def test_members_2fa_overlay_degrades_gracefully_on_network_error(collab_client):
+def test_members_2fa_overlay_degrades_gracefully_on_network_error(admin_collab_client):
     with patch("src.routers.collab.resolve_org_token", return_value="ghp_test"), patch(
         "src.routers.collab.GitHubClient"
     ) as mock_client:
@@ -253,7 +256,8 @@ def test_members_2fa_overlay_degrades_gracefully_on_network_error(collab_client)
             [_ALICE],
             httpx.RequestError("boom"),
         ]
-        resp = collab_client.get("/github/orgs/acme/members")
+        resp = admin_collab_client.get("/github/orgs/acme/members")
+        assert mock_client.return_value.request_paginated.call_count == 3  # the 2FA request was made
     assert resp.status_code == 200
     assert resp.json()["two_factor_overlay_available"] is False
 
@@ -266,6 +270,7 @@ def test_members_reads_from_ingested_org_members_when_connected(db, acme_org_wit
     _insert_org_member(
         db, acme_org_with_installation.tenant_id, login="bob", role="member", two_factor_enabled=False
     )
+    org_membership_repo.get_or_create(db, org_id=acme_org_with_installation.id, user_id=_ADMIN.id, role="admin")  # 2FA is admin-only
     app = FastAPI()
     app.include_router(collab_router)
     app.dependency_overrides[require_auth] = lambda: _ADMIN
@@ -306,6 +311,7 @@ def test_members_from_ingested_db_overlay_unavailable_when_never_polled(db, acme
     # a brand-new installation whose only org_members rows came from the webhook path.
     _seed_membership_cursor(db, acme_org_with_installation.tenant_id)
     _insert_org_member(db, acme_org_with_installation.tenant_id, login="alice", role="member", two_factor_enabled=None)
+    org_membership_repo.get_or_create(db, org_id=acme_org_with_installation.id, user_id=_ADMIN.id, role="admin")  # 2FA is admin-only
     app = FastAPI()
     app.include_router(collab_router)
     app.dependency_overrides[require_auth] = lambda: _ADMIN
@@ -327,6 +333,7 @@ def test_members_from_ingested_db_overlay_unavailable_when_partially_polled(db, 
     _seed_membership_cursor(db, acme_org_with_installation.tenant_id)
     _insert_org_member(db, acme_org_with_installation.tenant_id, login="alice", role="member", two_factor_enabled=False)
     _insert_org_member(db, acme_org_with_installation.tenant_id, login="bob", role="member", two_factor_enabled=None)
+    org_membership_repo.get_or_create(db, org_id=acme_org_with_installation.id, user_id=_ADMIN.id, role="admin")  # 2FA is admin-only
     app = FastAPI()
     app.include_router(collab_router)
     app.dependency_overrides[require_auth] = lambda: _ADMIN

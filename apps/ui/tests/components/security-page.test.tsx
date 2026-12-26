@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useSyncExternalStore } from "react";
 
-const tokensResolveMock = vi.fn();
+const tokensListMock = vi.fn();
 const tokensUpsertMock = vi.fn();
 const analyticsOverviewMock = vi.fn();
 const analyticsHistoryMock = vi.fn();
@@ -51,11 +51,12 @@ vi.mock("@/lib/auth-context", () => ({
   useAuth: () => ({ user: { is_workspace_admin: mockIsWorkspaceAdmin } }),
 }))
 
-vi.mock("@/lib/api/client", () => ({
+vi.mock("@/lib/api/client", async (importOriginal) => ({
+  normalizeCheckValue: (await importOriginal<typeof import("@/lib/api/client")>()).normalizeCheckValue,
   describeProgress: (p: { done: number; total: number; unit?: string }) => `${p.done} of ${p.total} ${p.unit ?? "repos"}`,
   api: {
     tokens: {
-      resolve: (...args: unknown[]) => tokensResolveMock(...args),
+      list: (...args: unknown[]) => tokensListMock(...args),
       upsert: (...args: unknown[]) => tokensUpsertMock(...args),
     },
     analytics: {
@@ -132,7 +133,7 @@ function renderPage(queryClient = new QueryClient({
 describe("SecurityPage", () => {
   beforeEach(() => {
     mockIsWorkspaceAdmin = true;
-    tokensResolveMock.mockReset();
+    tokensListMock.mockReset();
     tokensUpsertMock.mockReset();
     analyticsOverviewMock.mockReset();
     complianceControlsMock.mockReset();
@@ -144,7 +145,7 @@ describe("SecurityPage", () => {
     routerReplaceMock.mockClear();
     analyticsExportMock.mockReset();
     downloadTextFileMock.mockReset();
-    tokensResolveMock.mockRejectedValue(new Error("no saved token"));
+    tokensListMock.mockResolvedValue([]);
     analyticsHistoryMock.mockResolvedValue([]);
     analyticsChangesMock.mockReset();
     analyticsLatestScanMock.mockReset();
@@ -174,8 +175,7 @@ describe("SecurityPage", () => {
     const box = screen.getByLabelText("Organization");
     for (const value of ["a", "ac", "acm", "acme"]) fireEvent.change(box, { target: { value } });
 
-    await waitFor(() => expect(tokensResolveMock).toHaveBeenCalledTimes(1));
-    expect(tokensResolveMock).toHaveBeenCalledWith("acme");
+    await waitFor(() => expect(tokensListMock).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(installationsListForOrgMock).toHaveBeenCalledWith("acme"));
     expect(installationsListForOrgMock).toHaveBeenCalledTimes(1);
     expect(analyticsHistoryMock).toHaveBeenCalledTimes(1);
@@ -529,6 +529,29 @@ describe("SecurityPage", () => {
     expect(secretScanningMock).not.toHaveBeenCalled();
   });
 
+  it("tells a plain member the secret scanning alerts are for admins, without asking for them", async () => {
+    orgsMineMock.mockResolvedValue([{ org_login: "acme", role: "member" }]);
+    securityMatrixMock.mockResolvedValue({
+      owner: "acme",
+      repos: [{
+        repo: "acme-repo", branch_protection: true, secret_scanning: true, dependabot_enabled: true,
+        dependabot_critical_count: 0, dependabot_high_count: 0, code_scanning: true, force_push_allowed: false,
+        score: 100, unknown_dimensions: [], alerts_source: "github",
+      }],
+      summary: { fully_compliant_count: 1, critical_risk_count: 0, secret_hits_count: 0, vuln_by_severity: { critical: 0, high: 0, medium: 0, low: 0 } },
+    });
+
+    renderPage();
+    fireEvent.change(screen.getByPlaceholderText("e.g. octocat"), { target: { value: "acme" } });
+    const scanButton = screen.getByRole("button", { name: /run scan/i });
+    await waitFor(() => expect(scanButton).not.toBeDisabled());
+    fireEvent.click(scanButton);
+
+    expect(await screen.findByText(/Only organization admins can see secret scanning alerts/)).toBeInTheDocument();
+    expect(secretScanningMock).not.toHaveBeenCalled();
+    orgsMineMock.mockResolvedValue([]); // the mock is shared; later tests expect no memberships
+  });
+
   it("rescans the matrix and score after a bulk fix is applied (#986)", async () => {
     analyticsOverviewMock.mockResolvedValue({
       owner: "acme", score: 100, total_checks: 0, failed_checks: 0, repo_count: 1, checks: [],
@@ -879,7 +902,7 @@ describe("SecurityPage", () => {
     expect(screen.queryByRole("button", { name: /export history/i })).not.toBeInTheDocument();
   });
 
-  it("downloads a CSV built from the export endpoint", async () => {
+  it("distinguishes waived and scored failures in the scan history CSV", async () => {
     analyticsHistoryMock.mockResolvedValue([
       { id: 1, owner: "acme", score: 70, total_checks: 2, failed_checks: 1, created_at: "2026-07-10T00:00:00Z" },
     ]);
@@ -895,7 +918,12 @@ describe("SecurityPage", () => {
           failed_checks: 1,
           created_at: "2026-07-10T00:00:00Z",
           checks: [
-            { id: "organization_members_mfa_required", title: "Org 2FA", severity: "high", status: "fail" },
+            { id: "organization_members_mfa_required", title: "Org 2FA", severity: "high", status: "fail", scored: true },
+            {
+              id: "branch_protection", title: "Protected branches", severity: "medium", status: "fail", scored: false,
+              value: { protected: 0, checked: 2, repos: ["api", "web"] },
+              waived: { waiver_ids: [1], until: "2026-08-01T00:00:00Z", reason: "=pending, review", owner: "ops", repos: null },
+            },
           ],
         },
       ],
@@ -912,8 +940,43 @@ describe("SecurityPage", () => {
     const [filename, csv, mime] = downloadTextFileMock.mock.calls[0];
     expect(filename).toMatch(/^clevis-scan-history-acme-\d{4}-\d{2}-\d{2}\.csv$/);
     expect(mime).toBe("text/csv");
-    expect(csv).toContain("scanned_at,owner,score,total_checks,failed_checks,check_id,check_title,severity,status");
-    expect(csv).toContain("organization_members_mfa_required");
+    expect(csv.split("\r\n")).toEqual([
+      "scanned_at,owner,score,total_checks,failed_checks,check_id,check_title,severity,status,scored,waived,waived_until,waived_reason,repos,repos_may_be_partial",
+      "2026-07-10T00:00:00Z,acme,70,2,1,organization_members_mfa_required,Org 2FA,high,fail,true,false,,,,false",
+      `2026-07-10T00:00:00Z,acme,70,2,1,branch_protection,Protected branches,medium,fail,false,true,2026-08-01T00:00:00Z,"'=pending, review","api; web",false`,
+    ]);
+  });
+
+  const cappedRepos = Array.from({ length: 25 }, (_, i) => `r${i}`);
+  it.each([
+    { scenario: "legacy list at the cap", value: { repos: cappedRepos }, partial: true },
+    { scenario: "invalid count at the cap", value: { repos: cappedRepos, affected_repo_count: "25" }, partial: true },
+    { scenario: "complete list at the cap", value: { repos: cappedRepos, affected_repo_count: 25 }, partial: false },
+    { scenario: "short list with missing names", value: { repos: cappedRepos.slice(0, 24), affected_repo_count: 26 }, partial: true },
+    { scenario: "duplicate names", value: { repos: ["api", "API"], affected_repo_count: 2 }, partial: true },
+    { scenario: "complete short list", value: { repos: ["api", "web"], affected_repo_count: 2 }, partial: false },
+  ])("exports the scan history CSV partial flag for $scenario", async ({ value, partial }) => {
+    analyticsHistoryMock.mockResolvedValue([
+      { id: 1, owner: "acme", score: 70, total_checks: 1, failed_checks: 1, created_at: "2026-07-10T00:00:00Z" },
+    ]);
+    analyticsExportMock.mockResolvedValue({
+      truncated: false,
+      row_count: 1,
+      entries: [
+        {
+          id: 1, owner: "acme", score: 70, total_checks: 1, failed_checks: 1, created_at: "2026-07-10T00:00:00Z",
+          checks: [{ id: "branch_protection", title: "Protected", severity: "high", status: "fail", value }],
+        },
+      ],
+    });
+    renderPage();
+    fireEvent.change(screen.getByPlaceholderText("e.g. octocat"), { target: { value: "acme" } });
+
+    fireEvent.click(await screen.findByRole("button", { name: /export history/i }));
+
+    await waitFor(() => expect(downloadTextFileMock).toHaveBeenCalled());
+    const row = downloadTextFileMock.mock.calls[0][1].split("\r\n")[1];
+    expect(row).toBe(`2026-07-10T00:00:00Z,acme,70,1,1,branch_protection,Protected,high,fail,,false,,,"${value.repos.join("; ")}",${partial}`);
   });
 
   it("passes the chosen date window to the export and tolerates entries without checks", async () => {
@@ -943,7 +1006,7 @@ describe("SecurityPage", () => {
     const [, csv] = downloadTextFileMock.mock.calls[0];
     // One data row, all check columns empty.
     expect(csv.trim().split("\r\n")).toHaveLength(2);
-    expect(csv).toContain("2026-07-10T00:00:00Z,acme,70,2,1,,,,");
+    expect(csv.split("\r\n")[1]).toBe("2026-07-10T00:00:00Z,acme,70,2,1,,,,,,,,,,");
   });
 
   it("shows an inline error when the export request fails", async () => {

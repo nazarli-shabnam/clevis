@@ -1156,10 +1156,9 @@ def test_failed_logins_are_audited_per_account_without_flooding_or_recording_unk
     assert [r.actor for r in rows] == ["owner@example.com"]  # one row for five failures; unknown emails not recorded
     assert "wrong-password-1" not in rows[0].payload
 
-    # Once the window passes, the next failure is recorded again.
-    rows[0].created_at = datetime.now(timezone.utc) - timedelta(hours=1)
-    db.commit()
-    auth_client.post("/auth/login", json={"email": "owner@example.com", "password": "wrong-password-1"})
+    # Once the window passes, the next failure is recorded again. Audit rows cannot be backdated, so end the window.
+    with patch("src.services.auth_audit.FAILED_LOGIN_WINDOW", timedelta(0)):
+        auth_client.post("/auth/login", json={"email": "owner@example.com", "password": "wrong-password-1"})
     assert len(_auth_rows(db, "auth.login_failed")) == 2
 
 

@@ -32,7 +32,7 @@ export function OwnedReposCard({ org }: { org: string }) {
         <ul className="divide-y divide-border">
           {data.repos.map((r) => (
             <li key={r.repo} className="flex items-center gap-3 px-4 py-2 text-xs">
-              <Link href={`/repos/${encodeURIComponent(org)}~${encodeURIComponent(r.repo)}/cache`} className="font-medium hover:underline">
+              <Link href={`/repos/${encodeURIComponent(org)}~${encodeURIComponent(r.repo)}?tab=security`} className="font-medium hover:underline">
                 {r.repo}
               </Link>
               <Link

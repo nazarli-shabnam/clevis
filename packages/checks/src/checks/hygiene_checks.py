@@ -346,14 +346,17 @@ class DefaultBranchRequiresReview(_PerRepoCheck):
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code != 404:
                 raise
-            # No classic protection, or no branch at all: an empty repository keeps a default_branch name, and the
-            # rules endpoint answers for branches that do not exist.
+            # No classic protection, protection the token may not read (GitHub hides it behind the same 404), or no
+            # branch at all: an empty repository keeps a default_branch name, and the rules endpoint answers for
+            # branches that do not exist.
             try:
-                _gh._get(f"{base_url}{path}/branches/{_gh._q(branch)}", token)
+                details = _gh._get(f"{base_url}{path}/branches/{_gh._q(branch)}", token)
             except httpx.HTTPStatusError as branch_exc:
                 if branch_exc.response.status_code == 404:
                     return True, 0
                 raise
+            if (details.get("protection") or {}).get("enabled"):
+                return None, 0
             return False, 0
         reviews = protection.get("required_pull_request_reviews") or {}
         return int(reviews.get("required_approving_review_count") or 0) >= 1, 0
@@ -417,7 +420,7 @@ class SecretScanningPushProtection(Check):
         if not active:
             return {"status": "not_applicable", "value": {"enabled": 0, "total": 0}}
         enabled = unknown = 0
-        disabled: list[str] = []
+        disabled: list[dict] = []
         for repo in active:
             sec = repo.get("security_and_analysis")
             if not sec:
@@ -426,12 +429,12 @@ class SecretScanningPushProtection(Check):
             if (sec.get("secret_scanning_push_protection") or {}).get("status") == "enabled":
                 enabled += 1
             else:
-                disabled.append(repo["name"])
+                disabled.append(repo)
         total = enabled + len(disabled)
         value = {"enabled": enabled, "total": total}
         if unknown:
             value["unknown"] = unknown
-        value = _gh._with_repos(value, disabled)
+        value = _gh._with_repos(value, owner, disabled)
         if total == 0 or (not disabled and unknown):
             # A clean result from only the repos we could read (or from none of them) is not a pass.
             return {"status": "error", "value": value}

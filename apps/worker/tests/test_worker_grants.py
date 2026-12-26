@@ -4,8 +4,8 @@ The rest of the suite runs as a privileged role, so a worker query on a table (o
 sequence) the role was never granted only fails for a self-hoster who enabled ``WORKER_DB_PASSWORD``
 (issue #1164). This test reads the SQL out of ``apps/worker/src`` and asks Postgres whether the role it
 is connected as may run it. It only means something as ``clevis_worker``, so it skips otherwise; the
-``worker-grants`` CI job creates the role with ``docker/postgres-init/01-create-worker-role.sh``,
-migrates, and runs this file with ``DATABASE_URL`` pointing at it.
+``worker-grants`` CI job migrates, creates the role with ``python -m src.cli.provision_db_roles``
+and runs this file with ``DATABASE_URL`` pointing at it.
 """
 
 import re

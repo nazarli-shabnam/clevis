@@ -77,6 +77,12 @@ def test_web_base_enterprise(monkeypatch):
     assert github_oauth._web_base() == "https://ghe.acme.com"
 
 
+def test_web_base_enterprise_cloud_with_data_residency(monkeypatch):
+    # Data residency: API on api.<sub>.ghe.com, people use <sub>.ghe.com (the OAuth authorize/token host).
+    monkeypatch.setattr(settings, "github_api_base", "https://api.octocorp.ghe.com")
+    assert github_oauth._web_base() == "https://octocorp.ghe.com"
+
+
 def test_exchange_code_success(oauth_configured):
     with patch("src.services.github_oauth.httpx.Client") as mock_cls:
         client = MagicMock()

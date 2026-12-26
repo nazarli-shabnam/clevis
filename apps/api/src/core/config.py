@@ -93,9 +93,14 @@ class Settings(BaseSettings):
     def _cors_origins_are_explicit(cls, v: list[str]) -> list[str]:
         # The API allows credentials, and with credentials Starlette answers a "*" entry by echoing back
         # whatever Origin the browser sent, so any site could read cookie-authenticated GETs (/auth/me, ...).
-        if any(origin.strip() == "*" for origin in v):
+        # An origin pasted from the address bar often ends in "/". Browsers send Origin without
+        # it, so a slashed entry never matches a preflight, and emailed links built on the first
+        # entry gain a double slash. Normalise once here so every consumer sees the bare origin.
+        origins = [origin.strip().rstrip("/") for origin in v]
+        # Checked after normalising: "*/" must not slip past and then become "*".
+        if "*" in origins:
             raise ValueError(CORS_WILDCARD_REJECTED)
-        return v
+        return origins
 
     @field_validator("github_app_private_key")
     @classmethod

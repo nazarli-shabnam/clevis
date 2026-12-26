@@ -184,11 +184,9 @@ def test_an_earlier_transient_error_that_now_passes_is_not_reported_as_fixed(db,
 def _audit(db, org, action, age, payload=None):
     from src.core.db import AuditLog
     import json
-    row = AuditLog(actor="system:scheduled_scan", action=action, target=org.github_login, tenant_id=org.tenant_id,
-                   payload=json.dumps(payload or {}))
-    db.add(row)
-    db.commit()
-    row.created_at = NOW - age
+    db.execute(text(f"SET LOCAL app.tenant_id = {int(org.tenant_id)}"))
+    db.add(AuditLog(actor="system:scheduled_scan", action=action, target=org.github_login, tenant_id=org.tenant_id,
+                    payload=json.dumps(payload or {}), created_at=NOW - age))
     db.commit()
 
 

@@ -26,7 +26,7 @@
 | **Overview** | At-a-glance stats across your repositories and organization. |
 | **Activity** | Repository and org event streams pulled from the GitHub API. |
 | **Repositories** | Browse and inspect repositories with their key signals in one place. |
-| **Health & Security** | A computed **security score** backed by six core automated checks — **MFA enforcement**, **branch protection**, **secret scanning**, **Dependabot alerts**, **code scanning alerts**, and **default-branch force-push protection** — plus optional informational repo-hygiene checks (CODEOWNERS, SECURITY.md, license, stale branches, unpinned Actions, default-branch rulesets, production-environment protection, org default workflow token permissions) that count toward the score only when enabled. Each check has a **pass**, **fail**, **error**, or **not_applicable** status and remediation guidance. |
+| **Health & Security** | A computed **security score** backed by six core automated checks — **MFA enforcement**, **branch protection**, **secret scanning**, **Dependabot alerts**, **code scanning alerts**, and **default-branch force-push protection** — plus optional informational repo-hygiene checks (CODEOWNERS, SECURITY.md, license, stale branches, unpinned Actions, default-branch rulesets, a required approving review on the default branch, production-environment protection, secret-scanning push protection, org default workflow token permissions) that count toward the score only when enabled. Each check has a **pass**, **fail**, **error**, or **not_applicable** status and remediation guidance. |
 | **Collaborators** | See who has access across the surface you manage. |
 | **Automation** | Run privileged maintenance jobs (e.g. clearing GitHub Actions caches) with **dry-run** support and a full **audit trail**. |
 
@@ -41,9 +41,9 @@ Clevis is three independently deployable services around one shared check librar
 | Component | Stack | Responsibility |
 |-----------|-------|----------------|
 | **`apps/api`** | FastAPI · SQLAlchemy 2 · Alembic | REST backend — auth, analytics, RBAC, and job enqueueing. |
-| **`apps/worker`** | Python · psycopg3 | Polls the job queue (`SELECT … FOR UPDATE SKIP LOCKED`) and executes GitHub API tasks. Safe to run as multiple replicas; to scale with Docker Compose, remove the fixed `container_name: worker` from `docker-compose.yml` first, then `docker compose up --scale worker=N`. |
-| **`apps/ui`** | Next.js 15 · React 19 · TanStack Query | The dashboard — dense, dark, keyboard-friendly. |
-| **`packages/checks`** | `clevis-checks` (Python) | The security-check engine — six core checks (MFA, branch protection, secret scanning, Dependabot alerts, code scanning alerts, default-branch force-push protection) plus eight optional repo-hygiene checks — with built-in GitHub pagination. |
+| **`apps/worker`** | Python · psycopg3 | Polls the job queue (`SELECT … FOR UPDATE SKIP LOCKED`) and executes GitHub API tasks. Safe to run as multiple replicas; to scale with Docker Compose, run `docker compose up --scale worker=N`. |
+| **`apps/ui`** | Next.js 16 · React 19 · TanStack Query | The dashboard — dense, dark, keyboard-friendly. |
+| **`packages/checks`** | `clevis-checks` (Python) | The security-check engine — six core checks (MFA, branch protection, secret scanning, Dependabot alerts, code scanning alerts, default-branch force-push protection) plus ten optional repo-hygiene checks — with built-in GitHub pagination. |
 
 **Security model:** Access is enforced per route with JWT auth dependencies (`require_auth`, `require_workspace_admin`) and org-scoped roles (`require_org_role("member"|"admin")`). GitHub credentials may be stored as Fernet-encrypted rows in `saved_tokens` (legacy PAT path); job payloads are also Fernet-encrypted at enqueue time and decrypted only when the worker processes them. Prefer a connected GitHub App installation so the API can mint short-lived installation tokens instead. Every request carries a propagated `X-Request-ID` for traceability.
 
@@ -58,7 +58,7 @@ Clevis is three independently deployable services around one shared check librar
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-4169E1?style=for-the-badge&logo=postgresql&logoColor=white)
 ![SQLAlchemy](https://img.shields.io/badge/SQLAlchemy-D71F00?style=for-the-badge&logo=sqlalchemy&logoColor=white)
 <br/>
-![Next.js](https://img.shields.io/badge/Next.js_15-000000?style=for-the-badge&logo=next.js&logoColor=white)
+![Next.js](https://img.shields.io/badge/Next.js_16-000000?style=for-the-badge&logo=next.js&logoColor=white)
 ![React](https://img.shields.io/badge/React_19-20232A?style=for-the-badge&logo=react&logoColor=61DAFB)
 ![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?style=for-the-badge&logo=typescript&logoColor=white)
 ![Tailwind CSS](https://img.shields.io/badge/Tailwind_v4-38B2AC?style=for-the-badge&logo=tailwind-css&logoColor=white)
