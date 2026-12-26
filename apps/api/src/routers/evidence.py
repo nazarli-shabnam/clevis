@@ -41,7 +41,7 @@ def export_evidence(
     # Building the bundle reads a lot of rows; bound how often one org can ask.
     check_account_rate_limit(f"evidence:{ctx.org.tenant_id}", max_requests=_EXPORTS_PER_WINDOW)
 
-    body, manifest = evidence_bundle.build_bundle(
+    body, manifest, manifest_sha256 = evidence_bundle.build_bundle(
         db,
         org_login=ctx.org.github_login,
         tenant_id=ctx.org.tenant_id,
@@ -58,6 +58,7 @@ def export_evidence(
             "range": manifest["range"],
             "truncated": manifest["truncated"],
             "rows": {name: f["rows"] for name, f in manifest["files"].items()},
+            "manifest_sha256": manifest_sha256,
         },
         tenant_id=ctx.org.tenant_id,
     )
