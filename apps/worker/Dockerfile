@@ -1,5 +1,5 @@
 # Pinned by digest (the tag stays for readability); Dependabot's docker ecosystem bumps both.
-FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
 WORKDIR /app
 # Every dependency, exact version and release-file hash (scripts/compile-requirements.sh): a tampered or
 # substituted package fails the build instead of shipping.
