@@ -142,7 +142,18 @@ function EditForm({
       </div>
       <div>
         <label htmlFor={id("repos")} className="font-medium block mb-1.5">Only these repositories</label>
-        <Input id={id("repos")} maxLength={300} placeholder="e.g. api-*, payments (blank = all)" value={repoGlob} onChange={(e) => setRepoGlob(e.target.value)} />
+        <Input
+          id={id("repos")}
+          aria-describedby={id("repos-help")}
+          maxLength={300}
+          placeholder="e.g. svc-*, !svc-legacy"
+          value={repoGlob}
+          onChange={(e) => setRepoGlob(e.target.value)}
+        />
+        <p id={id("repos-help")} className="mt-1 text-xs text-muted-foreground">
+          Leave blank for all repositories. Separate patterns with commas. Prefix a pattern with ! to exclude it.
+          For example, !sandbox-* keeps all other repositories. Exclusions always win.
+        </p>
       </div>
       {isEmail ? (
         <div className="sm:col-span-2">

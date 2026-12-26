@@ -484,6 +484,16 @@ describe("NotificationDestinationsCard", () => {
       await waitFor(() => expect(screen.queryByRole("form", { name: /^Edit / })).not.toBeInTheDocument())
     })
 
+    it("explains exclusions and saves a mixed repository filter", async () => {
+      updateMock.mockResolvedValue(dest())
+      const form = await openEdit({ events: ["sla_breach"] })
+      const input = within(form).getByLabelText("Only these repositories")
+      expect(input).toHaveAccessibleDescription(/!sandbox-.*all other repositories/i)
+      fireEvent.change(input, { target: { value: "svc-*,!svc-legacy" } })
+      fireEvent.click(within(form).getByRole("button", { name: "Save changes" }))
+      await waitFor(() => expect(updateMock).toHaveBeenCalledWith("acme", 1, { repo_glob: "svc-*,!svc-legacy" }))
+    })
+
     it("sets and clears the alert filters, sending null to clear (#1350)", async () => {
       updateMock.mockResolvedValue(dest())
       const form = await openEdit({ events: ["new_critical_alert"] })
