@@ -27,6 +27,12 @@ ENV NODE_ENV=production
 # Next.js standalone otherwise defaults to localhost (127.0.0.1), unreachable from other containers.
 ENV HOSTNAME=0.0.0.0
 
+# The pinned base still ships a busybox with CVE-2026-124747; drop this once a newer digest carries the fix.
+RUN apk add --no-cache --upgrade 'busybox>=1.38.0-r12' 'busybox-binsh>=1.38.0-r12' 'ssl_client>=1.38.0-r12'
+
+# The server runs with plain `node`, so drop the bundled npm and the vulnerable packages it carries.
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
+
 # outputFileTracingRoot resolves to "/" in Docker, so Next.js nests standalone output
 # under app/ (server.js is at standalone/app/server.js, not standalone/server.js).
 # Root-owned (COPY's default), so the server process cannot rewrite its own bundle. Next.js only writes to
