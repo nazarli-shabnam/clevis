@@ -1,32 +1,28 @@
 "use client"
 
 import { useState } from "react"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { EnvelopeSimple, X } from "@phosphor-icons/react"
 import { Button } from "@/components/ui/button"
+import { ME_QUERY_KEY, useMe } from "@/hooks/use-me"
 import { api } from "@/lib/api/client"
 import { useAuth } from "@/lib/auth-context"
 
 /** Shown to a signed-in user whose email is not verified: until it is, they cannot accept org
- * invitations. Reads the server's `email_verified` (the sign-in responses don't carry it), and goes away
- * once it is true; the X hides it until the page is next loaded. */
+* invitations. Reads the server's `email_verified` (the sign-in responses don't carry it), and goes away
+* once it is true; the X hides it until the page is next loaded. */
 export function EmailVerificationBanner() {
   const { user } = useAuth()
   const queryClient = useQueryClient()
   const [dismissed, setDismissed] = useState(false)
 
-  const { data: me } = useQuery({
-    queryKey: ["auth", "me"],
-    queryFn: api.auth.me,
-    enabled: !!user,
-    staleTime: 60_000,
-  })
+  const { data: me } = useMe({ enabled: !!user })
 
   const resend = useMutation({
     mutationFn: api.auth.resendVerification,
     onSuccess: (res) => {
       // Verified in the meantime (another tab, or the link): re-read so the banner goes away.
-      if (res.already_verified) queryClient.invalidateQueries({ queryKey: ["auth", "me"] })
+      if (res.already_verified) queryClient.invalidateQueries({ queryKey: ME_QUERY_KEY })
     },
   })
 
