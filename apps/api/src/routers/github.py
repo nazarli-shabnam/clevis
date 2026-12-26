@@ -65,7 +65,7 @@ _EVENTS_CACHE_TTL_SECONDS = 25
 # GitHub's live events feed only reaches back this far, however short the page is:
 # a window ending before it was never searched, even on an empty page (no oldest
 # event to compare against).
-_LIVE_EVENTS_MAX_AGE_DAYS = 90
+_LIVE_EVENTS_MAX_AGE_DAYS = 30
 _events_cache: dict[tuple[str, str, int], tuple[float, OrgEventsResponse]] = {}
 
 
@@ -191,35 +191,40 @@ def _fetch_events_from_repo_events(
     note = None
     if capped:
         note = "capped"
-    elif windowed and not events:
-        # An empty week is not always a quiet week (#2217): the heatmap cell comes from the
-        # daily rollup, which outlives repo_events, and counts bot pushes this list drops.
-        bots = db.query(RepoEvent.id).filter(RepoEvent.tenant_id == tenant_id, RepoEvent.actor.like("%[bot]"))
-        if since is not None:
-            bots = bots.filter(RepoEvent.occurred_at >= _day_start(since))
-        if until is not None:
-            bots = bots.filter(RepoEvent.occurred_at < _day_start(until) + timedelta(days=1))
-        if bots.first() is not None:
-            note = "bots_only"
-        elif until is not None:
-            from src.services.retention_sweep import REPO_EVENTS, retention_days
+    elif windowed:
+        # Retention may have taken part or all of this window: a week straddling
+        # the cutoff can keep a later bot or human event while its earlier events
+        # are gone, so this is checked before bots_only and even when events
+        # survive. A retained event from before the cutoff proves the purge never
+        # took that era, so then the window is answered as stored instead.
+        from src.services.retention_sweep import REPO_EVENTS, retention_days
 
-            days = retention_days(REPO_EVENTS)
-            # Only blame retention when the whole window predates the cutoff (a window
-            # straddling it was partly searchable) and nothing retained reaches back to
-            # the window's end -- a retained event from that era proves the purge never
-            # took it, so an empty week then is a quiet week, not a retention gap.
+        days = retention_days(REPO_EVENTS)
+        cutoff = datetime.now(timezone.utc) - timedelta(days=days) if days is not None else None
+        starts_before_cutoff = cutoff is not None and (
+            _day_start(since) < cutoff
+            if since is not None
+            else until is not None and _day_start(until) + timedelta(days=1) <= cutoff
+        )
+        retained_oldest = None
+        if starts_before_cutoff:
             retained_oldest = (
-                db.query(func.min(RepoEvent.occurred_at)).filter(RepoEvent.tenant_id == tenant_id).scalar()
+                db.query(func.min(RepoEvent.occurred_at))
+                .filter(RepoEvent.tenant_id == tenant_id)
+                .scalar()
             )
             if retained_oldest is not None and retained_oldest.tzinfo is None:
                 retained_oldest = retained_oldest.replace(tzinfo=timezone.utc)
-            if (
-                days is not None
-                and until < datetime.now(timezone.utc).date() - timedelta(days=days)
-                and (retained_oldest is None or retained_oldest >= _day_start(until) + timedelta(days=1))
-            ):
-                note = "before_retention"
+        if starts_before_cutoff and (retained_oldest is None or retained_oldest >= cutoff):
+            note = "before_retention"
+        elif not events:
+            bots = db.query(RepoEvent.id).filter(RepoEvent.tenant_id == tenant_id, RepoEvent.actor.like("%[bot]"))
+            if since is not None:
+                bots = bots.filter(RepoEvent.occurred_at >= _day_start(since))
+            if until is not None:
+                bots = bots.filter(RepoEvent.occurred_at < _day_start(until) + timedelta(days=1))
+            if bots.first() is not None:
+                note = "bots_only"
     return OrgEventsResponse(org=org_login, events=events, window_note=note)
 
 
@@ -263,7 +268,7 @@ def org_events(
             db, org_login, ctx.org.tenant_id, payload.per_page, payload.since, payload.until
         )
         # A windowed read is answered from the stored events even when empty: a quiet week is a real answer, and
-        # live GitHub only reaches back about 90 days anyway.
+        # live GitHub only reaches back about 30 days anyway.
         if from_db.events or payload.since or payload.until:
             return from_db
         # repo_events being empty usually means the webhooks aren't subscribed yet or the
@@ -296,16 +301,28 @@ def org_events(
         # from a full page.
         note = "capped"
         events = events[: payload.per_page]
-    elif (
-        payload.since is not None
-        and oldest is not None
-        and live._raw_event_count >= fetch_page
-        and _day_start(payload.since) < oldest
-        and (payload.until is None or oldest < _day_start(payload.until) + timedelta(days=1))
+    elif payload.since is not None and (
+        (
+            oldest is not None
+            and live._raw_event_count >= fetch_page
+            and _day_start(payload.since) <= oldest
+            and (payload.until is None or oldest < _day_start(payload.until) + timedelta(days=1))
+        )
+        or (
+            # The age limit cuts a short page too: a week straddling it keeps
+            # only its later events, however few the feed returned.
+            _day_start(payload.since)
+            < datetime.now(timezone.utc) - timedelta(days=_LIVE_EVENTS_MAX_AGE_DAYS)
+            and (
+                payload.until is None
+                or datetime.now(timezone.utc) - timedelta(days=_LIVE_EVENTS_MAX_AGE_DAYS)
+                < _day_start(payload.until) + timedelta(days=1)
+            )
+        )
     ):
-        # Without the App only one live page is searched: a full page whose oldest event
-        # falls inside the week never reached the week's start, so the list shown (empty
-        # or not) is partial and must say so instead of looking complete (#2217).
+        # Without the App only one live page is searched: a full page whose oldest
+        # event falls at or inside the week's start, or a week the feed's age
+        # limit cuts, may be missing events and must not look complete (#2217).
         note = "partial_live_history"
     elif not events and any(_in_window(at, payload.since, payload.until) for at in live._bot_event_times):
         note = "bots_only"
