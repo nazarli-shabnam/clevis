@@ -28,7 +28,7 @@ ENV NODE_ENV=production
 ENV HOSTNAME=0.0.0.0
 
 # The pinned base still ships a busybox with CVE-2026-124747; drop this once a newer digest carries the fix.
-RUN apk upgrade --no-cache busybox busybox-binsh ssl_client
+RUN apk add --no-cache --upgrade 'busybox>=1.38.0-r12' 'busybox-binsh>=1.38.0-r12' 'ssl_client>=1.38.0-r12'
 
 # The server runs with plain `node`, so drop the bundled npm and the vulnerable packages it carries.
 RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
