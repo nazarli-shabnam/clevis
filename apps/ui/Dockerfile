@@ -20,12 +20,15 @@ ENV NEXT_PUBLIC_GITHUB_WEB_BASE=$NEXT_PUBLIC_GITHUB_WEB_BASE
 RUN bun run build || (sleep 10 && bun run build) || (sleep 30 && bun run build)
 
 # Pinned by digest (the tag stays for readability); Dependabot's docker ecosystem bumps both.
-FROM node:26-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS runner
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 # Bind to all interfaces so Traefik can reach the server via the Docker network --
 # Next.js standalone otherwise defaults to localhost (127.0.0.1), unreachable from other containers.
 ENV HOSTNAME=0.0.0.0
+
+# The pinned base still ships a busybox with CVE-2026-124747; drop this once a newer digest carries the fix.
+RUN apk upgrade --no-cache busybox busybox-binsh ssl_client
 
 # The server runs with plain `node`, so drop the bundled npm and the vulnerable packages it carries.
 RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
