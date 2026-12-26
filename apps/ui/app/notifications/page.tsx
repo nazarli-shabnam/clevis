@@ -25,6 +25,7 @@ const FULL_FEED_DAYS = 90
 function NotificationsView() {
   const { scope } = useActiveScope()
   const { org, notMember, query, markRead, dismiss, markKindRead, items, unread, hasMore, loadingMore, loadMoreFailed, refreshFailed, loadMore } = useNotifications({ full: true })
+  const [showEmptyKinds, setShowEmptyKinds] = useState(false)
   const [customizing, setCustomizing] = useState(false)
   // Kinds shown; all by default. Client-side: the feed is already one bounded request, and the per-user
   // mute preferences (in the bell) are what hide a kind server-side.
@@ -46,7 +47,13 @@ function NotificationsView() {
     })
 
   const visible = items.filter((n) => shown.has(n.kind) && (!unreadOnly || !n.read))
-  const present = new Set(items.map((n) => n.kind))
+  const countByKind = new Map<NotificationKind, number>()
+  for (const { kind } of items) {
+    countByKind.set(kind, (countByKind.get(kind) ?? 0) + 1)
+  }
+  const hasExplicitKinds = shown.size < KIND_ORDER.length
+  const primaryKinds = KIND_ORDER.filter((kind) => countByKind.has(kind) || (hasExplicitKinds && shown.has(kind)))
+  const hasEmptyKinds = primaryKinds.length < KIND_ORDER.length
   // Unread loaded items per shown kind, for the "mark this kind read" buttons.
   const unreadByKind = KIND_ORDER.filter((k) => shown.has(k)).map((kind) => ({ kind, count: items.filter((n) => n.kind === kind && !n.read).length })).filter((k) => k.count > 0)
 
@@ -68,7 +75,7 @@ function NotificationsView() {
       <div className="card">
         <div className="px-4 py-3 border-b border-border flex items-center justify-between gap-3 flex-wrap">
           <div className="flex items-center gap-3 flex-wrap" role="group" aria-label="Filter by kind">
-            {KIND_ORDER.map((kind) => (
+            {(showEmptyKinds ? KIND_ORDER : primaryKinds).map((kind) => (
               <button
                 key={kind}
                 type="button"
@@ -78,9 +85,14 @@ function NotificationsView() {
                   shown.has(kind) ? "border-border bg-elevated text-foreground" : "border-transparent text-muted-foreground hover:bg-elevated"
                 }`}
               >
-                {KIND_LABEL[kind]}
+                {KIND_LABEL[kind]} ({countByKind.get(kind) ?? 0}{hasMore ? " loaded" : ""})
               </button>
             ))}
+            {hasEmptyKinds && (
+              <Button size="sm" variant="ghost" aria-expanded={showEmptyKinds} onClick={() => setShowEmptyKinds((value) => !value)}>
+                {showEmptyKinds ? "Less" : "More"}
+              </Button>
+            )}
           </div>
           <div className="flex items-center gap-3">
             <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -148,7 +160,7 @@ function NotificationsView() {
             ) : (
               <>
                 No notifications match these filters
-                {[...present].every((k) => !shown.has(k)) ? ": every kind that has items is switched off." : "."}
+                {[...countByKind.keys()].every((k) => !shown.has(k)) ? ": every kind that has items is switched off." : "."}
               </>
             )}
           </p>
