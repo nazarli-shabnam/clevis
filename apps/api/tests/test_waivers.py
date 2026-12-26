@@ -320,12 +320,31 @@ def test_a_repo_scoped_waiver_is_refused_for_checks_that_never_name_repos(db, wo
     assert admin.post("/orgs/acme-w/waivers", json=_body(check_id=check_id)).status_code == 201
 
 
-def test_the_org_wide_only_checks_are_mfa_the_ten_hygiene_checks_and_the_two_identity_checks():
-    assert len(waiver_service.ORG_WIDE_ONLY_CHECK_IDS) == 13
+def test_the_org_wide_only_checks_are_mfa_nine_hygiene_checks_and_the_two_identity_checks():
+    assert len(waiver_service.ORG_WIDE_ONLY_CHECK_IDS) == 12
     assert "organization_members_mfa_required" in waiver_service.ORG_WIDE_ONLY_CHECK_IDS
     assert "organization_members_2fa_enabled" in waiver_service.ORG_WIDE_ONLY_CHECK_IDS
     assert "repository_no_outside_collaborator_admins" in waiver_service.ORG_WIDE_ONLY_CHECK_IDS
     assert BP not in waiver_service.ORG_WIDE_ONLY_CHECK_IDS
+    # Push protection names the repos it is disabled on, so it can be waived per repo (#2216).
+    assert "repository_secret_scanning_push_protection" not in waiver_service.ORG_WIDE_ONLY_CHECK_IDS
+
+
+def test_a_repo_scoped_waiver_for_push_protection_is_accepted_and_covers_only_named_repos(db, world):
+    check_id = "repository_secret_scanning_push_protection"
+    admin = _client(db, world["users"]["admin"])
+    resp = admin.post("/orgs/acme-w/waivers", json=_body(check_id=check_id, repos=["api"]))
+    assert resp.status_code == 201
+
+    covered = _result({"id": check_id, "status": "fail", "value": {"enabled": 1, "total": 2, "repos": ["api"]}})
+    waiver_service.apply_to_result(db, world["org"].tenant_id, covered)
+    assert covered["checks"][0]["scored"] is False and "waived" in covered["checks"][0]
+
+    extra = _result(
+        {"id": check_id, "status": "fail", "value": {"enabled": 0, "total": 2, "repos": ["api", "web"]}}
+    )
+    waiver_service.apply_to_result(db, world["org"].tenant_id, extra)
+    assert "waived" not in extra["checks"][0]
 
 
 def test_updating_a_waiver_to_a_repo_scope_on_an_org_wide_only_check_is_refused(db, world):
