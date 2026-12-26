@@ -486,6 +486,35 @@ def test_the_expiring_alert_event_reaches_subscribed_destinations_only(db, world
     assert "/members" not in text
 
 
+@pytest.mark.parametrize(
+    ("replacements", "drop"),
+    [
+        ([], 50),
+        ([(60, None)], 0),
+        ([(2, None)], 50),  # expires at the same instant
+        ([(60, ["a"])], 50),
+        ([(60, ["A"]), (30, ["b"])], 0),
+    ],
+)
+def test_expiry_warnings_account_for_coverage_added_after_the_scan(db, world, replacements, drop):
+    org = world["org"]
+    soon = _waiver(db, org, BP, days=2)
+    scan = _result({"id": BP, "status": "fail", "value": {"repos": ["a", "b"]}}, {"id": MFA, "status": "pass"})
+    scan_service.persist_scan(db, scan, tenant_id=org.tenant_id)
+    assert scan["score"] == 100
+    for days, repos in replacements:
+        _waiver(db, org, BP, days=days, repos=repos)
+
+    admin = _client(db, world["users"]["admin"], notifications_router)
+    feed = admin.get("/orgs/acme-w/notifications").json()
+    [item] = [i for i in feed["items"] if i["id"] == f"waiver_expiring:{soon.id}"]
+    with patch("src.services.waiver_expiry_sweep.notifications.notify_waiver_expiring") as notify:
+        run_waiver_expiry_sweep(db)
+    [alert] = [a for a in notify.call_args.args[3] if a["waiver_id"] == soon.id]
+    assert alert["score_drop"] == drop
+    assert item["title"] == f"Waiver for {BP} expires in 2 days" + (f", score -{drop}" if drop else "")
+
+
 def test_waivers_in_their_last_week_show_in_the_admins_bell_only_with_a_renew_link(db, world):
     soon = _waiver(db, world["org"], BP, days=3.5)
     _waiver(db, world["org"], BP, days=30)
