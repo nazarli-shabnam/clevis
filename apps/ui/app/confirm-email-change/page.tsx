@@ -1,6 +1,6 @@
 "use client"
 
-import { Suspense, useState } from "react"
+import { Suspense, useEffect, useState } from "react"
 import Link from "next/link"
 import { useSearchParams } from "next/navigation"
 import { useMutation } from "@tanstack/react-query"
@@ -10,12 +10,31 @@ import { Button } from "@/components/ui/button"
 import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { api } from "@/lib/api/client"
+import { _TOKEN_KEY, useOptionalAuth } from "@/lib/auth-context"
+import { safeStorage } from "@/lib/safe-storage"
 
 function ConfirmEmailChange() {
   const token = useSearchParams().get("token")
   const [password, setPassword] = useState("")
+  const auth = useOptionalAuth()
   // Nothing is sent on load: whoever opens the link must prove they are the account that asked.
   const confirm = useMutation({ mutationFn: () => api.auth.confirmEmailChange(token ?? "", password) })
+
+  // Confirming an email change revokes every session of that account server-side. Re-check the current
+  // session and clear it locally only on 401, unless another tab has already replaced it with a new session.
+  const clearLocalSession = auth?.clearLocalSession
+  const currentToken = auth?.token ?? null
+  useEffect(() => {
+    if (!confirm.isSuccess || !clearLocalSession) return
+    const checkedToken = currentToken
+    api.auth.me().catch((e: unknown) => {
+      if ((e as { status?: unknown } | null)?.status !== 401) return
+      const storedToken = safeStorage.getItem(_TOKEN_KEY)
+      if (storedToken === null || storedToken === checkedToken) {
+        clearLocalSession()
+      }
+    })
+  }, [confirm.isSuccess, clearLocalSession, currentToken])
 
   return (
     <main className="max-w-md mx-auto mt-16 px-4">
