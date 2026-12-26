@@ -169,7 +169,16 @@ def _get(url: str, token: str) -> dict | list:
     with shared_client() as client:
         r = _get_with_retry(client, url, headers)
     r.raise_for_status()
-    return r.json()
+    return _json(r)
+
+
+def _json(r: httpx.Response):
+    """``r.json()``, with a non-JSON body raised as an ``httpx.HTTPError`` so the per-repository handlers count
+    that repository as unknown instead of losing the whole check."""
+    try:
+        return r.json()
+    except ValueError as exc:
+        raise httpx.DecodingError(f"non-JSON response: {exc}") from exc
 
 
 def _get_all_pages(base_url: str, path: str, token: str, items_key: str | None = None) -> list:
@@ -189,7 +198,7 @@ def _get_all_pages(base_url: str, path: str, token: str, items_key: str | None =
         while url:
             r = _get_with_retry(client, url, headers)
             r.raise_for_status()
-            body = r.json()
+            body = _json(r)
             results.extend(body[items_key] if items_key else body)
             pages_fetched += 1
             url = r.links.get("next", {}).get("url")
@@ -320,6 +329,8 @@ class BranchProtectionEnabled(Check):
         remediation="Enable branch protection for default branch on all active repositories.",
     )
 
+    reads_each_repo = True
+
     def run(
         self,
         owner: str,
@@ -359,7 +370,10 @@ class BranchProtectionEnabled(Check):
         if evaluable == 0:
             value = {"checked": checked, "protected": protected, "unknown": unknown}
             # Every repo was empty (nothing to protect): not applicable. Unreachable repos stay an error.
-            return {"status": "not_applicable" if unknown == 0 else "error", "value": value}
+            # "unread": None = no evidence either way (a 404 is an empty repository or one the token can't see).
+            if unknown == 0:
+                return {"status": "not_applicable", "value": value, "unread": None}
+            return {"status": "error", "value": value, "unread": True}
         compliant = protected == evaluable
         value = _with_repos({"checked": checked, "protected": protected, "unknown": unknown}, owner, unprotected)
         if compliant and unknown > 0:
@@ -424,6 +438,8 @@ class DependabotAlertsCheck(Check):
         remediation="Resolve or dismiss open Dependabot alerts, prioritizing critical and high severity.",
     )
 
+    reads_each_repo = True
+
     def run(
         self,
         owner: str,
@@ -462,6 +478,9 @@ class DependabotAlertsCheck(Check):
                 # More open alerts than the pagination cap: this repo's count is unknown.
                 forbidden += 1
                 continue
+            except httpx.HTTPError:
+                forbidden += 1
+                continue
             urgent = False
             for alert in alerts:
                 severity = (alert.get("security_advisory") or {}).get("severity")
@@ -473,7 +492,7 @@ class DependabotAlertsCheck(Check):
         if disabled == len(repos):
             return {"status": "not_applicable", "value": counts}
         if forbidden and forbidden + disabled == len(repos):
-            return {"status": "error", "value": counts}
+            return {"status": "error", "value": counts, "unread": forbidden == len(repos)}
         compliant = counts["critical"] == 0 and counts["high"] == 0
         if compliant and forbidden > 0:
             # A clean result from only the reachable repos must not be reported as "pass";
@@ -489,6 +508,8 @@ class CodeScanningCheck(Check):
         severity="medium",
         remediation="Resolve open code scanning alerts surfaced by CodeQL or a connected SAST tool.",
     )
+
+    reads_each_repo = True
 
     def run(
         self,
@@ -507,6 +528,7 @@ class CodeScanningCheck(Check):
         repos_with_alerts = 0
         forbidden = 0
         disabled = 0
+        missing = 0  # the part of `disabled` that was a 404, which says nothing about whether the repo was read
         with_alerts: list[dict] = []
         for repo in repos:
             try:
@@ -520,6 +542,7 @@ class CodeScanningCheck(Check):
                 # unknown, not zero.
                 if exc.response.status_code == 404 or _feature_disabled(exc):
                     disabled += 1
+                    missing += exc.response.status_code == 404
                     continue
                 # 403 and any other status (451, 429/5xx after retries): unknown, not zero, and
                 # one odd repo must not hide every other repo's findings.
@@ -527,6 +550,9 @@ class CodeScanningCheck(Check):
                 continue
             except PaginationTruncatedError:
                 # More open alerts than the pagination cap: this repo's count is unknown.
+                forbidden += 1
+                continue
+            except httpx.HTTPError:
                 forbidden += 1
                 continue
             if alerts:
@@ -537,9 +563,10 @@ class CodeScanningCheck(Check):
             {"open": open_count, "repos_with_alerts": repos_with_alerts, "total_repos": total_repos}, owner, with_alerts
         )
         if disabled == total_repos:
-            return {"status": "not_applicable", "value": value}
+            # A "feature disabled" 403 is an answer; 404s alone are no evidence either way.
+            return {"status": "not_applicable", "value": value, "unread": False if disabled > missing else None}
         if forbidden and forbidden + disabled == total_repos:
-            return {"status": "error", "value": value}
+            return {"status": "error", "value": value, "unread": disabled == missing}
         compliant = open_count == 0
         if compliant and forbidden > 0:
             # Same as DependabotAlertsCheck: don't report "pass" while some repos are unknown.
@@ -554,6 +581,8 @@ class DefaultBranchNoForcePushCheck(Check):
         severity="high",
         remediation="Disable 'Allow force pushes' in the default branch's protection rules.",
     )
+
+    reads_each_repo = True
 
     def run(
         self,
@@ -607,7 +636,9 @@ class DefaultBranchNoForcePushCheck(Check):
         value = {"repos_checked": checked, "force_push_allowed": force_push_allowed, "unknown": unknown}
         if checked == 0:
             # No repo evaluated: all empty (nothing to protect) is not applicable, unreachable is an error.
-            return {"status": "not_applicable" if unknown == 0 else "error", "value": value}
+            if unknown == 0:
+                return {"status": "not_applicable", "value": value, "unread": None}
+            return {"status": "error", "value": value, "unread": True}
         compliant = force_push_allowed == 0
         if compliant and unknown > 0:
             # Same as DependabotAlertsCheck: a clean result from only the reachable repos is not a pass.

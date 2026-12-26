@@ -198,6 +198,18 @@ def test_status_flags_an_answer_without_permissions(db, monkeypatch):
     assert body["app_missing_permissions"] is None and body["app_check_error"]
 
 
+def test_status_says_so_when_github_rejects_the_app(db, monkeypatch):
+    request = httpx.Request("GET", "https://api.github.com/app")
+
+    def gone():
+        raise httpx.HTTPStatusError("gone", request=request, response=httpx.Response(404, request=request))
+
+    monkeypatch.setattr(github_app, "credentials_configured", lambda: True)
+    monkeypatch.setattr(github_app, "get_app", gone)
+    body = _client(db, _user(db)).get("/github-app").json()
+    assert "deleted" in body["app_check_error"]
+
+
 def test_status_still_answers_when_github_cannot_be_asked(db, monkeypatch):
     monkeypatch.setattr(github_app, "credentials_configured", lambda: True)
 

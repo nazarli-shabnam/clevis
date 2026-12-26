@@ -517,7 +517,7 @@ function ConnectedOrgsSection() {
   const needsPermissionCheck = (row: ConnectedInstallation) =>
     (row.blocked_features?.length ?? 0) > 0 || row.permissions_synced_at === null
 
-  const { slug, appConfigured } = useGithubAppSlug()
+  const { slug, appConfigured, rejected } = useGithubAppSlug()
   const installUrl = slug ? githubWebUrl(`apps/${slug}/installations/new`) : null
 
   return (
@@ -606,6 +606,11 @@ function ConnectedOrgsSection() {
             <ArrowSquareOut className="size-3.5" />
             {rows.length > 0 ? "Install on another account or org" : "Install GitHub App"}
           </Button>
+        ) : rejected ? (
+          <p role="alert" className="text-xs text-destructive">
+            GitHub no longer accepts this instance’s GitHub App: it was deleted or its key was revoked. A workspace
+            admin needs to replace the GITHUB_APP_* environment variables, or replace the App in the GitHub App card.
+          </p>
         ) : (
           <p className="text-xs text-muted-foreground">
             {appConfigured

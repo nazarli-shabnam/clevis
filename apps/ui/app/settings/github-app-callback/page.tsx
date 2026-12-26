@@ -2,6 +2,7 @@
 
 import { Suspense, useEffect, useRef, useState } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
+import { useQueryClient } from "@tanstack/react-query"
 import { CircleNotch, CheckCircle, Warning } from "@phosphor-icons/react"
 import { PageHeader } from "@/components/page-header"
 import { Button } from "@/components/ui/button"
@@ -28,6 +29,7 @@ function storage<T>(access: (s: Storage) => T): T | null {
 
 function GithubAppCallbackContent() {
   const router = useRouter()
+  const queryClient = useQueryClient()
   const searchParams = useSearchParams()
   const [status, setStatus] = useState<Status>("working")
   const [message, setMessage] = useState("")
@@ -87,6 +89,8 @@ function GithubAppCallbackContent() {
       .confirm(app.pending)
       .then(() => {
         forget()
+        // The cached slug and rejection belong to the App this one replaces.
+        void queryClient.invalidateQueries({ queryKey: ["github-app-slug"] })
         if (mountedRef.current) setStatus("success")
       })
       .catch((err) => {

@@ -41,6 +41,15 @@ const status = (over: Record<string, unknown> = {}) => ({
 })
 const manifest = { post_url: "https://github.com/settings/apps/new?state=S", manifest: { name: "Clevis" }, state: "S" }
 
+const callbackClient = new QueryClient()
+function renderCallback() {
+  return render(
+    <QueryClientProvider client={callbackClient}>
+      <GithubAppCallbackPage />
+    </QueryClientProvider>,
+  )
+}
+
 function renderCard() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
@@ -229,7 +238,7 @@ describe("GithubAppCallbackPage", () => {
     search = new URLSearchParams({ code: "c", state: "S" })
     convertMock.mockResolvedValue(pendingApp)
     confirmMock.mockResolvedValue({ slug: "clevis-acme", app_id: "4242" })
-    render(<GithubAppCallbackPage />)
+    renderCallback()
 
     fireEvent.click(await screen.findByRole("button", { name: "Use this App" }))
     expect(await screen.findByText(/Clevis is using it now/)).toBeInTheDocument()
@@ -238,11 +247,11 @@ describe("GithubAppCallbackPage", () => {
   it("keeps the pending App across a reload, without exchanging the used code again", async () => {
     search = new URLSearchParams({ code: "c", state: "S" })
     convertMock.mockResolvedValue(pendingApp)
-    render(<GithubAppCallbackPage />)
+    renderCallback()
     expect(await screen.findByText("Clevis Acme")).toBeInTheDocument()
 
     cleanup()
-    render(<GithubAppCallbackPage />)
+    renderCallback()
     expect(await screen.findByText("Clevis Acme")).toBeInTheDocument()
     expect(convertMock).toHaveBeenCalledTimes(1)
 
@@ -254,7 +263,7 @@ describe("GithubAppCallbackPage", () => {
     search = new URLSearchParams({ code: "abc", state: "S" })
     convertMock.mockResolvedValue(pendingApp)
     confirmMock.mockResolvedValue({ slug: "clevis-acme", app_id: "4242" })
-    render(<GithubAppCallbackPage />)
+    renderCallback()
 
     expect(await screen.findByText("Clevis Acme")).toBeInTheDocument()
     expect(screen.getByText("acme")).toBeInTheDocument()
@@ -272,7 +281,7 @@ describe("GithubAppCallbackPage", () => {
     search = new URLSearchParams({ code: "abc", state: "S" })
     convertMock.mockResolvedValue({ ...pendingApp, name: null, owner_login: null })
     confirmMock.mockRejectedValue(new Error("This setup has expired or is invalid."))
-    render(<GithubAppCallbackPage />)
+    renderCallback()
 
     expect(await screen.findByText("an unknown account")).toBeInTheDocument()
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
@@ -283,7 +292,7 @@ describe("GithubAppCallbackPage", () => {
   })
 
   it("explains a missing code without calling the API", async () => {
-    render(<GithubAppCallbackPage />)
+    renderCallback()
     expect(await screen.findByText(/didn't send a setup code/)).toBeInTheDocument()
     expect(convertMock).not.toHaveBeenCalled()
   })
@@ -291,7 +300,7 @@ describe("GithubAppCallbackPage", () => {
   it("shows the API's reason when the exchange fails", async () => {
     search = new URLSearchParams({ code: "abc", state: "S" })
     convertMock.mockRejectedValue(new Error("GitHub refused the setup code"))
-    render(<GithubAppCallbackPage />)
+    renderCallback()
     expect(await screen.findByText("GitHub refused the setup code")).toBeInTheDocument()
     fireEvent.click(screen.getByRole("button", { name: "Back to Settings" }))
     expect(replaceMock).toHaveBeenCalledWith("/settings")
@@ -300,7 +309,7 @@ describe("GithubAppCallbackPage", () => {
   it("falls back to a generic message for an error without a message", async () => {
     search = new URLSearchParams({ code: "abc", state: "S" })
     convertMock.mockRejectedValue("boom")
-    render(<GithubAppCallbackPage />)
+    renderCallback()
     expect(await screen.findByText("Couldn't finish creating the GitHub App.")).toBeInTheDocument()
   })
 

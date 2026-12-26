@@ -25,6 +25,7 @@ let searchParams = new URLSearchParams();
 // 2s before retrying, making `waitFor` timing-dependent. Stub it to resolve immediately.
 const fetchMock = vi.fn();
 const requestPasswordSetupMock = vi.fn();
+const setupRequiredMock = vi.fn();
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ replace: routerReplace }),
@@ -55,6 +56,7 @@ vi.mock("@/lib/api/client", () => ({
       update: (...args: unknown[]) => configUpdateMock(...args),
     },
     auth: {
+      setupRequired: () => setupRequiredMock(),
       patchMe: (...args: unknown[]) => patchMeMock(...args),
       revokeSessions: (...args: unknown[]) => revokeSessionsMock(...args),
       revokeOtherSessions: (...args: unknown[]) => revokeOthersMock(...args),
@@ -123,6 +125,7 @@ async function showAdvanced() {
 
 describe("SettingsPage", () => {
   beforeEach(() => {
+    setupRequiredMock.mockReset().mockResolvedValue({});
     orgsMineMock.mockReset();
     installationsListMock.mockReset();
     installationsListForOrgMock.mockReset();
@@ -1108,6 +1111,19 @@ describe("SettingsPage", () => {
     await waitFor(() => {
       expect(screen.getByText(/GitHub App integration isn.t set up on this instance yet/i)).toBeInTheDocument();
     });
+    expect(screen.queryByRole("button", { name: /install github app/i })).not.toBeInTheDocument();
+  });
+
+  it("explains a rejected App instead of offering to install it", async () => {
+    setupRequiredMock.mockResolvedValue({ github_app_configured: true, github_app_slug: null, github_app_rejected: true });
+    orgsMineMock.mockResolvedValue([]);
+    installationsListMock.mockResolvedValue([]);
+    tokensListMock.mockResolvedValue([]);
+    configGetAllMock.mockResolvedValue({ worker_poll_seconds: "5", registration_enabled: "true" });
+
+    renderPage();
+
+    expect(await screen.findByText(/GitHub no longer accepts this instance/i)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /install github app/i })).not.toBeInTheDocument();
   });
 

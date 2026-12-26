@@ -110,6 +110,20 @@ def slug() -> str | None:
     return settings.github_app_slug or (s.slug if (s := stored()) else None)
 
 
+def app_snapshot() -> tuple[str | None, str | None, str | None]:
+    """``(app_id, private_key, slug)`` from one read of the stored row, so an App replaced in between cannot
+    pair one App's slug with another's key. The row is not read when the environment supplies all three."""
+    env = (settings.github_app_id, _secret(settings.github_app_private_key), settings.github_app_slug)
+    if all(env):
+        return env
+    s = stored()
+    return (
+        env[0] or (s.app_id if s else None),
+        env[1] or (s.private_key if s and s.private_key else None),
+        env[2] or (s.slug if s else None),
+    )
+
+
 def env_credentials_set() -> bool:
     """Whether the environment already supplies the App's id or private key (it then takes precedence, so a
     manifest-created App could never be used)."""

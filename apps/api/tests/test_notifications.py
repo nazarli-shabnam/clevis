@@ -982,6 +982,39 @@ def test_re_enabling_a_paused_destination_clears_its_failure_state(db, acme):
     assert (out["enabled"], out["last_status"], out["consecutive_failures"]) == (True, None, 0)
 
 
+
+def _alert_of(kind, severity, repo="acme/api", number=1):
+    return {"repo": repo, "kind": kind, "severity": severity, "number": number}
+
+
+_FEED = "http://ui.test/notifications?org=acme&kind=critical_alert&unread=1"
+_BURNDOWN = "http://ui.test/security/burndown?org=acme&kind=all"
+_REPO_SECRETS = "https://github.com/acme/api/security/secret-scanning"
+_ORG_SECRETS = "https://github.com/orgs/acme/security/alerts/secret-scanning"
+
+
+@pytest.mark.parametrize(
+    ("alerts", "review"),
+    [
+        ([_alert_of("dependabot", "critical"), _alert_of("code_scanning", "critical")], _FEED),
+        ([_alert_of("dependabot", "high")], _BURNDOWN),
+        ([_alert_of("dependabot", "critical"), _alert_of("code_scanning", "high")], _BURNDOWN),
+        ([_alert_of("secret_scanning", None), _alert_of("secret_scanning", None, number=2)], _REPO_SECRETS),
+        ([_alert_of("secret_scanning", None), _alert_of("secret_scanning", None, repo="acme/web")], _ORG_SECRETS),
+        ([_alert_of("dependabot", "high"), _alert_of("secret_scanning", None)], f"{_BURNDOWN} and {_REPO_SECRETS}"),
+        ([_alert_of("dependabot", "critical"), _alert_of("secret_scanning", None)], f"{_FEED} and {_REPO_SECRETS}"),
+    ],
+    ids=["all-critical", "high", "critical-and-high", "secrets-one-repo", "secrets-two-repos", "high-and-secret", "critical-and-secret"],
+)
+def test_the_alert_message_links_to_pages_that_list_the_alerts_it_names(monkeypatch, alerts, review):
+    """#2202: high and secret scanning alerts are not in the feed the message used to link to."""
+    monkeypatch.setattr(settings, "cors_origins", ["http://ui.test"])
+    monkeypatch.setattr(settings, "github_api_base", "https://api.github.com")
+    with patch("src.services.notifications._notify_event") as notify:
+        notifications.notify_new_critical_alerts(None, 1, "acme", alerts)
+    assert notify.call_args.args[4].endswith(f". Review: {review}")
+
+
 def test_manual_test_and_resend_failures_do_not_advance_auto_pause_but_success_resets_it(db, acme):
     org = acme["org"]
     dest = _dest(db, org, events=("waiver_expired", "score_drop"))

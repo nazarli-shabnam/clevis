@@ -862,6 +862,38 @@ def test_code_scanning_disabled_repo_does_not_mask_a_clean_pass():
     assert result["status"] == "pass"
 
 
+@pytest.mark.parametrize(
+    "statuses,unread",
+    [((403, 403), False), ((404, 404), None), ((403, 0), False), ((404, 0), True)],
+)
+def test_code_scanning_counts_only_an_explicit_disabled_403_as_read(statuses, unread):
+    # 403 = "feature disabled", 404 = no analysis, 0 = forbidden.
+    def fake_get(url, token):
+        status = statuses[0] if "/api/" in url else statuses[1]
+        if status == 403:
+            _raise(403, url, {"message": "Advanced Security must be enabled for this repository to use code scanning."})
+        _raise(status or 403, url)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("checks.github_checks._get_all_pages", _paged(fake_get))
+        result = CodeScanningCheck().run(owner="acme", token="tok", repos=[{"name": "api"}, {"name": "ui"}])
+    assert result.get("unread") is unread
+
+
+@pytest.mark.parametrize("check", [DependabotAlertsCheck(), CodeScanningCheck()])
+def test_alert_checks_keep_other_repos_findings_when_one_page_is_not_json(check):
+    def fake_get(url, headers):
+        request = httpx.Request("GET", url)
+        if "/api/" in url:
+            return httpx.Response(200, text="<html>proxy error</html>", request=request)
+        return httpx.Response(200, json=[{"security_advisory": {"severity": "critical"}}], request=request)
+
+    with patch("httpx.Client.get", side_effect=fake_get):
+        result = check.run(owner="acme", token="tok", repos=[{"name": "api"}, {"name": "ui"}])
+    assert result["status"] == "fail"
+    assert result["value"]["repos"] == ["ui"]
+
+
 def _force_push_run(protection, rules):
     """protection: dict, or an int status to raise; rules: list, or an int status to raise."""
     def fake_get(url, token):
