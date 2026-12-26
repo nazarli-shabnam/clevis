@@ -203,10 +203,13 @@ def refresh_lapsed(
     return {**scan, "checks": out, "total_checks": total, "failed_checks": failed, "score": score}
 
 
-def score_without_waivers(checks: list[dict], waiver_ids: set[int] | None = None) -> int | None:
+def score_without_waivers(
+    checks: list[dict], waiver_ids: set[int] | None = None, *, remaining: list[CheckWaiver] | None = None
+) -> int | None:
     """The score of a stored scan's `checks` if waivers did not apply: every check carrying a ``waived`` stamp (or,
     with `waiver_ids`, only those whose stamp involves one of these waivers) counts again, via the same ``tally``
-    the scan uses. A waived check was failing, so it comes back scored unless it is informational and hygiene
+    the scan uses. Checks still covered by `remaining` stay waived.
+    A waived check was failing, so it comes back scored unless it is informational and hygiene
     scoring was off at the scan: that is read from the other informational checks (they are all scored, or none is)."""
     informational = [c for c in checks if c.get("informational") and not c.get("waived") and c.get("status") != "not_applicable"]
     hygiene_scored = any(c.get("scored") for c in informational)
@@ -214,16 +217,29 @@ def score_without_waivers(checks: list[dict], waiver_ids: set[int] | None = None
     for check in checks:
         stamp = check.get("waived")
         if isinstance(stamp, dict) and (waiver_ids is None or waiver_ids & set(stamp.get("waiver_ids") or [])):
+            fresh = _waiver_for(check, remaining) if remaining else None
+            if fresh is not None:
+                restored.append({**check, "waived": fresh, "scored": False})
+                continue
             check = {k: v for k, v in check.items() if k != "waived"}
             check["scored"] = check.get("status") != "not_applicable" and (hygiene_scored or not check.get("informational"))
         restored.append({**check, "scored": check.get("scored", not check.get("informational"))})
     return tally(restored)[2]
 
 
-def waiver_lift(scan: dict, waiver_ids: set[int] | None = None) -> int | None:
+def waiver_lift(
+    scan: dict, waiver_ids: set[int] | None = None, *, remaining: list[CheckWaiver] | None = None
+) -> int | None:
     """Points the waivers (all, or just `waiver_ids`) add to a stored scan's score; None when there is no score, 0
     when none applies. Negative-safe: a waiver never lowers a score, so a tiny rounding difference reads as 0."""
     if scan.get("score") is None:
         return None
-    without = score_without_waivers(scan.get("checks") or [], waiver_ids)
+    without = score_without_waivers(scan.get("checks") or [], waiver_ids, remaining=remaining)
     return 0 if without is None else max(0, scan["score"] - without)
+
+
+def expiry_score_drop(scan: dict, waiver: CheckWaiver, active: list[CheckWaiver]) -> int | None:
+    """Only waivers that outlast this one can still cover the check when it expires."""
+    expires_at = _aware(waiver.expires_at)
+    remaining = [w for w in active if _aware(w.expires_at) > expires_at]
+    return waiver_lift(scan, {waiver.id}, remaining=remaining)

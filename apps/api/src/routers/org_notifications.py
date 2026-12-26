@@ -287,8 +287,9 @@ def _waiver_expiring_items(db: Session, org_login: str, tenant_id: int) -> list[
     candidates = waiver_repo.candidates_for_expiry_warning(db, tenant_id, now, max(waiver_service.WARNING_DAYS))
     # What each lapse would cost is read off the newest scan; no scan, or a waiver the scan does not carry, adds nothing.
     scan = scan_results_repo.latest_for_org(db, org_login, tenant_id) if candidates else None
+    active = waiver_repo.active_for_tenant(db, tenant_id, now) if scan else []
     for w in candidates:
-        drop = waiver_service.waiver_lift(scan, {w.id}) if scan else None
+        drop = waiver_service.expiry_score_drop(scan, w, active) if scan else None
         cost = f", score {-drop:+d}" if drop else ""
         expires_at = _aware(w.expires_at)
         days_left = max(1, -(-int((expires_at - now).total_seconds()) // 86400))
