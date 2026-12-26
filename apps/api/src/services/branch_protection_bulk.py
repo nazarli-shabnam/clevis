@@ -107,8 +107,18 @@ def normalize_preset(preset: dict | None) -> dict:
     return knobs
 
 
+class RepositoryArchived(RemediationConflict):
+    """GitHub makes archived repos read-only, so no fix can be applied to them."""
+
+    def __init__(self) -> None:
+        super().__init__("repository is archived")
+
+
 def _default_branch(client: GitHubClient, owner: str, repo: str) -> str:
+    """Raises ``RepositoryArchived`` when the repo can't be written to."""
     info = client.request("GET", f"/repos/{owner}/{repo}")
+    if isinstance(info, dict) and info.get("archived"):
+        raise RepositoryArchived()
     return info.get("default_branch", "main") if isinstance(info, dict) else "main"
 
 
@@ -193,6 +203,10 @@ def plan_bulk(client: GitHubClient, owner: str, repos: list[str], preset: dict |
             continue
         try:
             branch, protection, body = _prepare(client, owner, repo, knobs)
+        except RepositoryArchived as exc:
+            # Raised before the protection is read, so don't claim the branch is protected.
+            diffs.append(RepoDiff(repo, "", False, error=str(exc)))
+            continue
         except RemediationConflict as exc:
             diffs.append(RepoDiff(repo, "", True, error=str(exc)))
             continue
