@@ -363,6 +363,7 @@ export interface OrgMembership {
 
 /** GET /orgs/{org}/ingestion-health: whether GitHub data is reaching Clevis. */
 export interface IngestionHealth {
+  last_received_by_event_type?: Record<string, string>
   has_deliveries: boolean
   has_webhook_deliveries: boolean
   last_received_at: string | null

@@ -5,6 +5,7 @@ burn-down) are filled from webhook deliveries, so "No events recorded" is ambigu
 broken ingestion. This answers it from rows that already exist (``webhook_deliveries``, the event
 rollup and the sync cursors); nothing is stored for it."""
 
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 import logging
@@ -49,6 +50,8 @@ class IngestionHealth(BaseModel):
     # Newest delivery, else the start of the newest day with a recorded event (day precision, and it also
     # covers backfilled events, so it is a "data arrived" signal rather than strictly a webhook one).
     last_received_at: datetime | None
+    # Latest stored delivery per event type, across the retained history.
+    last_received_by_event_type: dict[str, datetime]
     # received_at of the newest delivery the worker has finished with (no separate processed time is kept).
     last_processed_at: datetime | None
     # Deliveries received in the last `window_hours`, by outcome.
@@ -89,50 +92,49 @@ def ingestion_health(
     db: Session = Depends(get_db),
 ):
     tenant_id = ctx.org.tenant_id
-    since = datetime.now(timezone.utc) - _WINDOW
-    mine = WebhookDelivery.tenant_id == tenant_id
+    now = datetime.now(timezone.utc)
+    delivery = WebhookDelivery
+    # Reuse the tenant scan for the per-type timestamps and existing health counters.
+    rows = (
+        db.query(
+            delivery.event_type,
+            delivery.status,
+            func.max(delivery.received_at),
+            func.min(delivery.received_at),
+            func.count(),
+            func.count().filter(delivery.received_at >= now - _WINDOW),
+            func.count().filter(delivery.received_at >= now - _WINDOW, _not_removed_by_uninstall()),
+            func.count().filter(delivery.received_at >= now - _LOSS_LOOKBACK, _not_removed_by_uninstall()),
+        )
+        .filter(delivery.tenant_id == tenant_id)
+        .group_by(delivery.event_type, delivery.status)
+    )
+    last_received_by_event_type: dict[str, datetime] = {}
+    by_status: Counter[str] = Counter()
+    last_processed = None
+    backlog = 0
+    oldest_backlog = None
+    dropped = 0
+    lost_recent = 0
+    for event_type, outcome, newest, oldest, total, recent, recent_loss, in_loss_window in rows:
+        last_received_by_event_type[event_type] = max(newest, last_received_by_event_type.get(event_type, newest))
+        by_status[outcome] += recent
+        if outcome == "dropped":
+            dropped += recent_loss
+        if outcome == "processed":
+            last_processed = max(newest, last_processed or newest)
+        elif outcome in ("queued", "queue_failed"):
+            backlog += total
+            oldest_backlog = min(oldest, oldest_backlog or oldest)
+        elif outcome in ("queue_abandoned", "dropped"):
+            lost_recent += in_loss_window
 
-    last_received, total = db.query(func.max(WebhookDelivery.received_at), func.count()).filter(mine).one()
+    last_received = max(last_received_by_event_type.values(), default=None)
     if last_received is None:
-        # Retention deletes processed deliveries after `retention_webhook_deliveries_days`, so a quiet org can
-        # have none left although ingestion works; the daily rollup is never purged.
+        # The daily rollup can still show activity after deliveries are purged.
         last_day = db.query(func.max(RepoEventDailyCount.day)).filter(RepoEventDailyCount.tenant_id == tenant_id).scalar()
         if last_day is not None:
             last_received = datetime(last_day.year, last_day.month, last_day.day, tzinfo=timezone.utc)
-    last_processed = (
-        db.query(func.max(WebhookDelivery.received_at)).filter(mine, WebhookDelivery.status == "processed").scalar()
-    )
-    by_status = dict(
-        db.query(WebhookDelivery.status, func.count())
-        .filter(mine, WebhookDelivery.received_at >= since)
-        .group_by(WebhookDelivery.status)
-        .all()
-    )
-    dropped = (
-        db.query(func.count())
-        .filter(
-            mine,
-            WebhookDelivery.status == "dropped",
-            WebhookDelivery.received_at >= since,
-            _not_removed_by_uninstall(),
-        )
-        .scalar()
-    )
-    backlog, oldest_backlog = (
-        db.query(func.count(), func.min(WebhookDelivery.received_at))
-        .filter(mine, WebhookDelivery.status.in_(("queued", "queue_failed")))
-        .one()
-    )
-    lost_recent = (
-        db.query(func.count())
-        .filter(
-            mine,
-            WebhookDelivery.status.in_(("queue_abandoned", "dropped")),
-            WebhookDelivery.received_at >= datetime.now(timezone.utc) - _LOSS_LOOKBACK,
-            _not_removed_by_uninstall(),
-        )
-        .scalar()
-    )
     backfill, backfill_incomplete = (
         db.query(ActivitySyncCursor.last_synced_at, ActivitySyncCursor.incomplete_reason)
         .filter(ActivitySyncCursor.tenant_id == tenant_id)
@@ -143,9 +145,10 @@ def ingestion_health(
         db.query(OrgMembershipSyncCursor.last_synced_at).filter(OrgMembershipSyncCursor.tenant_id == tenant_id).scalar()
     )
     return IngestionHealth(
-        has_deliveries=total > 0 or last_received is not None,
-        has_webhook_deliveries=total > 0,
+        has_deliveries=last_received is not None,
+        has_webhook_deliveries=bool(last_received_by_event_type),
         last_received_at=last_received,
+        last_received_by_event_type=last_received_by_event_type,
         last_processed_at=last_processed,
         window_hours=int(_WINDOW.total_seconds() // 3600),
         received=sum(by_status.values()),

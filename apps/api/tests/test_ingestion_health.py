@@ -2,6 +2,7 @@
 import json
 from datetime import datetime, timedelta, timezone
 from itertools import count
+from threading import Event
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -12,6 +13,7 @@ from src.core.auth import UserOut, require_auth
 from src.core.db import ActivitySyncCursor, AuditLog, OrgMembershipSyncCursor, RepoEventDailyCount, User, WebhookDelivery, get_db, set_session_user
 from src.repositories import installation_repo, org_membership_repo, org_repo
 from src.routers.ingestion_health import router
+from src.services import retention_sweep
 
 _ids = count(1)
 
@@ -48,14 +50,16 @@ def admin(db, org):
     return user
 
 
-def _delivery(db, tenant_id, status: str, age: timedelta):
+def _delivery(db, tenant_id, status: str, age: timedelta, event_type: str = "push"):
+    received_at = datetime.now(timezone.utc) - age
     db.add(
         WebhookDelivery(
-            tenant_id=tenant_id, delivery_id=f"d{next(_ids)}", event_type="push", payload=b"{}", status=status,
-            received_at=datetime.now(timezone.utc) - age,
+            tenant_id=tenant_id, delivery_id=f"d{next(_ids)}", event_type=event_type, payload=b"{}", status=status,
+            received_at=received_at,
         )
     )
     db.commit()
+    return received_at
 
 
 def test_a_tenant_that_never_received_a_delivery_says_so(db, org, admin):
@@ -66,14 +70,79 @@ def test_a_tenant_that_never_received_a_delivery_says_so(db, org, admin):
     assert body["received"] == 0 and body["last_backfill_at"] is None and body["last_membership_reconcile_at"] is None
 
 
+def test_last_received_by_event_type(db, org, admin):
+    client = _client(db, admin)
+    url = "/orgs/acme/ingestion-health"
+    assert client.get(url).json()["last_received_by_event_type"] == {}
+
+    _delivery(db, org.tenant_id, "queued", timedelta(hours=1))
+    body = client.get(url).json()
+    assert body["last_received_by_event_type"] == {"push": body["last_received_at"]}
+    newest = body["last_received_at"]
+
+    _delivery(db, org.tenant_id, "processed", timedelta(hours=2))
+    future_event_at = _delivery(db, org.tenant_id, "dropped", timedelta(days=3), "future_event")
+    other = org_repo.get_or_create(db, github_login="other")
+    _delivery(db, other.tenant_id, "queued", timedelta(), "other_only")
+    _delivery(db, None, "queued", timedelta(), "unresolved")
+
+    body = client.get(url).json()
+    by_type = body["last_received_by_event_type"]
+    assert set(by_type) == {"push", "future_event"}
+    assert by_type["push"] == newest
+    assert datetime.fromisoformat(by_type["future_event"]) == future_event_at
+    assert datetime.fromisoformat(by_type["future_event"]) < datetime.fromisoformat(newest)
+
+
+def test_event_types_with_identical_receipt_times_are_all_returned(db, org, admin):
+    received_at = datetime.now(timezone.utc) - timedelta(minutes=5)
+    for event_type in ("push", "member"):
+        db.add(WebhookDelivery(
+            tenant_id=org.tenant_id, delivery_id=f"d{next(_ids)}", event_type=event_type,
+            payload=b"{}", status="processed", received_at=received_at,
+        ))
+    db.commit()
+
+    body = _client(db, admin).get("/orgs/acme/ingestion-health").json()
+    assert body["last_received_by_event_type"] == {
+        "push": body["last_received_at"],
+        "member": body["last_received_at"],
+    }
+    assert datetime.fromisoformat(body["last_received_at"]) == received_at
+
+
+def test_event_history_requires_authentication():
+    app = FastAPI()
+    app.include_router(router)
+    assert TestClient(app).get("/orgs/acme/ingestion-health").status_code == 401
+
+
+def test_event_types_follow_delivery_retention(db, org, admin):
+    _delivery(db, org.tenant_id, "processed", timedelta(days=31), "member")
+    _delivery(db, org.tenant_id, "processed", timedelta(days=29))
+    client = _client(db, admin)
+    url = "/orgs/acme/ingestion-health"
+    assert set(client.get(url).json()["last_received_by_event_type"]) == {"member", "push"}
+
+    # A prior app shutdown can leave the real loop's stop event set.
+    with (
+        patch.object(retention_sweep, "stop_requested", Event()),
+        patch.object(retention_sweep, "retention_days", return_value=30),
+    ):
+        retention_sweep.run_retention_sweep(db)
+
+    body = client.get(url).json()
+    assert body["last_received_by_event_type"] == {"push": body["last_received_at"]}
+
+
 def test_summarises_the_last_24_hours_by_outcome(db, org, admin):
     t = org.tenant_id
     _delivery(db, t, "processed", timedelta(hours=2))
-    _delivery(db, t, "processed", timedelta(hours=1))
+    _delivery(db, t, "processed", timedelta(hours=1), "member")
     _delivery(db, t, "queue_failed", timedelta(minutes=30))
     _delivery(db, t, "dropped", timedelta(hours=3))
     _delivery(db, t, "queue_abandoned", timedelta(hours=4))
-    _delivery(db, t, "queued", timedelta(minutes=5))
+    _delivery(db, t, "queued", timedelta(minutes=5), "member")
     _delivery(db, t, "dropped", timedelta(days=3))  # outside the window, but still proves ingestion has worked
 
     body = _client(db, admin).get("/orgs/acme/ingestion-health").json()
@@ -81,6 +150,7 @@ def test_summarises_the_last_24_hours_by_outcome(db, org, admin):
     assert body["has_deliveries"] is True
     assert (body["received"], body["queue_failed"], body["dropped"], body["queue_abandoned"], body["pending"]) == (6, 1, 1, 1, 1)
     assert body["window_hours"] == 24
+    assert body["last_received_by_event_type"]["member"] == body["last_received_at"]
     assert body["last_received_at"] > body["last_processed_at"]  # the newest delivery is the pending one
     age = datetime.now(timezone.utc) - datetime.fromisoformat(body["last_processed_at"])
     assert timedelta(minutes=55) < age < timedelta(minutes=65)
