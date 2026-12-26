@@ -34,11 +34,15 @@ docker compose up --no-start init-secrets >/dev/null
 
 for v in job-secret auth-secret; do
   name="${project}_$v"
-  if docker run --rm -v "$name:/v:ro" "$HELPER_IMAGE" sh -c '[ -n "$(ls -A /v 2>/dev/null)" ]'; then
+  has_files=$(docker run --rm -v "$name:/v:ro" "$HELPER_IMAGE" sh -c '[ -n "$(ls -A /v 2>/dev/null)" ] && echo true || echo false')
+  if [ "$has_files" = "true" ]; then
     if [ "$force" != "--force" ]; then
       match=true
-      for f_path in $(docker run --rm -v "$name:/v:ro" "$HELPER_IMAGE" sh -c 'cd /v && find . -maxdepth 1 -type f'); do
+      file_list=$(docker run --rm -v "$name:/v:ro" "$HELPER_IMAGE" sh -c 'cd /v && find . -maxdepth 1 ! -name .') || exit 1
+      echo "$file_list" | while IFS= read -r f_path; do
+        [ -n "$f_path" ] || continue
         fname="$(basename "$f_path")"
+        [ "$fname" = "." ] && continue
         existing_file=$(docker run --rm -v "$name:/v:ro" "$HELPER_IMAGE" cat "/v/$fname")
         incoming_file=$(tar xOf "$work/$v.tar" "./$fname" 2>/dev/null || tar xOf "$work/$v.tar" "$fname" 2>/dev/null || true)
         if [ "$existing_file" != "$incoming_file" ]; then
@@ -51,6 +55,9 @@ for v in job-secret auth-secret; do
         exit 1
       fi
     fi
+  elif [ $? -ne 0 ]; then
+    echo "restore: failed to check volume $name" >&2
+    exit 1
   fi
 done
 for v in job-secret auth-secret; do
