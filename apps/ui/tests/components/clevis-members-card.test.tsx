@@ -10,6 +10,8 @@ const downloadMock = vi.fn()
 
 vi.mock("@/lib/download", () => ({ downloadBlob: (...a: unknown[]) => downloadMock(...a) }))
 
+vi.mock("@/lib/auth-context", () => ({ useAuth: () => ({ user: { id: 99 } }) }))
+
 vi.mock("@/lib/api/client", () => ({
   api: {
     orgMemberships: {
@@ -111,15 +113,30 @@ describe("ClevisMembersCard", () => {
     expect(screen.getByRole("button", { name: "Remove contractor@example.com" })).toBeInTheDocument()
   })
 
-  it("changes an invited member's role", async () => {
+  it("changes an invited member's role once confirmed", async () => {
     listMock.mockResolvedValue([contractor()])
     setRoleMock.mockResolvedValue(contractor({ role: "admin" }))
     renderCard()
 
     fireEvent.change(await screen.findByLabelText("Role of contractor@example.com"), { target: { value: "admin" } })
+    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Change role" }))
 
     await waitFor(() => expect(setRoleMock).toHaveBeenCalledWith("acme", 2, "admin"))
     await waitFor(() => expect(listMock.mock.calls.length).toBeGreaterThan(1)) // refreshed
+  })
+
+  it("does not send a role change until confirmed, and cancelling restores the previous role", async () => {
+    listMock.mockResolvedValue([contractor()])
+    renderCard()
+
+    const select = await screen.findByLabelText("Role of contractor@example.com")
+    fireEvent.change(select, { target: { value: "admin" } })
+    expect(setRoleMock).not.toHaveBeenCalled()
+
+    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Cancel" }))
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument())
+    expect(select).toHaveValue("member")
+    expect(setRoleMock).not.toHaveBeenCalled()
   })
 
   it("refreshes the caller's own org role after a role change or removal (#1120)", async () => {
@@ -130,6 +147,7 @@ describe("ClevisMembersCard", () => {
     const invalidate = vi.spyOn(queryClient, "invalidateQueries")
 
     fireEvent.change(await screen.findByLabelText("Role of contractor@example.com"), { target: { value: "admin" } })
+    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Change role" }))
     await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ["my-orgs"] }))
 
     invalidate.mockClear()
@@ -145,6 +163,7 @@ describe("ClevisMembersCard", () => {
     renderCard()
 
     fireEvent.change(await screen.findByLabelText("Role of contractor@example.com"), { target: { value: "member" } })
+    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Change role" }))
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't change the role: An organization needs at least one admin")
   })
