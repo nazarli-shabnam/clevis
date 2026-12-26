@@ -85,12 +85,37 @@ describe("NotificationsPage", () => {
     expect(feedMock).toHaveBeenCalledWith("acme", { days: 90, limit: 50 });
   });
 
+  it("counts loaded notifications and hides empty kinds behind More", async () => {
+    feedMock.mockResolvedValue(feed([item("a", "score_drop"), item("b", "score_drop", true)]));
+    renderPage();
+    await screen.findByText("title a");
+
+    expect(screen.getByRole("button", { name: "Score drop (2)" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^SLA breach/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "More", expanded: false }));
+    expect(screen.getByRole("button", { name: "SLA breach (0)" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Less", expanded: true }));
+    expect(screen.queryByRole("button", { name: /^SLA breach/ })).not.toBeInTheDocument();
+  });
+
+  it("keeps empty kinds collapsed when a populated filter is deselected", async () => {
+    feedMock.mockResolvedValue(feed([item("a", "score_drop")]));
+    renderPage();
+    await screen.findByText("title a");
+
+    fireEvent.click(screen.getByRole("button", { name: "Score drop (1)" }));
+
+    expect(screen.getByRole("button", { name: "Score drop (1)", pressed: false })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^SLA breach/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "More", expanded: false })).toBeInTheDocument();
+  });
+
   it("offers the SLA breach kind as a filter and lists its items (#834)", async () => {
     feedMock.mockResolvedValue(feed([item("a", "sla_breach", false, { title: "Critical Dependabot alert past its 7-day SLA in acme/api" }), item("b", "score_drop")]));
     renderPage();
     await screen.findByText(/past its 7-day SLA/);
 
-    fireEvent.click(screen.getByRole("button", { name: "SLA breach" }));
+    fireEvent.click(screen.getByRole("button", { name: "SLA breach (1)" }));
     expect(screen.queryByText(/past its 7-day SLA/)).not.toBeInTheDocument();
     expect(screen.getByText("title b")).toBeInTheDocument();
   });
@@ -109,7 +134,7 @@ describe("NotificationsPage", () => {
 
     fireEvent.click(screen.getByLabelText("Unread only"));
     await waitFor(() => expect(window.location.search).toBe("?org=acme&kind=sla_breach"));
-    fireEvent.click(screen.getByRole("button", { name: "Score drop" }));
+    fireEvent.click(screen.getByRole("button", { name: "Score drop (1)" }));
     await waitFor(() => expect(new URLSearchParams(window.location.search).get("kind")).toBe("score_drop,sla_breach"));
     expect(new URLSearchParams(window.location.search).get("org")).toBe("acme");
   });
@@ -130,17 +155,17 @@ describe("NotificationsPage", () => {
     renderPage();
     await screen.findByText("title a");
 
-    fireEvent.click(screen.getByRole("button", { name: "Score drop" }));
+    fireEvent.click(screen.getByRole("button", { name: "Score drop (1)" }));
     expect(screen.queryByText("title b")).not.toBeInTheDocument();
     expect(screen.getByText("title a")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Score drop" }));
+    fireEvent.click(screen.getByRole("button", { name: "Score drop (1)" }));
     fireEvent.click(screen.getByLabelText("Unread only"));
     expect(screen.queryByText("title b")).not.toBeInTheDocument(); // read
     expect(screen.getByText("title c")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Critical alert" }));
-    fireEvent.click(screen.getByRole("button", { name: "Job failed" }));
+    fireEvent.click(screen.getByRole("button", { name: "Critical alert (1)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Job failed (1)" }));
     expect(screen.getByText(/No notifications match these filters/)).toBeInTheDocument();
   });
 
@@ -224,12 +249,16 @@ describe("NotificationsPage", () => {
     renderPage();
 
     const loadMore = await screen.findByRole("button", { name: "Load more" });
+    expect(screen.getByRole("button", { name: "Score drop (50 loaded)" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Job failed/ })).not.toBeInTheDocument();
     feedMock.mockResolvedValueOnce(feed([item("older", "job_failed", true, { at: "2025-12-01T00:00:00Z" })]));
     fireEvent.click(loadMore);
     await waitFor(() =>
       expect(feedMock).toHaveBeenLastCalledWith("acme", { days: 90, limit: 50, before: full[49].at, before_id: full[49].id }),
     );
     expect(await screen.findByText("title older")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Job failed (1)" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Score drop (50)" })).toBeInTheDocument();
     expect(screen.getByText("title n0")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
   });
@@ -243,6 +272,8 @@ describe("NotificationsPage", () => {
     expect(
       await screen.findByText("None in the notifications loaded so far. Load more to look further back."),
     ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "SLA breach (0 loaded)", pressed: true })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Job failed (50 loaded)" })).toBeInTheDocument();
     expect(screen.queryByText(/every kind that has items is switched off/)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Load more" })).toBeInTheDocument();
   });
@@ -271,7 +302,7 @@ describe("NotificationsPage", () => {
     renderPage();
 
     await screen.findByText("title a");
-    fireEvent.click(screen.getByRole("button", { name: "Job failed" }));
+    fireEvent.click(screen.getByRole("button", { name: "Job failed (1)" }));
     fireEvent.click(screen.getByRole("button", { name: "Export CSV" }));
 
     expect(downloadMock).toHaveBeenCalledOnce();
