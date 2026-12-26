@@ -31,33 +31,40 @@ project=$(docker compose config | sed -n 's/^name: *//p' | head -n 1)
 
 # Creates the stack's volumes with Compose's labels (so Compose adopts them), without starting anything.
 docker compose up --no-start init-secrets >/dev/null
-
-for v in job-secret auth-secret; do
+for v in job-secret auth-secret;
   name="${project}_$v"
-  has_files=$(docker run --rm -v "$name:/v:ro" "$HELPER_IMAGE" sh -c '[ -n "$(ls -A /v 2>/dev/null)" ] && echo true || echo false')
+  if ! has_files=$(docker run --rm -v "$name:/v:ro" "$HELPER_IMAGE" sh -c '[ -n "$(ls -A /v 2>/dev/null)" ] && echo true || echo false'); then
+    echo "restore: failed to check volume $name" >&2
+    exit 1
+  fi
   if [ "$has_files" = "true" ]; then
     if [ "$force" != "--force" ]; then
       match=true
-      file_list=$(docker run --rm -v "$name:/v:ro" "$HELPER_IMAGE" sh -c 'cd /v && find . -maxdepth 1 ! -name .') || exit 1
-      echo "$file_list" | while IFS= read -r f_path; do
+      if ! file_list=$(docker run --rm -v "$name:/v:ro" "$HELPER_IMAGE" sh -c 'cd /v && find . -maxdepth 1 ! -name .'); then
+        echo "restore: failed to enumerate files in volume $name" >&2
+        exit 1
+      fi
+      while IFS= read -r f_path; do
         [ -n "$f_path" ] || continue
         fname="$(basename "$f_path")"
         [ "$fname" = "." ] && continue
-        existing_file=$(docker run --rm -v "$name:/v:ro" "$HELPER_IMAGE" cat "/v/$fname")
+        if ! existing_file=$(docker run --rm -v "$name:/v:ro" "$HELPER_IMAGE" cat "/v/$fname" 2>/dev/null || docker run --rm -v "$name:/v:ro" "$HELPER_IMAGE" readlink "/v/$fname"); then
+          echo "restore: failed to read existing secret file or symlink $fname in volume $name" >&2
+          exit 1
+        fi
         incoming_file=$(tar xOf "$work/$v.tar" "./$fname" 2>/dev/null || tar xOf "$work/$v.tar" "$fname" 2>/dev/null || true)
         if [ "$existing_file" != "$incoming_file" ]; then
           match=false
           break
         fi
-      done
+      done <<EOF
+$file_list
+EOF
       if [ "$match" = "false" ]; then
         echo "restore: volume $name already holds a different secret; refusing to replace it (use --force to overwrite)" >&2
         exit 1
       fi
     fi
-  elif [ $? -ne 0 ]; then
-    echo "restore: failed to check volume $name" >&2
-    exit 1
   fi
 done
 for v in job-secret auth-secret; do
