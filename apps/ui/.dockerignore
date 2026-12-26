@@ -24,3 +24,9 @@ Thumbs.db
 coverage
 playwright-report
 test-results
+
+# Backups hold secrets and a database dump
+backups
+**/clevis-backup-*.tgz*
+**/clevis-secrets-*.tgz*
+**/clevis-*.sql

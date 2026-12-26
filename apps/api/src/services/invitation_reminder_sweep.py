@@ -1,12 +1,13 @@
 """Per-tick work for the invitation-reminder loop (#1527).
 
-An invitee who has not acted gets one email when their pending invitation is within 24 hours of expiring. Only when
-SMTP is configured (otherwise nothing could be sent, and no marker is written). ``invitations.reminder_sent_at`` is
+An invitee whom Clevis emailed and who has not acted gets one email when their pending invitation is within 24 hours of expiring. Only
+when SMTP is configured (otherwise nothing could be sent, and no marker is written). ``invitations.reminder_sent_at`` is
 stamped and committed before the email is sent, so a reminder goes out at most once per link even if the send fails
 or two API replicas tick together (the per-tenant advisory slot also keeps them apart). Shape follows
 waiver_expiry_sweep.py.
 """
 
+import json
 import logging
 from datetime import datetime, timedelta, timezone
 
@@ -14,7 +15,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from src.core.config import settings
-from src.core.db import Invitation, set_session_tenant
+from src.core.db import AuditLog, Invitation, set_session_tenant
 from src.repositories import invitation_repo
 from src.services import email
 from src.services.sweep_lock import try_acquire_sweep_slot
@@ -23,6 +24,21 @@ logger = logging.getLogger(__name__)
 
 _SWEEP_KEY = "invitation_reminder"
 REMINDER_WINDOW = timedelta(hours=24)
+
+
+def _email_was_asked_for(db: Session, tenant_id: int, address: str) -> bool:
+    """Whether the admin had Clevis email this address (``send_email`` on create, or a later resend) rather than
+    sharing the link themselves. The newest create or resend row for the address is the current invitation's."""
+    rows = (
+        db.query(AuditLog.action, AuditLog.payload)
+        .filter(AuditLog.tenant_id == tenant_id, AuditLog.action.in_(("invitation.create", "invitation.resend")))
+        .order_by(AuditLog.id.desc())
+    )
+    for action, raw in rows:
+        payload = json.loads(raw)
+        if str(payload.get("email", "")).lower() == address.lower():
+            return action == "invitation.resend" or payload.get("email_requested") is True
+    return False
 
 
 def run_invitation_reminder_sweep(db: Session) -> None:
@@ -64,6 +80,9 @@ def run_invitation_reminder_sweep(db: Session) -> None:
                     if invitation_repo.existing_member_note(db, tenant_id, address) is not None:
                         db.rollback()
                         continue  # already a member through another path
+                    if not _email_was_asked_for(db, tenant_id, address):
+                        db.rollback()
+                        continue  # the admin shares this link privately
                     still_pending = db.query(Invitation.id).filter(Invitation.token == token, Invitation.status == "pending").first()
                     db.rollback()  # no transaction held open across the send
                     if still_pending is None:
