@@ -32,9 +32,9 @@ project=$(docker compose config | sed -n 's/^name: *//p' | head -n 1)
 # Creates the stack's volumes with Compose's labels (so Compose adopts them), without starting anything.
 docker compose up --no-start init-secrets >/dev/null
 
-# One "<sha256>  <name>" line per file, hidden and nested ones too, since a restore replaces everything in the volume.
+# One "<sha256>  <name>" line per file, hidden, nested and linked ones too: a restore replaces everything in the volume.
 # Both lists are sorted before they are compared: a tar has its files in the order the backup host's filesystem returned them.
-digests='find . -type f -exec sha256sum {} +'
+digests='find -L . -type f -exec sha256sum {} +'
 for v in job-secret auth-secret; do
   name="${project}_$v"
   existing=$(docker run --rm -v "$name:/v:ro" "$HELPER_IMAGE" sh -c "cd /v && $digests")

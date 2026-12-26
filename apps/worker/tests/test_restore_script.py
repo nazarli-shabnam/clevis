@@ -29,12 +29,17 @@ _JOB = {"job_secret": b"one", "worker_db_password": b"two"}
 _AUTH = {"api_db_password": b"four", "auth_secret": b"three"}
 
 
-def _tar(path: Path, files: dict[str, bytes], mode: str = "w") -> None:
+def _tar(path: Path, files: dict[str, bytes | str], mode: str = "w") -> None:
+    """Write the given files, in that order; a ``str`` is the target of a symbolic link."""
     with tarfile.open(path, mode) as tar:
         for name, content in files.items():
             info = tarfile.TarInfo(f"./{name}")
-            info.size = len(content)
-            tar.addfile(info, io.BytesIO(content))
+            if isinstance(content, str):
+                info.type, info.linkname = tarfile.SYMTYPE, content
+                tar.addfile(info)
+            else:
+                info.size = len(content)
+                tar.addfile(info, io.BytesIO(content))
 
 
 @pytest.fixture()
@@ -53,7 +58,7 @@ def restore(tmp_path):
         for name, content in files.items():
             (root / volume / name).write_bytes(content)
 
-    def run(job: dict[str, bytes], *args: str):
+    def run(job: dict[str, bytes | str], *args: str):
         _tar(tmp_path / "job.tar", job)
         _tar(tmp_path / "auth.tar", _AUTH)
         archive = tmp_path / "backup.tgz"
@@ -87,6 +92,7 @@ def test_the_same_secrets_are_accepted_in_any_order(restore, names):
         {"job_secret": b"one"},
         {**_JOB, ".job_secret": b"three"},
         {**_JOB, "old/job_secret": b"three"},
+        {**_JOB, "old_job_secret": "job_secret"},  # a link
     ],
 )
 def test_different_secrets_are_refused_and_kept(restore, job):
