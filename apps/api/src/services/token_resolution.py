@@ -124,8 +124,8 @@ def _github_app_configured() -> bool:
 def _caller_is_workspace_admin(db: Session) -> bool | None:
     """Whether the authenticated caller is a workspace admin; None outside an authenticated request.
 
-    Saving a token is workspace-admin-only, so only a workspace admin has a Settings form to add a
-    personal access token. Anyone else is told to ask a workspace admin instead.
+    Saving a token is workspace-admin-only, and a saved token is only used for a workspace-admin caller, so
+    anyone else is never told to add one.
     """
     user_id = session_user_id(db)
     if user_id is None:
@@ -151,13 +151,15 @@ def _no_token_error(
         )
     install_hint = "Install the GitHub App" if personal else "Install the GitHub App for this organization"
     if caller_is_workspace_admin is False:
-        # Only a workspace admin can add a personal access token in Settings, and a saved token is
-        # only used for a workspace-admin caller -- so telling a member to "add a token" (their own
-        # or via an admin) would not unblock them. The GitHub App is what a member can rely on.
-        install_target = "this personal account" if personal else "this organization"
+        # Installing the App is not a workspace-admin action: a personal account's owner installs it themselves,
+        # an organization needs one of its owners.
+        remedy = (
+            "Install the GitHub App for this personal account."
+            if personal
+            else "Ask an organization owner to install the GitHub App for this organization."
+        )
         return NoGitHubTokenAvailable(
-            f"No GitHub App installation found for '{account_login}' and no token was provided. "
-            f"Ask a workspace admin to install the GitHub App for {install_target}."
+            f"No GitHub App installation found for '{account_login}' and no token was provided. {remedy}"
         )
     return NoGitHubTokenAvailable(
         f"No GitHub App installation found for '{account_login}' and no token was provided. "

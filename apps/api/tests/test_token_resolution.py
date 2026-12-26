@@ -324,7 +324,7 @@ def test_non_admin_member_error_does_not_point_at_settings(db, app_configured):
     message = str(exc_info.value)
     assert "Settings" not in message
     assert "personal access token" not in message
-    assert "install the GitHub App" in message
+    assert "Ask an organization owner to install the GitHub App" in message
 
 
 def test_workspace_admin_error_still_points_at_settings(db, app_configured):
@@ -345,7 +345,6 @@ def test_personal_account_error_for_non_admin_does_not_point_at_settings(db, app
     message = str(exc_info.value)
     assert "Settings" not in message
     assert "personal access token" not in message
-    assert "install the GitHub App" in message
-    # A personal account is not an organization, so the hint must not say "this organization".
-    assert "this organization" not in message
-    assert "this personal account" in message
+    # Whoever owns a personal account installs the App themselves; there is no admin to ask.
+    assert "Install the GitHub App for this personal account." in message
+    assert "admin" not in message and "organization" not in message
