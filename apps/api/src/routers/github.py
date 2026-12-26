@@ -215,7 +215,11 @@ def _fetch_events_from_repo_events(
             )
             if retained_oldest is not None and retained_oldest.tzinfo is None:
                 retained_oldest = retained_oldest.replace(tzinfo=timezone.utc)
-        if starts_before_cutoff and (retained_oldest is None or retained_oldest >= cutoff):
+        # Only an event older than the window proves the window survived. Between sweeps a row can age past the
+        # cutoff while still being newer than a wholly purged week.
+        if starts_before_cutoff and (
+            since is None or retained_oldest is None or retained_oldest >= _day_start(since)
+        ):
             note = "before_retention"
         elif not events:
             bots = db.query(RepoEvent.id).filter(RepoEvent.tenant_id == tenant_id, RepoEvent.actor.like("%[bot]"))

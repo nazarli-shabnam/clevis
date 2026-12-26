@@ -748,3 +748,22 @@ def test_a_survivor_after_the_retention_cutoff_still_flags_the_week(
 
     assert len(resp.json()["events"]) == 1
     assert resp.json()["window_note"] == "before_retention"
+
+
+def test_a_row_that_aged_past_the_cutoff_between_sweeps_does_not_clear_a_purged_week(
+    events_client, db, acme_org_with_installation
+):
+    from src.services.retention_sweep import REPO_EVENTS, retention_days
+
+    cutoff = datetime.now(timezone.utc) - timedelta(days=retention_days(REPO_EVENTS))
+    _insert_repo_event(
+        db, acme_org_with_installation.tenant_id, delivery_id="aged", event_type="push",
+        actor="alice", repo="acme/api", summary="pushed", occurred_at=cutoff - timedelta(hours=3),
+    )
+    until = cutoff.date() - timedelta(days=3)
+
+    resp = events_client.post(
+        "/github/orgs/acme/events", json={"since": (until - timedelta(days=6)).isoformat(), "until": until.isoformat()}
+    )
+
+    assert resp.json()["events"] == [] and resp.json()["window_note"] == "before_retention"
