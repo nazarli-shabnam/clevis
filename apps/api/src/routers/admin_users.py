@@ -224,7 +224,7 @@ def make_workspace_admin(
     if granted:
         security_notice.queue(background, user, "workspace_admin_granted", request)
     if body.demote_self:
-        security_notice.queue(background, me, "workspace_admin_removed", request)
+        security_notice.queue(background, me, "workspace_admin_removed", request, own_action=True)
     return {"ok": True, "demoted_self": body.demote_self}
 
 
