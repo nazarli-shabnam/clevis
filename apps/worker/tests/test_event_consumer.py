@@ -1,11 +1,14 @@
 """Tests for the webhook_events Redis Streams consumer."""
 
 import json
+import threading
 import time
 import uuid
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
+
+import os
 
 import psycopg
 import pytest
@@ -19,6 +22,13 @@ from _crypto import encrypt_job_token
 from config import settings
 
 _DB_URL = settings.database_url.get_secret_value().replace("postgresql+psycopg://", "postgresql://")
+
+
+def _purge_audit_logs(where, params):
+    """Audit rows are append-only for the runtime roles (0122), so cleanup connects as the owner."""
+    url = os.environ.get("TEST_OWNER_DATABASE_URL", _DB_URL).replace("+psycopg", "")
+    with psycopg.connect(url, autocommit=True) as conn:
+        conn.execute(f"DELETE FROM audit_logs WHERE {where}", params)
 
 
 @pytest.fixture()
@@ -108,6 +118,12 @@ def _make_delivery(conn, state, *, tenant_id, delivery_id, event_type, payload: 
     conn.commit()
     state["delivery_ids"].append(row_id)
     return row_id
+
+
+def _drop_info(conn, row_id):
+    with conn.cursor() as cur:
+        cur.execute("SELECT status, drop_reason, drop_error FROM webhook_deliveries WHERE id = %s", (row_id,))
+        return cur.fetchone()
 
 
 def _entry_fields(row_id: int, event_type: str, tenant_id: int) -> dict:
@@ -723,6 +739,7 @@ def test_security_alert_with_missing_alert_number_is_dropped_not_crashed(pg_conn
     with conn.cursor() as cur:
         cur.execute("SELECT status FROM webhook_deliveries WHERE id = %s", (row_id,))
         assert cur.fetchone()[0] == "dropped"
+        assert _drop_info(conn, row_id) == ("dropped", "missing_fields", "No repository.full_name or alert.number")
 
 
 def test_unknown_stream_entry_missing_delivery_row_id_is_dropped_not_crashed(pg_conn):
@@ -904,9 +921,9 @@ def test_organization_member_removed_revokes_github_sourced_membership_only(pg_c
         with conn.cursor() as cur:
             cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
             cur.execute("DELETE FROM memberships WHERE user_id = ANY(%s)", (user_ids,))
-            cur.execute("DELETE FROM audit_logs WHERE action = 'membership.github_revoked' AND target IN ('revoke-gh', 'revoke-inv')")
             cur.execute("DELETE FROM users WHERE id = ANY(%s)", (user_ids,))
         conn.commit()
+        _purge_audit_logs("action = 'membership.github_revoked' AND target IN ('revoke-gh', 'revoke-inv')", ())
 
 
 def test_organization_member_invited_is_a_noop_for_org_members(pg_conn, tenant_id):
@@ -1110,6 +1127,7 @@ def test_member_event_with_missing_login_is_dropped_not_crashed(pg_conn, tenant_
     with conn.cursor() as cur:
         cur.execute("SELECT status FROM webhook_deliveries WHERE id = %s", (row_id,))
         assert cur.fetchone()[0] == "dropped"
+    assert _drop_info(conn, row_id) == ("dropped", "missing_fields", "No repository.full_name or member.login")
 
 
 def test_organization_member_added_with_missing_login_is_dropped_not_crashed(pg_conn, tenant_id):
@@ -1259,6 +1277,7 @@ def test_process_entry_drops_malformed_json_payload(pg_conn, tenant_id, initial_
     with conn.cursor() as cur:
         cur.execute("SELECT status FROM webhook_deliveries WHERE id = %s", (row_id,))
         assert cur.fetchone()[0] == "dropped"
+    assert _drop_info(conn, row_id) == ("dropped", "malformed_payload", "The stored body is not valid JSON")
 
 
 def test_process_entry_drops_payload_missing_repository(pg_conn, tenant_id):
@@ -1315,6 +1334,22 @@ def test_touch_heartbeat_swallows_oserror(monkeypatch):
     event_consumer._touch_heartbeat()  # must not raise
 
 
+def test_remember_error_caps_and_redacts(monkeypatch):
+    monkeypatch.setattr(event_consumer, "_LAST_ERRORS_MAX", 2)
+    event_consumer._last_errors.clear()
+    token = "ghp_" + "a" * 36
+    try:
+        event_consumer._remember_error("1-0", RuntimeError("first failure"))
+        event_consumer._remember_error("2-0", RuntimeError("second failure"))
+        event_consumer._remember_error("3-0", RuntimeError(f"third failure with {token}"))
+
+        assert list(event_consumer._last_errors) == ["2-0", "3-0"]
+        assert token not in event_consumer._last_errors["3-0"]
+        assert "[redacted]" in event_consumer._last_errors["3-0"]
+    finally:
+        event_consumer._last_errors.clear()
+
+
 def test_sweep_pending_with_nothing_pending_is_a_noop(pg_conn, redis_client):
     conn, _state = pg_conn
     event_consumer._ensure_group(redis_client)
@@ -1346,6 +1381,7 @@ def test_sweep_pending_drops_entries_past_max_delivery_attempts(pg_conn, tenant_
     with conn.cursor() as cur:
         cur.execute("SELECT status FROM webhook_deliveries WHERE id = %s", (row_id,))
         assert cur.fetchone()[0] == "dropped"
+    assert _drop_info(conn, row_id)[1] == "delivery_attempts_exceeded"
 
 
 def test_sweep_pending_logs_and_continues_when_claimed_entry_processing_raises(pg_conn, tenant_id, redis_client, monkeypatch):
@@ -1744,7 +1780,7 @@ def test_sweep_pages_past_a_first_page_made_only_of_waiting_entries(pg_conn, red
         event_consumer._sweep_pending(conn, redis_client)
     finally:
         event_consumer._deferred.clear()
-    assert mins == ["-", "(100-0"]
+    assert mins == ["-", "(100-0", "500-0"]  # the last one re-checks the entry about to be dropped
     assert [d[2] for d in dropped] == ["500-0"]
 
 
@@ -1884,6 +1920,8 @@ def test_a_poison_deferred_head_is_dropped_after_the_attempt_limit_and_the_next_
     with conn.cursor() as cur:
         cur.execute("SELECT status FROM webhook_deliveries WHERE id = %s", (head_row,))
         assert cur.fetchone() == ("dropped",)
+    status, reason, error = _drop_info(conn, head_row)
+    assert (status, reason) == ("dropped", "too_many_failures") and "poison" in error
 
 
 def test_a_webhook_received_during_the_roster_fetch_is_stamped_after_the_snapshot_time(pg_conn, tenant_id):
@@ -2143,3 +2181,22 @@ def test_normalize_security_alert_without_number_returns_none():
     )
 
     assert normalized is None
+
+
+def test_an_entry_published_before_the_reprocess_commits_is_processed_not_skipped(pg_conn, tenant_id):
+    # The API adds the stream entry while it still holds the row lock and the row still reads 'dropped'.
+    conn, state = pg_conn
+    payload = {"repository": {"full_name": "acme/widgets"}, "sender": {"login": "octocat", "avatar_url": ""}, "ref_type": "tag", "ref": "v1"}
+    row_id = _make_delivery(conn, state, tenant_id=tenant_id, delivery_id=f"d-reprocess-{uuid.uuid4().hex}", event_type="create", payload=payload)
+    with conn.cursor() as cur:
+        cur.execute("UPDATE webhook_deliveries SET status = 'dropped' WHERE id = %s", (row_id,))
+    conn.commit()
+
+    with psycopg.connect(event_consumer._DB_URL) as api_conn:
+        api_conn.execute("UPDATE webhook_deliveries SET status = 'queued' WHERE id = %s", (row_id,))
+        commit = threading.Timer(1.0, api_conn.commit)
+        commit.start()
+        event_consumer._process_entry(conn, _FakeRedis(), "1-0", _entry_fields(row_id, "create", tenant_id))
+        commit.join()
+
+    assert _drop_info(conn, row_id)[0] == "processed"

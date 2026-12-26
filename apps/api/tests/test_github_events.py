@@ -452,3 +452,59 @@ def test_events_falls_back_to_live_github_when_no_installation_is_connected(even
 def test_org_feed_inputs_out_of_range_are_rejected_with_422(events_client, path, field, bad):
     resp = events_client.post(f"/github/orgs/acme/{path}", json={field: bad})
     assert resp.status_code == 422
+
+
+# A heatmap week drills down to its events (#1286): since/until are inclusive UTC days.
+
+
+def test_events_from_repo_events_can_be_limited_to_a_window(events_client, db, acme_org_with_installation):
+    tenant = acme_org_with_installation.tenant_id
+    for delivery, at in [
+        ("before", datetime(2026, 11, 7, 23, 59, tzinfo=timezone.utc)),
+        ("first", datetime(2026, 11, 8, 0, 0, tzinfo=timezone.utc)),
+        ("last", datetime(2026, 11, 14, 23, 59, tzinfo=timezone.utc)),
+        ("after", datetime(2026, 11, 15, 0, 0, tzinfo=timezone.utc)),
+    ]:
+        _insert_repo_event(
+            db, tenant, delivery_id=delivery, event_type="push", actor="alice", repo="acme/api", summary=delivery, occurred_at=at
+        )
+
+    resp = events_client.post("/github/orgs/acme/events", json={"since": "2026-11-08", "until": "2026-11-14"})
+
+    assert resp.status_code == 200
+    assert [e["summary"] for e in resp.json()["events"]] == ["last", "first"]
+
+
+def test_a_quiet_window_is_an_empty_answer_not_a_fall_through_to_live_github(events_client, acme_org_with_installation):
+    with patch("src.routers.github.GitHubClient") as mock_client:
+        resp = events_client.post("/github/orgs/acme/events", json={"since": "2020-01-01", "until": "2020-01-07"})
+
+    assert resp.status_code == 200 and resp.json()["events"] == []
+    mock_client.assert_not_called()
+
+
+def test_a_window_narrows_the_live_github_events_too(events_client, acme_org):
+    old = {**_PUSH_EVENT, "id": "99", "created_at": "2020-01-01T00:00:00Z"}
+    with patch("src.routers.github.GitHubClient") as mock_client:
+        mock_client.return_value.request.return_value = [_PUSH_EVENT, old]
+        resp = events_client.post(
+            "/github/orgs/acme/events",
+            json={"token": "ghp_testtoken123456789012345678901234", "since": "2020-01-01", "until": "2020-01-31"},
+        )
+
+    assert [e["id"] for e in resp.json()["events"]] == ["99"]
+    # The window is applied after the call, so GitHub is asked exactly as for an unwindowed read.
+    mock_client.return_value.request.assert_called_once_with("GET", "/orgs/acme/events", params={"per_page": 30})
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"since": "2026-11-10", "until": "2026-11-09"},
+        {"since": "2026-01-01", "until": "2026-12-31"},
+        {"since": "not-a-date"},
+    ],
+)
+def test_an_invalid_window_is_rejected(events_client, acme_org, body):
+    assert events_client.post("/github/orgs/acme/events", json=body).status_code == 422
+

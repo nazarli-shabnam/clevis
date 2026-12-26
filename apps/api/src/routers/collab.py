@@ -134,6 +134,8 @@ def list_members(
     db: Session = Depends(get_db),
     x_github_token: str | None = Header(default=None),
 ):
+    # 2FA status is for admins: GitHub shows it only to owners, and a Clevis member need not be one.
+    is_admin = ctx.membership.role == "admin"
     if _org_members_synced(db, ctx):
         rows = _ingested_org_members(db, ctx.org.tenant_id, role)
         members = [
@@ -144,7 +146,7 @@ def list_members(
                 # Not captured by ingestion (org_members has no site_admin column); the live
                 # path below still reports it accurately for an unconnected org.
                 site_admin=False,
-                two_factor_enabled=r.two_factor_enabled,
+                two_factor_enabled=r.two_factor_enabled if is_admin else None,
             )
             for r in rows
         ]
@@ -179,8 +181,10 @@ def list_members(
 
     # Best-effort: the 2FA overlay is optional context on the already-succeeded member
     # list, so a failure here degrades to "unavailable" rather than failing the response.
-    two_factor_overlay_available = True
+    two_factor_overlay_available = is_admin
     try:
+        if not is_admin:
+            return OrgMembersResponse(org=org_login, members=members, two_factor_overlay_available=False)
         no_2fa_raw = client.request_paginated(f"/orgs/{org_login}/members", params={"filter": "2fa_disabled"})
         no_2fa_logins = {m["login"] for m in no_2fa_raw}
         for member in members:
@@ -215,22 +219,32 @@ def list_outside_collaborators(
     repos_scanned = len(scanned_repos)
 
     repos_by_login: dict[str, list[str]] = {c["login"]: [] for c in outside_raw}
-    try:
-        with ThreadPoolExecutor(max_workers=5) as pool:
-            futures = {
-                pool.submit(
-                    client.request_paginated,
-                    f"/repos/{org_login}/{repo['name']}/collaborators",
-                    params={"affiliation": "outside"},
-                ): repo["name"]
-                for repo in scanned_repos
-            }
-            for future, repo_name in futures.items():
-                for collab in future.result():
-                    if collab["login"] in repos_by_login:
-                        repos_by_login[collab["login"]].append(f"{org_login}/{repo_name}")
-    except (httpx.HTTPStatusError, httpx.RequestError) as exc:
-        raise _github_error(exc) from exc
+    # One repo the token cannot read must not hide the whole list: like permission_audit, record the repo in
+    # repos_failed and fail only when none could be read.
+    repos_failed: list[str] = []
+    last_error: httpx.HTTPStatusError | httpx.RequestError | None = None
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        futures = {
+            pool.submit(
+                client.request_paginated,
+                f"/repos/{org_login}/{repo['name']}/collaborators",
+                params={"affiliation": "outside"},
+            ): repo["name"]
+            for repo in scanned_repos
+        }
+        for future, repo_name in futures.items():
+            try:
+                collabs = future.result()
+            except (httpx.HTTPStatusError, httpx.RequestError) as exc:
+                repos_failed.append(repo_name)
+                if last_error is None:  # report the first failure, as before the per-repo tolerance
+                    last_error = exc
+                continue
+            for collab in collabs:
+                if collab["login"] in repos_by_login:
+                    repos_by_login[collab["login"]].append(f"{org_login}/{repo_name}")
+    if last_error is not None and len(repos_failed) == len(scanned_repos):
+        raise _github_error(last_error) from last_error
 
     collaborators = [
         OutsideCollaborator(
@@ -247,6 +261,7 @@ def list_outside_collaborators(
         repos_scanned=repos_scanned,
         repos_total=repos_total,
         repos_total_capped=repos_total >= _MAX_REPOS_LISTED,
+        repos_failed=repos_failed,
     )
 
 

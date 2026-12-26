@@ -26,17 +26,20 @@ from src.core.auth import (
     SETUP_LOCK_KEY,
     UserOut,
     clear_session_cookie,
+    current_session_claims,
     current_session_id,
+    decode_access_token,
     require_auth,
     require_workspace_admin,
     revoke_presented_tokens,
+    set_session_cookie,
     start_session,
 )
 from src.core.config import settings
 from src.core.db import Org, Tenant, User, get_db, set_session_tenant, set_session_user
 from src.core.rate_limit import check_account_rate_limit, rate_limit
 from src.repositories import audit_repo, invitation_repo, session_repo, tenant_repo
-from src.services import account_deletion, auth_audit, email_change, github_app, github_oauth, mfa, password_reset
+from src.services import account_deletion, auth_audit, email_change, github_app, github_oauth, mfa, password_reset, security_notice
 from src.services.email import (
     EmailNotConfigured,
     is_configured as smtp_configured,
@@ -157,6 +160,7 @@ class ChangeEmailRequest(BaseModel):
 
 class ConfirmEmailChangeRequest(BaseModel):
     token: str = Field(max_length=2000)
+    password: _Password
 
 
 class DeleteAccountRequest(BaseModel):
@@ -213,10 +217,13 @@ class MeResponse(BaseModel):
     # False for a GitHub-only account: change-password / change-email can only fail for it (the UI hides them).
     has_password: bool = True
     mfa_enabled: bool = False
+    # Whether a sign-in from a device the account has not used before is emailed to it.
+    notify_new_device: bool = True
 
 
 class PatchMeRequest(BaseModel):
     name: str | None = None
+    notify_new_device: bool | None = None
 
     @field_validator("name", mode="before")
     @classmethod
@@ -334,6 +341,8 @@ def setup(body: SetupRequest, request: Request, db: Session = Depends(get_db)):
     db.commit()
     db.refresh(user)
     token = start_session(db, request, user)
+    # A sign-in like any other: without its row the next device would have nothing to be compared with.
+    auth_audit.record(db, user, "auth.login", request=request, extra={"method": "setup"})
     return {"access_token": token, "user": UserOut(id=user.id, email=user.email, name=user.name, is_workspace_admin=user.is_workspace_admin)}
 
 
@@ -408,6 +417,7 @@ def register(body: RegisterRequest, request: Request, db: Session = Depends(get_
         # worth anything if the account is unusable until the mailbox owner follows the emailed link.
         return {"verification_required": True, "email": user.email}
     token = start_session(db, request, user)
+    auth_audit.record(db, user, "auth.login", request=request, extra={"method": "register"})
     return {
         "access_token": token,
         "user": UserOut(id=user.id, email=user.email, name=user.name, is_workspace_admin=user.is_workspace_admin),
@@ -434,7 +444,7 @@ def verify_email(body: VerifyEmailRequest, request: Request, db: Session = Depen
     user.password_hash = _hash_password(body.password)
     user.token_version += 1
     session_repo.forget_all(db, user.id)
-    unlinked = _drop_unproven_github_link(user)
+    unlinked = _drop_unproven_github_link(db, user)
     user.email_verified = True
     user.email_verify_token = None
     user.email_verify_token_expires_at = None
@@ -463,6 +473,11 @@ def admin_verify_email(
         raise HTTPException(status_code=404, detail="No account with that email")
     if user.email_verified:
         return {"ok": True, "already_verified": True}
+    unlinked = _drop_unproven_github_link(db, user)
+    if unlinked:
+        # Whoever linked that identity may be signed in through it.
+        user.token_version += 1
+        session_repo.forget_all(db, user.id)
     user.email_verified = True
     user.email_verify_token = None
     user.email_verify_token_expires_at = None
@@ -470,7 +485,7 @@ def admin_verify_email(
     # config.update is): this is an instance-level action.
     try:
         audit_repo.write(
-            db, admin.email, "user.email_verified_by_admin", user.email, {"user_id": user.id},
+            db, admin.email, "user.email_verified_by_admin", user.email, {"user_id": user.id, **(unlinked or {})},
             tenant_id=tenant_repo.ensure_personal_tenant(db, admin.id, commit=False).id, commit=False,
         )
         db.commit()
@@ -480,14 +495,45 @@ def admin_verify_email(
     return {"ok": True}
 
 
-def _drop_unproven_github_link(user: User) -> dict | None:
-    """Call before an account that was unverified becomes verified through its mailbox (verification link, password
-    reset, email change). Anyone can register someone else's address and link their own GitHub identity to that
-    row (#1383); once the mailbox owner takes the account over, that identity must not keep signing in to it.
-    Returns an audit payload when a link was removed, else None. A verified account keeps its link."""
+def _drop_unproven_github_link(db: Session, user: User) -> dict | None:
+    """Call before an account that was unverified is taken over by the owner of its address (verification link,
+    password reset, email change, admin verify, operator CLI). Anyone can register someone else's address and
+    link their own GitHub identity to that row (#1383); once the real owner has the account, neither that
+    identity nor the org memberships it granted may stay. Returns an audit payload when a link was removed,
+    else None. A verified account keeps its link.
+
+    An org that would be left without an admin keeps the row, as ``invite`` so another admin (or the holder)
+    can manage it: GitHub can no longer match it."""
     if user.email_verified or user.github_user_id is None:
         return None
-    dropped = {"github_unlinked": user.github_login}
+    # Only the RLS self-access setting, not set_session_user: in the admin path the session stays the admin's.
+    db.execute(text(f"SET LOCAL app.user_id = {int(user.id)}"))
+    removed, kept = [], []
+    for org, membership in tenant_repo.list_org_memberships_for_user(db, user.id):
+        if membership.source != "github":
+            continue
+        db.execute(text(f"SET LOCAL app.tenant_id = {int(org.tenant_id)}"))
+        # Admin set first, then the row (the order removals use), and decide from what is locked: a GitHub
+        # sign-in can promote it meanwhile.
+        admins = tenant_repo.count_admins_locked(db, org.tenant_id)
+        membership = tenant_repo.get_membership(db, org.tenant_id, user.id, for_update=True)
+        if membership is None or membership.source != "github":
+            continue
+        previous_role = membership.role
+        if previous_role == "admin" and admins <= 1:
+            membership.source = "invite"
+            db.flush()
+            kept.append(org.github_login)
+        else:
+            tenant_repo.delete_membership(db, org.tenant_id, user.id, commit=False)
+            removed.append(org.github_login)
+        audit_repo.write(
+            db, user.email, "membership.github_unlinked", org.github_login,
+            {"user_id": user.id, "previous_role": previous_role, "source": "github",
+             "kept_as_invite": org.github_login in kept},
+            tenant_id=org.tenant_id, commit=False,
+        )
+    dropped = {"github_unlinked": user.github_login, "memberships_removed": removed, "memberships_kept": kept}
     user.github_user_id = None
     user.github_login = None
     user.avatar_url = None
@@ -526,7 +572,7 @@ def forgot_password(body: ForgotPasswordRequest, background: BackgroundTasks, db
 
 
 @router.post("/reset-password", response_model=VerifyEmailResponse, dependencies=[Depends(rate_limit())])
-def reset_password(body: ResetPasswordRequest, request: Request, db: Session = Depends(get_db)):
+def reset_password(body: ResetPasswordRequest, request: Request, background: BackgroundTasks, db: Session = Depends(get_db)):
     """Set a new password with the emailed token. The token stops working once it is used (the password hash it
     was issued against has changed), every existing session is signed out, and, because the link reached the
     mailbox, the email is marked verified."""
@@ -553,7 +599,7 @@ def reset_password(body: ResetPasswordRequest, request: Request, db: Session = D
     _check_new_password(body.password)
     user.password_hash = _hash_password(body.password)
     user.token_version += 1
-    unlinked = _drop_unproven_github_link(user)
+    unlinked = _drop_unproven_github_link(db, user)
     user.email_verified = True
     user.email_verify_token = None
     user.email_verify_token_expires_at = None
@@ -564,6 +610,7 @@ def reset_password(body: ResetPasswordRequest, request: Request, db: Session = D
         request=request, extra=unlinked, commit=False,
     )
     db.commit()
+    security_notice.queue(background, user, "password_reset", request)
     return {"ok": True}
 
 
@@ -672,6 +719,7 @@ def unlink_github(
 def change_password(
     body: ChangePasswordRequest,
     request: Request,
+    background: BackgroundTasks,
     current_user: UserOut = Depends(require_auth),
     db: Session = Depends(get_db),
 ):
@@ -696,6 +744,7 @@ def change_password(
     auth_audit.record(db, user, "auth.password_changed", request=request, commit=False)
     db.commit()
     db.refresh(user)
+    security_notice.queue(background, user, "password_changed", request)
     token = start_session(db, request, user)
     return {
         "access_token": token,
@@ -704,10 +753,10 @@ def change_password(
     }
 
 
-def _send_email_change_email(to_email: str, token: str) -> None:
+def _send_email_change_email(to_email: str, token: str, account_email: str) -> None:
     """Runs after the response. Never raises (the link is built here so an empty CORS_ORIGINS cannot fail the request)."""
     try:
-        send_email_change_email(to_email, f"{settings.cors_origins[0]}/confirm-email-change?token={token}")
+        send_email_change_email(to_email, f"{settings.cors_origins[0]}/confirm-email-change?token={token}", account_email)
     except EmailNotConfigured:
         logger.warning("SMTP not configured -- cannot send an email-change confirmation to %s", to_email)
     except Exception:
@@ -755,7 +804,7 @@ def request_email_change(
     if holder is not None and not account_deletion.is_unclaimed_registration(holder):
         raise HTTPException(status_code=409, detail="An account with this email already exists")
     token = email_change.make_token(user, new_email)
-    background.add_task(_send_email_change_email, new_email, token)
+    background.add_task(_send_email_change_email, new_email, token, user.email)
     return {"ok": True}
 
 
@@ -763,7 +812,9 @@ def request_email_change(
 def confirm_email_change(
     body: ConfirmEmailChangeRequest, request: Request, background: BackgroundTasks, db: Session = Depends(get_db)
 ):
-    """Apply a confirmed email change. The link reached the new mailbox, so the address is verified; every
+    """Apply a confirmed email change. Takes the link *and* the account's password: the link proves the new
+    mailbox, the password proves the person opening it is the one who asked, so a stranger who only opens an
+    unsolicited link cannot hand the requester an account verified as them. Every
     session is signed out (the session tokens carry the old address), and the link works once. The old address
     is told afterwards, so an owner whose account was moved by someone else hears of it."""
     invalid = HTTPException(status_code=400, detail="This confirmation link is invalid or has expired")
@@ -774,6 +825,9 @@ def confirm_email_change(
     user = db.query(User).filter(User.id == user_id).with_for_update().first()
     if user is None or not email_change.matches_current_state(fingerprint, user):
         raise invalid
+    check_account_rate_limit(f"confirm-email-change:{user.id}")
+    if not user.password_hash or not _verify_password(body.password, user.password_hash):
+        raise HTTPException(status_code=400, detail="Password is incorrect")
     replaced_user_id: int | None = None
     holder = db.query(User).filter(func.lower(User.email) == new_email, User.id != user.id).with_for_update().first()
     if holder is not None:
@@ -789,6 +843,7 @@ def confirm_email_change(
             db.rollback()
             raise HTTPException(status_code=409, detail="An account with this email already exists") from None
     old_email = user.email
+    unlinked = _drop_unproven_github_link(db, user)
     user.email = new_email
     user.email_verified = True
     user.email_verify_token = None
@@ -798,7 +853,7 @@ def confirm_email_change(
     # Under the old address, so the account's history is not split at the change (from/to are in the payload).
     auth_audit.record(
         db, user, "auth.email_changed", request=request,
-        extra={"from": old_email, "to": new_email}, commit=False, email=old_email,
+        extra={"from": old_email, "to": new_email, **(unlinked or {})}, commit=False, email=old_email,
     )
     if replaced_user_id is not None:
         auth_audit.record(db, user, "auth.unverified_registration_replaced", extra={"replaced_user_id": replaced_user_id}, commit=False)
@@ -906,7 +961,7 @@ def logout(
 
 
 @router.post("/login", response_model=TokenResponse, dependencies=[Depends(rate_limit())])
-def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
+def login(body: LoginRequest, request: Request, background: BackgroundTasks, db: Session = Depends(get_db)):
     """Returns a JWT on valid credentials. Always returns 401 on failure (no field leaking)."""
     # Per-account limit in addition to the per-IP one -- catches credential stuffing
     # spread across many source IPs targeting one victim.
@@ -928,6 +983,8 @@ def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
         # Only reached with the right password. A password reset or email change never gets around this: both
         # leave the second factor in place and neither starts a session.
         mfa.check_second_factor(db, request, user, body.code)
+    # Before this sign-in's own audit row exists, so the device is compared with the earlier ones.
+    security_notice.queue_if_new_device(db, background, user, request)
     token = start_session(db, request, user)
     auth_audit.record(db, user, "auth.login", request=request, extra={"method": "password"})
     return {
@@ -961,6 +1018,8 @@ def patch_me(
     # An omitted name leaves it alone; null or blank clears it.
     if "name" in body.model_fields_set:
         user.name = body.name
+    if body.notify_new_device is not None:
+        user.notify_new_device = body.notify_new_device
     db.commit()
     db.refresh(user)
     return user
@@ -969,6 +1028,7 @@ def patch_me(
 @router.post("/me/revoke-sessions")
 def revoke_sessions(
     request: Request,
+    background: BackgroundTasks,
     current_user: UserOut = Depends(require_auth),
     db: Session = Depends(get_db),
 ):
@@ -984,7 +1044,68 @@ def revoke_sessions(
     # Committed with the revoke, so a signed-out-everywhere account always has its row.
     auth_audit.record(db, user, "auth.sessions_revoked_all", request=request, commit=False)
     db.commit()
+    security_notice.queue(background, user, "sessions_revoked_all", request)
     return {"ok": True}
+
+
+def _belongs_to(token: str | None, user_id: int) -> bool:
+    """Whether ``token`` is a valid session JWT of this user (a browser can carry another account's cookie)."""
+    if not token:
+        return False
+    try:
+        return decode_access_token(token).get("sub") == str(user_id)
+    except HTTPException:
+        return False
+
+
+class RevokeOthersResponse(TokenResponse):
+    # Sessions Clevis had a record of, other than this one, that were ended. Sessions started before sessions were
+    # recorded are ended too but cannot be counted.
+    signed_out: int
+
+
+@router.post("/me/revoke-other-sessions", response_model=RevokeOthersResponse, dependencies=[Depends(rate_limit())])
+def revoke_other_sessions(
+    request: Request,
+    response: Response,
+    current_user: UserOut = Depends(require_auth),
+    current_id: str | None = Depends(current_session_id),
+    claims: dict = Depends(current_session_claims),
+    db: Session = Depends(get_db),
+):
+    """Sign out every device except this one (#1603). Like a password change, it bumps ``token_version`` so every
+    token ends, including sessions that were never recorded, and hands the caller a fresh token so this device stays
+    signed in. Revoking the listed sessions one by one would leave unrecorded ones valid."""
+    # Locked and refreshed for the same reason as revoke_sessions: the bump is read-modify-write.
+    user = db.query(User).filter(User.id == current_user.id).with_for_update().populate_existing().first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    # require_auth read the version without the lock: a revocation committed since then must win, or this request
+    # would hand a just-revoked (possibly stolen) token a fresh one.
+    if claims.get("token_version", 0) != user.token_version:
+        raise HTTPException(status_code=401, detail="Session revoked")
+    others = sum(1 for s in session_repo.list_active(db, user.id) if s.jti != current_id)
+    user.token_version = version = user.token_version + 1
+    session_repo.forget_all(db, user.id)
+    auth_audit.record(
+        db, user, "auth.sessions_revoked_others", request=request, extra={"count": others}, commit=False
+    )
+    db.commit()
+    db.refresh(user)
+    # Issued for the version committed above, not the one just read back: a sign-out-all landing in between must
+    # also end this token.
+    token = start_session(db, request, user, token_version=version)
+    if _belongs_to(request.cookies.get(SESSION_COOKIE_NAME), user.id):
+        # A browser signed in through GitHub holds its token in a cookie, which the bump just ended.
+        set_session_cookie(response, token)
+    return RevokeOthersResponse(
+        access_token=token,
+        user=UserOut(
+            id=user.id, email=user.email, name=user.name, is_workspace_admin=user.is_workspace_admin,
+            github_login=user.github_login,
+        ),
+        signed_out=others,
+    )
 
 
 class SessionOut(BaseModel):

@@ -9,6 +9,7 @@ from unittest.mock import patch
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 from src.core.coded_errors import CodedHTTPException, coded_http_exception_handler
@@ -951,3 +952,129 @@ def test_invitation_lifetime_follows_the_instance_setting_clamped(db, acme_org, 
         reissued_for = invitation.expires_at - datetime.now(timezone.utc)
     for span in (issued_for, reissued_for):
         assert timedelta(days=expected_days, minutes=-1) < span <= timedelta(days=expected_days)
+
+
+def test_an_invitation_can_grant_admin_and_accepting_applies_it(db, acme_org):
+    created = _client(db, acme_org["admin"]).post(
+        "/orgs/acme/invitations", json={"email": "bob@acme.com", "role": "admin"}
+    ).json()
+    assert created["invitation"]["role"] == "admin"
+    token = created["invite_link"].rsplit("/", 1)[-1]
+
+    resp = _client(db, acme_org["invitee"]).post(f"/invitations/{token}/accept")
+
+    assert resp.json() == {"org_login": "acme", "role": "admin"}
+    assert org_membership_repo.get(db, acme_org["org"].id, acme_org["invitee"].id).role == "admin"
+    listed = _client(db, acme_org["admin"]).get("/orgs/acme/invitations").json()
+    assert [i["role"] for i in listed] == ["admin"]
+
+
+def test_an_invitation_defaults_to_member_and_rejects_unknown_roles(db, acme_org):
+    client = _client(db, acme_org["admin"])
+    assert client.post("/orgs/acme/invitations", json={"email": "bob@acme.com"}).json()["invitation"]["role"] == "member"
+    assert client.post("/orgs/acme/invitations", json={"email": "x@acme.com", "role": "owner"}).status_code == 422
+
+
+def test_the_role_choice_is_audited(db, acme_org):
+    from src.core.db import AuditLog
+
+    _client(db, acme_org["admin"]).post("/orgs/acme/invitations", json={"email": "bob@acme.com", "role": "admin"})
+    row = db.query(AuditLog).filter(AuditLog.action == "invitation.create").one()
+    assert json.loads(row.payload)["role"] == "admin"
+
+
+def test_regenerating_keeps_the_chosen_role(db, acme_org):
+    client = _client(db, acme_org["admin"])
+    created = client.post("/orgs/acme/invitations", json={"email": "bob@acme.com", "role": "admin"}).json()
+    again = client.post(f"/orgs/acme/invitations/{created['invitation']['id']}/regenerate").json()
+    assert again["invitation"]["role"] == "admin"
+
+
+def test_accepting_never_changes_an_existing_membership(db, acme_org):
+    # A pending admin invitation for someone who became a member in the meantime changes nothing.
+    created = _client(db, acme_org["admin"]).post(
+        "/orgs/acme/invitations", json={"email": "bob@acme.com", "role": "admin"}
+    ).json()
+    org_membership_repo.get_or_create(db, org_id=acme_org["org"].id, user_id=acme_org["invitee"].id, role="member")
+    token = created["invite_link"].rsplit("/", 1)[-1]
+
+    resp = _client(db, acme_org["invitee"]).post(f"/invitations/{token}/accept")
+
+    assert resp.json()["role"] == "member"
+
+
+def test_inviting_an_existing_member_says_so_and_creates_nothing(db, acme_org):
+    resp = _client(db, acme_org["admin"]).post("/orgs/acme/invitations", json={"email": "Member@E.com"})
+
+    assert resp.status_code == 409
+    assert "already a member, role member, access via GitHub" in resp.json()["detail"]
+    assert db.query(Invitation).count() == 0
+
+
+def test_the_existing_member_note_names_their_role_and_how_they_got_access(db, acme_org):
+    org_membership_repo.update_role(db, acme_org["org"].id, acme_org["member"].id, "admin")
+    resp = _client(db, acme_org["admin"]).post("/orgs/acme/invitations", json={"email": "member@e.com"})
+    assert "role admin" in resp.json()["detail"]
+
+    org_membership_repo.get_or_create(db, org_id=acme_org["org"].id, user_id=acme_org["invitee"].id, role="member", source="invite")
+    resp = _client(db, acme_org["admin"]).post("/orgs/acme/invitations", json={"email": "bob@acme.com"})
+    assert "access via invitation" in resp.json()["detail"]
+
+
+def test_an_unverified_account_with_access_does_not_block_an_invitation(db, acme_org):
+    ghost = _make_user(db, "ghost@acme.com", email_verified=False)
+    org_membership_repo.get_or_create(db, org_id=acme_org["org"].id, user_id=ghost.id, role="member")
+    resp = _client(db, acme_org["admin"]).post("/orgs/acme/invitations", json={"email": "ghost@acme.com"})
+    assert resp.status_code == 200
+
+
+def test_bulk_invite_reports_existing_members_and_applies_the_role_to_the_rest(db, acme_org):
+    resp = _client(db, acme_org["admin"]).post(
+        "/orgs/acme/invitations/bulk", json={"emails": ["admin@e.com", "bob@acme.com"], "role": "admin"}
+    ).json()["results"]
+
+    assert [r["status"] for r in resp] == ["already_member", "created"]
+    assert resp[0]["detail"] == "already a member, role admin, access via GitHub"
+    assert resp[1]["invitation"]["role"] == "admin"
+    assert db.query(Invitation).count() == 1
+
+
+
+@pytest.mark.parametrize("left", ["removed", "demoted"])
+def test_an_invitation_dies_with_its_senders_admin_role(db, acme_org, left):
+    created = _client(db, acme_org["admin"]).post("/orgs/acme/invitations", json={"email": "bob@acme.com"}).json()
+    token = created["invite_link"].rsplit("/", 1)[-1]
+    org_id, admin_id = acme_org["org"].id, acme_org["admin"].id
+    if left == "removed":
+        org_membership_repo.delete(db, org_id, admin_id)
+    else:
+        org_membership_repo.update_role(db, org_id, admin_id, "member")
+
+    resp = _client(db, acme_org["invitee"]).post(f"/invitations/{token}/accept")
+    assert resp.status_code == 409 and "no longer an admin" in resp.json()["detail"]
+    assert org_membership_repo.get(db, org_id, acme_org["invitee"].id) is None
+
+
+def test_a_reissued_link_belongs_to_the_admin_who_reissued_it(db, acme_org):
+    created = _client(db, acme_org["admin"]).post("/orgs/acme/invitations", json={"email": "bob@acme.com"}).json()
+    other = User(email="second-admin@acme.com", name=None, password_hash=None, is_workspace_admin=False)
+    db.add(other)
+    db.commit()
+    org_membership_repo.get_or_create(db, org_id=acme_org["org"].id, user_id=other.id, role="admin")
+    other_out = UserOut(id=other.id, email=other.email, name=None, is_workspace_admin=False)
+
+    resp = _client(db, other_out).post(f"/orgs/acme/invitations/{created['invitation']['id']}/regenerate")
+
+    assert resp.status_code == 200
+    assert db.query(Invitation).filter(Invitation.id == created["invitation"]["id"]).one().invited_by_user_id == other.id
+
+
+def test_an_invitee_with_no_tenant_context_can_accept(db, acme_org):
+    created = _client(db, acme_org["admin"]).post("/orgs/acme/invitations", json={"email": "bob@acme.com"}).json()
+    # A real accept request starts with no tenant set and only the invitee's own user id.
+    db.info.pop("tenant_id", None)
+    db.execute(text("SELECT set_config('app.tenant_id', '', true)"))
+    db.execute(text("SELECT set_config('app.user_id', :id, true)"), {"id": str(acme_org["invitee"].id)})
+
+    assert _client(db, acme_org["invitee"]).post(f"/invitations/{_token(created)}/accept").status_code == 200
+

@@ -12,7 +12,7 @@ from sqlalchemy import text
 
 from src.core.auth import UserOut, require_auth
 from src.core.db import User, get_db
-from src.repositories import installation_repo, org_membership_repo, org_repo
+from src.repositories import installation_repo, org_membership_repo, org_repo, tenant_repo
 from src.routers.security import router
 
 _USER = UserOut(id=1, email="u@example.com", name=None, is_workspace_admin=False)
@@ -29,7 +29,6 @@ def _make_user(db, email: str) -> UserOut:
     db.commit()
     db.refresh(user)
     return UserOut(id=user.id, email=user.email, name=user.name, is_workspace_admin=False)
-
 
 
 def _set_repos(mock_client, repos):
@@ -53,7 +52,7 @@ def mock_user(db):
 def acme_org_with_installation(db, mock_user):
     """Connected tenant: caller is an org member and the org has an installation_id."""
     org = org_repo.get_or_create(db, github_login="acme")
-    org_membership_repo.get_or_create(db, org_id=org.id, user_id=mock_user.id, role="member")
+    org_membership_repo.get_or_create(db, org_id=org.id, user_id=mock_user.id, role="admin")
     installation_repo.create(
         db, account_login="acme", account_type="Organization", auth_mode="app", installation_id=7, org_id=org.id
     )
@@ -725,7 +724,7 @@ def test_security_matrix_falls_back_to_github_when_caller_lacks_membership(clien
 def test_security_matrix_falls_back_to_github_when_org_has_no_installation(connected_client, db, mock_user):
     """Member of an org with no App installation: _security_connected_tenant returns None."""
     org = org_repo.get_or_create(db, github_login="acme")
-    org_membership_repo.get_or_create(db, org_id=org.id, user_id=mock_user.id, role="member")
+    org_membership_repo.get_or_create(db, org_id=org.id, user_id=mock_user.id, role="admin")
 
     def _request_side_effect(method, path, params=None):
         if path.endswith("/branches/main/protection"):
@@ -1016,3 +1015,11 @@ def test_security_matrix_counts_dependabot_alerts_beyond_the_first_page(client):
     row = resp.json()["repos"][0]
     assert row["dependabot_critical_count"] == 1
     assert not any(p.endswith("/dependabot/alerts") for p in seen)
+
+
+def test_secret_scanning_is_refused_to_a_plain_member(connected_client, db, acme_org_with_installation, mock_user):
+    tenant_repo.upsert_membership(db, acme_org_with_installation.tenant_id, mock_user.id, "member")
+    with patch("src.routers.security.GitHubClient") as mock_client:
+        resp = connected_client.get("/me/repos/acme/api/secret-scanning")
+    assert resp.status_code == 403
+    mock_client.assert_not_called()

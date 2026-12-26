@@ -19,7 +19,7 @@ from typing import Literal
 import httpx
 
 from src.services import api_job_runner, check_remediation
-from src.services.branch_protection_bulk import _REPO_NAME_RE
+from src.services.branch_protection_bulk import _REPO_NAME_RE, RepositoryArchived
 from src.services.check_remediation import RemediationConflict, _get_branch_protection, _preserving_put_body
 from src.services.github_client import GitHubClient
 from src.services.github_paths import quote_branch
@@ -46,9 +46,11 @@ def _force_pushes_allowed(current: dict) -> bool:
 def needs_change(client: GitHubClient, check_id: str, owner: str, repo: str) -> tuple[bool, str]:
     """Whether applying ``check_id`` to ``owner/repo`` would change anything, and a one-line
     description of it. Read-only. Raises ``RemediationConflict`` when the fix could not be applied
-    safely, and lets httpx errors propagate."""
+    safely or the repo is archived, and lets httpx errors propagate."""
     info = client.request("GET", f"/repos/{owner}/{repo}")
     info = info if isinstance(info, dict) else {}
+    if info.get("archived"):
+        raise RepositoryArchived()
 
     if check_id == _SECRET_SCANNING:
         analysis = info.get("security_and_analysis")

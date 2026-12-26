@@ -9,8 +9,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 
 from src.core.auth import UserOut, require_auth
-from src.core.db import Job, ScanResult, SecurityAlert, User, get_db
-from src.repositories import installation_repo, job_repo, org_membership_repo, org_repo, scan_results_repo
+from src.core.db import AuditLog, Job, ScanResult, SecurityAlert, User, get_db
+from src.repositories import audit_repo, installation_repo, job_repo, org_membership_repo, org_repo, scan_results_repo
 from src.routers.org_notifications import router
 
 NOW = datetime.now(timezone.utc)
@@ -761,6 +761,122 @@ def test_score_drop_after_an_errored_scan_is_compared_with_the_last_clean_scan(d
     assert drops[0]["href"].endswith(f"compare={s1}")
 
 
+# --- failed scheduled automations (#1407) ---------------------------------------------------------------------------
+
+
+def _audit(db, tenant_id, action, *, error=None):
+    db.execute(text(f"SET app.tenant_id = {int(tenant_id)}"))
+    audit_repo.write(db, "system:pr_nudge", action, "acme", {"error": error} if error else {}, tenant_id=tenant_id)
+    return db.query(AuditLog).order_by(AuditLog.id.desc()).first().id
+
+
+def _failed_items(db, user, org="acme"):
+    resp = _client(db, user).get(f"/orgs/{org}/notifications")
+    assert resp.status_code == 200
+    return [i for i in resp.json()["items"] if i["kind"] == "automation_failed"]
+
+
+def test_a_failing_scheduled_automation_is_a_standing_admin_item_with_its_streak(db, world):
+    tenant_id = world["acme"].tenant_id
+    _audit(db, tenant_id, "pr_nudge.scheduled_failed", error="NoGitHubTokenAvailable")
+    newest = _audit(db, tenant_id, "pr_nudge.scheduled_failed", error="NoGitHubTokenAvailable")
+
+    (item,) = _failed_items(db, world["users"]["admin"])
+
+    assert item["id"] == f"automation_failed:{newest}"
+    assert item["title"] == "PR nudge has failed 2 times: NoGitHubTokenAvailable"
+    assert item["href"] == "/automation"
+    assert _failed_items(db, world["users"]["member"]) == []  # admin-only
+
+
+def test_a_later_success_clears_the_item_and_a_new_failure_starts_a_new_streak(db, world):
+    tenant_id = world["acme"].tenant_id
+    _audit(db, tenant_id, "pr_nudge.scheduled_failed")
+    _audit(db, tenant_id, "pr_nudge.scheduled")
+    assert _failed_items(db, world["users"]["admin"]) == []
+
+    _audit(db, tenant_id, "pr_nudge.scheduled_failed")
+
+    (item,) = _failed_items(db, world["users"]["admin"])
+    assert item["title"] == "PR nudge has failed 1 time"
+
+
+def test_another_orgs_failures_and_muting_hide_the_item(db, world):
+    _audit(db, world["globex"].tenant_id, "pr_nudge.scheduled_failed")
+    assert _failed_items(db, world["users"]["admin"]) == []
+
+    _audit(db, world["acme"].tenant_id, "dependabot_triage.scheduled_failed")
+    admin = _client(db, world["users"]["admin"])
+    assert len(_failed_items(db, world["users"]["admin"])) == 1
+    admin.put("/orgs/acme/notifications/preferences", json={"muted_kinds": ["automation_failed"]})
+    assert _failed_items(db, world["users"]["admin"]) == []
+
+
+def test_the_item_can_be_dismissed_by_an_admin_only(db, world):
+    audit_id = _audit(db, world["acme"].tenant_id, "stale_cache_clear.scheduled_failed")
+
+    assert _client(db, world["users"]["member"]).post(f"/orgs/acme/notifications/automation_failed:{audit_id}/dismiss").status_code == 404
+    assert _client(db, world["users"]["admin"]).post(f"/orgs/acme/notifications/automation_failed:{audit_id}/dismiss").status_code == 204
+    (item,) = _failed_items(db, world["users"]["admin"])
+    assert item["read"] is True
+
+
+# --- paused destinations (#1408) ------------------------------------------------------------------------------------
+
+
+def _paused_destination(db, tenant_id, name="Slack #sec"):
+    from src.repositories import notification_repo
+
+    db.execute(text(f"SET app.tenant_id = {int(tenant_id)}"))  # the destination's RLS policy needs its own tenant
+    dest = notification_repo.create(
+        db, tenant_id=tenant_id, kind="slack", name=name, encrypted_url="v2:x", events=["score_drop"], min_score_drop=10, enabled=True
+    )
+    db.execute(
+        text(
+            "UPDATE notification_destinations SET enabled = false, last_status = 'paused', consecutive_failures = 10, "
+            "last_error = 'HTTP 404', last_attempt_at = now() WHERE id = :i"
+        ),
+        {"i": dest.id},
+    )
+    db.commit()
+    return dest.id
+
+
+def _paused_items(db, user):
+    return [i for i in _client(db, user).get("/orgs/acme/notifications").json()["items"] if i["kind"] == "destination_paused"]
+
+
+def test_a_paused_destination_is_an_admin_item_that_links_to_the_settings(db, world):
+    dest_id = _paused_destination(db, world["acme"].tenant_id)
+
+    (item,) = _paused_items(db, world["users"]["admin"])
+
+    assert item["id"] == f"destination_paused:{dest_id}"
+    assert item["title"] == "Slack #sec (slack) failed 10 times and was paused"
+    assert item["detail"] == "HTTP 404" and item["href"].endswith("/settings/org/acme/settings#notifications")
+    assert _paused_items(db, world["users"]["member"]) == []  # admin-only
+
+
+def test_re_enabling_or_another_orgs_pause_clears_the_item(db, world):
+    _paused_destination(db, world["globex"].tenant_id)
+    assert _paused_items(db, world["users"]["admin"]) == []
+
+    dest_id = _paused_destination(db, world["acme"].tenant_id)
+    db.execute(text("UPDATE notification_destinations SET enabled = true, last_status = NULL WHERE id = :i"), {"i": dest_id})
+    db.commit()
+    assert _paused_items(db, world["users"]["admin"]) == []
+
+
+def test_only_a_paused_destination_can_be_dismissed(db, world):
+    dest_id = _paused_destination(db, world["acme"].tenant_id)
+    admin = _client(db, world["users"]["admin"])
+    assert admin.post(f"/orgs/acme/notifications/destination_paused:{dest_id}/dismiss").status_code == 204
+
+    db.execute(text("UPDATE notification_destinations SET enabled = true, last_status = 'ok' WHERE id = :i"), {"i": dest_id})
+    db.commit()
+    assert admin.post(f"/orgs/acme/notifications/destination_paused:{dest_id}/dismiss").status_code == 404
+
+
 def test_snoozing_a_kind_hides_it_until_cancelled_and_only_for_the_caller(db, world):
     t = world["acme"].tenant_id
     _alert(db, t, number=1)
@@ -811,4 +927,70 @@ def test_an_ended_snooze_no_longer_applies_and_a_bad_snooze_is_refused(db, world
         {"scope": "kind", "target": "score_drop", "days": 91},
     ):
         assert admin.put("/orgs/acme/notifications/snoozes", json=body).status_code == 422
+
+
+def test_manual_test_or_resend_on_paused_destination_keeps_dismissed_item_read(db, world):
+    from unittest.mock import patch
+    from src.routers.notifications import router as destinations_router
+
+    t = world["acme"].tenant_id
+    dest_id = _paused_destination(db, t)
+    db.execute(
+        text("UPDATE notification_destinations SET last_attempt_at = now() - interval '1 hour' WHERE id = :i"),
+        {"i": dest_id},
+    )
+    paused_at = db.execute(text("SELECT last_attempt_at FROM notification_destinations WHERE id = :i"), {"i": dest_id}).scalar_one()
+    failed_alert = AuditLog(
+        actor="system",
+        action="notification.sent",
+        target="acme",
+        tenant_id=t,
+        payload=json.dumps({
+            "destination_id": dest_id,
+            "kind": "slack",
+            "event": "score_drop",
+            "ok": False,
+            "detail": "HTTP 404",
+            "message": {"text": "Score dropped", "data": {"org": "acme"}},
+        }),
+    )
+    db.add(failed_alert)
+    db.commit()
+
+    app = FastAPI()
+    app.include_router(router)
+    app.include_router(destinations_router)
+    user = world["users"]["admin"]
+    app.dependency_overrides[require_auth] = lambda: UserOut(
+        id=user.id, email=user.email, name=None, is_workspace_admin=False
+    )
+    app.dependency_overrides[get_db] = lambda: db
+    db.execute(text(f"SET app.user_id = {user.id}"))
+    admin = TestClient(app)
+
+    assert admin.get("/orgs/acme/notifications").json()["unread_count"] == 1
+    assert admin.post(f"/orgs/acme/notifications/destination_paused:{dest_id}/dismiss").status_code == 204
+    assert admin.get("/orgs/acme/notifications").json()["unread_count"] == 0
+
+    with patch("src.routers.notifications.check_account_rate_limit"), patch(
+        "src.services.notifications.send", return_value=(False, "HTTP 500")
+    ):
+        assert admin.post(f"/orgs/acme/notification-destinations/{dest_id}/test").status_code == 200
+        assert admin.post(f"/orgs/acme/notification-destinations/{dest_id}/deliveries/{failed_alert.id}/resend").status_code == 200
+
+    db.expire_all()
+    after = db.execute(
+        text("SELECT last_attempt_at, last_status, last_error, consecutive_failures FROM notification_destinations WHERE id = :i"),
+        {"i": dest_id},
+    ).one()
+    assert (after.last_attempt_at, after.last_status, after.last_error, after.consecutive_failures) == (
+        paused_at,
+        "paused",
+        "HTTP 404",
+        10,
+    )
+    feed = admin.get("/orgs/acme/notifications").json()
+    assert feed["unread_count"] == 0
+    paused_items = [i for i in feed["items"] if i["kind"] == "destination_paused"]
+    assert len(paused_items) == 1 and paused_items[0]["read"] is True
 

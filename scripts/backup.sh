@@ -5,16 +5,19 @@
 # destination is undecryptable, and without auth-secret everyone is signed out (see docs/self-hosting.md,
 # "Backup and restore"). Run from anywhere on the host that runs the stack:
 #
-#   sh scripts/backup.sh [output-dir]        # default ./backups; set COMPOSE_FILE for override files
+#   sh scripts/backup.sh [output-dir]        # default: backups/ in this repo; set COMPOSE_FILE for override files
 #
 # Writes <output-dir>/clevis-backup-<UTC timestamp>.tgz (mode 0600, it holds both secrets: store it like a
 # password), refuses to overwrite an existing archive, and prints what it saved. Restore with scripts/restore.sh.
 # Your .env is not included: keep it with the archive (the DB_* and GITHUB_APP_* values are not stored in the stack).
 set -eu
 umask 077
-cd "$(dirname "$0")/.."
 
-OUT_DIR=${1:-backups}
+# Made absolute before the cd below, so a relative directory means the one it was typed in.
+OUT_DIR=${1:-}
+case $OUT_DIR in ""|/*) ;; *) OUT_DIR=$PWD/$OUT_DIR ;; esac
+cd "$(dirname "$0")/.."
+OUT_DIR=${OUT_DIR:-$PWD/backups}
 # busybox only reads the volumes; pinned by tag, override to use an image you already have.
 HELPER_IMAGE=${BACKUP_HELPER_IMAGE:-busybox:1.38}
 

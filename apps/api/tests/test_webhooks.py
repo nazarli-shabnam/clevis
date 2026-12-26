@@ -167,6 +167,9 @@ def test_installation_deleted_drops_the_tenants_waiting_deliveries(db, webhook_c
 
     statuses = {(d.tenant_id, d.status) for d in db.query(WebhookDelivery).filter(WebhookDelivery.delivery_id.like("d-%")).all()}
     assert statuses == {(tenant_id, "dropped"), (tenant_id, "processed"), (other.tenant_id, "queued")}
+    # The reason is recorded so the ingestion-health card does not list these as losses and nobody can reprocess them.
+    reasons = {d.drop_reason for d in db.query(WebhookDelivery).filter(WebhookDelivery.status == "dropped").all()}
+    assert reasons == {"installation_removed"}
 
 
 def test_installation_deleted_only_removes_matching_installation_id(db, webhook_client):
@@ -403,6 +406,39 @@ def test_installation_new_permissions_accepted_unknown_install_is_a_noop(db, web
         {"action": "new_permissions_accepted", "installation": {"id": 12345, "permissions": {"issues": "write"}}},
     )
     assert resp.status_code == 200
+    assert db.query(AuditLog).filter(AuditLog.action == "installation.permissions_accepted").count() == 0
+
+
+@pytest.mark.parametrize(
+    "installation",
+    [
+        {"id": "1", "permissions": {"issues": "write"}},
+        {"id": True, "permissions": {"issues": "write"}},
+        {"id": 1},
+    ],
+)
+def test_installation_new_permissions_accepted_malformed_payload_changes_nothing(db, webhook_client, installation):
+    # Installation 1 makes the boolean case meaningful, since True would otherwise
+    # look like that id if the type check were removed.
+    org = org_repo.get_or_create(db, github_login="acme")
+    row = installation_repo.create(
+        db, account_login="acme", account_type="Organization", auth_mode="app", installation_id=1, org_id=org.id
+    )
+    known_permissions = {"issues": "read", "metadata": "read"}
+    row.granted_permissions = known_permissions
+    db.commit()
+
+    resp = _post(
+        webhook_client,
+        "installation",
+        {"action": "new_permissions_accepted", "installation": installation},
+    )
+
+    assert resp.status_code == 200
+    db.expire_all()
+    stored = installation_repo.list_for_org(db, org_id=org.id)[0]
+    assert stored.granted_permissions == known_permissions
+    assert stored.permissions_synced_at is None
     assert db.query(AuditLog).filter(AuditLog.action == "installation.permissions_accepted").count() == 0
 
 

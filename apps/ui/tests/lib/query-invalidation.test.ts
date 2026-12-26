@@ -69,3 +69,13 @@ describe("hasOrgLogin", () => {
     expect(hasOrgLogin("")).toBe(false);
   });
 });
+
+it("clears the changes comparison whatever casing the owner was scanned with", async () => {
+  const { invalidateScanData } = await import("@/lib/query-invalidation")
+  const { scanChangesKey } = await import("@/components/scan-changes-card")
+  const { QueryClient } = await import("@tanstack/react-query")
+  const client = new QueryClient()
+  client.setQueryData(scanChangesKey("Acme"), {})
+  invalidateScanData(client, "acme")
+  expect(client.getQueryState(scanChangesKey("Acme"))?.isInvalidated).toBe(true)
+})

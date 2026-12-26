@@ -35,16 +35,22 @@ import httpx
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from src.core._sanitize import sanitize_error
 from src.core.app_config import get_config
 from src.core.db import SessionLocal, set_session_tenant
 from src.repositories import audit_repo, automation_settings_repo
-from src.services import dependabot_triage, notifications, pr_nudge, stale_cache_clear
+from src.services import automation_failures, dependabot_triage, notifications, pr_nudge, stale_cache_clear
 from src.services.github_client import GitHubClient
 from src.services.scan_schedule import CADENCE_INTERVAL
 from src.services.sweep_lock import try_acquire_sweep_slot
-from src.services.token_resolution import resolve_org_token
+from src.services.token_resolution import NoGitHubTokenAvailable, resolve_org_token
 
 logger = logging.getLogger(__name__)
+
+
+class AutomationRunFailed(RuntimeError):
+    """A run that failed for some of its repositories. The text is ours, so it is safe to show to org admins."""
+
 
 MAX_ORGS_PER_TICK = 3
 MAX_REPOS_PER_RUN = 20
@@ -123,7 +129,7 @@ def _run_pr_nudges(db: Session, client: GitHubClient, tenant_id: int, org_login:
             logger.exception("stale PR summary alert failed for %s", setting.repo)
         db.commit()  # the destination lookup may have begun a transaction; don't hold it over the next repo's GitHub calls
     if failed:
-        raise RuntimeError(f"{failed} of {len(repos)} repositories failed")
+        raise AutomationRunFailed(f"{failed} of {len(repos)} repositories failed")
     return {"repos": len(repos), "nudged": nudged_total, "failed": failed, "stale": stale}
 
 
@@ -158,7 +164,7 @@ def _run_dependabot_triage(
         acted += sum(d.action in ("approved", "merged") for d in decisions)
         dependabot_triage.audit_decisions(db, actor, setting.repo, decisions, tenant_id)
     if failed:
-        raise RuntimeError(f"{failed} of {len(repos)} repositories failed")
+        raise AutomationRunFailed(f"{failed} of {len(repos)} repositories failed")
     return {"repos": len(repos), "acted": acted, "failed": failed, "stale": stale}
 
 
@@ -186,7 +192,7 @@ def _run_stale_cache_clear(
             {"idle_days": idle_days, "deleted": deleted}, tenant_id=tenant_id,
         )
     if failed:
-        raise RuntimeError(f"{failed} of {len(repos)} repositories failed")
+        raise AutomationRunFailed(f"{failed} of {len(repos)} repositories failed")
     return {"repos": len(repos), "deleted": deleted_total, "failed": failed, "stale": stale}
 
 
@@ -276,15 +282,53 @@ def _enabled_repos(db: Session, tenant_id: int, feature: str, run_index: int = 0
     return rows[:MAX_REPOS_PER_RUN]
 
 
+def _failure_reason(exc: Exception) -> str:
+    """The reason shown to org admins and sent to destinations. Only our own messages are passed on (redacted);
+    anything else (a database error, say) could carry SQL or internals, so it stays the class name and the details
+    are in the server log."""
+    if isinstance(exc, (AutomationRunFailed, NoGitHubTokenAvailable)):
+        # The alert and the feed put the reason inside a sentence of their own.
+        return sanitize_error(str(exc)).rstrip(".")
+    return type(exc).__name__
+
+
 def _record_failure(db: Session, auto: Automation, tenant_id: int, org_login: str, exc: Exception) -> bool:
     db.rollback()
     logger.exception("scheduled %s failed for %s", auto.name, org_login, exc_info=exc)
     set_session_tenant(db, tenant_id)
     audit_repo.write(
         db, actor=auto.actor, action=f"{auto.name}.scheduled_failed", target=org_login,
-        payload={"error": type(exc).__name__}, tenant_id=tenant_id,
+        payload={"error": _failure_reason(exc)}, tenant_id=tenant_id,
     )
+    _alert_failure(db, auto, tenant_id, org_login)
     return False
+
+
+def _alert_failure(db: Session, auto: Automation, tenant_id: int, org_login: str) -> None:
+    """Tell ``automation_failed`` destinations a scheduled run failed, at most once a day per automation (a failing
+    run is retried every FAILURE_RETRY, so unthrottled it would message every six hours). Best-effort: the failure
+    is already recorded, and a problem here must not turn into a second failure of the run."""
+    try:
+        now = datetime.now(timezone.utc)
+        # Held until the marker commits: a replica that loses the race skips, so the day's alert goes out once.
+        if not try_acquire_sweep_slot(db, f"{auto.name}.failure_alert", tenant_id):
+            return
+        if not automation_failures.alert_due(db, tenant_id, auto.name, now):
+            return
+        failure = automation_failures.current_failure(db, tenant_id, auto.name)
+        if failure is None:
+            return
+        # The marker first: a destination that hangs or errors must not make the next tick alert again.
+        audit_repo.write(
+            db, actor=auto.actor, action=f"{auto.name}.failure_alerted", target=org_login,
+            payload={"consecutive_failures": failure.consecutive}, tenant_id=tenant_id,
+        )
+        notifications.notify_scheduled_automation_failed(
+            db, tenant_id, org_login, failure.label, failure.consecutive, failure.reason, actor=auto.actor
+        )
+    except Exception:
+        db.rollback()
+        logger.exception("scheduled %s: could not send the failure alert for tenant %d", auto.name, tenant_id)
 
 
 class _RunHeartbeat:

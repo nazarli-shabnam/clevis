@@ -73,7 +73,12 @@ def is_unclaimed_registration(user: User) -> bool:
     """A self-registered row nobody has proven they own: unverified, no GitHub identity, not an admin. Whoever
     later proves they own its address (GitHub sign-in, a confirmed email change) replaces it instead of being
     blocked by it."""
-    return not user.email_verified and user.github_user_id is None and not user.is_workspace_admin
+    return (
+        not user.email_verified
+        and user.github_user_id is None
+        and not user.is_workspace_admin
+        and user.disabled_at is None  # replacing a disabled row would lift the admin's disable
+    )
 
 
 def delete_account(db: Session, user: User) -> None:
@@ -101,6 +106,7 @@ def delete_account(db: Session, user: User) -> None:
     for (tenant_id,) in db.execute(text("SELECT id FROM tenants WHERE kind = 'org'")).all():
         _in_tenant(db, tenant_id)
         db.execute(text("DELETE FROM invitations WHERE tenant_id = :t AND invited_by_user_id = :u"), {"t": tenant_id, "u": user_id})
+        api_token_repo.mark_creator_departed(db, tenant_id, user_id)
         db.execute(update(ScanResult).where(ScanResult.tenant_id == tenant_id, ScanResult.scanned_by_user_id == user_id).values(scanned_by_user_id=None))
 
     # The personal tenant and every row stored under it: children before parents.

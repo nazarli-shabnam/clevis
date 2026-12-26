@@ -8,8 +8,19 @@ creation nor the leadership digest may fail because email sending isn't set up.
 import smtplib
 import ssl
 from email.message import EmailMessage
+from email.utils import formatdate, make_msgid, parseaddr
 
 from src.core.config import settings
+
+
+def _from_domain(smtp_from: str | None) -> str | None:
+    if not smtp_from:
+        return None
+    _, addr = parseaddr(smtp_from)
+    if "@" not in addr:
+        return None
+    domain = addr.rsplit("@", 1)[1].strip()
+    return domain or None
 
 
 class EmailNotConfigured(RuntimeError):
@@ -31,6 +42,8 @@ def send_email(to_email: str, subject: str, text_body: str, html_body: str | Non
     message["Subject"] = subject
     message["From"] = settings.smtp_from
     message["To"] = to_email
+    message["Date"] = formatdate(usegmt=True)
+    message["Message-ID"] = make_msgid(domain=_from_domain(settings.smtp_from))
     message.set_content(text_body)
     if html_body is not None:
         message.add_alternative(html_body, subtype="html")
@@ -77,6 +90,20 @@ def send_invitation_email(to_email: str, org_login: str, inviter: str, invite_li
     )
 
 
+def send_invitation_reminder_email(to_email: str, org_login: str, invite_link: str) -> None:
+    send_email(
+        to_email,
+        f"Your invitation to {org_login} on Clevis expires soon",
+        (
+            f"Your invitation to join {org_login} on Clevis expires in less than a day.\n\n"
+            "Accept it now (sign in with this email address):\n"
+            f"{invite_link}\n\n"
+            "If you no longer want it, you can ignore this email. Ask an admin of the organization for a new link "
+            "once it has expired."
+        ),
+    )
+
+
 def send_password_reset_email(to_email: str, reset_url: str) -> None:
     send_email(
         to_email,
@@ -103,12 +130,13 @@ def send_password_setup_email(to_email: str, setup_url: str) -> None:
     )
 
 
-def send_email_change_email(to_email: str, confirm_url: str) -> None:
+def send_email_change_email(to_email: str, confirm_url: str, account_email: str) -> None:
     send_email(
         to_email,
         "Confirm your new Clevis email address",
         (
-            "Someone asked to use this address for a Clevis account.\n\n"
+            f"The Clevis account {account_email} asked to use this address.\n"
+            "If that account isn't yours, ignore this email and don't open the link.\n\n"
             "Confirm it (the link expires in 1 hour and works once):\n"
             f"{confirm_url}\n\n"
             "If you didn't ask for this, ignore this email; nothing changes."

@@ -1,5 +1,6 @@
 """Active-session list and per-session revoke (#778, migration 0077)."""
 
+import json
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
@@ -228,6 +229,78 @@ def test_revoking_the_same_session_twice_is_a_404_not_a_server_error(client, own
     assert client.delete(url, headers=_bearer(owner)).status_code == 404
 
 
+# --- Sign out of all other devices (#1603) ---------------------------------------------------------------------
+
+
+def test_signing_out_other_devices_keeps_this_one_with_a_fresh_token(client, owner):
+    phone = _login(client, ua=SAFARI)
+    tablet = _login(client, ua=SAFARI)
+
+    resp = client.post("/auth/me/revoke-other-sessions", headers=_bearer(owner))
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["signed_out"] == 2
+    fresh = body["access_token"]
+    assert fresh != owner and body["user"]["email"] == "owner@example.com"
+    # The other devices are signed out right away...
+    for dead in (phone, tablet):
+        assert client.get("/auth/me", headers=_bearer(dead)).status_code == 401
+    # ...and the caller carries on with the fresh token, which is now the only listed session and is current.
+    assert client.get("/auth/me", headers=_bearer(fresh)).status_code == 200
+    rows = _sessions(client, fresh)
+    assert [r["id"] for r in rows] == [_jti(fresh)] and rows[0]["current"] is True
+
+
+def test_it_ends_sessions_that_were_never_recorded_too(client, owner, db):
+    # A session from before sessions were listed has a valid token but no user_sessions row, so a per-row revoke
+    # would miss it; the token version bump does not.
+    from src.core.db import User
+
+    user = db.query(User).filter(User.email == "owner@example.com").one()
+    unlisted = create_access_token(user.id, user.email, user.is_workspace_admin, user.name, user.token_version)
+    assert client.get("/auth/me", headers=_bearer(unlisted)).status_code == 200
+
+    resp = client.post("/auth/me/revoke-other-sessions", headers=_bearer(owner))
+
+    assert resp.status_code == 200
+    assert client.get("/auth/me", headers=_bearer(unlisted)).status_code == 401
+
+
+def test_with_no_other_session_nothing_is_counted_and_the_caller_stays_signed_in(client, owner):
+    resp = client.post("/auth/me/revoke-other-sessions", headers=_bearer(owner))
+
+    assert resp.status_code == 200 and resp.json()["signed_out"] == 0
+    assert client.get("/auth/me", headers=_bearer(resp.json()["access_token"])).status_code == 200
+
+
+def test_it_is_audited_with_the_count_and_does_not_touch_another_users_sessions(client, owner, db):
+    from src.core.db import AuditLog
+
+    client.post("/auth/register", json={"email": "other@example.com", "password": PASSWORD})
+    other = _login(client, email="other@example.com")
+    _login(client, ua=SAFARI)
+
+    client.post("/auth/me/revoke-other-sessions", headers=_bearer(owner))
+
+    row = db.query(AuditLog).filter(AuditLog.action == "auth.sessions_revoked_others").one()
+    assert row.actor == "owner@example.com" and json.loads(row.payload)["count"] == 1
+    assert client.get("/auth/me", headers=_bearer(other)).status_code == 200
+
+
+def test_a_cookie_session_is_given_the_fresh_token_as_its_cookie(client, owner):
+    client.cookies.set("clevis_session", owner)
+
+    resp = client.post("/auth/me/revoke-other-sessions")
+
+    assert resp.status_code == 200
+    assert resp.cookies.get("clevis_session") == resp.json()["access_token"]
+
+
+def test_it_requires_sign_in(client):
+    assert client.post("/auth/me/revoke-other-sessions").status_code == 401
+
+
 # --- the caller's own sign-in activity (#1511) ------------------------------------------------------------
 
 def test_activity_lists_the_callers_own_sign_in_events_with_ip_and_device(client, owner):
@@ -281,8 +354,9 @@ def test_activity_survives_audit_payloads_that_are_not_the_expected_json(client,
     set_session_tenant(db, tenant.id)
     rows = db.query(AuditLog).filter(AuditLog.tenant_id == tenant.id, AuditLog.action.like("auth.%")).order_by(AuditLog.id).all()
     assert len(rows) >= 2
-    rows[0].payload = "not json{"
-    rows[1].payload = '["a list, not an object"]'
+    rows = [AuditLog(actor=rows[0].actor, action="auth.login", target=rows[0].target, tenant_id=tenant.id, payload=payload)
+            for payload in ("not json{", '["a list, not an object"]')]
+    db.add_all(rows)
     db.commit()
     set_session_tenant(db, tenant.id)
 
@@ -290,3 +364,50 @@ def test_activity_survives_audit_payloads_that_are_not_the_expected_json(client,
 
     bad = [r for r in body if r["id"] in {rows[0].id, rows[1].id}]
     assert len(bad) == 2 and all(r["ip"] is None and r["user_agent"] is None for r in bad)
+
+
+def test_revoking_others_with_a_token_revoked_after_authentication_issues_nothing(client, owner, db):
+    from src.core.auth import current_session_claims
+
+    # The claims as they were when require_auth passed, before another request bumped the version.
+    client.app.dependency_overrides[current_session_claims] = lambda: {"token_version": -1}
+    try:
+        resp = client.post("/auth/me/revoke-other-sessions", headers=_bearer(owner))
+    finally:
+        del client.app.dependency_overrides[current_session_claims]
+
+    assert resp.status_code == 401
+    assert client.get("/auth/me", headers=_bearer(owner)).status_code == 200  # nothing was bumped
+
+
+def test_another_accounts_cookie_is_left_alone(client, owner):
+    client.post("/auth/register", json={"email": "other@example.com", "password": PASSWORD})
+    other = _login(client, email="other@example.com")
+    client.cookies.set("clevis_session", other)
+
+    resp = client.post("/auth/me/revoke-other-sessions", headers=_bearer(owner))
+
+    assert resp.status_code == 200
+    assert "clevis_session" not in resp.cookies
+
+
+def test_an_unreadable_cookie_is_not_replaced(client, owner):
+    client.cookies.set("clevis_session", "not-a-jwt")
+
+    resp = client.post("/auth/me/revoke-other-sessions", headers=_bearer(owner))
+
+    assert resp.status_code == 200
+    assert "clevis_session" not in resp.cookies
+
+
+def test_revoking_others_for_an_account_that_vanished_is_a_404(client, owner):
+    from src.core.auth import UserOut, require_auth
+
+    gone = UserOut(id=999999, email="gone@example.com", name=None, is_workspace_admin=False, github_login=None)
+    client.app.dependency_overrides[require_auth] = lambda: gone
+    try:
+        resp = client.post("/auth/me/revoke-other-sessions", headers=_bearer(owner))
+    finally:
+        del client.app.dependency_overrides[require_auth]
+
+    assert resp.status_code == 404

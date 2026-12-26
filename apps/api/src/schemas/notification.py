@@ -1,7 +1,7 @@
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, SecretStr, model_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, SecretStr, StringConstraints, model_validator
 
 
 EventName = Literal[
@@ -18,10 +18,13 @@ EventName = Literal[
 
 Severity = Literal["low", "medium", "high", "critical"]
 
+# Stripped before the length check, so a spaces-only name is blank (422), not an invisible label.
+DestinationName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+
 
 class DestinationCreate(BaseModel):
     kind: Literal["slack", "teams", "generic", "email"]
-    name: str = Field(min_length=1, max_length=100)
+    name: DestinationName
     # The webhook URL for slack/teams/generic; not used by `email`.
     url: SecretStr | None = None
     # `email` only: where to send. Must be verified members of the org (checked by the route).
@@ -50,7 +53,7 @@ class DestinationUpdate(BaseModel):
     """Partial update: only the fields sent change. ``url``/``secret`` rotate the stored (encrypted) values;
     ``recipients`` replaces an email destination's list. ``kind`` is fixed at creation."""
 
-    name: str | None = Field(default=None, min_length=1, max_length=100)
+    name: DestinationName | None = None
     enabled: bool | None = None
     events: list[EventName] | None = None
     # Deltas applied to the stored set, so concurrent admins' toggles don't overwrite each other.
@@ -84,7 +87,7 @@ class DestinationOut(BaseModel):
     created_at: datetime
     signed: bool = False
     # Delivery health, set by the send path: None until the first attempt.
-    last_status: Literal["ok", "failed"] | None = None
+    last_status: Literal["ok", "failed", "paused"] | None = None
     last_error: str | None = None
     last_attempt_at: datetime | None = None
     consecutive_failures: int = 0

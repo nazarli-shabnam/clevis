@@ -225,7 +225,8 @@ def update_destination(
 
     # Delivery health describes the old target: after a fix (new URL/secret/recipients) or a re-enable it
     # would keep showing "failing" until some later send, which a rarely-triggered event may never make.
-    if re_enabled or target_changed:
+    # A paused destination keeps saying so after its URL is fixed, until an admin re-enables it.
+    if re_enabled or (target_changed and dest.last_status != "paused"):
         dest.last_status = None
         dest.last_error = None
         dest.consecutive_failures = 0
@@ -324,7 +325,7 @@ def test_destination(
         {"org": ctx.org.github_login},
         email_allowed=notifications.allowed_emails_for(db, ctx.org.tenant_id, [dest]),
     )
-    notification_repo.record_delivery(db, dest.id, ok, detail)
+    notification_repo.record_delivery(db, dest.id, ok, detail, count_failure=False)
     audit_repo.write(
         db,
         actor=user.email,
@@ -415,7 +416,7 @@ def resend_delivery(
         dest, event, message["text"], message.get("data") or {},
         email_allowed=notifications.allowed_emails_for(db, ctx.org.tenant_id, [dest]),
     )
-    notification_repo.record_delivery(db, dest.id, ok, detail)
+    notification_repo.record_delivery(db, dest.id, ok, detail, count_failure=False)
     audit_repo.write(
         db,
         actor=user.email,

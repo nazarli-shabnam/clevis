@@ -98,7 +98,17 @@ function CheckValueDisplay({ value }: { value: CheckValue }) {
 
   if (value.type === "ratio") {
     const { numerator, denominator } = value
-    const pct = denominator === 0 ? 0 : Math.round((numerator / denominator) * 100)
+    if (denominator === 0) {
+      if (!value.unknown) return null
+      return (
+        <div className="border-t border-border/40 mt-2 pt-2">
+          <span className="text-[0.6875rem] font-mono tabular-nums text-muted-foreground">
+            {value.unknown} unknown
+          </span>
+        </div>
+      )
+    }
+    const pct = Math.round((numerator / denominator) * 100)
     const barColor =
       pct >= 80 ? "bg-green-400" : pct >= 50 ? "bg-yellow-400" : "bg-red-400"
     const textColor =
@@ -206,7 +216,7 @@ function FileAsIssue({ check, owner, token }: { check: CheckResult; owner: strin
       api.issues.create(
         owner,
         repo.trim(),
-        { title: title.trim(), body: `${check.remediation}\n\n_Filed from Clevis._` },
+        { title: title.trim(), body: `${check.remediation}\n\n_Filed from Clevis._`, check_id: check.id },
         token,
       ),
   })
@@ -219,7 +229,8 @@ function FileAsIssue({ check, owner, token }: { check: CheckResult; owner: strin
         rel="noreferrer"
         className="mt-2 inline-flex items-center gap-1 text-xs text-primary hover:underline"
       >
-        Issue #{mutation.data.number} created <ArrowSquareOut className="size-3" />
+        {mutation.data.existing ? `Already filed: #${mutation.data.number}` : `Issue #${mutation.data.number} created`}{" "}
+        <ArrowSquareOut className="size-3" />
       </a>
     )
   }

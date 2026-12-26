@@ -176,6 +176,7 @@ def test_personal_list_repos_lists_a_user_account_without_an_org_row(repos_clien
     assert resp.status_code == 200
     body = resp.json()
     assert body["org"] == "octocat" and body["total"] == 1 and body["repos"][0]["full_name"] == "octocat/dotfiles"
+    assert body["account_type"] == "User"
     # A user account is listed through /installation/repositories, not /orgs/{owner}/repos (which 404s for it).
     assert mock_client.return_value.request_paginated.call_args.args[0] == "/installation/repositories"
 
@@ -199,6 +200,7 @@ def test_personal_list_repos_still_lists_an_org_the_caller_belongs_to(repos_clie
         resp = repos_client.post("/me/repos/acme", json={"token": _PAT})
 
     assert resp.status_code == 200 and resp.json()["repos"][0]["name"] == "api"
+    assert resp.json()["account_type"] == "Organization"
     assert mock_client.return_value.request_paginated.call_args.args[0] == "/orgs/acme/repos"
 
 

@@ -250,6 +250,48 @@ describe("CheckCard", () => {
     expect(screen.getByText(/2 \/ 2.*1 unknown/)).toBeInTheDocument();
   });
 
+  it("renders no bar, percentage, or red text when a ratio has denominator 0 (#2406)", () => {
+    const { container } = render(
+      <CheckCard
+        check={{
+          ...baseCheck,
+          status: "not_applicable",
+          value: { type: "ratio", numerator: 0, denominator: 0 },
+        }}
+      />,
+    );
+
+    expect(screen.getByText("Not applicable")).toBeInTheDocument();
+    expect(screen.queryByText(/0 \/ 0/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/%/)).not.toBeInTheDocument();
+    expect(container.querySelector(".bg-muted")).toBeNull();
+    expect(container.querySelector(".text-red-400, .bg-red-400")).toBeNull();
+    expect(container.querySelector("div.border-t")).toBeNull();
+  });
+
+  it("shows only the unknown count in muted text when denominator is 0 and unknown > 0 (#2406)", () => {
+    const { container } = render(
+      <CheckCard
+        check={{
+          ...baseCheck,
+          status: "error",
+          value: { type: "ratio", numerator: 0, denominator: 0, unknown: 12 },
+        }}
+      />,
+    );
+
+    const unknown = screen.getByText("12 unknown");
+    expect(unknown).toBeInTheDocument();
+    expect(unknown.className).toContain("text-muted-foreground");
+    expect(screen.queryByText(/0 \/ 0/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/%/)).not.toBeInTheDocument();
+    expect(container.querySelector(".bg-muted")).toBeNull();
+    expect(container.querySelector(".bg-red-400")).toBeNull();
+    const valueDisplay = unknown.closest("div.border-t");
+    expect(valueDisplay).not.toBeNull();
+    expect(valueDisplay?.querySelector(".text-red-400, .bg-red-400")).toBeNull();
+  });
+
   it("renders a not_applicable check with neutral styling, not failed styling", () => {
     const { container } = render(
       <CheckCard
@@ -401,6 +443,19 @@ describe("CheckCard — file as issue (#286)", () => {
     expect(body.title).toBe("Turn on org MFA");
     expect(body.body).toContain("Require two-factor authentication");
     expect(token).toBe("ghp_x");
+    // The finding's id goes along, so the API can recognise an issue it already filed (#1601).
+    expect(body.check_id).toBe(failing.id);
+  });
+
+  it("says an issue was already filed instead of claiming it created one (#1601)", async () => {
+    createIssueMock.mockResolvedValue({ number: 9, html_url: "https://github.com/acme/api/issues/9", existing: true });
+    renderWithClient(<CheckCard check={failing} owner="acme" token="ghp_x" />);
+
+    fireEvent.click(screen.getByRole("button", { name: "File as issue" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create issue" }));
+
+    await waitFor(() => expect(screen.getByText(/Already filed: #9/)).toBeInTheDocument());
+    expect(screen.queryByText(/created/)).not.toBeInTheDocument();
   });
 
   it("closes the form on Cancel without calling the API", () => {

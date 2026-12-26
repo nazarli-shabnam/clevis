@@ -1,5 +1,6 @@
 "use client"
 
+import Link from "next/link"
 import { useEffect, useState } from "react"
 import { Time } from "@/components/time"
 import { useSearchParams } from "next/navigation"
@@ -240,7 +241,17 @@ export function ApiTokensCard({ orgLogin }: { orgLogin: string }) {
   })
   const rotate = useMutation({
     mutationFn: async (old: ApiToken) => {
-      const data = await api.apiTokens.create(orgLogin, old.name, lifetimeDays(old))
+      // A token created before blank names were rejected can still carry a whitespace-only
+      // name; sending it back would now fail validation and leave Rotate unusable for it.
+      // The API strips Unicode whitespace, which includes U+0085 (String.trim leaves it)
+      // but not U+FEFF or U+001C-U+001F, so only names blank under the API rule fall back.
+      const replacementName = old.name.replace(
+        /[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\u0085]/g,
+        "",
+      )
+        ? old.name
+        : "rotated-token"
+      const data = await api.apiTokens.create(orgLogin, replacementName, lifetimeDays(old))
       setCreated(data)
       setRotatedFrom(old)
       return withoutSecret(data)
@@ -267,7 +278,8 @@ export function ApiTokensCard({ orgLogin }: { orgLogin: string }) {
       <p className="px-4 pt-3 text-xs text-muted-foreground">
         Tokens let CI read this org&apos;s latest score and trigger a scan (for example with the{" "}
         <code className="font-mono">clevis-score</code> GitHub Action). They cannot change configuration. The secret is
-        shown once, when you create the token. Every change is written to the audit log.
+        shown once, when you create the token. Every change is written to the audit log.{" "}
+        <Link href="/settings/api-reference" className="text-primary underline">API reference</Link>
       </p>
       {policy.data && (
         <label className="px-4 pt-3 flex items-center gap-2 text-xs text-foreground">

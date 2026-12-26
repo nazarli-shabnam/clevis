@@ -1,6 +1,7 @@
 """Repository-hygiene checks: CODEOWNERS, SECURITY.md, license, stale branches, unpinned Actions, a default-branch
 ruleset requiring review or status checks, protection rules on production environments, the organization's
-default workflow token permissions, and secret-scanning push protection.
+default workflow token permissions, secret-scanning push protection, and a required approving review on the default
+branch.
 
 All informational (`CheckMetadata.informational`): they don't affect the score unless the instance
 opts in, and `analytics_service` only runs them at all when it will score them (see `run_all_checks`).
@@ -275,6 +276,10 @@ def _gates_changes(rule: object) -> bool:
     return False
 
 
+def _requires_approval(rule: object) -> bool:
+    return isinstance(rule, dict) and rule.get("type") == "pull_request" and _gates_changes(rule)
+
+
 _PRODUCTION_ENVIRONMENTS = {"production", "prod"}
 
 
@@ -304,6 +309,57 @@ class DefaultBranchRulesetRequired(_PerRepoCheck):
                 return True, 0  # the branch does not exist yet (empty repository)
             raise
         return any(_gates_changes(r) for r in rules), 0
+
+
+class DefaultBranchRequiresReview(_PerRepoCheck):
+    """Protection alone lets anyone with write access push straight to the default branch; a required approving
+    review is the control that gates a change. Passes on either an active ruleset ``pull_request`` rule or classic
+    branch protection with at least one required approval, so a repo that has neither (protected or not) is
+    reported. A repo whose classic protection the token may not read (no admin) is unknown, not a failure."""
+
+    metadata = CheckMetadata(
+        check_id="repository_default_branch_requires_review",
+        title="Default branch requires an approving pull-request review",
+        severity="medium",
+        remediation=(
+            "Require at least one approving pull-request review on the default branch, in branch protection "
+            "(repository Settings -> Branches) or in a ruleset (Settings -> Rules)."
+        ),
+        informational=True,
+    )
+
+    def _inspect(self, base_url, owner, repo, token):
+        branch = repo.get("default_branch")
+        if not branch:
+            return True, 0  # empty repository: no branch to protect
+        path = f"/repos/{_gh._repo_api_path(owner, repo)}"
+        try:
+            rules = _gh._get_all_pages(base_url, f"{path}/rules/branches/{_gh._q(branch)}", token)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 404:
+                return True, 0  # the branch does not exist yet (empty repository)
+            raise
+        if any(_requires_approval(r) for r in rules):
+            return True, 0
+        try:
+            protection = _gh._get(f"{base_url}{path}/branches/{_gh._q(branch)}/protection", token)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code != 404:
+                raise
+            # No classic protection, protection the token may not read (GitHub hides it behind the same 404), or no
+            # branch at all: an empty repository keeps a default_branch name, and the rules endpoint answers for
+            # branches that do not exist.
+            try:
+                details = _gh._get(f"{base_url}{path}/branches/{_gh._q(branch)}", token)
+            except httpx.HTTPStatusError as branch_exc:
+                if branch_exc.response.status_code == 404:
+                    return True, 0
+                raise
+            if (details.get("protection") or {}).get("enabled"):
+                return None, 0
+            return False, 0
+        reviews = protection.get("required_pull_request_reviews") or {}
+        return int(reviews.get("required_approving_review_count") or 0) >= 1, 0
 
 
 class ProductionEnvironmentProtected(_PerRepoCheck):
@@ -364,7 +420,7 @@ class SecretScanningPushProtection(Check):
         if not active:
             return {"status": "not_applicable", "value": {"enabled": 0, "total": 0}}
         enabled = unknown = 0
-        disabled: list[str] = []
+        disabled: list[dict] = []
         for repo in active:
             sec = repo.get("security_and_analysis")
             if not sec:
@@ -373,12 +429,12 @@ class SecretScanningPushProtection(Check):
             if (sec.get("secret_scanning_push_protection") or {}).get("status") == "enabled":
                 enabled += 1
             else:
-                disabled.append(repo["name"])
+                disabled.append(repo)
         total = enabled + len(disabled)
         value = {"enabled": enabled, "total": total}
         if unknown:
             value["unknown"] = unknown
-        value = _gh._with_repos(value, disabled)
+        value = _gh._with_repos(value, owner, disabled)
         if total == 0 or (not disabled and unknown):
             # A clean result from only the repos we could read (or from none of them) is not a pass.
             return {"status": "error", "value": value}
@@ -431,6 +487,7 @@ HYGIENE_CHECKS = (
     UnpinnedActions,
     DefaultBranchRulesetRequired,
     ProductionEnvironmentProtected,
+    DefaultBranchRequiresReview,
     SecretScanningPushProtection,
     OrgWorkflowTokenPermissions,
 )

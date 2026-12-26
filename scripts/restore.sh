@@ -62,6 +62,13 @@ if [ "${tables:-0}" != "0" ] && [ "$force" != "--force" ]; then
   exit 1
 fi
 
+# The dump grants to the app's database roles, which a new volume does not have yet. They are created without a
+# password here; the api sets their passwords and grants when it starts.
+for role in clevis_api clevis_worker; do
+  echo "SELECT 'CREATE ROLE $role' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '$role') \\gexec" |
+    docker compose exec -T db sh -c 'psql -v ON_ERROR_STOP=1 -q -U "$POSTGRES_USER" "$POSTGRES_DB"'
+done
+
 docker compose exec -T db sh -c 'psql -v ON_ERROR_STOP=1 -q -U "$POSTGRES_USER" "$POSTGRES_DB"' < "$work/clevis.sql"
 echo "restore: database loaded from $archive"
 echo "restore: now start the stack: docker compose up -d"

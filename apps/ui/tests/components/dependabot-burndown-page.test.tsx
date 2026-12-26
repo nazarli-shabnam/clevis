@@ -22,14 +22,15 @@ import type { DependabotBurndown } from "@/lib/api/types"
 
 const DATA: DependabotBurndown = {
   window_days: 30,
+  forecast_days: 7,
   severities: [
-    { severity: "critical", open: 3, median_age_days: 4, oldest_age_days: 10, sla_days: 7, breaches: 1 },
-    { severity: "high", open: 1, median_age_days: 20, oldest_age_days: 20, sla_days: 30, breaches: 0 },
-    { severity: "medium", open: 0, median_age_days: null, oldest_age_days: null, sla_days: null, breaches: 0 },
-    { severity: "low", open: 2, median_age_days: 90, oldest_age_days: 120, sla_days: null, breaches: 0 },
+    { severity: "critical", open: 3, median_age_days: 4, oldest_age_days: 10, sla_days: 7, breaches: 1, at_risk: 2, fixed_count: 1, mttr_days: 12.5 },
+    { severity: "high", open: 1, median_age_days: 20, oldest_age_days: 20, sla_days: 30, breaches: 0, at_risk: 0, fixed_count: 0, mttr_days: null },
+    { severity: "medium", open: 0, median_age_days: null, oldest_age_days: null, sla_days: null, breaches: 0, at_risk: 0, fixed_count: 0, mttr_days: null },
+    { severity: "low", open: 2, median_age_days: 90, oldest_age_days: 120, sla_days: null, breaches: 0, at_risk: 0, fixed_count: 0, mttr_days: null },
   ],
   repos: [
-    { repo: "acme/api", open: { critical: 3, high: 1, medium: 0, low: 0 }, breaches: 1, oldest_age_days: 10, oldest_alert_number: 42 },
+    { repo: "acme/api", open: { critical: 3, high: 1, medium: 0, low: 0 }, breaches: 1, oldest_age_days: 10, oldest_alert_number: 42, oldest_alert_kind: "dependabot" },
   ],
   repos_total: 1,
   trend: [
@@ -60,6 +61,18 @@ afterEach(() => {
 })
 
 describe("DependabotBurndownPage", () => {
+  it("keeps wide severity columns scrollable and lets repository details wrap", async () => {
+    const repo = "acme/" + "long-repository-name".repeat(4)
+    burndownMock.mockResolvedValue({ ...DATA, repos: [{ ...DATA.repos[0], repo }] })
+    renderPage()
+
+    expect((await screen.findByRole("table")).parentElement).toHaveClass("overflow-x-auto")
+    const name = screen.getByRole("link", { name: repo })
+    expect(name).toHaveClass("break-all")
+    expect(name.closest("li")).toHaveClass("flex-wrap")
+    expect(screen.getByText(/3 critical · 1 high/)).not.toHaveClass("whitespace-nowrap")
+  })
+
   it("shows severity stats, SLA breaches, the trend and a link to the oldest alert", async () => {
     burndownMock.mockResolvedValue(DATA)
     renderPage()
@@ -73,6 +86,27 @@ describe("DependabotBurndownPage", () => {
       expect.stringContaining("/acme/api/security/dependabot/42"),
     )
     expect(screen.getByText(/1 breaching SLA/)).toBeInTheDocument()
+  })
+
+  it("shows the mean time to fix and the alerts about to breach (#1288)", async () => {
+    burndownMock.mockResolvedValue(DATA)
+    renderPage()
+    expect(await screen.findByText("Breach within 7d")).toBeInTheDocument()
+    expect(screen.getByText("12.5d")).toBeInTheDocument()
+    expect(screen.getByTitle("1 fixed")).toBeInTheDocument()
+  })
+
+  it("keeps the breach and forecast counts when the kinds' windows differ, and dashes only severities nothing measures", async () => {
+    // "Both" kinds with different critical windows has no single SLA to show (sla_days null), yet the API still judged
+    // each alert against its own kind's window.
+    const severities = DATA.severities.map((s) => (s.severity === "critical" ? { ...s, sla_days: null, breaches: 2, at_risk: 1 } : s))
+    burndownMock.mockResolvedValue({ ...DATA, severities })
+    renderPage()
+    const row = (await screen.findByText("critical")).closest("tr") as HTMLElement
+    const cells = Array.from(row.querySelectorAll("td")).map((td) => td.textContent)
+    expect(cells.slice(4, 7)).toEqual(["—", "2", "1"])
+    const low = screen.getByText("low").closest("tr") as HTMLElement
+    expect(Array.from(low.querySelectorAll("td")).map((td) => td.textContent).slice(4, 7)).toEqual(["—", "—", "—"])
   })
 
   it("says how many repositories the table leaves out", async () => {
@@ -143,13 +177,23 @@ describe("DependabotBurndownPage", () => {
     expect(await screen.findByRole("heading", { name: "Code scanning burn-down" })).toBeInTheDocument()
   })
 
+  it("links the oldest alert to the page of its own kind, not always Dependabot", async () => {
+    burndownMock.mockResolvedValue({
+      ...DATA,
+      repos: [{ ...DATA.repos[0], oldest_alert_number: 9, oldest_alert_kind: "code_scanning" }],
+    })
+    renderPage()
+    const link = await screen.findByRole("link", { name: "Open the oldest alert of acme/api on GitHub" })
+    expect(link.getAttribute("href")).toMatch(/\/acme\/api\/security\/code-scanning\/9$/)
+  })
+
   it("restores the view from the URL and narrows to a deep-linked repo", async () => {
     window.history.replaceState(null, "", "/security/burndown?days=60&repo=acme%2Fweb")
     burndownMock.mockResolvedValue({
       ...DATA,
       repos: [
         ...DATA.repos,
-        { repo: "acme/web", open: { critical: 0, high: 2 }, breaches: 0, oldest_age_days: 5, oldest_alert_number: 7 },
+        { repo: "acme/web", open: { critical: 0, high: 2 }, breaches: 0, oldest_age_days: 5, oldest_alert_number: 7, oldest_alert_kind: "dependabot" },
       ],
     })
     renderPage()
@@ -167,7 +211,7 @@ describe("DependabotBurndownPage", () => {
       ...DATA,
       repos: [
         ...DATA.repos,
-        { repo: "acme/web", open: { critical: 0, high: 1, medium: 0, low: 0 }, breaches: 0, oldest_age_days: 3, oldest_alert_number: 7 },
+        { repo: "acme/web", open: { critical: 0, high: 1, medium: 0, low: 0 }, breaches: 0, oldest_age_days: 3, oldest_alert_number: 7, oldest_alert_kind: "dependabot" },
       ],
     })
     const { rerender } = renderPage()
@@ -192,8 +236,8 @@ describe("DependabotBurndownPage", () => {
       ...DATA,
       repos: [
         ...DATA.repos,
-        { repo: "acme/web", open: { critical: 0, high: 2 }, breaches: 0, oldest_age_days: 50, oldest_alert_number: 7 },
-        { repo: "weird", open: { critical: 0, high: 1 }, breaches: 0, oldest_age_days: 1, oldest_alert_number: 8 },
+        { repo: "acme/web", open: { critical: 0, high: 2 }, breaches: 0, oldest_age_days: 50, oldest_alert_number: 7, oldest_alert_kind: "dependabot" },
+        { repo: "weird", open: { critical: 0, high: 1 }, breaches: 0, oldest_age_days: 1, oldest_alert_number: 8, oldest_alert_kind: "dependabot" },
       ],
     })
     renderPage()
@@ -214,7 +258,7 @@ describe("DependabotBurndownPage", () => {
   it("explains an empty result caused by the filters", async () => {
     burndownMock.mockResolvedValue({
       ...DATA,
-      repos: [{ repo: "acme/web", open: { critical: 0, high: 2 }, breaches: 0, oldest_age_days: 5, oldest_alert_number: 7 }],
+      repos: [{ repo: "acme/web", open: { critical: 0, high: 2 }, breaches: 0, oldest_age_days: 5, oldest_alert_number: 7, oldest_alert_kind: "dependabot" }],
     })
     renderPage()
     await screen.findByRole("link", { name: "acme/web" })
@@ -228,8 +272,8 @@ describe("DependabotBurndownPage", () => {
     burndownMock.mockResolvedValue({
       ...DATA,
       repos: [
-        { repo: "acme/api", open: { critical: 3, high: 1 }, breaches: 1, oldest_age_days: 10, oldest_alert_number: 42 },
-        { repo: "acme/web", open: { critical: 0, high: 2 }, breaches: 0, oldest_age_days: 25, oldest_alert_number: 7 },
+        { repo: "acme/api", open: { critical: 3, high: 1 }, breaches: 1, oldest_age_days: 10, oldest_alert_number: 42, oldest_alert_kind: "dependabot" },
+        { repo: "acme/web", open: { critical: 0, high: 2 }, breaches: 0, oldest_age_days: 25, oldest_alert_number: 7, oldest_alert_kind: "dependabot" },
       ],
     })
     renderPage()

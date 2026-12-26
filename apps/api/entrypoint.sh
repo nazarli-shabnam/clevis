@@ -13,6 +13,14 @@ if [ -z "$AUTH_SECRET" ] && [ -r /run/clevis/auth/auth_secret ]; then
   export AUTH_SECRET
 fi
 
+# Passwords of the restricted database roles: the environment wins, else what init-secrets generated.
+if [ -z "$API_DB_PASSWORD" ] && [ -r /run/clevis/auth/api_db_password ]; then
+  API_DB_PASSWORD=$(cat /run/clevis/auth/api_db_password)
+fi
+if [ -z "$WORKER_DB_PASSWORD" ] && [ -r /run/clevis/job/worker_db_password ]; then
+  WORKER_DB_PASSWORD=$(cat /run/clevis/job/worker_db_password)
+fi
+
 if [ -z "$DB_USER" ] || [ -z "$DB_NAME" ] || [ -z "$DB_PASSWORD" ] || [ -z "$JOB_SECRET_KEY" ] || [ -z "$AUTH_SECRET" ] || [ -z "$REDIS_PASSWORD" ]; then
   echo "ERROR: DB_USER, DB_NAME, DB_PASSWORD, REDIS_PASSWORD, JOB_SECRET_KEY and AUTH_SECRET must all be set (the last two may come from the init-secrets volume)" >&2
   exit 1
@@ -46,13 +54,17 @@ export DATABASE_URL="postgresql+psycopg://${_db_user_enc}:${_db_password_enc}@db
 export AUTH_SECRET
 python -m alembic upgrade head
 
-# Runtime app connects as a dedicated non-superuser clevis_api role when
-# API_DB_PASSWORD is set, so RLS (migrations 0030/0031) actually applies -- DB_USER is
-# the initdb bootstrap superuser and bypasses RLS regardless of ENABLE/FORCE. Falls
-# back to sharing DB_USER/DB_PASSWORD when unset.
+# Create or converge the clevis_api / clevis_worker roles and their grants (needs the owner credential).
+API_DB_PASSWORD="$API_DB_PASSWORD" WORKER_DB_PASSWORD="$WORKER_DB_PASSWORD" python -m src.cli.provision_db_roles
+
+# The running app connects as clevis_api so Row-Level Security applies (DB_USER is a superuser and bypasses it),
+# and the owner's password does not stay in the server process. Without a role password (no init-secrets volume
+# and none set) it keeps the shared credential.
 if [ -n "$API_DB_PASSWORD" ]; then
   export DATABASE_URL="postgresql+psycopg://clevis_api:$(_urlenc "$API_DB_PASSWORD")@db:5432/${_db_name_enc}"
+  unset DB_USER DB_PASSWORD
 fi
+unset API_DB_PASSWORD WORKER_DB_PASSWORD _db_password_enc
 
 # Trust X-Forwarded-Proto from Traefik so request.url_for() (GitHub OAuth
 # redirect_uri) reports https instead of the http uvicorn receives behind the proxy --

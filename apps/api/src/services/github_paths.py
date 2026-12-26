@@ -1,5 +1,29 @@
-"""URL-path helpers for GitHub REST calls."""
+"""URL helpers for GitHub REST calls."""
+import re
 from urllib.parse import quote
+
+
+def web_base(api_base: str) -> str:
+    """GitHub's people-facing web origin, derived from the configured API base.
+
+    OAuth authorize/token endpoints and the App-manifest form live on the web host, not the API host. Three
+    shapes are known:
+
+    * ``https://api.github.com`` → ``https://github.com`` (GitHub.com)
+    * ``https://<host>/api/v3`` → ``https://<host>`` (GitHub Enterprise Server, trailing slash optional)
+    * ``https://api.<sub>.ghe.com`` → ``https://<sub>.ghe.com`` (GitHub Enterprise Cloud with data residency,
+      where the API is on ``api.<sub>.ghe.com`` but people use ``<sub>.ghe.com``)
+
+    Anything else is returned unchanged (``.rstrip("/")`` applied), as before."""
+    base = api_base.rstrip("/")
+    if base == "https://api.github.com":
+        return "https://github.com"
+    enterprise_server = re.sub(r"/api/v3$", "", base)  # https://host/api/v3 -> https://host
+    if enterprise_server != base:
+        return enterprise_server
+    # The subdomain is a DNS label: only letters, digits and hyphens, so a base whose path merely ends in
+    # `.ghe.com` (e.g. https://api.internal/proxy.ghe.com) falls through to "unchanged" rather than matching.
+    return re.sub(r"^https://api\.([A-Za-z0-9-]+\.ghe\.com)$", r"https://\1", base)
 
 
 def quote_branch(branch: str, safe: str = "") -> str:

@@ -212,9 +212,9 @@ describe("ActivityPage", () => {
     expect(await screen.findByText(/pushed 3 commits to main/)).toBeInTheDocument();
 
     githubEventsMock.mockRejectedValue(new Error("502 Bad Gateway"));
-    await queryClient.refetchQueries({ queryKey: ["github.events", "acme"] });
+    await queryClient.refetchQueries({ queryKey: ["github.events", "acme", ""] });
 
-    await waitFor(() => expect(queryClient.getQueryState(["github.events", "acme"])?.status).toBe("error"));
+    await waitFor(() => expect(queryClient.getQueryState(["github.events", "acme", ""])?.status).toBe("error"));
     expect(screen.getByText(/pushed 3 commits to main/)).toBeInTheDocument();
     expect(screen.queryByText("502 Bad Gateway")).not.toBeInTheDocument();
   });
@@ -277,6 +277,55 @@ describe("ActivityPage", () => {
     expect(await screen.findByText(/acme\/api · CI/)).toBeInTheDocument();
     expect(screen.getByText("×3")).toBeInTheDocument();
     expect(await screen.findByText(/acme\/api · v1.0.0/)).toBeInTheDocument();
+  });
+
+  it("drills a heatmap week down to that week's events, in the URL, and back (#1286)", async () => {
+    localStorage.setItem("default_org", "acme");
+    tokensResolveMock.mockResolvedValue({ token: "ghp_test" });
+    githubEventsMock.mockResolvedValue({ org: "acme", events: [] });
+    analyticsCockpitMock.mockResolvedValue({
+      repo_count: 1, member_count: 1, latest_score: null, score_trend: [], recent_events: [],
+      open_pr_count: 0, pr_merge_rate_4w: [], commit_activity_4w: [], total_cache_size_bytes: 0,
+      cache_job_success_rate: 0, commit_heatmap_52w: Array.from({ length: 52 }, (_, i) => (i === 51 ? 5 : 0)),
+    });
+    Element.prototype.scrollIntoView = vi.fn();
+
+    renderPage();
+
+    // The last cell is the current week; click the one before it.
+    const cells = await screen.findAllByRole("button", { name: /^Week of .*: \d+$/ });
+    expect(cells).toHaveLength(52);
+    fireEvent.click(cells[50]);
+
+    await waitFor(() => expect(githubEventsMock).toHaveBeenCalledWith("acme", "", 100, expect.objectContaining({ since: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/) })));
+    const [, , , window_] = githubEventsMock.mock.calls.at(-1)!;
+    expect(new Date(`${window_.until}T00:00:00Z`).getTime() - new Date(`${window_.since}T00:00:00Z`).getTime()).toBe(6 * 86_400_000);
+    expect(new URLSearchParams(location.search).get("week")).toBe(window_.since);
+    expect(await screen.findByText("— no events in that week")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: /^Week of .*: \d+$/ })[50]).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.click(screen.getByRole("button", { name: /Show the latest events again/ }));
+    await waitFor(() => expect(new URLSearchParams(location.search).has("week")).toBe(false));
+    expect(screen.queryByText("— no events in that week")).not.toBeInTheDocument();
+  });
+
+  it("opens straight on a week from the URL, and ignores a week that is not on the heatmap (#1286)", async () => {
+    localStorage.setItem("default_org", "acme");
+    tokensResolveMock.mockResolvedValue({ token: "ghp_test" });
+    githubEventsMock.mockResolvedValue({ org: "acme", events: [] });
+    analyticsCockpitMock.mockResolvedValue({
+      repo_count: 1, member_count: 1, latest_score: null, score_trend: [], recent_events: [],
+      open_pr_count: 0, pr_merge_rate_4w: [], commit_activity_4w: [], total_cache_size_bytes: 0,
+      cache_job_success_rate: 0, commit_heatmap_52w: Array.from({ length: 52 }, (_, i) => (i === 51 ? 5 : 0)),
+    });
+    window.history.replaceState(null, "", "/activity?week=2001-01-07");
+
+    renderPage();
+
+    await waitFor(() => expect(githubEventsMock).toHaveBeenCalled());
+    expect(githubEventsMock).toHaveBeenCalledWith("acme", "");
+    expect(githubEventsMock.mock.calls.every((c) => c.length === 2)).toBe(true);
+    window.history.replaceState(null, "", "/activity");
   });
 
   it("lists the member's own recent jobs with the reason a failed one failed (#1418)", async () => {
@@ -356,11 +405,11 @@ describe("ActivityPage", () => {
 
     renderPage();
 
-    expect(await screen.findByRole("img", { name: /52 weeks, 7 in total/ })).toBeInTheDocument();
+    expect(await screen.findByRole("group", { name: /52 weeks, 7 in total/ })).toBeInTheDocument();
     fireEvent.click(await screen.findByLabelText("Human activity only"));
-    expect(await screen.findByRole("img", { name: /52 weeks, 2 in total/ })).toBeInTheDocument();
+    expect(await screen.findByRole("group", { name: /52 weeks, 2 in total/ })).toBeInTheDocument();
     fireEvent.click(screen.getByLabelText("Human activity only"));
-    expect(await screen.findByRole("img", { name: /52 weeks, 7 in total/ })).toBeInTheDocument();
+    expect(await screen.findByRole("group", { name: /52 weeks, 7 in total/ })).toBeInTheDocument();
   });
 
   it("does not offer the human-only toggle when the heatmap is live GitHub data", async () => {

@@ -6,6 +6,7 @@ one organization, and ``GET /audit`` (workspace admins) reads every tenant. Filt
 No credentials are ever written; the payload holds only the client IP, its user agent and the sign-in method.
 """
 
+import json
 import logging
 from datetime import datetime, timedelta, timezone
 
@@ -74,3 +75,41 @@ def record(
             raise
         logger.exception("could not write the %s audit row", action)
         db.rollback()
+
+
+# Rows that show a device its owner has used. Verifying the address counts: it is all that a sign-up waiting for
+# verification leaves behind, so the first sign-in after it has something to be compared with.
+_DEVICE_ACTIONS = ("auth.login", "auth.email_verified")
+_DEVICE_LOOKBACK = 200  # newest sign-ins compared; a device older than that is "new" again, which is acceptable
+
+
+def is_new_device(db: Session, user: User, request: Request) -> bool:
+    """True when the account has been used before but never from this IP address with this user agent (judged by
+    the ``_DEVICE_ACTIONS`` rows). False when there is no such row, and on any failure to look: a missed notice is better
+    than a failed sign-in. Call before this sign-in's own row is written.
+
+    The lookup runs in a savepoint, so a failure undoes only itself: the caller's transaction (the GitHub sign-in
+    holds a row lock on the user until ``start_session`` commits) is never rolled back from here."""
+    try:
+        with db.begin_nested():
+            set_session_user(db, user.id)
+            tenant_id = tenant_repo.ensure_personal_tenant(db, user.id, commit=False).id
+            db.execute(text(f"SET LOCAL app.tenant_id = {int(tenant_id)}"))
+            rows = (
+                db.query(AuditLog.payload)
+                .filter(AuditLog.tenant_id == tenant_id, AuditLog.action.in_(_DEVICE_ACTIONS))
+                .order_by(AuditLog.id.desc())
+                .limit(_DEVICE_LOOKBACK)
+                .all()
+            )
+            if not rows:
+                return False
+            now = _payload(request, None)
+            for (raw,) in rows:
+                seen = json.loads(raw or "{}")
+                if seen.get("ip") == now["ip"] and seen.get("user_agent") == now["user_agent"]:
+                    return False
+            return True
+    except Exception:
+        logger.exception("could not tell whether this is a new device for user %s", user.id)
+        return False

@@ -1,9 +1,21 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 const healthMock = vi.fn()
-vi.mock("@/lib/api/client", () => ({ api: { ingestionHealth: (...a: unknown[]) => healthMock(...a) } }))
+const droppedMock = vi.fn()
+const reprocessMock = vi.fn()
+const loopsMock = vi.fn()
+const rejectionsMock = vi.fn()
+vi.mock("@/lib/api/client", () => ({
+  api: {
+    ingestionHealth: (...a: unknown[]) => healthMock(...a),
+    droppedDeliveries: (...a: unknown[]) => droppedMock(...a),
+    reprocessDelivery: (...a: unknown[]) => reprocessMock(...a),
+    backgroundLoops: () => loopsMock(),
+    webhookRejections: () => rejectionsMock(),
+  },
+}))
 
 import { IngestionHealthCard } from "@/components/ingestion-health-card"
 
@@ -37,7 +49,14 @@ function renderCard() {
   )
 }
 
-beforeEach(() => healthMock.mockReset())
+beforeEach(() => {
+  healthMock.mockReset()
+  droppedMock.mockReset().mockResolvedValue([])
+  reprocessMock.mockReset()
+  // A non-admin: the endpoint answers 403 and the loops section stays out of the card.
+  loopsMock.mockReset().mockRejectedValue(Object.assign(new Error("Workspace admin access required"), { status: 403 }))
+  rejectionsMock.mockReset().mockRejectedValue(Object.assign(new Error("Workspace admin access required"), { status: 403 }))
+})
 afterEach(cleanup)
 
 describe("IngestionHealthCard", () => {
@@ -132,5 +151,151 @@ describe("IngestionHealthCard", () => {
     expect(await screen.findByText(/Couldn't load ingestion health: nope/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole("button", { name: /retry/i }))
     expect(await screen.findByText("Webhook deliveries are arriving and being processed.")).toBeInTheDocument()
+  })
+
+  it("lists why each delivery was dropped and reprocesses one on request (#1415)", async () => {
+    healthMock.mockResolvedValue(health({ dropped: 2, lost_recent: 2 }))
+    droppedMock.mockResolvedValue([
+      { id: 7, event_type: "push", received_at: ago(3_600_000), drop_reason: "missing_fields", drop_error: "No repository.full_name", reprocessable: true },
+      { id: 6, event_type: "member", received_at: ago(7_200_000), drop_reason: null, drop_error: null, reprocessable: false },
+    ])
+    reprocessMock.mockResolvedValue({})
+    renderCard()
+
+    expect(await screen.findByText("Missing required fields: No repository.full_name")).toBeInTheDocument()
+    expect(screen.getByText("Reason not recorded")).toBeInTheDocument()
+    expect(droppedMock).toHaveBeenCalledWith("acme")
+
+    expect(screen.queryByRole("button", { name: "Reprocess member delivery 6" })).toBeNull() // no reason recorded: not offered
+    fireEvent.click(screen.getByRole("button", { name: "Reprocess push delivery 7" }))
+    await vi.waitFor(() => expect(reprocessMock).toHaveBeenCalledWith("acme", 7))
+  })
+
+  it("does not ask for dropped deliveries when none were lost", async () => {
+    healthMock.mockResolvedValue(health())
+    renderCard()
+    await screen.findByText("Webhook deliveries are arriving and being processed.")
+    expect(droppedMock).not.toHaveBeenCalled()
+    expect(screen.queryByText("Dropped deliveries")).toBeNull()
+  })
+
+  it("shows why a reprocess failed", async () => {
+    healthMock.mockResolvedValue(health({ dropped: 1, lost_recent: 1 }))
+    droppedMock.mockResolvedValue([{ id: 7, event_type: "push", received_at: ago(60_000), drop_reason: "too_many_failures", drop_error: "boom", reprocessable: true }])
+    reprocessMock.mockRejectedValueOnce(new Error("The queue is unavailable; try again shortly"))
+    renderCard()
+
+    fireEvent.click(await screen.findByRole("button", { name: "Reprocess push delivery 7" }))
+    expect(await screen.findByRole("alert")).toHaveTextContent("The queue is unavailable; try again shortly")
+  })
+
+  it("says so when the dropped deliveries cannot be loaded", async () => {
+    healthMock.mockResolvedValue(health({ dropped: 1, lost_recent: 1 }))
+    droppedMock.mockRejectedValue(new Error("boom"))
+    renderCard()
+    expect(await screen.findByText(/Couldn.t load the dropped deliveries: boom/)).toBeInTheDocument()
+  })
+
+  it("names a delivery with no recorded reason and shows Queuing while a reprocess runs", async () => {
+    healthMock.mockResolvedValue(health({ dropped: 1, lost_recent: 1 }))
+    droppedMock.mockResolvedValue([{ id: 9, event_type: "push", received_at: ago(60_000), drop_reason: null, drop_error: null, reprocessable: true }])
+    reprocessMock.mockReturnValue(new Promise(() => {}))
+    renderCard()
+    expect(await screen.findByText("Reason not recorded")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Reprocess push delivery 9" }))
+    expect(await screen.findByText("Queuing…")).toBeInTheDocument()
+  })
+
+  it("lists the background loops for a workspace admin and flags a stale or failing one (#1600)", async () => {
+    healthMock.mockResolvedValue(health())
+    loopsMock.mockResolvedValue([
+      { label: "gap-heal", last_tick_at: ago(60_000), last_ok_at: ago(60_000), last_error: null, interval_seconds: 900, stale: false },
+      { label: "retention", last_tick_at: ago(5 * 3_600_000), last_ok_at: ago(5 * 3_600_000), last_error: null, interval_seconds: 900, stale: true },
+      { label: "security-alert", last_tick_at: ago(30_000), last_ok_at: null, last_error: "RuntimeError: boom", interval_seconds: 300, stale: false },
+    ])
+    renderCard()
+
+    expect(await screen.findByText("2 background loops need attention.")).toBeInTheDocument()
+    expect(screen.getByText("gap-heal")).toBeInTheDocument()
+    expect(screen.getByText("stale")).toBeInTheDocument()
+    expect(screen.getByText(/Failing since its first tick: RuntimeError: boom/)).toBeInTheDocument()
+  })
+
+  it("says the loops are ticking when none is stale or failing", async () => {
+    healthMock.mockResolvedValue(health())
+    loopsMock.mockResolvedValue([
+      { label: "gap-heal", last_tick_at: ago(60_000), last_ok_at: ago(60_000), last_error: null, interval_seconds: 900, stale: false },
+    ])
+    renderCard()
+
+    expect(await screen.findByText("Background loops are ticking.")).toBeInTheDocument()
+  })
+
+  it("shows a failed diagnostics request with a retry instead of hiding the section", async () => {
+    loopsMock.mockRejectedValue(Object.assign(new Error("boom"), { status: 500 }));
+    rejectionsMock.mockRejectedValue(new Error("offline"));
+    renderCard();
+    expect(await screen.findByText(/Couldn't load background loop status: boom/)).toBeInTheDocument();
+    expect(screen.getByText(/Couldn't load rejected webhook deliveries: offline/)).toBeInTheDocument();
+    const calls = loopsMock.mock.calls.length;
+    fireEvent.click(within(screen.getByText(/Couldn.t load background loop status/).parentElement!).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(loopsMock.mock.calls.length).toBeGreaterThan(calls));
+  });
+
+  it("shows no loops section to someone who is not a workspace admin", async () => {
+    healthMock.mockResolvedValue(health())
+    renderCard()
+
+    await screen.findByText("Webhook deliveries are arriving and being processed.")
+    await waitFor(() => expect(loopsMock).toHaveBeenCalled())
+    expect(screen.queryByText(/background loop/i)).not.toBeInTheDocument()
+  })
+
+  it("tells a workspace admin how many deliveries failed signature verification (#1602)", async () => {
+    healthMock.mockResolvedValue(health())
+    rejectionsMock.mockResolvedValue({ window_hours: 24, rejected: 12, by_hour: [], last_accepted_at: ago(3 * 3_600_000) })
+    renderCard()
+
+    expect(await screen.findByText(/12 webhook deliveries were rejected by signature in the last 24 hours/)).toBeInTheDocument()
+    expect(screen.getByText(/webhook secret in Clevis matches/)).toBeInTheDocument()
+    expect(screen.getByText(/Last accepted delivery:/)).toBeInTheDocument()
+  })
+
+  it("says nothing was rejected when the count is zero, and that it is unknown when it could not be read", async () => {
+    healthMock.mockResolvedValue(health())
+    rejectionsMock.mockResolvedValue({ window_hours: 24, rejected: 0, by_hour: [], last_accepted_at: null })
+    renderCard()
+    expect(await screen.findByText("No webhook delivery was rejected by signature in the last 24 hours.")).toBeInTheDocument()
+    cleanup()
+
+    rejectionsMock.mockResolvedValue({ window_hours: 24, rejected: null, by_hour: null, last_accepted_at: null })
+    renderCard()
+    expect(await screen.findByText("Rejected webhook deliveries could not be counted right now.")).toBeInTheDocument()
+  })
+
+  it("shows no rejections line to someone who is not a workspace admin", async () => {
+    healthMock.mockResolvedValue(health())
+    renderCard()
+
+    await screen.findByText("Webhook deliveries are arriving and being processed.")
+    await waitFor(() => expect(rejectionsMock).toHaveBeenCalled())
+    expect(screen.queryByText(/rejected by signature/)).not.toBeInTheDocument()
+  })
+
+  it("handles no loops yet, one failing loop that had succeeded before, and a single rejected delivery", async () => {
+    healthMock.mockResolvedValue(health())
+    loopsMock.mockResolvedValue([])
+    rejectionsMock.mockResolvedValue({ window_hours: 24, rejected: 1, by_hour: [], last_accepted_at: null })
+    renderCard()
+    expect(await screen.findByText("No background loop has reported yet.")).toBeInTheDocument()
+    expect(await screen.findByText(/1 webhook delivery was rejected by signature/)).toBeInTheDocument()
+    cleanup()
+
+    loopsMock.mockResolvedValue([
+      { label: "retention", last_tick_at: ago(30_000), last_ok_at: ago(3_600_000), last_error: "boom", interval_seconds: 900, stale: false },
+    ])
+    renderCard()
+    expect(await screen.findByText("1 background loop needs attention.")).toBeInTheDocument()
+    expect(screen.getByText(/Failing since last success 1 hour ago: boom/)).toBeInTheDocument()
   })
 })

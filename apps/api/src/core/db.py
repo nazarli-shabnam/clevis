@@ -1,4 +1,5 @@
 from collections.abc import Generator
+from contextlib import contextmanager
 from datetime import date, datetime
 import logging
 
@@ -24,6 +25,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 from src.core.config import settings
@@ -155,6 +157,11 @@ class WebhookDelivery(Base):
     # attempts; never re-queued).
     status: Mapped[str] = mapped_column(String, nullable=False, default="queued", server_default=text("'queued'"))
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # Set by the consumer when it drops a delivery (migration 0117): a short code (malformed_payload,
+    # missing_fields, too_many_failures, delivery_attempts_exceeded) and a short redacted detail. NULL on rows
+    # dropped before the columns existed and on every row that was not dropped; a reprocess clears both.
+    drop_reason: Mapped[str | None] = mapped_column(String, nullable=True)
+    drop_error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class RepoEvent(Base):
@@ -340,6 +347,20 @@ class ActivitySyncCursor(Base):
     )
 
 
+class BackgroundLoopStatus(Base):
+    """Last tick of each API background loop (migration 0120), written by ``run_sweep_loop`` and read by the
+    workspace-admin Ingestion health view. Instance-wide, not tenant data: no RLS. ``last_ok_at`` is the last tick
+    that did not raise; ``last_error`` is the newest failure (cleared by the next good tick)."""
+
+    __tablename__ = "background_loop_status"
+
+    label: Mapped[str] = mapped_column(String, primary_key=True)
+    last_tick_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_ok_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(String, nullable=True)
+    interval_seconds: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
 class OrgMembershipSyncCursor(Base):
     """Per-org-tenant watermark for the membership reconciliation poll; mirrors ActivitySyncCursor.
 
@@ -411,6 +432,8 @@ class User(Base):
     email_verify_token_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # Set by a workspace admin (migration 0106): the account cannot sign in or use a session until it is cleared.
     disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Per-account opt-out of the new-device sign-in email (migration 0121); the other security notices have none.
+    notify_new_device: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=text("true"))
     # TOTP two-factor (migration 0107). The secret is Fernet-encrypted; totp_enabled_at is NULL until the user
     # confirmed a code; totp_last_step blocks replaying an accepted code; recovery codes are stored as hashes.
     totp_secret_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -473,8 +496,6 @@ class Org(Base):
     # Stays nullable: a new Org and its Tenant reference each other, and NOT NULL can't be deferred
     # like a FK can. org_repo.get_or_create self-heals missing values.
     tenant_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
-
-
 
 
 class Tenant(Base):
@@ -602,9 +623,13 @@ class Invitation(Base):
         String, nullable=False, default="pending", server_default=text("'pending'")
     )  # pending|accepted|revoked
     invited_by_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+    # The role accepting grants ("member" | "admin"); migration 0118. Never changes an existing membership.
+    role: Mapped[str] = mapped_column(Text, nullable=False, default="member", server_default=text("'member'"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # NULL = the pre-expiry reminder email is still owed; the reminder sweep stamps it before sending (migration 0119).
+    reminder_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), nullable=False)
 
 
@@ -824,6 +849,8 @@ class ApiToken(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Set when the creator deleted their account, which would otherwise read as "unknown creator" (0123).
+    creator_departed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # NULL = never expires (every token created before this column existed).
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
@@ -936,6 +963,34 @@ def set_session_tenant(db: Session, tenant_id: int) -> None:
     """
     db.execute(text(f"SET LOCAL app.tenant_id = {int(tenant_id)}"))
     db.info["tenant_id"] = int(tenant_id)
+
+
+@contextmanager
+def tenant_write(db: Session, tenant_id: int):
+    """Point app.tenant_id at ``tenant_id`` for one write to a tenant other than the session's, then put it back.
+    RLS only accepts an INSERT into memberships/github_installations from the row's own tenant (0122). It is put
+    on the Session too, so a savepoint or commit inside the block does not fall back to the session's tenant."""
+    previous = db.execute(text("SELECT current_setting('app.tenant_id', true)")).scalar() or ""
+    remembered = db.info.get("tenant_id")
+    set_config = text("SELECT set_config('app.tenant_id', :value, true)")
+    db.execute(set_config, {"value": str(int(tenant_id))})
+    db.info["tenant_id"] = int(tenant_id)
+    completed = False
+    try:
+        yield
+        completed = True
+    finally:
+        if remembered is None:
+            db.info.pop("tenant_id", None)
+        else:
+            db.info["tenant_id"] = remembered
+        if db.in_transaction():
+            try:
+                db.execute(set_config, {"value": previous})
+            except SQLAlchemyError:
+                # A failed transaction takes no SQL (its rollback clears the setting); don't hide why it failed.
+                if completed:
+                    raise
 
 
 @event.listens_for(Session, "after_begin")

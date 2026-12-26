@@ -80,6 +80,11 @@ class BurndownSeverity(BaseModel):
     # None = no SLA configured for this severity (only critical and high have one).
     sla_days: int | None = None
     breaches: int
+    # Open alerts not yet over their window that will be within the forecast horizon.
+    at_risk: int = 0
+    # Alerts fixed in the lookback window and their mean open-to-fixed time (None when there are none).
+    fixed_count: int = 0
+    mttr_days: float | None = None
 
 
 class BurndownRepo(BaseModel):
@@ -89,6 +94,8 @@ class BurndownRepo(BaseModel):
     oldest_age_days: float
     # Link target: the oldest open alert, preferring one that breaches its SLA.
     oldest_alert_number: int
+    # Alert numbers are per kind, so the link needs the kind of the alert the number belongs to.
+    oldest_alert_kind: str
 
 
 class BurndownPoint(BaseModel):
@@ -101,6 +108,7 @@ class BurndownPoint(BaseModel):
 
 class DependabotBurndownResponse(BaseModel):
     window_days: int
+    forecast_days: int = 7
     severities: list[BurndownSeverity]
     repos: list[BurndownRepo]
     # Repositories with open alerts; ``repos`` holds only the worst 50 of them.

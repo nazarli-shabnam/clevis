@@ -4,7 +4,7 @@ from sqlalchemy import func, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from src.core.db import ActivitySyncCursor, GitHubInstallation, Org, OrgMembershipSyncCursor, SavedToken, ScanResult
+from src.core.db import ActivitySyncCursor, GitHubInstallation, Org, OrgMembershipSyncCursor, SavedToken, ScanResult, tenant_write
 from src.repositories import automation_settings_repo, tenant_repo
 
 logger = logging.getLogger(__name__)
@@ -104,11 +104,13 @@ def get_or_create(db: Session, github_login: str, github_org_id: int | None = No
     org = get_by_login_ci(db, github_login)
     if org is not None:
         _refuse_other_orgs_row(org, github_login, github_org_id)
+        org = ensure_tenant_linked(db, org)
         if github_org_id is not None and org.github_org_id is None:
-            org.github_org_id = github_org_id
-            db.commit()
+            with tenant_write(db, org.tenant_id):
+                org.github_org_id = github_org_id
+                db.commit()
             db.refresh(org)
-        return ensure_tenant_linked(db, org)
+        return org
 
     if github_org_id is not None:
         # The org may have been renamed on GitHub; github_org_id is the stable identity, so

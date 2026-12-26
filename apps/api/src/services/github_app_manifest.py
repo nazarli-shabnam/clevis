@@ -5,7 +5,8 @@ organization's equivalent); the admin only clicks Create; GitHub redirects back 
 after an hour; the API exchanges it (``POST /app-manifests/{code}/conversions``) for the App's id, slug, client id and
 secret, webhook secret and private key, and stores them (github_app_credentials). The ``state`` is a short-lived JWT
 bound to the admin who started it, so a code started by someone else, or a forged redirect, is refused; the code is
-single-use on GitHub's side."""
+single-use on GitHub's side. A state alone does not say which App a code belongs to, so nothing is stored until the
+admin has seen the App's name and owner and confirmed it."""
 
 from __future__ import annotations
 
@@ -19,7 +20,7 @@ import jwt
 
 from src.core.config import settings
 from src.routers.webhooks import SUBSCRIBED_EVENT_TYPES
-from src.services import app_permissions
+from src.services import app_permissions, github_paths
 
 STATE_PURPOSE = "github_app_manifest"
 STATE_TTL_SECONDS = 3600  # GitHub's conversion code is valid for one hour
@@ -34,11 +35,7 @@ class ManifestError(RuntimeError):
 
 def web_base() -> str:
     """GitHub's web origin (where the manifest is posted), derived from the configured API base."""
-    api = settings.github_api_base.rstrip("/")
-    if api == "https://api.github.com":
-        return "https://github.com"
-    # GitHub Enterprise: https://host/api/v3 -> https://host
-    return re.sub(r"/api/v3$", "", api)
+    return github_paths.web_base(settings.github_api_base)
 
 
 def check_ui_origin(ui_origin: str) -> str:
@@ -88,6 +85,8 @@ def sign_state(*, user_id: int, token_version: int, replace: bool, now: int | No
         "tv": token_version,
         "rep": replace,
         "nonce": secrets.token_urlsafe(16),
+        # Finer than iat: any App stored after this instant makes the state dead (see the router).
+        "at": time.time() if now is None else float(now),
         "iat": issued,
         "exp": issued + STATE_TTL_SECONDS,
     }

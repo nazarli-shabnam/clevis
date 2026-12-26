@@ -459,12 +459,6 @@ def test_cockpit_threads_account_type_for_personal_account(http, db, mock_user):
     mock_repos.assert_called_once_with("octocat", "ghp_test", "User")
 
 
-# ---------------------------------------------------------------------------
-# commit_activity_4w/commit_heatmap_52w + recent_events come from repo_event_daily_counts/
-# repo_events (not live GitHub) for a member of an org with a connected App installation.
-# ---------------------------------------------------------------------------
-
-
 @pytest.fixture()
 def acme_org_with_installation(db, mock_user):
     org = org_repo.get_or_create(db, github_login="acme")
