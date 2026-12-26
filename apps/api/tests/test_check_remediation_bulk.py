@@ -227,6 +227,18 @@ def test_every_repo_403_adds_the_permission_hint_but_keeps_the_per_repo_results(
     assert {i["repo"]: i["status"] for i in resp.json()["items"]} == {"a": "failed", "b": "failed"}
 
 
+def test_an_archived_repo_does_not_hide_the_permission_hint(db, acme):
+    gh = FakeGitHub({
+        "old": {"archived": True},
+        "a": {"error": _status_error(403)},
+        "b": {"error": _status_error(403)},
+    })
+    resp = _run(db, acme, gh, {"check_id": SS, "repos": ["old", "a", "b"]})
+
+    assert _by_repo(resp)["old"]["detail"] == "repository is archived"
+    assert "Administration" in resp.json()["hint"]
+
+
 def test_a_lone_repo_403_is_not_blamed_on_the_apps_permissions(db, acme):
     # one archived or ungranted repo is not evidence that the App lacks Administration
     gh = FakeGitHub({"only": {"error": _status_error(403)}})

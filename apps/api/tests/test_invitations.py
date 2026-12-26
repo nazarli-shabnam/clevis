@@ -930,6 +930,14 @@ def test_mine_is_empty_until_the_email_is_verified(db, acme_org):
     assert _client(db, unverified).get("/invitations/mine").json() == []
 
 
+def test_mine_hides_an_invitation_to_an_org_the_caller_already_belongs_to(db, acme_org):
+    invitation = _invite(db, acme_org, "bob@acme.com")
+    org_id = db.query(Invitation).filter(Invitation.id == invitation["id"]).one().org_id
+    org_membership_repo.get_or_create(db, org_id=org_id, user_id=acme_org["invitee"].id, role="member")
+
+    assert _client(db, acme_org["invitee"]).get("/invitations/mine").json() == []
+
+
 def test_mine_excludes_expired_revoked_and_accepted_invitations(db, acme_org):
     expired = _invite(db, acme_org, "bob@acme.com")
     db.query(Invitation).filter(Invitation.id == expired["id"]).update(

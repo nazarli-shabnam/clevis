@@ -393,6 +393,24 @@ def test_dry_run_all_repos_403_becomes_a_400(db, acme):
     assert resp.status_code == 400 and "Administration" in resp.json()["detail"]
 
 
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_an_archived_repo_does_not_hide_the_permission_hint(db, acme, dry_run):
+    def request(method, path, params=None, json=None):
+        if method == "GET" and path.count("/") == 3:
+            return {"default_branch": "main", "archived": path.endswith("/old")}
+        raise httpx.HTTPStatusError(
+            "403", request=httpx.Request(method, "https://api.github.com"), response=httpx.Response(403)
+        )
+
+    client = _client(db, acme["admin"].id)
+    with patch("src.routers.branch_protection.GitHubClient") as mock:
+        mock.return_value.request.side_effect = request
+        resp = _post(client, {"repos": ["old", "a", "b"], "dry_run": dry_run, "preset": {"enforce_admins": True}})
+
+    assert resp.status_code == 400
+    assert "Administration" in resp.json()["detail"]
+
+
 def test_member_is_forbidden(db, acme):
     client = _client(db, acme["member"].id, email="member@e.com")
     resp = _post(client, {"repos": ["api"], "dry_run": True})

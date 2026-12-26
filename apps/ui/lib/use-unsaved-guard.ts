@@ -2,11 +2,20 @@ import { useEffect } from "react"
 
 export const UNSAVED_MESSAGE = "You have unsaved changes. Leave without saving?"
 
-/** While `dirty`, warn before the tab closes or reloads, and ask before an in-app link navigates away.
+let dirtyGuards = 0
+
+/** For navigation that is not a link click (`router.push`): true when nothing is unsaved or the user agrees to leave. */
+export function confirmLeave(): boolean {
+  return dirtyGuards === 0 || window.confirm(UNSAVED_MESSAGE)
+}
+
+/** While `dirty`, warn before the tab closes or reloads, and ask before an in-app link or Back/Forward navigates away
+ * (Back/Forward only where the browser has the Navigation API and allows cancelling).
  * Hash-only links on the same page, new-tab clicks and modified clicks are left alone. */
 export function useUnsavedGuard(dirty: boolean) {
   useEffect(() => {
     if (!dirty) return
+    dirtyGuards++
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
       e.preventDefault()
       e.returnValue = ""
@@ -23,9 +32,18 @@ export function useUnsavedGuard(dirty: boolean) {
         e.stopPropagation()
       }
     }
+    const onTraverse = (e: Event) => {
+      const { navigationType } = e as Event & { navigationType?: string }
+      if (navigationType !== "traverse" || !e.cancelable || e.defaultPrevented) return
+      if (!window.confirm(UNSAVED_MESSAGE)) e.preventDefault()
+    }
+    const navigation = (window as Window & { navigation?: EventTarget }).navigation
+    navigation?.addEventListener("navigate", onTraverse)
     window.addEventListener("beforeunload", onBeforeUnload)
     document.addEventListener("click", onClick, true)
     return () => {
+      dirtyGuards--
+      navigation?.removeEventListener("navigate", onTraverse)
       window.removeEventListener("beforeunload", onBeforeUnload)
       document.removeEventListener("click", onClick, true)
     }

@@ -14,6 +14,7 @@ import { useAuth } from "@/lib/auth-context"
 import { adminOrgLogin, membersHref, orgSettingsHref } from "@/lib/members-href"
 import { NAV_GROUPS } from "@/lib/nav-items"
 import { chordFor } from "@/lib/shortcuts"
+import { confirmLeave } from "@/lib/use-unsaved-guard"
 import { rankCommands, type Command } from "@/lib/command-palette"
 import { settingsCommands } from "@/lib/settings-palette"
 import type { InstallationMeta, MyOrgMembership } from "@/lib/api/types"
@@ -172,7 +173,7 @@ export function CommandPalette() {
       toast.info(`Scanning ${org}…`)
       scanMutation.mutate(org)
     } else if (cmd.action === "mark-notifications-read") markReadMutation.mutate(org)
-    else if (cmd.href) router.push(cmd.href)
+    else if (cmd.href && confirmLeave()) router.push(cmd.href)
   }
 
   function onInputKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {

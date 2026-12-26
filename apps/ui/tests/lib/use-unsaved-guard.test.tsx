@@ -1,7 +1,7 @@
 import { cleanup, renderHook } from "@testing-library/react"
-import { afterEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-import { UNSAVED_MESSAGE, useUnsavedGuard } from "@/lib/use-unsaved-guard"
+import { UNSAVED_MESSAGE, confirmLeave, useUnsavedGuard } from "@/lib/use-unsaved-guard"
 
 function link(href: string, attrs: Record<string, string> = {}) {
   const a = document.createElement("a")
@@ -64,5 +64,29 @@ describe("useUnsavedGuard (#2049)", () => {
     const after = new Event("beforeunload", { cancelable: true })
     window.dispatchEvent(after)
     expect(after.defaultPrevented).toBe(false)
+  })
+})
+
+describe("navigation without a link click", () => {
+  const navigation = new EventTarget()
+  beforeEach(() => { Object.defineProperty(window, "navigation", { value: navigation, configurable: true }) })
+  afterEach(() => { Reflect.deleteProperty(window, "navigation") })
+
+  const go = (navigationType: string) => {
+    const event = Object.assign(new Event("navigate", { cancelable: true }), { navigationType })
+    navigation.dispatchEvent(event)
+    return event.defaultPrevented
+  }
+
+  it("cancels Back/Forward and router.push only while dirty and declined", () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false)
+    const { unmount } = renderHook(() => useUnsavedGuard(true))
+    expect(go("traverse")).toBe(true)
+    expect(go("replace")).toBe(false)
+    expect(confirmLeave()).toBe(false)
+    unmount()
+    expect(go("traverse")).toBe(false)
+    expect(confirmLeave()).toBe(true)
+    confirm.mockRestore()
   })
 })

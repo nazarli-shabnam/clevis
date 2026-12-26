@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react"
 import { useRouter } from "next/navigation"
 import { Dialog } from "@base-ui/react/dialog"
 import { GO_TO, SHORTCUTS_STORAGE_KEY, isTypingTarget, shortcutsDisabled } from "@/lib/shortcuts"
+import { confirmLeave } from "@/lib/use-unsaved-guard"
 
 const CHORD_WINDOW_MS = 1500
 const SEARCH_SELECTOR = 'input[type="search"], input[data-shortcut-search], input[placeholder*="earch" i]'
@@ -46,7 +47,7 @@ export function KeyboardShortcuts() {
       const target = GO_TO[e.key]
       if (target && now - chordAt.current < CHORD_WINDOW_MS) {
         e.preventDefault()
-        router.push(target.href)
+        if (confirmLeave()) router.push(target.href)
       }
       chordAt.current = 0
     }
