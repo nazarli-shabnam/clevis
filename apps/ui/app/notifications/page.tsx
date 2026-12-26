@@ -30,11 +30,13 @@ function NotificationsView() {
   // Kinds shown; all by default. Client-side: the feed is already one bounded request, and the per-user
   // mute preferences (in the bell) are what hide a kind server-side.
   const [shown, setShown] = useState<Set<NotificationKind>>(new Set(KIND_ORDER))
+  const [urlKinds, setUrlKinds] = useState<NotificationKind[]>([])
   const [unreadOnly, setUnreadOnly] = useState(false)
   // The filters live in the URL (?kind=sla_breach&unread=1) so a view can be bookmarked and a bell item, digest or
   // alert email can open it filtered.
   useUrlView({ kinds: KIND_ORDER.filter((k) => shown.has(k)), unreadOnly }, notificationsViewCodec, (v) => {
     setShown(new Set(v.kinds))
+    setUrlKinds(v.kinds.length < KIND_ORDER.length ? v.kinds : [])
     setUnreadOnly(v.unreadOnly)
   })
 
@@ -51,8 +53,7 @@ function NotificationsView() {
   for (const { kind } of items) {
     countByKind.set(kind, (countByKind.get(kind) ?? 0) + 1)
   }
-  const hasExplicitKinds = shown.size < KIND_ORDER.length
-  const primaryKinds = KIND_ORDER.filter((kind) => countByKind.has(kind) || (hasExplicitKinds && shown.has(kind)))
+  const primaryKinds = KIND_ORDER.filter((kind) => countByKind.has(kind) || (shown.has(kind) && urlKinds.includes(kind)))
   const hasEmptyKinds = primaryKinds.length < KIND_ORDER.length
   // Unread loaded items per shown kind, for the "mark this kind read" buttons.
   const unreadByKind = KIND_ORDER.filter((k) => shown.has(k)).map((kind) => ({ kind, count: items.filter((n) => n.kind === kind && !n.read).length })).filter((k) => k.count > 0)

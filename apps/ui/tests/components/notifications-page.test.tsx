@@ -98,6 +98,18 @@ describe("NotificationsPage", () => {
     expect(screen.queryByRole("button", { name: /^SLA breach/ })).not.toBeInTheDocument();
   });
 
+  it("keeps empty kinds collapsed when a populated filter is deselected", async () => {
+    feedMock.mockResolvedValue(feed([item("a", "score_drop")]));
+    renderPage();
+    await screen.findByText("title a");
+
+    fireEvent.click(screen.getByRole("button", { name: "Score drop (1)" }));
+
+    expect(screen.getByRole("button", { name: "Score drop (1)", pressed: false })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^SLA breach/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "More", expanded: false })).toBeInTheDocument();
+  });
+
   it("offers the SLA breach kind as a filter and lists its items (#834)", async () => {
     feedMock.mockResolvedValue(feed([item("a", "sla_breach", false, { title: "Critical Dependabot alert past its 7-day SLA in acme/api" }), item("b", "score_drop")]));
     renderPage();
