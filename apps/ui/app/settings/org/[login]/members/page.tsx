@@ -755,7 +755,7 @@ function OrgMembersPageForOrg() {
       ) : (
         <>
         <SmtpVerifyNotice orgLogin={orgLogin} />
-        <div className="grid gap-4 lg:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
           <div className="card">
             <div className="px-4 py-3 border-b border-border">
               <span className="section-title">Invite a member</span>
