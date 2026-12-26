@@ -44,10 +44,17 @@ class OrgEventsResponse(BaseModel):
     # Why a windowed (heatmap week) list may not show everything the cell counted (#2217):
     # before_retention (stored events purged, only the daily rollup remains), bots_only (every
     # stored event that week is a bot's, and bots are filtered out), beyond_live_history (the
-    # week is older than the one live GitHub page covered), capped (more events than the page).
-    window_note: Literal["before_retention", "bots_only", "beyond_live_history", "capped"] | None = None
+    # week is older than the one live GitHub page covered), partial_live_history (that page was
+    # full and its oldest event falls inside the week, so the week's start was never searched),
+    # capped (more events than the page).
+    window_note: (
+        Literal["before_retention", "bots_only", "beyond_live_history", "partial_live_history", "capped"] | None
+    ) = None
     # Bot event times from the live page, kept off the wire so a windowed read can say bots_only.
     _bot_event_times: list[datetime] = PrivateAttr(default_factory=list)
+    # Raw live-page size (bots included), kept off the wire: a full page is what makes an
+    # oldest-event-inside-the-week mean the rest of the week may be missing, not just quiet.
+    _raw_event_count: int = PrivateAttr(default=0)
 
 
 class FailedRunsInput(BaseModel):

@@ -556,3 +556,69 @@ def test_a_live_window_older_than_the_fetched_page_says_so(events_client, acme_o
         )
 
     assert resp.json()["events"] == [] and resp.json()["window_note"] == "beyond_live_history"
+
+
+def _live_window(events_client, raw_events, window, per_page=None):
+    body = {"token": "ghp_test", **window}
+    if per_page is not None:
+        body["per_page"] = per_page
+    with patch("src.routers.github.GitHubClient") as mock_client:
+        mock_client.return_value.request.return_value = raw_events
+        return events_client.post("/github/orgs/acme/events", json=body)
+
+
+def test_a_live_week_only_partly_covered_by_a_full_page_says_so(events_client, acme_org):
+    # No App: one full live page, its oldest event mid-week -- the week's start was
+    # never searched, so the one event shown must not look like the whole week.
+    newer = {**_PUSH_EVENT, "id": "20", "created_at": "2026-07-20T10:00:00Z"}
+    resp = _live_window(
+        events_client, [newer, _PUSH_EVENT], {"since": "2026-07-13", "until": "2026-07-19"}, per_page=2
+    )
+
+    assert [e["id"] for e in resp.json()["events"]] == ["1"]
+    assert resp.json()["window_note"] == "partial_live_history"
+
+
+def test_a_live_week_partly_covered_says_so_even_when_only_bots_were_found(events_client, acme_org):
+    newer = {**_PUSH_EVENT, "id": "20", "created_at": "2026-07-20T10:00:00Z"}
+    bot = {**_BOT_EVENT, "created_at": "2026-07-17T10:00:00Z"}
+    resp = _live_window(
+        events_client, [newer, bot], {"since": "2026-07-13", "until": "2026-07-19"}, per_page=2
+    )
+
+    assert resp.json()["events"] == [] and resp.json()["window_note"] == "partial_live_history"
+
+
+def test_a_live_week_filling_the_page_is_marked_capped(events_client, acme_org):
+    resp = _live_window(
+        events_client,
+        [_PUSH_EVENT, _PR_OPENED_EVENT],
+        {"since": "2026-07-13", "until": "2026-07-19"},
+        per_page=2,
+    )
+
+    assert len(resp.json()["events"]) == 2 and resp.json()["window_note"] == "capped"
+
+
+def test_a_live_bot_only_week_says_so(events_client, acme_org):
+    resp = _live_window(events_client, [_BOT_EVENT], {"since": "2026-07-12", "until": "2026-07-18"})
+
+    assert resp.json()["events"] == [] and resp.json()["window_note"] == "bots_only"
+
+
+def test_a_live_week_is_not_partial_when_the_page_was_not_full(events_client, acme_org):
+    # GitHub returned everything it has (page not full): a quiet start to the week is
+    # a real answer, not a partial list.
+    resp = _live_window(events_client, [_PUSH_EVENT], {"since": "2026-07-13", "until": "2026-07-19"})
+
+    assert len(resp.json()["events"]) == 1 and resp.json()["window_note"] is None
+
+
+def test_a_live_week_is_not_partial_when_the_page_reaches_before_it(events_client, acme_org):
+    older = {**_PUSH_EVENT, "id": "21", "created_at": "2026-07-10T10:00:00Z"}
+    resp = _live_window(
+        events_client, [_PUSH_EVENT, older], {"since": "2026-07-13", "until": "2026-07-19"}, per_page=2
+    )
+
+    assert [e["id"] for e in resp.json()["events"]] == ["1"]
+    assert resp.json()["window_note"] is None

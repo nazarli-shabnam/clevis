@@ -586,7 +586,7 @@ export interface OrgEventsResponse {
   org: string
   events: OrgEvent[]
   // Why a windowed (heatmap week) list may not show everything the cell counted (#2217).
-  window_note?: "before_retention" | "bots_only" | "beyond_live_history" | "capped" | null
+  window_note?: "before_retention" | "bots_only" | "beyond_live_history" | "partial_live_history" | "capped" | null
 }
 
 export interface ActivitySummaryEntry {

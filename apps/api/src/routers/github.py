@@ -134,6 +134,7 @@ def _fetch_events(org_login: str, token: str, per_page: int) -> OrgEventsRespons
         raise HTTPException(status_code=502, detail="Unexpected response from GitHub events API")
     events = [_normalize_event(e) for e in raw_events if not _is_bot(e)]
     response = OrgEventsResponse(org=org_login, events=events)
+    response._raw_event_count = len(raw_events)
     response._bot_event_times = [
         datetime.fromisoformat(str(e["created_at"]).replace("Z", "+00:00"))
         for e in raw_events
@@ -265,17 +266,29 @@ def org_events(
         return live
     # GitHub's events API has no date filter: narrow what it returned (not cached, so the cache stays per page size).
     events = [e for e in live.events if _in_window(e.created_at, payload.since, payload.until)]
+    covered = [e.created_at for e in live.events] + list(live._bot_event_times)
+    oldest = min(covered) if covered else None
+    oldest = oldest.replace(tzinfo=oldest.tzinfo or timezone.utc) if oldest is not None else None
     note = None
     if len(events) >= payload.per_page:
         note = "capped"
+    elif (
+        payload.since is not None
+        and oldest is not None
+        and live._raw_event_count >= payload.per_page
+        and _day_start(payload.since) < oldest
+        and (payload.until is None or oldest < _day_start(payload.until) + timedelta(days=1))
+    ):
+        # Without the App only one live page is searched: a full page whose oldest event
+        # falls inside the week never reached the week's start, so the list shown (empty
+        # or not) is partial and must say so instead of looking complete (#2217).
+        note = "partial_live_history"
     elif not events and any(_in_window(at, payload.since, payload.until) for at in live._bot_event_times):
         note = "bots_only"
-    elif not events and payload.until is not None:
-        covered = [e.created_at for e in live.events] + list(live._bot_event_times)
+    elif not events and payload.until is not None and oldest is not None and payload.until < oldest.date():
         # The one fetched page only reaches back to its oldest event; a week ending before
         # that was never searched, however busy its heatmap cell looks (#2217).
-        if covered and payload.until < min(covered).date():
-            note = "beyond_live_history"
+        note = "beyond_live_history"
     return OrgEventsResponse(org=live.org, events=events, window_note=note)
 
 
