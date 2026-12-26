@@ -29,6 +29,7 @@ class RepoSummary(BaseModel):
 
 class RepoListResponse(BaseModel):
     org: str
+    account_type: str
     total: int
     repos: list[RepoSummary]
 

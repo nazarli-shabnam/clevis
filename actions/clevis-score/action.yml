@@ -23,6 +23,10 @@ inputs:
     description: Comma-separated check ids that must not be failing (for example "organization_members_mfa_required,repository_secret_scanning_enabled").
     required: false
     default: ""
+  max-scan-age:
+    description: Maximum age in seconds of the evaluated scan (for example "604800" for 7 days). The job fails when the scan is older. Empty means no limit.
+    required: false
+    default: ""
   refresh:
     description: Run a fresh scan first ("true") instead of reading the latest stored one.
     required: false
@@ -50,5 +54,6 @@ runs:
         CLEVIS_TOKEN: ${{ inputs.token }}
         CLEVIS_THRESHOLD: ${{ inputs.threshold }}
         CLEVIS_FAIL_ON_CHECKS: ${{ inputs.fail-on-checks }}
+        CLEVIS_MAX_SCAN_AGE: ${{ inputs.max-scan-age }}
         CLEVIS_REFRESH: ${{ inputs.refresh }}
       run: python3 "${{ github.action_path }}/check.py"

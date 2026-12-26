@@ -18,7 +18,7 @@ import httpx
 import jwt
 
 from src.core.config import settings
-from src.services import github_app_credentials
+from src.services import github_app_credentials, github_paths
 
 _OAUTH_SCOPE = "read:user user:email read:org"
 _STATE_TTL_SECONDS = 600  # 10 minutes between /login and /callback
@@ -59,12 +59,7 @@ def is_configured() -> bool:
 
 def _web_base() -> str:
     """OAuth authorize/token endpoints live on the web host, not the API host."""
-    base = settings.github_api_base.rstrip("/")
-    if base == "https://api.github.com":
-        return "https://github.com"
-    if base.endswith("/api/v3"):  # GitHub Enterprise: https://host/api/v3 -> https://host
-        return base[: -len("/api/v3")]
-    return base
+    return github_paths.web_base(settings.github_api_base)
 
 
 _DOT = {".", "%2e"}

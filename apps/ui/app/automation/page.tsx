@@ -13,7 +13,8 @@ import { Warning, Key, CircleNotch, Play, CheckCircle, XCircle, CircleDashed } f
 import { api } from "@/lib/api/client"
 import { useActiveScope } from "@/lib/active-scope"
 import { useAuth } from "@/lib/auth-context"
-import { hasOrgLogin, shouldApplyResolvedToken } from "@/lib/token-resolve"
+import { hasOrgLogin } from "@/lib/token-resolve"
+import { useSavedToken } from "@/lib/use-saved-token"
 import { invalidateTokens } from "@/lib/query-invalidation"
 import { BarGroupChart } from "@/components/charts/bar-group-chart"
 import { BranchProtectionCard } from "@/components/automation/branch-protection-card"
@@ -63,7 +64,6 @@ export default function AutomationPage() {
   const [owner, setOwner] = useState("")
   const [repo, setRepo] = useState("")
   const [token, setToken] = useState("")
-  const [tokenSaved, setTokenSaved] = useState(false)
 
   const [selectedWorkflow, setSelectedWorkflow] = useState<WorkflowSummary | null>(null)
   const [ref, setRef] = useState("main")
@@ -124,54 +124,35 @@ export default function AutomationPage() {
   const hasInstallationForOwner =
     installs.some((i) => i.account_login === lookupOwner) || (orgInstallsQuery.data?.length ?? 0) > 0
 
-  // The owner whose token lookup has finished (found or not). The repo list waits for it so it
-  // runs once with the right token, instead of keying the query on the token's text.
-  const [resolvedFor, setResolvedFor] = useState("")
+  // A saved token is used by the API when the field is empty; an installation takes precedence over it.
+  const hasSavedToken = useSavedToken(owner)
+  const tokenSaved = hasSavedToken && !hasInstallationForOwner && !token
 
-  const resolveMutation = useMutation({
-    mutationFn: (org: string) => api.tokens.resolve(org),
-    onSuccess: (data, org) => {
-      // Skip a legacy saved token once an installation covers this owner, or the hidden token
-      // would silently override the installation-token path.
-      setResolvedFor(org)
-      if (shouldApplyResolvedToken(org, owner) && !hasInstallationForOwner) {
-        setToken(data.token)
-        setTokenSaved(true)
-      }
-    },
-    onError: (_error, org) => {
-      setResolvedFor(org)
-      setTokenSaved(false)
-    },
-  })
-
+  // A typed token belongs to the owner it was typed for.
   useEffect(() => {
     setToken("")
-    setTokenSaved(false)
   }, [owner.trim()]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEffect(() => {
-    setResolvedFor("")
-    // > 0, not > 2: valid GitHub org logins can be 1-2 characters.
-    if (hasOrgLogin(lookupOwner)) resolveMutation.mutate(lookupOwner)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lookupOwner])
 
   const reposListQuery = useQuery({
     // The token stays out of the key: it is a live password field, so keying on it would fire a
     // request (and cache an entry) per keystroke. Saving a token refetches this instead.
     queryKey: ["repos.list", lookupOwner],
     queryFn: () => api.repos.list(lookupOwner, token),
-    enabled: hasOrgLogin(lookupOwner) && resolvedFor === lookupOwner,
+    enabled: hasOrgLogin(lookupOwner),
     retry: false,
   })
   const repoOptions = reposListQuery.data?.repos ?? []
 
 
   const saveTokenMutation = useMutation({
-    mutationFn: () => api.tokens.upsert(owner.trim(), token.trim()),
-    onSuccess: () => {
-      setTokenSaved(true)
+    mutationFn: async () => {
+      await api.tokens.upsert(owner.trim(), token.trim())
+      return token
+    },
+    onSuccess: (saved) => {
+      // Keeps a token typed while this one was saving.
+      setToken((current) => (current === saved ? "" : current))
       invalidateTokens(queryClient)
       queryClient.invalidateQueries({ queryKey: ["repos.list", lookupOwner] })
     },
@@ -417,7 +398,7 @@ export default function AutomationPage() {
                   placeholder="ghp_... (leave blank to use the connected GitHub App)"
                   type="password"
                   value={token}
-                  onChange={(e) => { setToken(e.target.value); setTokenSaved(false) }}
+                  onChange={(e) => setToken(e.target.value)}
                   className="font-mono"
                   autoComplete="new-password"
                   data-1p-ignore

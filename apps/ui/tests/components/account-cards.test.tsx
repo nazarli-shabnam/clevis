@@ -89,20 +89,25 @@ describe("account cards", () => {
 })
 
 describe("ConfirmEmailChangePage", () => {
-  it("is public and confirms once with the token", async () => {
+  it("is public, sends nothing on load and confirms with the password", async () => {
     expect(isPublicRoute("/confirm-email-change")).toBe(true)
     searchParams = new URLSearchParams({ token: "tok" })
     confirmMock.mockResolvedValue({ ok: true })
     wrap(<ConfirmEmailChangePage />)
+    expect(confirmMock).not.toHaveBeenCalled()
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "hunter22" } })
+    fireEvent.click(screen.getByRole("button", { name: "Confirm new email" }))
     expect(await screen.findByText(/Your email is changed/)).toBeInTheDocument()
     expect(confirmMock).toHaveBeenCalledTimes(1)
-    expect(confirmMock).toHaveBeenCalledWith("tok")
+    expect(confirmMock).toHaveBeenCalledWith("tok", "hunter22")
   })
 
   it("explains an invalid link", async () => {
     searchParams = new URLSearchParams({ token: "bad" })
     confirmMock.mockRejectedValue(new Error("This confirmation link is invalid or has expired"))
     wrap(<ConfirmEmailChangePage />)
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "hunter22" } })
+    fireEvent.click(screen.getByRole("button", { name: "Confirm new email" }))
     expect(await screen.findByText(/invalid or has expired/)).toBeInTheDocument()
   })
 })

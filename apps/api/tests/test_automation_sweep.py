@@ -15,7 +15,7 @@ from src.core.auth import UserOut, require_auth
 from src.core.db import User, get_db, set_session_tenant
 from src.repositories import automation_settings_repo, org_membership_repo, org_repo
 from src.routers.automation_schedules import router as schedules_router
-from src.services import automation_sweep, dependabot_triage, pr_nudge
+from src.services import automation_sweep, dependabot_triage, pr_nudge, token_resolution
 from src.services.automation_sweep import run_automation_sweep
 from src.services.token_resolution import NoGitHubTokenAvailable
 
@@ -363,9 +363,7 @@ def test_a_run_longer_than_the_in_progress_window_is_not_started_again_by_anothe
     assert automation_sweep._due_since(db, auto, org.tenant_id, "daily", now) is None
 
     # Without the heartbeat the same run looks dead and is picked up again.
-    db.execute(text("DELETE FROM audit_logs WHERE action = :a AND tenant_id = :t"), {"a": f"{auto.name}.scheduled_running", "t": org.tenant_id})
-    db.commit()
-    assert automation_sweep._due_since(db, auto, org.tenant_id, "daily", now) is not None
+    assert automation_sweep._due_since(db, auto, org.tenant_id, "daily", now + window) is not None
 
 
 def test_a_running_scheduled_run_records_a_heartbeat_from_its_own_session(db, org, monkeypatch):
@@ -434,11 +432,10 @@ def test_a_failed_scheduled_run_alerts_automation_failed_destinations_once_a_day
     with stack, patch("src.services.automation_sweep.notifications.notify_scheduled_automation_failed") as alert:
         run_automation_sweep(db)
         # The retry window (6 h) passes and the run fails again: still the same day, so no second message.
-        set_session_tenant(db, org.tenant_id)  # audit_logs RLS: an UPDATE outside the tenant matches nothing
-        db.execute(text("UPDATE audit_logs SET created_at = created_at - interval '7 hours' WHERE action LIKE '%.scheduled_failed'"))
-        db.commit()
-        run_automation_sweep(db)
-    assert [c.args[3:6] for c in alert.call_args_list if c.args[3] == "PR nudge"] == [("PR nudge", 1, "NoGitHubTokenAvailable")]
+        with patch.object(automation_sweep, "FAILURE_RETRY", timedelta(0)):
+            run_automation_sweep(db)
+    (call,) = [c for c in alert.call_args_list if c.args[3] == "PR nudge"]
+    assert call.args[4] == 1
     assert _alerts_sent(db, org) == ["pr_nudge.failure_alerted"]
 
 
@@ -462,6 +459,34 @@ def test_the_alert_repeats_after_a_day_and_counts_the_streak(db, org):
     # A second failed run in a row extends the streak the next alert reports.
     audit_repo.write(db, actor="system:pr_nudge", action="pr_nudge.scheduled_failed", target=org.github_login, payload={}, tenant_id=org.tenant_id)
     assert automation_failures.current_failure(db, org.tenant_id, "pr_nudge").consecutive == 2
+
+
+def _reason_of_the_alert(db, stack):
+    with stack, patch("src.services.automation_sweep.notifications.notify_scheduled_automation_failed") as alert:
+        run_automation_sweep(db)
+    return next(c.args[5] for c in alert.call_args_list if c.args[3] == "PR nudge")
+
+
+def test_the_alert_says_how_many_repositories_failed(db, org):
+    stack, m = _sweep()
+    m["nudge"].return_value = [pr_nudge.NudgeResult(3, "Old PR", "error")]
+    assert _reason_of_the_alert(db, stack) == "1 of 1 repositories failed"
+
+
+def test_the_alert_says_no_github_token_is_available(db, org):
+    stack, m = _sweep()
+    m["token"].side_effect = token_resolution._no_token_error("acme", False, personal=False)
+    assert _reason_of_the_alert(db, stack) == (
+        "No GitHub App installation found for 'acme' and no token was provided. "
+        "Install the GitHub App for this organization, or add a personal access token in Settings"
+    )
+
+
+@pytest.mark.parametrize("error", [RuntimeError("ghs_" + "a" * 30), ValueError("SELECT secret FROM table")])
+def test_the_alert_does_not_carry_the_text_of_an_unknown_error(db, org, error):
+    stack, m = _sweep()
+    m["nudge"].side_effect = error
+    assert _reason_of_the_alert(db, stack) == type(error).__name__
 
 
 def test_a_failing_alert_destination_does_not_break_the_sweep(db, org):

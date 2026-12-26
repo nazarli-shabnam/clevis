@@ -545,6 +545,12 @@ def _handle_clear_actions_cache(conn: psycopg.Connection, job_id: int, payload_r
                 # Targeted clear: GitHub's DELETE-by-key does the work in one call.
                 params = {k: v for k, v in (("key", payload.key), ("ref", payload.ref)) if v}
                 resp = client.delete(repo_path, headers=headers, params=params)
+                if resp.status_code == 404 and retry_count > 0:
+                    # The earlier attempt may have deleted it before its answer was lost. A first-attempt 404 still
+                    # fails: it can also mean the token cannot see the repo.
+                    if _mark_done(conn, job_id, {"ok": True, "deleted": 0}, retry_count):
+                        log.info("job %d done (the cache was already gone)", job_id)
+                    return
                 if _github_response_is_error(conn, job_id, retry_count, resp, payload_raw):
                     return
                 if _mark_done(conn, job_id, {"ok": True, "status": resp.status_code}, retry_count):
@@ -759,7 +765,7 @@ def _handle_backfill_security_alerts(conn: psycopg.Connection, job_id: int, payl
                             normalized = security_alerts_backfill.normalize(kind, full_name, alert, received_at)
                             if normalized is not None:
                                 inserted = security_alerts_store.upsert_security_alert(
-                                    cur, tenant_id=payload.tenant_id, **normalized
+                                    cur, tenant_id=payload.tenant_id, listed_at=repo_started, **normalized
                                 )
                                 if inserted and security_alerts_backfill.is_old(normalized["created_at"], received_at):
                                     security_alerts_backfill.mark_announced(

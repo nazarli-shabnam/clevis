@@ -5,6 +5,7 @@ from itertools import count
 from unittest.mock import patch
 
 import httpx
+import jwt
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -17,6 +18,7 @@ from src.routers.github_app_setup import router
 from src.routers.webhooks import SUBSCRIBED_EVENT_TYPES
 from src.services import app_permissions, github_app, github_app_credentials, github_app_manifest
 from src.services.github_app_manifest import ManifestError
+from src.services.github_paths import web_base
 
 UI = "http://localhost:3000"
 PEM = "-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----"
@@ -144,7 +146,7 @@ def test_only_a_workspace_admin_may_use_it(db):
     member = _client(db, _user(db, admin=False))
     assert member.get("/github-app").status_code == 403
     assert _manifest(member).status_code == 403
-    assert member.post("/github-app/manifest/convert", json={"code": "c", "state": "s"}).status_code == 403
+    assert member.post("/github-app/manifest/preview", json={"code": "c", "state": "s"}).status_code == 403
 
 
 def test_status_reports_the_requirements_and_where_the_app_comes_from(db):
@@ -224,16 +226,59 @@ def test_environment_credentials_block_creating_another_app(db, monkeypatch):
     monkeypatch.setattr(settings, "github_app_id", "1")
     client = _client(db, _user(db))
     assert _manifest(client).status_code == 409
-    assert client.post("/github-app/manifest/convert", json={"code": "c", "state": "s"}).status_code == 409
+    assert client.post("/github-app/manifest/preview", json={"code": "c", "state": "s"}).status_code == 409
     assert client.get("/github-app").json()["source"] == "env"
 
 
-def _convert(client, user_state, code="abc123"):
+def _browser_of(client, state):
+    """Give the client the cookie the browser that started this setup holds."""
+    nonce = jwt.decode(state, options={"verify_signature": False}).get("nonce")
+    client.cookies.set("clevis_app_setup", nonce, domain="api.example.com")
+
+
+def _preview(client, user_state, code="abc123"):
+    _browser_of(client, user_state)
     with patch(
         "src.services.github_app_manifest.httpx.post",
         return_value=httpx.Response(201, json=GITHUB_ANSWER, request=httpx.Request("POST", "http://x")),
     ):
-        return client.post("/github-app/manifest/convert", json={"code": code, "state": user_state})
+        return client.post("/github-app/manifest/preview", json={"code": code, "state": user_state})
+
+
+def _convert(client, user_state, code="abc123"):
+    """Both steps, as the callback page does them: the failing one's response, else the confirmation's."""
+    preview = _preview(client, user_state, code)
+    if preview.status_code != 200:
+        return preview
+    return client.post("/github-app/manifest/confirm", json={"pending": preview.json()["pending"]})
+
+
+def test_nothing_is_stored_until_the_admin_confirms_and_a_confirmation_cannot_be_forged(db):
+    client = _client(db, _user(db))
+    state = _manifest(client).json()["state"]
+    preview = _preview(client, state).json()
+    assert preview["slug"] == "clevis-acme" and PEM not in preview["pending"]
+    assert db.get(GitHubAppCredentials, 1) is None
+
+    assert client.post("/github-app/manifest/confirm", json={"pending": "v2:forged"}).status_code == 422
+    other = User(email=f"gha{next(_emails)}@example.com", name=None, password_hash=None, is_workspace_admin=True)
+    db.add(other)
+    db.commit()
+    other_out = UserOut(id=other.id, email=other.email, name=None, is_workspace_admin=True)
+    assert _client(db, other_out).post("/github-app/manifest/confirm", json={"pending": preview["pending"]}).status_code == 422
+    assert db.get(GitHubAppCredentials, 1) is None
+
+    assert client.post("/github-app/manifest/confirm", json={"pending": preview["pending"]}).status_code == 200
+    # Used once: an App is stored now, so the same setup link is dead.
+    assert client.post("/github-app/manifest/confirm", json={"pending": preview["pending"]}).status_code == 422
+
+
+def test_a_replace_state_cannot_be_used_again_after_it_replaced(db):
+    client = _client(db, _user(db))
+    assert _convert(client, _manifest(client).json()["state"]).status_code == 200
+    replace_state = _manifest(client, replace=True).json()["state"]
+    assert _convert(client, replace_state).status_code == 200
+    assert _convert(client, replace_state).status_code == 422
 
 
 def test_converting_stores_the_credentials_encrypted_and_the_app_is_used_without_a_restart(db):
@@ -303,7 +348,7 @@ def test_a_refused_code_stores_nothing(db):
         "src.services.github_app_manifest.httpx.post",
         return_value=httpx.Response(404, json={}, request=httpx.Request("POST", "http://x")),
     ):
-        assert client.post("/github-app/manifest/convert", json={"code": "abc", "state": state}).status_code == 422
+        assert client.post("/github-app/manifest/preview", json={"code": "abc", "state": state}).status_code == 422
     assert db.get(GitHubAppCredentials, 1) is None
 
 
@@ -343,3 +388,48 @@ def test_installation_health_is_workspace_admin_only_and_reports_github_failures
         assert client.get("/github-app/installations").status_code == 502
     with patch.object(github_app, "list_installations", side_effect=github_app.GitHubAppNotConfigured("no")):
         assert client.get("/github-app/installations").status_code == 409
+
+
+def test_a_setup_started_in_another_browser_is_refused(db):
+    user = _user(db)
+    state = _manifest(_client(db, user)).json()["state"]
+    other_browser = _client(db, user)
+    resp = other_browser.post("/github-app/manifest/preview", json={"code": "abc123", "state": state})
+    assert resp.status_code == 422 and "different browser" in resp.json()["detail"]
+
+
+@pytest.mark.parametrize("samesite", ["lax", "none"])
+def test_the_setup_cookie_follows_the_session_cookie_samesite(db, monkeypatch, samesite):
+    monkeypatch.setattr(settings, "session_cookie_samesite", samesite)
+    resp = _manifest(_client(db, _user(db)))
+    assert f"samesite={samesite}" in resp.headers["set-cookie"].lower()
+
+
+# --- the web origin derived from the API base (shared by OAuth and the manifest) ---------------------------------
+
+@pytest.mark.parametrize(
+    ("api_base", "expected"),
+    [
+        ("https://api.github.com", "https://github.com"),
+        ("https://api.github.com/", "https://github.com"),
+        # GitHub Enterprise Server: the API sits under /api/v3, people use the bare host (trailing slash optional)
+        ("https://ghe.acme.com/api/v3", "https://ghe.acme.com"),
+        ("https://ghe.acme.com/api/v3/", "https://ghe.acme.com"),
+        # GitHub Enterprise Cloud with data residency: API on api.<sub>.ghe.com, people use <sub>.ghe.com
+        ("https://api.octocorp.ghe.com", "https://octocorp.ghe.com"),
+        ("https://api.octocorp.ghe.com/", "https://octocorp.ghe.com"),
+        # anything else is returned unchanged
+        ("https://github.com", "https://github.com"),
+        # a path that happens to end in .ghe.com is not a data-residency host: only a DNS label may be the subdomain
+        ("https://api.internal/proxy.ghe.com", "https://api.internal/proxy.ghe.com"),
+        ("https://api.octocorp.ghe.com.evil.com", "https://api.octocorp.ghe.com.evil.com"),
+    ],
+)
+def test_web_base_maps_each_api_host_to_the_people_facing_origin(api_base, expected):
+    assert web_base(api_base) == expected
+
+
+def test_the_manifest_web_origin_follows_the_shared_helper(monkeypatch):
+    # The manifest form is posted to the web host; on data residency that is <sub>.ghe.com, not the API host.
+    monkeypatch.setattr(settings, "github_api_base", "https://api.octocorp.ghe.com")
+    assert github_app_manifest.web_base() == "https://octocorp.ghe.com"

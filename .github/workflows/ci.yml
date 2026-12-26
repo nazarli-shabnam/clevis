@@ -31,6 +31,7 @@ jobs:
       - name: Checkout (full history)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Setup Node
@@ -53,6 +54,7 @@ jobs:
       - name: Checkout (full history for diff coverage)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Setup Bun
@@ -146,6 +148,7 @@ jobs:
       - name: Checkout (full history for diff coverage)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Setup Python
@@ -181,29 +184,17 @@ jobs:
           python -m alembic upgrade head
           python -m alembic check
 
-      # Reuses the same script an operator runs by hand for an existing deployment
-      # (docs/self-hosting.md) instead of duplicating its grant SQL -- keeps CI's provisioning
-      # and the documented manual path from drifting apart. Connects over TCP to the service
-      # container, so auth needs PGPASSWORD/PGHOST/PGPORT explicitly.
+      # The same module the API's entrypoint runs at startup, so CI's grants cannot drift from production's.
       - name: Provision clevis_api role (non-superuser runtime role)
+        working-directory: apps/api
         env:
-          PGHOST: localhost
-          PGPORT: 5432
-          PGPASSWORD: clevis
-          POSTGRES_USER: clevis
-          POSTGRES_DB: clevis
-        run: sh docker/provision-api-role-existing-deployment.sh
+          API_DB_PASSWORD: ${{ env.API_DB_PASSWORD }}
+        run: python -m src.cli.provision_db_roles
 
-      # The script's docs promise it is safe to run again on an existing deployment: prove it, since a second
-      # run would fail on a duplicate role or grant if it were not.
-      - name: Provision clevis_api role again (the script must be idempotent)
-        env:
-          PGHOST: localhost
-          PGPORT: 5432
-          PGPASSWORD: clevis
-          POSTGRES_USER: clevis
-          POSTGRES_DB: clevis
-        run: sh docker/provision-api-role-existing-deployment.sh
+      # It runs on every start: a second run must not fail on a duplicate role or grant.
+      - name: Provision clevis_api role again (must be idempotent)
+        working-directory: apps/api
+        run: python -m src.cli.provision_db_roles
 
       # Global floor (.coveragerc / --cov-fail-under) is a regression guard measured against
       # the current baseline (~87%), not an aspirational target. New/changed lines are held
@@ -217,6 +208,8 @@ jobs:
       - name: Run Python tests (with coverage)
         env:
           DATABASE_URL: postgresql+psycopg://clevis_api:${{ env.API_DB_PASSWORD }}@localhost:5432/clevis
+          # For test cleanups that delete audit rows, which the API role cannot.
+          TEST_OWNER_DATABASE_URL: postgresql+psycopg://clevis:clevis@localhost:5432/clevis
         run: >
           python -m pytest -q
           --cov=apps/api/src --cov=apps/worker/src --cov=packages/checks/src
@@ -244,6 +237,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Dummy secrets, same pattern as the "python" job — this stack is thrown away at the
       # end of the job, nothing here is a real credential.
@@ -349,6 +344,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -363,23 +360,39 @@ jobs:
           python -m pip install -e packages/checks
           python -m pip install -r requirements-test.txt
 
-      - name: Create clevis_worker (init script, before the migrations)
-        env:
-          PGHOST: localhost
-          PGPORT: 5432
-          PGPASSWORD: clevis
-          POSTGRES_USER: clevis
-          POSTGRES_DB: clevis
-        run: sh docker/postgres-init/01-create-worker-role.sh
-
       - name: Run migrations
         working-directory: apps/api
         run: python -m alembic upgrade head
+
+      - name: Provision clevis_worker (as the API does at startup)
+        working-directory: apps/api
+        run: python -m src.cli.provision_db_roles
 
       - name: Check the worker's SQL against clevis_worker's grants
         env:
           DATABASE_URL: postgresql+psycopg://clevis_worker:${{ env.WORKER_DB_PASSWORD }}@localhost:5432/clevis
         run: python -m pytest -q apps/worker/tests/test_worker_grants.py
+
+  # Every other job starts from an empty database; a deployment does not. This one upgrades a running stack of the
+  # base branch, with data, to the PR's code on the same volumes.
+  upgrade:
+    name: Upgrade from base branch
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout (full history)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      # HEAD is the PR merged into the base branch, so HEAD^1 is the base branch as it is now.
+      - name: Existing migrations are unchanged
+        run: sh .github/scripts/check-frozen-migrations.sh HEAD^1
+
+      - name: Upgrade a base-branch deployment to this PR
+        run: sh .github/scripts/upgrade-test.sh HEAD^1
 
   docker:
     name: Docker Build Verification
@@ -388,6 +401,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # The README Quickstart as written: `cp .env.example .env`, fill the four required variables, then bring the
       # stack up with docker-compose.local.yml. Dummy credentials -- this stack is thrown away at the end of the job.
@@ -448,6 +463,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Create .env from .env.example
         run: |
@@ -464,6 +481,8 @@ jobs:
           docker compose up init-secrets
           docker compose up -d --wait db
           docker compose exec -T db psql -U clevis clevis -c "CREATE TABLE backup_smoke (v text); INSERT INTO backup_smoke VALUES ('survives')"
+          # Grants like the api's, so the restore has to cope with a dump that names the app's database roles.
+          docker compose exec -T db psql -U clevis clevis -c "CREATE ROLE clevis_api; CREATE ROLE clevis_worker; GRANT SELECT ON backup_smoke TO clevis_api, clevis_worker"
 
       - name: Back up
         run: |

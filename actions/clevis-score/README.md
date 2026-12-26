@@ -1,6 +1,6 @@
 # Clevis score gate
 
-Fail a workflow when your organization's Clevis security score drops below a threshold, or when specific checks are failing.
+Fail a workflow when your organization's Clevis security score drops below a threshold, when specific checks are failing, or when the scan is too old.
 
 ```yaml
 jobs:
@@ -14,6 +14,7 @@ jobs:
           token: ${{ secrets.CLEVIS_API_TOKEN }}
           threshold: 80
           fail-on-checks: repository_default_branch_protection_enabled,repository_secret_scanning_enabled
+          max-scan-age: 604800   # optional, in seconds (7 days here); fails on an older stored scan
           refresh: "false"   # "true" runs a fresh scan first (uses the org's GitHub App/token)
 ```
 
@@ -32,6 +33,9 @@ instead of scanning again, so `refresh: "true"` in a tight loop doesn't burn the
 The action also sets `reused` (`true` when the evaluated scan was already stored rather than run for this request) and
 `scan-age-seconds` outputs, so a gate can tell a fresh scan from a reused one.
 
+With `refresh: "false"` the gate reads the latest stored scan, however old it is. Set `max-scan-age` (seconds) to fail the
+job when that scan is older. If the response has no scan age, the gate fails too. Empty or unset means no limit.
+
 A new org has no stored score yet: the first run needs `refresh: "true"` (or an existing scan), otherwise the API answers
 `404 No scan yet`. When the API rejects a request the action prints its reason after the status, for example
 `HTTP 401: Invalid or revoked API token` (an expired token reads the same), `HTTP 404: Organization not found`,
@@ -48,7 +52,7 @@ toward `score`, `total_checks` and `failed_checks`; `false` for waived and infor
 | Code | Meaning |
 |------|---------|
 | 0 | Gate passed |
-| 1 | Score below the threshold, or a named check is failing/errored/missing |
+| 1 | Score below the threshold, or a named check is failing/errored/missing, or the scan is older than `max-scan-age` (or has no age while it is set) |
 | 2 | Could not obtain a score (bad config, HTTP error, unreachable API, connection/TLS error, unreadable response, or no scored checks yet: the API returns a `null` score when nothing was assessed, for example an org with no repositories) |
 
 The script uses only the Python standard library, so it also works as a plain CLI:

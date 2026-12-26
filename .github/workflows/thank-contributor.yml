@@ -7,7 +7,7 @@ on:
   # "Allow pull_request_target for thank-contributor", restrict_action_events scoped to this file only).
   # If the policy is removed this workflow fails at startup. It is safe only because no PR code is checked
   # out or run and PR fields reach the shell through env, never interpolated into the script.
-  pull_request_target:
+  pull_request_target: # zizmor: ignore[dangerous-triggers]
     types: [closed]
 
 permissions: {}

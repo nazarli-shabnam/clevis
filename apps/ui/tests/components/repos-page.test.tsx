@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const tokensResolveMock = vi.fn();
+const tokensListMock = vi.fn();
 const tokensUpsertMock = vi.fn();
 const reposListMock = vi.fn();
 const reposStatsMock = vi.fn();
@@ -24,7 +24,7 @@ vi.mock("@/lib/auth-context", () => ({
 vi.mock("@/lib/api/client", () => ({
   api: {
     tokens: {
-      resolve: (...args: unknown[]) => tokensResolveMock(...args),
+      list: (...args: unknown[]) => tokensListMock(...args),
       upsert: (...args: unknown[]) => tokensUpsertMock(...args),
     },
     repos: {
@@ -57,12 +57,12 @@ describe("ReposPage", () => {
     mockIsWorkspaceAdmin = true;
     localStorage.clear();
     window.history.replaceState(null, "", "/repos");
-    tokensResolveMock.mockReset();
+    tokensListMock.mockReset();
     tokensUpsertMock.mockReset();
     reposListMock.mockReset();
     reposStatsMock.mockReset();
     reposPullsMock.mockReset();
-    tokensResolveMock.mockRejectedValue(new Error("no saved token"));
+    tokensListMock.mockResolvedValue([]);
     reposStatsMock.mockResolvedValue({
       repository: "acme/demo",
       commit_activity: [],
@@ -344,16 +344,16 @@ describe("ReposPage", () => {
     await waitFor(() => expect(screen.getByText("No repositories match")).toBeInTheDocument());
   });
 
-  it("auto-applies a resolved saved token and hides the save-token button", async () => {
-    tokensResolveMock.mockReset();
-    tokensResolveMock.mockResolvedValue({ token: "ghp_saved_token_1234567890123456" });
+  it("shows a saved token as saved, without fetching it, and hides the save-token button", async () => {
+    tokensListMock.mockReset();
+    tokensListMock.mockResolvedValue([{ org: "acme" }]);
 
     renderPage();
 
     fireEvent.change(screen.getByPlaceholderText("e.g. octocat"), { target: { value: "acme" } });
 
-    await waitFor(() => expect(screen.getByPlaceholderText(/leave blank/i)).toHaveValue("ghp_saved_token_1234567890123456"));
-    expect(screen.getByText(/saved/i)).toBeInTheDocument();
+    expect(await screen.findByText(/saved/i)).toBeInTheDocument();
+    expect(screen.getByPlaceholderText(/leave blank/i)).toHaveValue("");
     expect(screen.queryByRole("button", { name: /save token for this org/i })).not.toBeInTheDocument();
   });
 
@@ -363,7 +363,7 @@ describe("ReposPage", () => {
     renderPage();
 
     fireEvent.change(screen.getByPlaceholderText("e.g. octocat"), { target: { value: "acme" } });
-    await waitFor(() => expect(tokensResolveMock).toHaveBeenCalled());
+    await waitFor(() => expect(tokensListMock).toHaveBeenCalled());
 
     fireEvent.change(screen.getByPlaceholderText(/leave blank/i), {
       target: { value: "ghp_manual_token_1234567890123456" },
@@ -747,5 +747,27 @@ describe("ReposPage", () => {
     // A failed fetch must not render identically to "no activity"/"0 PRs".
     await waitFor(() => expect(screen.getAllByText(/failed to load/i).length).toBeGreaterThan(0));
     expect(screen.queryByText(/no recent activity/i)).not.toBeInTheDocument();
+  });
+
+  it("pins a repository first and remembers it for the org (#2319)", async () => {
+    const repo = (name: string, pushed_at: string) => ({
+      name, full_name: `acme/${name}`, private: false, description: null, language: null,
+      stargazers_count: 0, forks_count: 0, watchers_count: 0, open_issues_count: 0,
+      pushed_at, default_branch: "main", html_url: `https://github.com/acme/${name}`,
+    });
+    reposListMock.mockResolvedValue({ org: "acme", total: 2, repos: [repo("web", "2026-07-02T00:00:00Z"), repo("api", "2026-07-01T00:00:00Z")] });
+    renderPage();
+    fireEvent.change(screen.getByPlaceholderText("e.g. octocat"), { target: { value: "acme" } });
+    fireEvent.click(screen.getByRole("button", { name: /load repositories/i }));
+
+    const pin = await screen.findByRole("button", { name: "Pin api" });
+    expect(pin).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(pin);
+
+    const unpin = await screen.findByRole("button", { name: "Unpin api" });
+    expect(unpin).toHaveAttribute("aria-pressed", "true");
+    expect(localStorage.getItem("clevis.pinned-repos.acme")).toBe(JSON.stringify(["api"]));
+    const names = screen.getAllByRole("link").map((a) => a.textContent).filter((t) => t === "api" || t === "web");
+    expect(names).toEqual(["api", "web"]);
   });
 });

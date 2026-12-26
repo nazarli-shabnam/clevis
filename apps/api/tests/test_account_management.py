@@ -86,7 +86,7 @@ def test_email_change_is_confirmed_through_a_link_sent_to_the_new_address(client
     # Nothing changes until the link is opened.
     assert db.query(User).filter(User.email == "member@example.com").one().email_verified is False
 
-    assert client.post("/auth/confirm-email-change", json={"token": token}).status_code == 200
+    assert client.post("/auth/confirm-email-change", json={"token": token, "password": "supersecret1234"}).status_code == 200
     db.expire_all()
     changed = db.query(User).filter(User.email == "new@example.com").one()
     assert changed.email_verified is True and changed.token_version == 1
@@ -98,7 +98,24 @@ def test_email_change_is_confirmed_through_a_link_sent_to_the_new_address(client
     assert client.get("/auth/me", headers=headers).status_code == 401  # signed out: session tokens carried the old email
     assert client.post("/auth/login", json={"email": "new@example.com", "password": "supersecret1234"}).status_code == 200
     assert client.post("/auth/login", json={"email": "member@example.com", "password": "supersecret1234"}).status_code == 401
-    assert client.post("/auth/confirm-email-change", json={"token": token}).status_code == 400  # single use
+    assert client.post("/auth/confirm-email-change", json={"token": token, "password": "supersecret1234"}).status_code == 400  # single use
+
+
+def test_opening_the_link_without_the_accounts_password_changes_nothing(client, db, monkeypatch):
+    _setup_owner(client)
+    headers = _register(client)
+    _smtp_on(monkeypatch)
+    with patch("src.routers.auth.send_email_change_email") as send:
+        client.post("/auth/me/email", headers=headers, json={"new_email": "new@example.com", "password": "supersecret1234"})
+    assert send.call_args.args[2] == "member@example.com"  # the mail says which account asked
+    token = send.call_args.args[1].split("token=", 1)[1]
+
+    assert client.post("/auth/confirm-email-change", json={"token": token}).status_code == 422
+    wrong = client.post("/auth/confirm-email-change", json={"token": token, "password": "not-the-password"})
+    assert wrong.status_code == 400
+    db.expire_all()
+    user = db.query(User).filter(User.email == "member@example.com").one()
+    assert user.email_verified is False and user.token_version == 0
 
 
 def test_the_old_address_is_told_when_the_email_is_changed(client, db, monkeypatch, notice):
@@ -110,7 +127,7 @@ def test_the_old_address_is_told_when_the_email_is_changed(client, db, monkeypat
     token = send.call_args.args[1].split("token=", 1)[1]
     notice.assert_not_called()  # asking is not changing
 
-    assert client.post("/auth/confirm-email-change", json={"token": token}).status_code == 200
+    assert client.post("/auth/confirm-email-change", json={"token": token, "password": "supersecret1234"}).status_code == 200
     notice.assert_called_once_with("member@example.com", "new@example.com")
 
 
@@ -123,7 +140,7 @@ def test_a_failing_notice_does_not_undo_the_email_change(client, db, monkeypatch
         client.post("/auth/me/email", headers=headers, json={"new_email": "new@example.com", "password": "supersecret1234"})
     token = send.call_args.args[1].split("token=", 1)[1]
 
-    assert client.post("/auth/confirm-email-change", json={"token": token}).status_code == 200
+    assert client.post("/auth/confirm-email-change", json={"token": token, "password": "supersecret1234"}).status_code == 200
     assert db.query(User).filter(User.email == "new@example.com").count() == 1
 
 
@@ -136,7 +153,7 @@ def test_an_unconfigured_smtp_does_not_undo_the_email_change(client, db, monkeyp
         client.post("/auth/me/email", headers=headers, json={"new_email": "new@example.com", "password": "supersecret1234"})
     token = send.call_args.args[1].split("token=", 1)[1]
 
-    assert client.post("/auth/confirm-email-change", json={"token": token}).status_code == 200
+    assert client.post("/auth/confirm-email-change", json={"token": token, "password": "supersecret1234"}).status_code == 200
     assert db.query(User).filter(User.email == "new@example.com").count() == 1
 
 
@@ -161,13 +178,13 @@ def test_email_change_links_are_rejected_when_forged_or_taken(client, db):
     headers = _register(client)
     member = db.query(User).filter(User.email == "member@example.com").one()
 
-    assert client.post("/auth/confirm-email-change", json={"token": "garbage"}).status_code == 400
+    assert client.post("/auth/confirm-email-change", json={"token": "garbage", "password": "supersecret1234"}).status_code == 400
     # A password-reset token is not an email-change token.
     reset = password_reset.make_token(member.id, member.password_hash, member.email)
-    assert client.post("/auth/confirm-email-change", json={"token": reset}).status_code == 400
+    assert client.post("/auth/confirm-email-change", json={"token": reset, "password": "supersecret1234"}).status_code == 400
     # The address was taken between the request and the click.
     taken = email_change.make_token(member, "owner@example.com")
-    assert client.post("/auth/confirm-email-change", json={"token": taken}).status_code == 409
+    assert client.post("/auth/confirm-email-change", json={"token": taken, "password": "supersecret1234"}).status_code == 409
     assert db.query(User).filter(User.id == member.id).one().email == "member@example.com"
     assert client.get("/auth/me", headers=headers).status_code == 200
 
@@ -189,14 +206,16 @@ def test_a_pending_email_change_is_cancelled_by_a_password_reset_or_sign_out_eve
     member = db.query(User).filter(User.email == "member@example.com").one()
     token = email_change.make_token(member, "new@example.com")
     assert client.post("/auth/me/password", headers=headers, json={"current_password": "supersecret1234", "new_password": "a-brand-new-password"}).status_code == 200
-    assert client.post("/auth/confirm-email-change", json={"token": token}).status_code == 400
+    r = client.post("/auth/confirm-email-change", json={"token": token, "password": "a-brand-new-password"})
+    assert r.status_code == 400 and "link" in r.json()["detail"].lower()
 
     db.expire_all()
     member = db.query(User).filter(User.email == "member@example.com").one()
     token = email_change.make_token(member, "new@example.com")
     member.token_version += 1  # signed out everywhere
     db.commit()
-    assert client.post("/auth/confirm-email-change", json={"token": token}).status_code == 400
+    r = client.post("/auth/confirm-email-change", json={"token": token, "password": "a-brand-new-password"})
+    assert r.status_code == 400 and "link" in r.json()["detail"].lower()
     assert db.query(User).filter(User.email == "member@example.com").first() is not None
 
 
@@ -233,6 +252,7 @@ def test_a_member_deletes_their_account_and_what_hangs_off_it(client, db):
     assert db.query(Tenant).filter(Tenant.id == personal).first() is None
     assert db.query(Membership).filter(Membership.user_id == member_id).count() == 0
     assert db.query(UserSession).filter(UserSession.user_id == member_id).count() == 0
+    set_session_tenant(db, org_tenant)
     assert db.query(ScanResult).filter(ScanResult.tenant_id == org_tenant).one().scanned_by_user_id is None
     assert not invitation_repo.list_pending_for_email(db, "friend@example.com")
     assert db.query(AuditLog).filter(AuditLog.tenant_id == personal).count() == 0  # nothing points at the deleted tenant
@@ -339,7 +359,7 @@ def test_an_unclaimed_registration_does_not_block_an_email_change_and_is_replace
     # Asking proves nothing about the mailbox, so the squatter's row is still there.
     assert db.query(User).filter(User.id == squatter_id).count() == 1
 
-    assert client.post("/auth/confirm-email-change", json={"token": token}).status_code == 200
+    assert client.post("/auth/confirm-email-change", json={"token": token, "password": "supersecret1234"}).status_code == 200
     db.expire_all()
     assert db.query(User).filter(User.id == squatter_id).count() == 0
     assert db.query(User).filter(User.email == "owner-corp@example.com").one().email_verified is True
@@ -373,7 +393,55 @@ def test_a_confirmed_email_change_is_refused_when_the_unclaimed_holder_cannot_be
     monkeypatch.setattr(
         account_deletion, "delete_account", lambda *_a, **_k: (_ for _ in ()).throw(account_deletion.AccountDeletionRefused(["x"]))
     )
-    resp = client.post("/auth/confirm-email-change", json={"token": token})
+    resp = client.post("/auth/confirm-email-change", json={"token": token, "password": "supersecret1234"})
     assert resp.status_code == 409
     db.expire_all()
     assert db.query(User).filter(User.id == squatter_id).count() == 1
+
+
+# --- an unproven GitHub link does not survive the account being taken over --------------------------------------
+
+def _squat_with_github(db, *, admin_count=1):
+    """An unverified account with a linked GitHub identity and the org memberships that identity granted."""
+    user = User(
+        email="victim@example.com", name=None, password_hash=None, is_workspace_admin=False, email_verified=False,
+        github_user_id=999, github_login="attacker",
+    )
+    other = User(email="other-admin@example.com", name=None, password_hash=None, is_workspace_admin=False)
+    db.add_all([user, other])
+    db.commit()
+    orgs = {}
+    for login, role in (("shared-co", "member"), ("solo-co", "admin")):
+        org = org_repo.get_or_create(db, login)
+        org_membership_repo.get_or_create(db, org_id=org.id, user_id=user.id, role=role)
+        orgs[login] = org
+    org_membership_repo.get_or_create(db, org_id=orgs["shared-co"].id, user_id=other.id, role="admin")
+    return user, orgs
+
+
+def test_dropping_an_unproven_link_removes_what_it_granted_but_keeps_an_org_manageable(db):
+    from src.routers.auth import _drop_unproven_github_link
+
+    user, orgs = _squat_with_github(db)
+    invited = org_repo.get_or_create(db, "invited-co")  # not granted by GitHub, so it is not the link's to remove
+    org_membership_repo.get_or_create(db, org_id=invited.id, user_id=user.id, role="member", source="invite")
+    dropped = _drop_unproven_github_link(db, user)
+    db.commit()
+    assert dropped["memberships_removed"] == ["shared-co"] and dropped["memberships_kept"] == ["solo-co"]
+    assert user.github_user_id is None and user.github_login is None
+    assert org_membership_repo.get(db, orgs["shared-co"].id, user.id) is None
+    kept = org_membership_repo.get(db, orgs["solo-co"].id, user.id)
+    assert kept.role == "admin" and kept.source == "invite"  # never leaves an org without an admin
+    for org in orgs.values():  # each org's row is read under that org
+        set_session_tenant(db, org.tenant_id)
+        assert len([r for r in _rows(db, "membership.github_unlinked") if r.tenant_id == org.tenant_id]) == 1
+
+
+def test_admin_verify_drops_an_unproven_link(client, db, monkeypatch):
+    admin = {"Authorization": f"Bearer {_setup_owner(client)['access_token']}"}
+    monkeypatch.setattr(settings, "smtp_host", None)
+    user, orgs = _squat_with_github(db)
+    resp = client.post("/auth/admin/verify-email", headers=admin, json={"email": user.email})
+    assert resp.status_code == 200
+    db.expire_all()
+    assert user.github_user_id is None and user.token_version == 1

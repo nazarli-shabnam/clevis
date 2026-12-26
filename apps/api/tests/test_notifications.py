@@ -97,6 +97,33 @@ def test_validate_rejects_hosts_resolving_to_non_public_addresses(ip):
             notifications.validate_destination_url("https://internal.example.com/hook")
 
 
+@pytest.mark.parametrize("ip", ["64:ff9b::7f00:1", "64:ff9b::a00:1", "64:ff9b::c0a8:101"])
+def test_validate_rejects_nat64_addresses_with_private_embedded_ipv4(ip):
+    with patch(
+        "src.services.notifications.socket.getaddrinfo",
+        return_value=[(socket.AF_INET6, 1, 6, "", (ip, 443))],
+    ):
+        with pytest.raises(notifications.UnsafeDestinationURL):
+            notifications.validate_destination_url("https://internal.example.com/hook")
+
+
+def test_validate_rejects_local_use_nat64_prefix():
+    with patch(
+        "src.services.notifications.socket.getaddrinfo",
+        return_value=[(socket.AF_INET6, 1, 6, "", ("64:ff9b:1::808:808", 443))],
+    ):
+        with pytest.raises(notifications.UnsafeDestinationURL):
+            notifications.validate_destination_url("https://internal.example.com/hook")
+
+
+def test_validate_accepts_nat64_address_with_public_embedded_ipv4():
+    with patch(
+        "src.services.notifications.socket.getaddrinfo",
+        return_value=[(socket.AF_INET6, 1, 6, "", ("64:ff9b::808:808", 443))],
+    ):
+        notifications.validate_destination_url("https://public.example.com/hook")
+
+
 def test_validate_rejects_when_any_resolved_address_is_private():
     infos = [(2, 1, 6, "", ("8.8.8.8", 443)), (2, 1, 6, "", ("10.0.0.1", 443))]
     with patch("src.services.notifications.socket.getaddrinfo", return_value=infos):
@@ -205,6 +232,17 @@ def test_create_stores_encrypted_url_and_never_returns_it(db, acme):
     assert "topsecret" not in (row.encrypted_secret or "")
     log = db.query(AuditLog).filter(AuditLog.action == "notification.destination_created").one()
     assert HOOK not in log.payload
+
+
+def test_create_and_update_reject_a_blank_name_and_strip_surrounding_spaces(db, acme):
+    client = _client(db, acme["admin"])
+    assert _create(client, name="   ").status_code == 422
+    created = _create(client, name="  alerts  ")
+    assert created.status_code == 201 and created.json()["name"] == "alerts"
+    url = f"/orgs/acme/notification-destinations/{created.json()['id']}"
+    assert client.patch(url, json={"name": "   "}).status_code == 422
+    patched = client.patch(url, json={"name": "  renamed  "})
+    assert patched.status_code == 200 and patched.json()["name"] == "renamed"
 
 
 def test_create_requires_admin(db, acme):
@@ -942,4 +980,62 @@ def test_re_enabling_a_paused_destination_clears_its_failure_state(db, acme):
     out = admin.patch(f"/orgs/acme/notification-destinations/{dest.id}", json={"enabled": True}).json()
 
     assert (out["enabled"], out["last_status"], out["consecutive_failures"]) == (True, None, 0)
+
+
+def test_manual_test_and_resend_failures_do_not_advance_auto_pause_but_success_resets_it(db, acme):
+    org = acme["org"]
+    dest = _dest(db, org, events=("waiver_expired", "score_drop"))
+    admin = _client(db, acme["admin"])
+
+    with patch("src.routers.notifications.check_account_rate_limit"), patch(
+        "src.services.notifications.send", return_value=(False, "HTTP 404")
+    ):
+        for _ in range(notifications.PAUSE_AFTER_FAILURES + 2):
+            resp = admin.post(f"/orgs/acme/notification-destinations/{dest.id}/test")
+            assert resp.status_code == 200 and resp.json()["ok"] is False
+
+    db.expire_all()
+    row = db.get(NotificationDestination, dest.id)
+    assert (row.enabled, row.last_status, row.consecutive_failures) == (True, "failed", 0)
+    assert row.last_error == "HTTP 404"
+
+    failed_alert = _failed_score_drop(db, org, dest)
+    db.expire_all()
+    assert db.get(NotificationDestination, dest.id).consecutive_failures == 1
+
+    with patch("src.routers.notifications.check_account_rate_limit"), patch(
+        "src.services.notifications.send", return_value=(False, "HTTP 502")
+    ):
+        resp = admin.post(f"/orgs/acme/notification-destinations/{dest.id}/deliveries/{failed_alert.id}/resend")
+        assert resp.status_code == 200 and resp.json()["ok"] is False
+
+    db.expire_all()
+    row = db.get(NotificationDestination, dest.id)
+    assert (row.enabled, row.last_status, row.consecutive_failures) == (True, "failed", 1)
+    assert row.last_error == "HTTP 502"
+
+    # A successful manual Test still resets the real failure streak.
+    with patch("src.routers.notifications.check_account_rate_limit"), patch(
+        "src.services.notifications.send", return_value=(True, "HTTP 200")
+    ):
+        resp = admin.post(f"/orgs/acme/notification-destinations/{dest.id}/test")
+        assert resp.status_code == 200 and resp.json()["ok"] is True
+
+    db.expire_all()
+    row = db.get(NotificationDestination, dest.id)
+    assert (row.enabled, row.last_status, row.consecutive_failures, row.last_error) == (True, "ok", 0, None)
+
+    # Real alert-send failures still pause at the tenth in a row even with failed Test clicks in between.
+    _fail_n_times(db, org, notifications.PAUSE_AFTER_FAILURES - 1)
+    with patch("src.routers.notifications.check_account_rate_limit"), patch(
+        "src.services.notifications.send", return_value=(False, "HTTP 404")
+    ):
+        admin.post(f"/orgs/acme/notification-destinations/{dest.id}/test")
+    db.expire_all()
+    assert (db.get(NotificationDestination, dest.id).enabled, db.get(NotificationDestination, dest.id).consecutive_failures) == (True, 9)
+
+    _fail_n_times(db, org, 1)
+    db.expire_all()
+    paused = db.get(NotificationDestination, dest.id)
+    assert (paused.enabled, paused.last_status, paused.consecutive_failures) == (False, "paused", 10)
 

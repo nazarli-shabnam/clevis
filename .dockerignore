@@ -11,6 +11,12 @@
 # Local runtime data
 data/
 
+# Backups: they hold both secrets and a full database dump
+backups/
+**/clevis-backup-*.tgz
+**/clevis-secrets-*.tgz
+**/clevis-*.sql
+
 # Python noise
 **/__pycache__/
 **/*.py[cod]

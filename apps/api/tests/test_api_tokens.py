@@ -103,6 +103,13 @@ def test_create_returns_the_token_once_and_stores_only_its_hash(db, acme):
     assert body["token"] not in log.payload
 
 
+def test_create_rejects_a_blank_name_and_strips_surrounding_spaces(db, acme):
+    client = _client(db, acme["admin"])
+    assert client.post("/orgs/acme/api-tokens", json={"name": "   "}).status_code == 422
+    resp = client.post("/orgs/acme/api-tokens", json={"name": "  ci  "})
+    assert resp.status_code == 201 and resp.json()["name"] == "ci"
+
+
 def test_management_requires_org_admin(db, acme):
     client = _client(db, acme["member"])
     assert client.post("/orgs/acme/api-tokens", json={"name": "ci"}).status_code == 403
@@ -422,6 +429,31 @@ def test_action_evaluate_threshold_and_named_checks():
     assert "'a'" in check.evaluate(data, 0, ["a", "b"])[0] and len(check.evaluate(data, 0, ["a", "b"])) == 1
     assert "not found" in check.evaluate(data, 0, ["missing"])[0]
     assert check.evaluate({"checks": []}, 0, []) == ["response did not contain a numeric score"]
+
+
+def test_action_max_scan_age(capsys):
+    check = _load_check()
+    env = {"CLEVIS_API_URL": "https://c.example", "CLEVIS_ORG": "acme", "CLEVIS_TOKEN": "clv_x", "CLEVIS_THRESHOLD": "75"}
+    old = {"score": 80, "checks": [], "scan_age_seconds": 3601}
+
+    with patch.object(check, "fetch_score", return_value=old) as fetch:
+        for unset in ({}, {"CLEVIS_MAX_SCAN_AGE": ""}):
+            assert check.main({**env, **unset}) == 0
+        assert check.main({**env, "CLEVIS_MAX_SCAN_AGE": "3601"}) == 0
+        capsys.readouterr()
+        assert check.main({**env, "CLEVIS_MAX_SCAN_AGE": "3600"}) == 1
+        assert "::error::Clevis gate failed: the scan is 3601 s old" in capsys.readouterr().out
+
+        fetch.reset_mock()
+        assert check.main({**env, "CLEVIS_MAX_SCAN_AGE": "7 days"}) == 2
+        assert capsys.readouterr().err == "max-scan-age must be an integer\n"
+        fetch.assert_not_called()
+
+    for no_age in ({"score": 80, "checks": []}, {"score": 80, "checks": [], "scan_age_seconds": None}):
+        with patch.object(check, "fetch_score", return_value=no_age):
+            assert check.main(env) == 0
+            assert check.main({**env, "CLEVIS_MAX_SCAN_AGE": "3600"}) == 1  # fails closed
+            assert "has no scan age" in capsys.readouterr().out
 
 
 def test_action_main_exit_codes(tmp_path):
@@ -1051,3 +1083,24 @@ def test_token_openapi_lists_only_the_token_callable_routes():
     assert doc["components"]["securitySchemes"]["bearerToken"]["scheme"] == "bearer"
     assert "ScoreOut" in doc["components"]["schemas"]
 
+
+
+@pytest.mark.parametrize("gone", ["deleted their account", "disabled"])
+def test_the_policy_still_revokes_tokens_of_a_creator_who(db, acme, gone):
+    from datetime import datetime, timezone
+
+    from src.core.db import User
+    from src.services import account_deletion
+
+    boss = _second_admin(db, acme)
+    token = _new_token(db, acme)
+    creator = db.get(User, acme["admin"].id)
+    if gone == "disabled":
+        creator.disabled_at = datetime.now(timezone.utc)
+        db.commit()
+    else:
+        account_deletion.delete_account(db, creator)
+        assert _client(db, boss).get("/orgs/acme/api-tokens").json()[0]["creator_left"] is True
+
+    assert _client(db, boss).put("/orgs/acme/api-token-policy", json={"revoke_on_creator_leave": True}).status_code == 200
+    assert api_token_repo.resolve(db, token) is None

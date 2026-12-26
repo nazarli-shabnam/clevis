@@ -25,8 +25,11 @@ _db_name_enc=$(_urlenc "$DB_NAME")
 # setting once (same as apps/api/entrypoint.sh's REDIS_URL export).
 export REDIS_URL="redis://:$(_urlenc "$REDIS_PASSWORD")@redis:6379/0"
 
-# Prefer a dedicated worker DB role over the credential shared with the API -- see
-# docker/postgres-init/01-create-worker-role.sh for how it's provisioned.
+# The worker's own restricted database role, created by the API at startup (src/cli/provision_db_roles.py); the
+# compose file passes it no other database credential. DB_USER/DB_PASSWORD are for setups outside compose.
+if [ -z "$WORKER_DB_PASSWORD" ] && [ -r /run/clevis/job/worker_db_password ]; then
+  WORKER_DB_PASSWORD=$(cat /run/clevis/job/worker_db_password)
+fi
 if [ -n "$WORKER_DB_PASSWORD" ]; then
   export DATABASE_URL="postgresql+psycopg://clevis_worker:$(_urlenc "$WORKER_DB_PASSWORD")@db:5432/${_db_name_enc}"
 elif [ -n "$DB_USER" ] && [ -n "$DB_PASSWORD" ]; then
@@ -36,4 +39,5 @@ else
   exit 1
 fi
 
+unset DB_USER DB_PASSWORD WORKER_DB_PASSWORD
 exec python src/worker.py
