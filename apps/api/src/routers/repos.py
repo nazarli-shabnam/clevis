@@ -55,7 +55,7 @@ def _list_repos(owner: str, token: str, account_type: str = "Organization") -> R
         repos = list_owner_repos(GitHubClient(token), owner, account_type)
     except (httpx.HTTPStatusError, httpx.RequestError) as exc:
         raise _github_error(exc) from exc
-    return {"org": owner, "total": len(repos), "repos": repos}
+    return {"org": owner, "account_type": account_type, "total": len(repos), "repos": repos}
 
 
 def _fetch_repo_meta(client: GitHubClient, owner: str, repo: str) -> dict:
