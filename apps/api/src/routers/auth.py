@@ -610,7 +610,7 @@ def reset_password(body: ResetPasswordRequest, request: Request, background: Bac
         request=request, extra=unlinked, commit=False,
     )
     db.commit()
-    security_notice.queue(background, user, "password_reset", request)
+    security_notice.queue(background, user, "password_set" if first_password else "password_reset", request)
     return {"ok": True}
 
 
@@ -1068,6 +1068,7 @@ class RevokeOthersResponse(TokenResponse):
 def revoke_other_sessions(
     request: Request,
     response: Response,
+    background: BackgroundTasks,
     current_user: UserOut = Depends(require_auth),
     current_id: str | None = Depends(current_session_id),
     claims: dict = Depends(current_session_claims),
@@ -1091,6 +1092,9 @@ def revoke_other_sessions(
         db, user, "auth.sessions_revoked_others", request=request, extra={"count": others}, commit=False
     )
     db.commit()
+    # Nothing else was signed out, so there is no event to announce.
+    if others:
+        security_notice.queue(background, user, "sessions_revoked_others", request, revoked_count=others)
     db.refresh(user)
     # Issued for the version committed above, not the one just read back: a sign-out-all landing in between must
     # also end this token.
