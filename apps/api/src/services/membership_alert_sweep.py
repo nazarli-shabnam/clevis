@@ -1,4 +1,7 @@
-"""Per-tick work for the membership-change alert loop (#1516).
+"""Per-tick work for membership changes (#1516) and repositories made public (#2187).
+
+The repository stream has its own advisory slot and cursor. It starts at zero because the webhook
+writer and sweep ship together, so unlike membership rows there is no pre-feature history to skip.
 
 Membership removals, demotions, GitHub-driven revocations and refused last-admin revocations are audited by
 three different writers (the API's member routes, the OAuth-login reconcile, and the worker process, which cannot
@@ -81,10 +84,10 @@ def _describe(db: Session, row: AuditLog, org_login: str) -> dict | None:
     return out
 
 
-def _cursor(db: Session, tenant_id: int) -> int | None:
+def _cursor(db: Session, tenant_id: int, action: str = CURSOR_ACTION) -> int | None:
     row = (
         db.query(AuditLog)
-        .filter(AuditLog.tenant_id == tenant_id, AuditLog.action == CURSOR_ACTION)
+        .filter(AuditLog.tenant_id == tenant_id, AuditLog.action == action)
         .order_by(AuditLog.id.desc())
         .first()
     )
@@ -102,6 +105,40 @@ def _newest_membership_id(db: Session, tenant_id: int) -> int:
     return row[0] if row else 0
 
 
+def _publicized_repositories(db: Session, tenant_id: int, org_login: str, cutoff: datetime) -> None:
+    # Reuse the access-change tick, but keep an independent cursor. A webhook can arrive before the
+    # tenant's first tick and must not be discarded when the membership history is initialized.
+    if not try_acquire_sweep_slot(db, "repository_alerts", tenant_id):
+        return
+    cursor = "repository_alerts.cursor"
+    last = _cursor(db, tenant_id, cursor) or 0
+    rows = (
+        db.query(AuditLog.id, AuditLog.target, AuditLog.actor, AuditLog.created_at)
+        .filter(AuditLog.tenant_id == tenant_id, AuditLog.action == "repository.made_public", AuditLog.id > last)
+        .order_by(AuditLog.id)
+        .limit(_MAX_PER_TICK)
+        .all()
+    )
+    ready = []
+    for row in rows:
+        if row.created_at is None or row.created_at > cutoff:
+            break
+        ready.append(row)
+    if not ready:
+        db.commit()
+        return
+    audit_repo.write(
+        db, actor="system:repository_alerts", action=cursor, target=org_login,
+        payload={"through_id": ready[-1].id}, tenant_id=tenant_id,
+    )
+    for row in ready:
+        try:
+            notifications.notify_repo_made_public(db, tenant_id, org_login, row.target, row.actor)
+        except Exception:
+            db.rollback()
+            logger.exception("Repository visibility notification failed for audit row %d", row.id)
+
+
 def run_membership_alert_sweep(db: Session) -> None:
     cutoff = datetime.now(timezone.utc) - timedelta(seconds=_SETTLE_SECONDS)
     tenants = db.execute(
@@ -111,6 +148,11 @@ def run_membership_alert_sweep(db: Session) -> None:
     for tenant_id, org_login in tenants:
         try:
             set_session_tenant(db, tenant_id)
+            try:
+                _publicized_repositories(db, tenant_id, org_login, cutoff)
+            except Exception:
+                db.rollback()
+                logger.exception("Repository alert sweep failed for tenant %d", tenant_id)
             if not try_acquire_sweep_slot(db, _SWEEP_KEY, tenant_id):
                 continue
             last = _cursor(db, tenant_id)

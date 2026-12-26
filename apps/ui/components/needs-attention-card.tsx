@@ -6,8 +6,9 @@ import { Time } from "@/components/time"
 import { useNotifications } from "@/lib/use-notifications"
 import type { AtRiskRepo, NotificationItem, NotificationKind } from "@/lib/api/types"
 
-/** Lower sorts first. The first three are failures already in effect (critical tone); the rest warn of what is coming. */
+/** Lower sorts first. Public visibility changes share the top priority with critical alerts. */
 const KIND_RANK: Record<NotificationKind, number> = {
+  repo_made_public: 0,
   critical_alert: 0,
   sla_breach: 1,
   waiver_expired: 2,
@@ -22,7 +23,7 @@ const KIND_RANK: Record<NotificationKind, number> = {
   waiver_request: 11,
   destination_paused: 12,
 }
-const CRITICAL_KINDS = new Set<NotificationKind>(["critical_alert", "sla_breach", "waiver_expired"])
+const CRITICAL_KINDS = new Set<NotificationKind>(["repo_made_public", "critical_alert", "sla_breach", "waiver_expired"])
 const SHOWN_FEED_ITEMS = 5
 
 type Entry =

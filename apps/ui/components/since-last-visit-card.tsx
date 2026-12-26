@@ -17,6 +17,7 @@ const NOUN: Record<NotificationItem["kind"], [string, string]> = {
   api_token_expiring: ["expiring API token", "expiring API tokens"],
   saved_token_health: ["saved-token warning", "saved-token warnings"],
   automation_failed: ["failed automation", "failed automations"],
+  repo_made_public: ["repository made public", "repositories made public"],
   destination_paused: ["paused destination", "paused destinations"],
 }
 

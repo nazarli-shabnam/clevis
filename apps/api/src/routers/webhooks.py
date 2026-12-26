@@ -174,6 +174,8 @@ def _dispatch_event(db: Session, event: str, delivery_id: str, raw_body: bytes, 
     #
     # installation_repositories has nothing to sync yet -- github_installations tracks
     # the installation itself, not per-repo access. Accepted (200) so GitHub doesn't retry.
+    elif event == "repository" and payload.get("action") == "publicized":
+        _apply_once(db, raw_body, "repository.publicized", lambda: _handle_repository_publicized(db, payload))
     elif event == "repository" and payload.get("action") in {"renamed", "transferred"}:
         _apply_once(db, raw_body, "repository", lambda: _handle_repository_moved(db, payload))
     elif event in _INGESTED_EVENT_TYPES:
@@ -194,7 +196,7 @@ _APPLYING_TTL_SECONDS = 300
 
 
 def _apply_once(db: Session, raw_body: bytes, scope: str, apply) -> None:
-    """Run a rename/move handler unless this exact signed body was already applied.
+    """Run an inline webhook handler unless this exact signed body was already applied.
 
     Keyed by a hash of the verified body, not X-GitHub-Delivery: that header is not covered by the
     signature, so a replayed old delivery could carry any id. `scope` is the handler that was selected (the event
@@ -403,6 +405,29 @@ def _handle_organization_renamed(db: Session, payload: dict) -> bool | None:
         logger.warning("organization.renamed to %r conflicts with another connected org; not applied", new_login)
         return False  # may clear when that org is renamed away: leave the delivery retryable
     org_repo.get_or_create(db, new_login, org_id)
+
+
+def _handle_repository_publicized(db: Session, payload: dict) -> bool:
+    installation_id = _resolve_event_installation_id(payload)
+    repository = payload.get("repository") or {}
+    repo = repository.get("full_name")
+    if not repo:
+        owner = _as_login((repository.get("owner") or {}).get("login"))
+        name = _as_login(repository.get("name"))
+        repo = f"{owner}/{name}" if owner and name else None
+    if installation_id is None or not isinstance(repo, str) or repo.count("/") != 1 or not all(repo.split("/")):
+        return False
+    tenant_id = db.execute(
+        text("SELECT resolve_installation_tenant_id(:installation_id)"), {"installation_id": installation_id}
+    ).scalar()
+    if tenant_id is None:
+        return False
+    sender = _as_login((payload.get("sender") or {}).get("login"))
+    audit_repo.write(
+        db, tenant_id=tenant_id, actor=sender or "unknown", action="repository.made_public",
+        target=repo, payload={"installation_id": installation_id},
+    )
+    return True
 
 
 def _handle_repository_moved(db: Session, payload: dict) -> None:

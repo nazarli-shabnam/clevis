@@ -994,3 +994,20 @@ def test_manual_test_or_resend_on_paused_destination_keeps_dismissed_item_read(d
     paused_items = [i for i in feed["items"] if i["kind"] == "destination_paused"]
     assert len(paused_items) == 1 and paused_items[0]["read"] is True
 
+
+
+def test_repo_made_public_feed_is_scoped_and_dismissible(db, world):
+    for name in ("acme", "globex"):
+        audit_repo.write(db, actor="alice", action="repository.made_public", target=f"{name}/api",
+                         payload={}, tenant_id=world[name].tenant_id)
+    admin = _client(db, world["users"]["admin"])
+    url = "/orgs/acme/notifications"
+    response = admin.get(url)
+    assert _kinds(response) == ["repo_made_public"]
+    item = response.json()["items"][0]
+    assert "acme/api" in item["title"] and "alice" in item["detail"]
+    assert admin.post(f"{url}/{item['id']}/dismiss").is_success
+    assert admin.get(url).json()["unread_count"] == 0
+    member = _client(db, world["users"]["member"])
+    assert _kinds(member.get(url)) == []
+    assert not member.post(f"{url}/{item['id']}/dismiss").is_success

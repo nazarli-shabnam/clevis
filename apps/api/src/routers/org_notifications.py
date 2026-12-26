@@ -59,7 +59,7 @@ _PER_SOURCE = 40
 _MAX_SCANS_IN_WINDOW = 1000
 # How many scans back the alert looks for a clean baseline (scan_results_repo.latest_without_errors).
 _BASELINE_LOOKBACK = 10
-_ITEM_ID = re.compile(r"^(critical_alert|score_drop|job_failed|permission_drift|waiver_expired|waiver_expiring|waiver_request|below_target|sla_breach|api_token_expiring|saved_token_health|automation_failed|destination_paused):[0-9]{1,18}$")
+_ITEM_ID = re.compile(r"^(critical_alert|score_drop|job_failed|permission_drift|waiver_expired|waiver_expiring|waiver_request|below_target|sla_breach|api_token_expiring|saved_token_health|automation_failed|destination_paused|repo_made_public):[0-9]{1,18}$")
 
 
 def _aware(value: datetime) -> datetime:
@@ -234,6 +234,27 @@ def _failed_job_items(
             "href": f"/settings/org/{quote(org_login, safe='')}/activity?job={r.id}",
         }
         for r in rows
+    ]
+
+
+def _public_repo_items(db: Session, filters: list, per_source: int, cursor: Cursor | None) -> list[dict]:
+    rows = (
+        db.query(AuditLog)
+        .filter(*filters, *_after_cursor(AuditLog.created_at, AuditLog.id, "repo_made_public", cursor))
+        .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
+        .limit(per_source)
+        .all()
+    )
+    return [
+        {
+            "id": f"repo_made_public:{row.id}",
+            "kind": "repo_made_public",
+            "at": row.created_at,
+            "title": f"{row.target} was made public",
+            "detail": f"Changed by {row.actor} on GitHub",
+            "href": "/audit",
+        }
+        for row in rows
     ]
 
 
@@ -650,6 +671,11 @@ def get_notifications(
         raw += _score_drop_items(db, org_login, tenant_id, since, per_source, cursor)
     if is_admin and "job_failed" not in muted:
         raw += _failed_job_items(db, org_login, tenant_id, since, per_source, cursor)
+    public_filters = [AuditLog.tenant_id == tenant_id, AuditLog.action == "repository.made_public", AuditLog.created_at >= since]
+    if snoozed_repos:
+        public_filters.append(AuditLog.target.notin_(list(snoozed_repos)))
+    if is_admin and "repo_made_public" not in muted:
+        raw += _public_repo_items(db, public_filters, per_source, cursor)
     if is_admin and "permission_drift" not in muted:
         raw += _permission_drift_items(db, ctx, org_login, since)
     if is_admin and "waiver_expired" not in muted:
@@ -693,6 +719,8 @@ def get_notifications(
         unread_count += _unread_beyond_limit(db, _critical_alert_filters(tenant_id, since, snoozed_repos), SecurityAlert.ingested_at, last_read, items, "critical_alert", dismissed)
     if is_admin and "job_failed" not in muted:
         unread_count += _unread_beyond_limit(db, _failed_job_filters(tenant_id, since), Job.updated_at, last_read, items, "job_failed", dismissed)
+    if is_admin and "repo_made_public" not in muted:
+        unread_count += _unread_beyond_limit(db, public_filters, AuditLog.created_at, last_read, items, "repo_made_public", dismissed)
     if "sla_breach" not in muted:
         unread_count += _sla_unread_beyond_limit(db, tenant_id, since, last_read, items, dismissed, snoozed_repos)
     return NotificationFeed(
@@ -798,6 +826,10 @@ def _item_exists(db: Session, ctx: OrgContext, org_login: str, kind: str, row_id
         return False
     elif kind == "job_failed":
         return db.query(Job.id).filter(Job.id == row_id, *_failed_job_filters_any_age(tenant_id)).first() is not None
+    elif kind == "repo_made_public":
+        return db.query(AuditLog.id).filter(
+            AuditLog.id == row_id, AuditLog.tenant_id == tenant_id, AuditLog.action == "repository.made_public",
+        ).first() is not None
     elif kind == "permission_drift":
         install = installation_repo.get_for_org(db, org_id=ctx.org.id, account_login=org_login)
         return install is not None and install.id == row_id
