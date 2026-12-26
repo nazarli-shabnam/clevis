@@ -85,6 +85,8 @@ def test_the_same_secrets_are_accepted_in_any_order(restore, names):
         {"job_secret": b"other", "worker_db_password": b"two"},
         {"worker_db_password": b"one", "job_secret": b"two"},  # swapped: the joined contents are equal
         {"job_secret": b"one"},
+        {**_JOB, ".job_secret": b"three"},
+        {**_JOB, "old/job_secret": b"three"},
     ],
 )
 def test_different_secrets_are_refused_and_kept(restore, job):

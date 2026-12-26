@@ -32,14 +32,14 @@ project=$(docker compose config | sed -n 's/^name: *//p' | head -n 1)
 # Creates the stack's volumes with Compose's labels (so Compose adopts them), without starting anything.
 docker compose up --no-start init-secrets >/dev/null
 
-# One "<sha256>  <name>" line per file, sorted by name: a tar lists its files in the order the backup host's filesystem
-# returned them, so the contents alone cannot be compared.
-digests='for f in *; do [ ! -f "$f" ] || sha256sum "$f"; done'
+# One "<sha256>  <name>" line per file, hidden and nested ones too, since a restore replaces everything in the volume.
+# Both lists are sorted before they are compared: a tar has its files in the order the backup host's filesystem returned them.
+digests='find . -type f -exec sha256sum {} +'
 for v in job-secret auth-secret; do
   name="${project}_$v"
   existing=$(docker run --rm -v "$name:/v:ro" "$HELPER_IMAGE" sh -c "cd /v && $digests")
   incoming=$(docker run --rm -i --tmpfs /i "$HELPER_IMAGE" sh -c "tar xf - -C /i && cd /i && $digests" < "$work/$v.tar")
-  if [ -n "$existing" ] && [ "$existing" != "$incoming" ] && [ "$force" != "--force" ]; then
+  if [ -n "$existing" ] && [ "$(echo "$existing" | sort)" != "$(echo "$incoming" | sort)" ] && [ "$force" != "--force" ]; then
     echo "restore: volume $name already holds a different secret; refusing to replace it (use --force to overwrite)" >&2
     exit 1
   fi
