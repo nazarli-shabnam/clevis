@@ -1,8 +1,9 @@
 """The alert backfill is enqueued with the activity backfill, once, until it has recorded something (#814)."""
+import pytest
 from sqlalchemy import text
 
 from src.core.db import Job
-from src.repositories import org_repo
+from src.repositories import installation_repo, org_repo
 from src.services import backfill_service
 
 JOB = "github.backfill_security_alerts"
@@ -73,6 +74,62 @@ def test_not_retried_right_after_a_run_that_recorded_nothing_or_failed(db):
         db.commit()
         _enqueue(db, org)
         assert len(_alert_jobs(db)) == 1, status
+
+
+def _install(db, org, installation_id):
+    return installation_repo.upsert(
+        db,
+        account_login="acme",
+        account_type="Organization",
+        auth_mode="app",
+        installation_id=installation_id,
+        org_id=org.id,
+    )
+
+
+def _finish_an_hour_ago(db, status):
+    """The test runs in one transaction, where now() stands still, so the job is moved into the past instead."""
+    db.execute(
+        text(
+            "UPDATE jobs SET status = :s, created_at = now() - interval '2 hours', "
+            "updated_at = now() - interval '1 hour' WHERE job_type = :j"
+        ),
+        {"s": status, "j": JOB},
+    )
+    db.commit()
+
+
+@pytest.mark.parametrize("status", ["done", "failed", "processing"])
+def test_a_job_of_an_earlier_installation_does_not_hold_it_off(db, status):
+    """The uninstall deleted the alerts that job recorded, so a reinstall has to read them again (#2366)."""
+    org = org_repo.get_or_create(db, github_login="acme")
+    _install(db, org, 555)
+    _enqueue(db, org)
+    _finish_an_hour_ago(db, status)
+    installation_repo.delete_by_installation_id(db, 555)
+
+    _install(db, org, 556)
+    _enqueue(db, org)
+    assert sorted(job.status for job in _alert_jobs(db)) == sorted([status, "queued"])
+
+    _enqueue(db, org)
+    assert len(_alert_jobs(db)) == 2  # the new installation's own job still counts
+
+
+@pytest.mark.parametrize("status", ["done", "failed"])
+def test_a_resync_of_the_same_installation_does_not_repeat_a_recent_run(db, status):
+    org = org_repo.get_or_create(db, github_login="acme")
+    row = _install(db, org, 555)
+    db.execute(
+        text("UPDATE github_installations SET created_at = now() - interval '3 hours' WHERE id = :i"), {"i": row.id}
+    )
+    _enqueue(db, org)
+    _finish_an_hour_ago(db, status)
+
+    _install(db, org, 555)
+    _enqueue(db, org)
+
+    assert len(_alert_jobs(db)) == 1
 
 
 def test_other_tenants_syncs_do_not_suppress_it(db):
