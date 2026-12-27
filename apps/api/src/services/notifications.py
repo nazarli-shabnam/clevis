@@ -40,6 +40,7 @@ KINDS = ("slack", "teams", "generic", "email")
 EVENT_SCORE_DROP = "score_drop"
 EVENT_WAIVER_EXPIRED = "waiver_expired"
 EVENT_WAIVER_EXPIRING = "waiver_expiring"
+EVENT_WAIVER_REQUESTED = "waiver_requested"
 EVENT_NEW_CRITICAL_ALERT = "new_critical_alert"
 EVENT_STALE_PR_SUMMARY = "stale_pr_summary"
 EVENT_AUTOMATION_FAILED = "automation_failed"
@@ -50,6 +51,7 @@ EVENTS = (
     EVENT_SCORE_DROP,
     EVENT_WAIVER_EXPIRED,
     EVENT_WAIVER_EXPIRING,
+    EVENT_WAIVER_REQUESTED,
     EVENT_NEW_CRITICAL_ALERT,
     EVENT_STALE_PR_SUMMARY,
     EVENT_AUTOMATION_FAILED,
@@ -249,6 +251,7 @@ _EMAIL_SUBJECTS = {
     "score_drop": "Clevis: security score dropped for {org}",
     "waiver_expired": "Clevis: check waivers expired for {org}",
     "waiver_expiring": "Clevis: check waivers about to expire for {org}",
+    "waiver_requested": "Clevis: a check waiver was requested for {org}",
     "new_critical_alert": "Clevis: new critical alert for {org}",
     "stale_pr_summary": "Clevis: stale PR summary for {org}",
     "automation_failed": "Clevis: automation failed for {org}",
@@ -607,6 +610,30 @@ def notify_waiver_expiring(
     _notify_event(
         db, tenant_id, org_login, EVENT_WAIVER_EXPIRING, text,
         {"org": org_login, "waivers": expiring, "renew_url": renew_url or None}, actor=actor,
+    )
+
+
+def notify_waiver_requested(db: Session, tenant_id: int, org_login: str, request: dict, *, title: str, actor: str) -> None:
+    """A member asked for a waiver. ``request`` is its audit payload (id, check, repos, reason, requester, expiry)."""
+    url = (
+        f"{settings.cors_origins[0]}/settings/org/{quote(org_login, safe='')}/settings?waiver_request={request['request_id']}"
+        if settings.cors_origins
+        else ""
+    )
+
+    def render(safe) -> str:
+        scope = ", ".join(safe(r) for r in request["repos"][:5]) if request["repos"] else "the whole organization"
+        if request["repos"] and len(request["repos"]) > 5:
+            scope += f" and {len(request['repos']) - 5} more"
+        return (
+            f"Clevis: {safe(request['requested_by'])} asked to waive {safe(title)} for {scope} in {safe(org_login)} "
+            f"until {request['requested_expires_at'][:10]}. Reason: {safe(request['reason'], 300)}"
+            + (f" Decide: {url}" if url else "")
+        )
+
+    _notify_event(
+        db, tenant_id, org_login, EVENT_WAIVER_REQUESTED, render(_chat_safe), {"org": org_login, "request": request},
+        actor=actor, plain_text=render(_plain_safe),
     )
 
 

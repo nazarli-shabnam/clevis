@@ -4,6 +4,7 @@ revoke and decide requests.
 Every change is audited. Creating or editing one does not rescan: the new score appears on the next
 scan, and the stored scan keeps the waivers that applied when it ran."""
 
+import logging
 from datetime import datetime, timezone
 from typing import Literal
 
@@ -26,9 +27,11 @@ from src.schemas.waiver import (
     WaiverRequestIn,
     WaiverRequestOut,
 )
+from src.services import notifications
 from src.services import waivers as waiver_service
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 def _aware(value: datetime) -> datetime:
@@ -231,13 +234,22 @@ def request_waiver(
         requested_by=user.email,
         requested_by_user_id=user.id,
     )
+    payload = _request_payload(request)
+    org_login = ctx.org.github_login
     audit_repo.write(
-        db, actor=user.email, action="waiver.request", target=ctx.org.github_login,
-        payload=_request_payload(request), tenant_id=tenant_id, commit=False,
+        db, actor=user.email, action="waiver.request", target=org_login, payload=payload, tenant_id=tenant_id, commit=False,
     )
     db.commit()
     db.refresh(request)
-    return request
+    out = WaiverRequestOut.model_validate(request)
+    # The request is stored: nothing about announcing it may fail the response, or the member would send it again.
+    try:
+        title = next((c["title"] for c in waiver_service.waivable_checks() if c["id"] == body.check_id), body.check_id)
+        notifications.notify_waiver_requested(db, tenant_id, org_login, payload, title=title, actor=user.email)
+    except Exception:
+        db.rollback()
+        logger.exception("could not announce waiver request %s", out.id)
+    return out
 
 
 @router.get("/orgs/{org_login}/waiver-requests", response_model=list[WaiverRequestOut])
