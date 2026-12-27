@@ -44,7 +44,9 @@ export function AutomationPatterns({
   })
   const exclude = useMutation({
     mutationFn: ({ automation, repo }: { automation: AutomationName; repo: string }) => {
-      const [owner, short] = repo.includes("/") ? repo.split("/", 2) : [orgLogin, repo]
+      const [owner, short, extra] = repo.includes("/") ? repo.split("/") : [orgLogin, repo]
+      // Dropping a third segment would exclude a different repository than the one typed.
+      if (!owner || !short || extra !== undefined) return Promise.reject(new Error(`Not a repository name: ${repo}`))
       if (automation === "pr_nudges") return api.orgs.setPrNudgeRepo(orgLogin, owner, short, false)
       if (automation === "stale_cache_clear") return api.orgs.setStaleCacheRepo(orgLogin, owner, short, false, 7)
       return api.dependabotTriage.setRepo(orgLogin, owner, short, { enabled: false })

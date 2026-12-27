@@ -93,7 +93,7 @@ describe("AutomationSchedulesCard", () => {
   it("says a scheduled nudge run does nothing until a repository is added, and lists the triage repos", async () => {
     renderCard();
 
-    expect(await screen.findByText(/does nothing until a repository is added/)).toBeInTheDocument();
+    expect(await screen.findByText(/does nothing until a repository or a name pattern is added/)).toBeInTheDocument();
     expect(screen.getByText("acme/api")).toBeInTheDocument();
   });
 
@@ -239,5 +239,19 @@ describe("name patterns (#2097)", () => {
     submit("dependabot_triage", "svc-c");
     await waitFor(() => expect(triageSetMock).toHaveBeenCalledWith("acme", "acme", "svc-c", { enabled: false }));
     expect(await screen.findByRole("alert")).toHaveTextContent("nope");
+  });
+});
+
+describe("excluding a mistyped repository (#2097)", () => {
+  afterEach(cleanup);
+  it("refuses extra path segments instead of excluding another repository", async () => {
+    getMock.mockReset().mockResolvedValue(schedules());
+    repoMock.mockReset();
+    renderCard();
+    const input = await screen.findByLabelText("Name pattern or repository to exclude");
+    fireEvent.change(input, { target: { value: "acme/web/x" } });
+    fireEvent.submit(input.closest("form")!);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Not a repository name");
+    expect(repoMock).not.toHaveBeenCalled();
   });
 });

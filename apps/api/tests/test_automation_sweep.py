@@ -11,6 +11,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 from src.core.auth import UserOut, require_auth
 from src.core.db import User, get_db, set_session_tenant
 from src.repositories import automation_settings_repo, org_membership_repo, org_repo
@@ -494,3 +496,12 @@ def test_a_failing_alert_destination_does_not_break_the_sweep(db, org):
     with stack, patch("src.services.automation_sweep.notifications.notify_scheduled_automation_failed", side_effect=RuntimeError("down")):
         run_automation_sweep(db)
     assert ("pr_nudge.scheduled_failed", "system:pr_nudge") in _actions(db, org)
+
+
+def test_named_repos_are_not_crowded_out_by_a_broad_pattern():
+    row = lambda repo, enabled=True: SimpleNamespace(repo=repo, enabled=enabled, mode=None, extra={})  # noqa: E731
+    client = MagicMock()
+    client.request_paginated.return_value = [{"full_name": f"acme/r{i:03}"} for i in range(100)]
+    for run_index in (0, 1):
+        names = [t.repo for t in automation_sweep._targets([row("acme/zzz"), row("acme/*")], client, "acme", run_index)]
+        assert names[0] == "acme/zzz" and len(names) == automation_sweep.MAX_REPOS_PER_RUN

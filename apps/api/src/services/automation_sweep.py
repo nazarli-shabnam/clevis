@@ -288,7 +288,7 @@ def _targets(rows: list, client: GitHubClient, org_login: str, run_index: int = 
     selects."""
     patterns = [r for r in rows if r.enabled and automation_settings_repo.is_pattern(r.repo)]
     explicit = {r.repo: r for r in rows if not automation_settings_repo.is_pattern(r.repo)}
-    targets = {name: r for name, r in explicit.items() if r.enabled}
+    matched: dict = {}
     if patterns:
         for repo in client.request_paginated("/installation/repositories", items_key="repositories"):
             name = str(repo.get("full_name", "")).lower()
@@ -298,12 +298,17 @@ def _targets(rows: list, client: GitHubClient, org_login: str, run_index: int = 
             if matching:
                 # Several patterns: the longest idle threshold, so overlapping ones delete the least.
                 chosen = max(matching, key=lambda p: int((p.extra or {}).get("idle_days", 0)))
-                targets[name] = SimpleNamespace(repo=name, mode=chosen.mode, extra=chosen.extra)
-    ordered = [targets[name] for name in sorted(targets)]
-    if len(ordered) > MAX_REPOS_PER_RUN:
-        start = (run_index * MAX_REPOS_PER_RUN) % len(ordered)
-        ordered = ordered[start:] + ordered[:start]
-    return ordered[:MAX_REPOS_PER_RUN]
+                matched[name] = SimpleNamespace(repo=name, mode=chosen.mode, extra=chosen.extra)
+
+    def window(repos: list, size: int) -> list:
+        if len(repos) > size > 0:
+            start = (run_index * size) % len(repos)
+            repos = repos[start:] + repos[:start]
+        return repos[:size]
+
+    # Repos an admin named go first, so a broad pattern cannot push them out of most runs.
+    named = window([explicit[n] for n in sorted(explicit) if explicit[n].enabled], MAX_REPOS_PER_RUN)
+    return named + window([matched[n] for n in sorted(matched)], MAX_REPOS_PER_RUN - len(named))
 
 
 def _failure_reason(exc: Exception) -> str:
