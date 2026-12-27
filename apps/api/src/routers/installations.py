@@ -330,7 +330,10 @@ def _bootstrap_org_admin_from_installation(
     except org_repo.OrgIdentityMismatch:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="This organization login is already connected to a different GitHub organization",
+            detail=(
+                "This organization login is already connected to a different GitHub organization. The instance "
+                "operator can free it with: python -m src.cli.release_org_login (see docs/self-hosting.md)."
+            ),
         )
     org_membership_repo.get_or_create(db, org_id=org.id, user_id=db_user.id, role="admin")
     return org

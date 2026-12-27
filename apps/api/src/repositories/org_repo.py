@@ -4,8 +4,8 @@ from sqlalchemy import func, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from src.core.db import ActivitySyncCursor, GitHubInstallation, Org, OrgMembershipSyncCursor, SavedToken, ScanResult, tenant_write
-from src.repositories import automation_settings_repo, tenant_repo
+from src.core.db import ActivitySyncCursor, GitHubInstallation, NotificationDestination, Org, OrgMembershipSyncCursor, SavedToken, ScanResult, set_session_tenant, tenant_write
+from src.repositories import audit_repo, automation_settings_repo, tenant_repo
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +96,27 @@ def _apply_rename(db: Session, org: Org, new_login: str) -> None:
             logger.warning("saved token for %r not moved: a token already exists under %r", old_login, new_login)
     db.commit()
     db.refresh(org)
+
+
+def release_login(db: Session, org: Org) -> str:
+    """Rename a stale org row so its login can be connected by the GitHub organization that now has it, and switch
+    off what would keep publishing or sending from it. Everything keyed by the login moves with the row; nothing is
+    deleted. Returns the placeholder login ("_" cannot occur in a GitHub login, so it never collides)."""
+    org = ensure_tenant_linked(db, org)
+    old_login = org.github_login
+    released = f"{old_login}_released_{org.id}"
+    set_session_tenant(db, org.tenant_id)
+    org.badge_enabled, org.digest_enabled, org.scheduled_scans = False, False, False
+    db.query(NotificationDestination).filter(NotificationDestination.tenant_id == org.tenant_id).update(
+        {NotificationDestination.enabled: False}, synchronize_session=False
+    )
+    audit_repo.write(
+        db, actor="operator-cli", action="org.login_released", target=old_login,
+        payload={"released_as": released, "github_org_id": org.github_org_id}, tenant_id=org.tenant_id, commit=False,
+    )
+    db.flush()
+    _apply_rename(db, org, released)  # commits all of the above with the rename
+    return released
 
 
 def get_or_create(db: Session, github_login: str, github_org_id: int | None = None) -> Org:
