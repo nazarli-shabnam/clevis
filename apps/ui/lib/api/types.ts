@@ -1372,6 +1372,8 @@ export interface AutomationScheduleSetting {
   instance_cadence: "off" | "daily" | "weekly"
 }
 
+export type AutomationName = "pr_nudges" | "dependabot_triage" | "stale_cache_clear"
+
 export interface AutomationSchedules {
   pr_nudges: AutomationScheduleSetting
   dependabot_triage: AutomationScheduleSetting
@@ -1380,6 +1382,10 @@ export interface AutomationSchedules {
   triage_repos: string[]
   /** Repositories whose idle Actions caches are cleared on the schedule, with each one's idle-days threshold. */
   stale_cache_repos: Record<string, number>
+  /** `owner/glob` patterns that opt matching repositories in, and the per-repo opt-outs that win over them. */
+  patterns: Record<AutomationName, string[]>
+  excluded_repos: Record<AutomationName, string[]>
+  stale_cache_patterns: Record<string, number>
 }
 
 export interface CacheSizePoint {

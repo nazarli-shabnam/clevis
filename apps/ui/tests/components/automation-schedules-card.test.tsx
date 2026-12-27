@@ -7,6 +7,7 @@ const setMock = vi.fn();
 const repoMock = vi.fn();
 const triageSetMock = vi.fn();
 const cacheRepoMock = vi.fn();
+const patternMock = vi.fn();
 
 vi.mock("@/lib/api/client", () => ({
   api: {
@@ -15,6 +16,7 @@ vi.mock("@/lib/api/client", () => ({
       setAutomationSchedules: (...a: unknown[]) => setMock(...a),
       setPrNudgeRepo: (...a: unknown[]) => repoMock(...a),
       setStaleCacheRepo: (...a: unknown[]) => cacheRepoMock(...a),
+      setAutomationPattern: (...a: unknown[]) => patternMock(...a),
     },
     dependabotTriage: {
       setRepo: (...a: unknown[]) => triageSetMock(...a),
@@ -33,6 +35,9 @@ const schedules = (over: Partial<AutomationSchedules> = {}): AutomationSchedules
   pr_nudge_repos: [],
   triage_repos: ["acme/api"],
   stale_cache_repos: { "acme/web": 14 },
+  patterns: { pr_nudges: [], dependabot_triage: [], stale_cache_clear: [] },
+  excluded_repos: { pr_nudges: [], dependabot_triage: [], stale_cache_clear: [] },
+  stale_cache_patterns: {},
   ...over,
 });
 
@@ -167,5 +172,72 @@ describe("AutomationSchedulesCard", () => {
 
     fireEvent.change(await screen.findByLabelText("Triage Dependabot pull requests automatically"), { target: { value: "on" } });
     expect(await screen.findByRole("alert")).toHaveTextContent("save failed");
+  });
+});
+
+describe("name patterns (#2097)", () => {
+  afterEach(cleanup);
+  beforeEach(() => {
+    getMock.mockReset().mockResolvedValue(
+      schedules({
+        patterns: { pr_nudges: ["acme/svc-*"], dependabot_triage: [], stale_cache_clear: ["acme/job-?"] },
+        excluded_repos: { pr_nudges: ["acme/svc-old"], dependabot_triage: [], stale_cache_clear: [] },
+        stale_cache_patterns: { "acme/job-?": 30 },
+      }),
+    );
+    for (const m of [patternMock, repoMock, cacheRepoMock, triageSetMock]) m.mockReset().mockResolvedValue({});
+  });
+
+  const submit = (automation: string, value: string, days?: string) => {
+    fireEvent.change(screen.getByLabelText("Automation for the pattern"), { target: { value: automation } });
+    fireEvent.change(screen.getByLabelText("Name pattern or repository to exclude"), { target: { value } });
+    if (days) fireEvent.change(screen.getByLabelText("Idle days for the pattern"), { target: { value: days } });
+    fireEvent.submit(screen.getByLabelText("Name pattern or repository to exclude").closest("form")!);
+  };
+
+  it("lists patterns and exclusions, and removes a pattern", async () => {
+    renderCard();
+    expect(await screen.findByText("acme/svc-old")).toBeInTheDocument();
+    expect(screen.getByText("idle for 30+ days")).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("Remove pattern acme/job-? from Idle-cache clearing"));
+    await waitFor(() =>
+      expect(patternMock).toHaveBeenCalledWith("acme", {
+        automation: "stale_cache_clear",
+        pattern: "job-?",
+        enabled: false,
+        idle_days: 30,
+      }),
+    );
+  });
+
+  it("adds a pattern, with idle days only for cache clearing", async () => {
+    renderCard();
+    await screen.findByText("acme/svc-old");
+    submit("pr_nudges", "api-*");
+    await waitFor(() =>
+      expect(patternMock).toHaveBeenCalledWith("acme", { automation: "pr_nudges", pattern: "api-*", enabled: true }),
+    );
+    submit("stale_cache_clear", "api-*", "10");
+    await waitFor(() =>
+      expect(patternMock).toHaveBeenCalledWith("acme", {
+        automation: "stale_cache_clear",
+        pattern: "api-*",
+        enabled: true,
+        idle_days: 10,
+      }),
+    );
+  });
+
+  it("excludes a plain repository name from each automation and shows a failure", async () => {
+    renderCard();
+    await screen.findByText("acme/svc-old");
+    submit("pr_nudges", "svc-a");
+    await waitFor(() => expect(repoMock).toHaveBeenCalledWith("acme", "acme", "svc-a", false));
+    submit("stale_cache_clear", "acme/svc-b");
+    await waitFor(() => expect(cacheRepoMock).toHaveBeenCalledWith("acme", "acme", "svc-b", false, 7));
+    triageSetMock.mockRejectedValue(new Error("nope"));
+    submit("dependabot_triage", "svc-c");
+    await waitFor(() => expect(triageSetMock).toHaveBeenCalledWith("acme", "acme", "svc-c", { enabled: false }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("nope");
   });
 });

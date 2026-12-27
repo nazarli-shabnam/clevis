@@ -3,6 +3,7 @@
 import { useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { CircleNotch } from "@phosphor-icons/react"
+import { AutomationPatterns } from "@/components/automation-patterns"
 import { api } from "@/lib/api/client"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -291,6 +292,7 @@ export function AutomationSchedulesCard({ orgLogin }: { orgLogin: string }) {
               </Button>
             </form>
           </div>
+          <AutomationPatterns orgLogin={orgLogin} data={data} queryKey={queryKey} />
           {[update, setRepo, setTriageRepo, setCacheRepo].map(
             (mutation, i) =>
               mutation.isError && (

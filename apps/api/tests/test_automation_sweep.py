@@ -246,8 +246,8 @@ def test_more_enabled_repos_than_the_cap_are_covered_over_successive_runs(db):
     org = org_repo.get_or_create(db, github_login="acme")
     for i in range(25):
         automation_settings_repo.upsert(db, org.tenant_id, f"acme/r{i:02d}", "pr_nudge", enabled=True)
-    first = [s.repo for s in automation_sweep._enabled_repos(db, org.tenant_id, "pr_nudge", 0)]
-    second = [s.repo for s in automation_sweep._enabled_repos(db, org.tenant_id, "pr_nudge", 1)]
+    first = [s.repo for s in automation_sweep._targets(automation_sweep._enabled_rows(db, org.tenant_id, "pr_nudge"), None, "acme", 0)]
+    second = [s.repo for s in automation_sweep._targets(automation_sweep._enabled_rows(db, org.tenant_id, "pr_nudge"), None, "acme", 1)]
     assert len(first) == len(second) == automation_sweep.MAX_REPOS_PER_RUN
     assert {"acme/r24"} <= set(second) and "acme/r24" not in first
 

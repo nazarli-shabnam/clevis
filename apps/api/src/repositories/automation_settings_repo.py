@@ -16,6 +16,11 @@ from sqlalchemy.orm import Session
 from src.core.db import AutomationRepoSetting
 
 
+def is_pattern(repo: str) -> bool:
+    """A row keyed ``owner/<glob>`` opts repositories in by name (GitHub names never contain ``*`` or ``?``)."""
+    return "*" in repo or "?" in repo
+
+
 def get(db: Session, tenant_id: int, repo: str, feature: str) -> AutomationRepoSetting | None:
     repo = repo.lower()  # GitHub repo names are case-insensitive; see the module note
     return db.execute(
