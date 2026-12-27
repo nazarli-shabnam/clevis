@@ -121,7 +121,25 @@ def _github_app_configured() -> bool:
     return bool(github_app_credentials.app_id() and github_app_credentials.private_key())
 
 
-def _no_token_error(account_login: str, installation_exists: bool, *, personal: bool) -> NoGitHubTokenAvailable:
+def _caller_is_workspace_admin(db: Session) -> bool | None:
+    """Whether the authenticated caller is a workspace admin; None outside an authenticated request.
+
+    Saving a token is workspace-admin-only, and a saved token is only used for a workspace-admin caller, so
+    anyone else is never told to add one.
+    """
+    user_id = session_user_id(db)
+    if user_id is None:
+        return None
+    return bool(db.query(User.is_workspace_admin).filter(User.id == user_id).scalar())
+
+
+def _no_token_error(
+    account_login: str,
+    installation_exists: bool,
+    *,
+    personal: bool,
+    caller_is_workspace_admin: bool | None = None,
+) -> NoGitHubTokenAvailable:
     if installation_exists:
         # Distinct from "never installed" -- the row is there, minting just failed (see
         # the error _from_installation already logged). "Install" would send the caller
@@ -132,6 +150,17 @@ def _no_token_error(account_login: str, installation_exists: bool, *, personal: 
             "misconfigured -- check server logs for details."
         )
     install_hint = "Install the GitHub App" if personal else "Install the GitHub App for this organization"
+    if caller_is_workspace_admin is False:
+        # Installing the App is not a workspace-admin action: a personal account's owner installs it themselves,
+        # an organization needs one of its owners.
+        remedy = (
+            "Install the GitHub App for this personal account."
+            if personal
+            else "Ask an organization owner to install the GitHub App for this organization."
+        )
+        return NoGitHubTokenAvailable(
+            f"No GitHub App installation found for '{account_login}' and no token was provided. {remedy}"
+        )
     return NoGitHubTokenAvailable(
         f"No GitHub App installation found for '{account_login}' and no token was provided. "
         f"{install_hint}, or add a personal access token in Settings."
@@ -180,7 +209,12 @@ def resolve_org_token(
     # Same trust as a pasted token: refuse it where a client token is refused.
     if allow_client_token and (saved := _saved_token(db, account_login)):
         return saved
-    raise _no_token_error(account_login, installation is not None, personal=False)
+    raise _no_token_error(
+        account_login,
+        installation is not None,
+        personal=False,
+        caller_is_workspace_admin=_caller_is_workspace_admin(db),
+    )
 
 
 def resolve_personal_token(
@@ -205,7 +239,12 @@ def resolve_personal_token(
         return client_token
     if saved := _saved_token(db, account_login):
         return saved
-    raise _no_token_error(account_login, installation is not None, personal=True)
+    raise _no_token_error(
+        account_login,
+        installation is not None,
+        personal=True,
+        caller_is_workspace_admin=_caller_is_workspace_admin(db),
+    )
 
 
 def check_owner_role(db: Session, *, user_id: int, owner: str, min_role: Literal["member", "admin"]) -> None:

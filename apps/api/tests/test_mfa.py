@@ -2,6 +2,7 @@
 
 import pytest
 from fastapi import FastAPI
+from pydantic import SecretStr
 from fastapi.testclient import TestClient
 
 from src.core.db import AuditLog, User, get_db
@@ -149,3 +150,55 @@ def test_an_account_with_an_unverified_email_cannot_enrol(client, owner):
     resp = client.post("/auth/me/mfa/setup", headers=_h(token), json={"password": PASSWORD})
 
     assert resp.status_code == 403 and "Verify your email" in resp.json()["detail"]
+
+
+def _change_job_secret_key(monkeypatch):
+    monkeypatch.delenv("JOB_SECRET_KEY_PREVIOUS", raising=False)
+    monkeypatch.setattr(totp.settings, "job_secret_key", SecretStr("rotated-without-previous-key-0123456789"))
+
+
+def test_undecryptable_totp_secret_allows_recovery_code_and_rejects_six_digit_code(client, db, owner, monkeypatch):
+    secret, codes, owner = _enrol(client, owner)
+    _change_job_secret_key(monkeypatch)
+
+    resp = _login(client, code=_code(secret, 1))
+    assert resp.status_code == 401
+    assert db.query(AuditLog).filter(AuditLog.action == "auth.mfa_failed").count() == 1
+
+    ok = _login(client, code=codes[0])
+    assert ok.status_code == 200
+    assert _login(client, code=codes[0]).status_code == 401
+
+
+def test_undecryptable_totp_secret_allows_disabling_with_recovery_code(client, db, owner, monkeypatch):
+    secret, codes, owner = _enrol(client, owner)
+    _change_job_secret_key(monkeypatch)
+
+    assert (
+        client.post("/auth/me/mfa/disable", headers=_h(owner), json={"password": PASSWORD, "code": _code(secret, 1)}).status_code
+        == 400
+    )
+    assert (
+        client.post("/auth/me/mfa/disable", headers=_h(owner), json={"password": PASSWORD, "code": codes[0]}).status_code
+        == 200
+    )
+    assert _login(client).status_code == 200
+    user = db.query(User).filter(User.email == EMAIL).one()
+    assert user.totp_secret_enc is None and user.totp_recovery_hashes is None
+
+
+def test_enable_with_undecryptable_pending_secret_asks_to_start_setup_again(client, owner, monkeypatch):
+    setup = client.post("/auth/me/mfa/setup", headers=_h(owner), json={"password": PASSWORD})
+    assert setup.status_code == 200
+    secret = setup.json()["secret"]
+    _change_job_secret_key(monkeypatch)
+
+    stale = client.post("/auth/me/mfa/enable", headers=_h(owner), json={"code": _code(secret)})
+    assert stale.status_code == 409
+    assert "start setup again" in stale.json()["detail"].lower()
+
+    # Re-running setup seals a fresh secret under the current key and enables cleanly.
+    retry_setup = client.post("/auth/me/mfa/setup", headers=_h(owner), json={"password": PASSWORD})
+    assert retry_setup.status_code == 200
+    retry_enable = client.post("/auth/me/mfa/enable", headers=_h(owner), json={"code": _code(retry_setup.json()["secret"])})
+    assert retry_enable.status_code == 200

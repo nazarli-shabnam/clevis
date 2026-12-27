@@ -73,7 +73,7 @@ from src.services.membership_reconcile_loop import membership_reconcile_loop
 from src.services.scheduled_scan_loop import scheduled_scan_loop
 from src.services.retention_loop import retention_loop
 from src.services.scan_service import ScanAllErrored
-from src.services.membership_alert_loop import membership_alert_loop
+from src.services.membership_alert_loop import membership_alert_loop, repository_alert_loop
 from src.services.security_alert_loop import security_alert_loop
 from src.services import api_job_runner, retention_sweep
 from src.services.repo_owner_loop import repo_owner_loop
@@ -124,6 +124,8 @@ async def lifespan(_: FastAPI):
         asyncio.create_task(security_alert_loop()),
         # Announces removed, demoted, GitHub-revoked and refused-last-admin membership changes once.
         asyncio.create_task(membership_alert_loop()),
+        # A slow publication destination must not delay membership revocation notices.
+        asyncio.create_task(repository_alert_loop()),
     ]
     try:
         yield

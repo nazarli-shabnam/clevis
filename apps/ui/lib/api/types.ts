@@ -188,6 +188,7 @@ export type AlertEvent =
   | "automation_failed"
   | "sla_breach"
   | "membership_changed"
+  | "repo_made_public"
 
 /** A pending invitation addressed to the signed-in, verified user; `token` is the accept link's token. */
 export interface MyInvitation {
@@ -590,6 +591,8 @@ export interface OrgEvent {
 export interface OrgEventsResponse {
   org: string
   events: OrgEvent[]
+  // Why a windowed (heatmap week) list may not show everything the cell counted (#2217).
+  window_note?: "before_retention" | "bots_only" | "beyond_live_history" | "partial_live_history" | "capped" | null
 }
 
 export interface ActivitySummaryEntry {
@@ -1303,6 +1306,7 @@ export type NotificationKind =
   | "saved_token_health"
   | "automation_failed"
   | "destination_paused"
+  | "repo_made_public"
 
 export interface InstanceStatusRow {
   id: string

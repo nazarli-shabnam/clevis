@@ -645,4 +645,19 @@ describe("OrgMembersPage invitations", () => {
       expect(screen.getByRole("button", { name: "Copy invitation link for b@example.com" })).toBeInTheDocument();
     });
   });
+
+  it("constrains the invitations layout to a single 1fr column below lg so wide rows scroll inside their card (#2401)", async () => {
+    const longEmail = "very.long.invitee.address.for.organization.onboarding@subdomain.example.org";
+    listMock.mockResolvedValue([invitation(1, longEmail, "pending", inFuture(7 * DAY))]);
+    renderPage();
+
+    const cell = await screen.findByText(longEmail);
+    const table = cell.closest("table")!;
+    expect(table.parentElement).toHaveClass("overflow-x-auto");
+
+    const inviteCard = screen.getByText("Invite a member").closest(".card")!;
+    const invitationsCard = screen.getByText("Clevis workspace invitations").closest(".card")!;
+    expect(inviteCard.parentElement).toBe(invitationsCard.parentElement);
+    expect(invitationsCard.parentElement).toHaveClass("grid", "grid-cols-1", "lg:grid-cols-3");
+  });
 });

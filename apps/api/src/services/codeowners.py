@@ -4,8 +4,8 @@ MAX_OWNERS = 5
 
 
 def parse_owners(text: str) -> list[str]:
-    """The repository's owners: those of the catch-all (``*``) rule if there is one (the last such rule wins, as on
-    GitHub; an ownerless ``*`` rule clears ownership), otherwise everyone the file names, first mentioned first. Owners
+    """The repository's owners: those of the catch-all (``*`` or ``**``) rule if there is one (the last such rule wins,
+    as on GitHub; an ownerless one clears ownership), otherwise everyone the file names, first mentioned first. Owners
     are ``@user``, ``@org/team`` or an email, at most MAX_OWNERS. Comments and non-catch-all rules without an owner are
     skipped."""
     catch_all: list[str] = []
@@ -16,7 +16,7 @@ def parse_owners(text: str) -> list[str]:
         if not parts:
             continue
         owners = [p for p in parts[1:] if p.startswith("@") or "@" in p]
-        if parts[0] == "*":
+        if parts[0] in ("*", "**"):
             catch_all = owners
             has_catch_all = True
         if not owners:

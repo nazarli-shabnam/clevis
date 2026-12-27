@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { ConfirmDialog } from "@/components/ui/confirm-dialog"
 import { downloadBlob } from "@/lib/download"
+import { useAuth } from "@/lib/auth-context"
 import {
   filterMembers,
   NO_MEMBER_ACCESS_FILTERS,
@@ -18,13 +19,18 @@ import {
 } from "@/lib/member-access-filter"
 import type { OrgMembership } from "@/lib/api/types"
 
+type Role = "member" | "admin"
+
 /** Who has Clevis access to the org. Members that mirror GitHub are read-only (the next GitHub sync would
  * undo a manual change); invite-sourced ones, e.g. contractors, can be re-roled or removed by an org admin. */
 export function ClevisMembersCard({ orgLogin }: { orgLogin: string }) {
   const queryClient = useQueryClient()
+  const { user: me } = useAuth()
   const queryKey = ["org-memberships", orgLogin]
   const query = useQuery<OrgMembership[]>({ queryKey, queryFn: () => api.orgMemberships.list(orgLogin), retry: false })
   const [removing, setRemoving] = useState<OrgMembership | null>(null)
+  // A role picked in the select waits here until confirmed; the select is controlled, so cancelling leaves it unchanged.
+  const [pendingRole, setPendingRole] = useState<{ member: OrgMembership; role: Role } | null>(null)
   const [filters, setFilters] = useState<MemberAccessFilters>(NO_MEMBER_ACCESS_FILTERS)
   const visible = query.data ? filterMembers(query.data, filters) : []
 
@@ -35,10 +41,34 @@ export function ClevisMembersCard({ orgLogin }: { orgLogin: string }) {
     Promise.all([queryClient.invalidateQueries({ queryKey }), queryClient.invalidateQueries({ queryKey: ["my-orgs"] })])
 
   const setRole = useMutation({
-    mutationFn: ({ userId, role }: { userId: number; role: "member" | "admin" }) =>
-      api.orgMemberships.setRole(orgLogin, userId, role),
-    onSettled: refresh,
+    mutationFn: ({ userId, role }: { userId: number; role: Role }) => api.orgMemberships.setRole(orgLogin, userId, role),
+    onSettled: () => {
+      setPendingRole(null)
+      return refresh()
+    },
   })
+
+  const roleDialog = (() => {
+    if (!pendingRole) return { title: "", description: "" }
+    const { member, role } = pendingRole
+    const name = member.email
+    if (role === "admin") {
+      return {
+        title: `Make ${name} an admin?`,
+        description: "Admins can change the roles of invited members, remove them and change organization settings.",
+      }
+    }
+    if (me?.id === member.user_id) {
+      return {
+        title: "Demote yourself to member?",
+        description: `You will lose access to these settings for ${orgLogin} immediately. Only another admin can make you an admin again.`,
+      }
+    }
+    return {
+      title: `Change ${name} to member?`,
+      description: `They lose admin rights to ${orgLogin} immediately and can no longer change these settings.`,
+    }
+  })()
   const remove = useMutation({
     mutationFn: (userId: number) => api.orgMemberships.remove(orgLogin, userId),
     onSettled: () => {
@@ -131,7 +161,7 @@ export function ClevisMembersCard({ orgLogin }: { orgLogin: string }) {
                     aria-label={`Role of ${m.email}`}
                     value={m.role}
                     disabled={setRole.isPending}
-                    onChange={(e) => setRole.mutate({ userId: m.user_id, role: e.target.value as "member" | "admin" })}
+                    onChange={(e) => setPendingRole({ member: m, role: e.target.value as Role })}
                     className="text-xs card text-foreground px-2 py-1 focus:outline-none focus:ring-1 focus:ring-ring"
                   >
                     <option value="member">Member</option>
@@ -160,6 +190,16 @@ export function ClevisMembersCard({ orgLogin }: { orgLogin: string }) {
           Couldn&apos;t remove the member: {remove.error.message}
         </p>
       )}
+      <ConfirmDialog
+        open={pendingRole !== null}
+        onOpenChange={(open) => !open && setPendingRole(null)}
+        title={roleDialog.title}
+        description={roleDialog.description}
+        confirmLabel="Change role"
+        variant="default"
+        pending={setRole.isPending}
+        onConfirm={() => pendingRole && setRole.mutate({ userId: pendingRole.member.user_id, role: pendingRole.role })}
+      />
       <ConfirmDialog
         open={removing !== null}
         onOpenChange={(open) => !open && setRemoving(null)}

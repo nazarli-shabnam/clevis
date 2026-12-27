@@ -669,7 +669,7 @@ def test_an_sla_alert_dismissed_before_it_breached_still_counts_as_unread(db, wo
     ids = {n: i for i, n in db.query(SecurityAlert.id, SecurityAlert.number).filter(SecurityAlert.tenant_id == t)}
     db.add(NotificationDismissal(user_id=member_user.id, tenant_id=t, item_id=f"sla_breach:{ids[0]}", dismissed_at=NOW))
     db.add(NotificationDismissal(user_id=member_user.id, tenant_id=t, item_id=f"sla_breach:{ids[1]}", dismissed_at=NOW - timedelta(days=5)))
-    # A zero-padded id passes validation and is stored as sent; it must neither crash the count nor be ignored.
+    # A legacy dismissal may have been stored with a zero-padded id; it must neither crash the count nor be ignored.
     db.add(NotificationDismissal(user_id=member_user.id, tenant_id=t, item_id=f"sla_breach:000{ids[2]}", dismissed_at=NOW))
     db.commit()
 
@@ -994,3 +994,57 @@ def test_manual_test_or_resend_on_paused_destination_keeps_dismissed_item_read(d
     paused_items = [i for i in feed["items"] if i["kind"] == "destination_paused"]
     assert len(paused_items) == 1 and paused_items[0]["read"] is True
 
+
+
+def test_repo_made_public_feed_is_scoped_and_dismissible(db, world):
+    for name in ("acme", "globex"):
+        audit_repo.write(db, actor="alice", action="repository.made_public", target=f"{name}/api",
+                         payload={}, tenant_id=world[name].tenant_id)
+    admin = _client(db, world["users"]["admin"])
+    url = "/orgs/acme/notifications"
+    response = admin.get(url)
+    assert _kinds(response) == ["repo_made_public"]
+    item = response.json()["items"][0]
+    assert "acme/api" in item["title"] and "alice" in item["detail"]
+    assert admin.post(f"{url}/{item['id']}/dismiss").is_success
+    assert admin.get(url).json()["unread_count"] == 0
+    member = _client(db, world["users"]["member"])
+    assert _kinds(member.get(url)) == []
+    assert not member.post(f"{url}/{item['id']}/dismiss").is_success
+
+
+def test_repo_made_public_snooze_ignores_case_in_list_and_count(db, world):
+    tenant = world["acme"].tenant_id
+    for repo in ("Acme/API", "acme/worker"):
+        audit_repo.write(db, actor="alice", action="repository.made_public", target=repo, payload={}, tenant_id=tenant)
+    admin = _client(db, world["users"]["admin"])
+    url = "/orgs/acme/notifications"
+    assert admin.put(f"{url}/snoozes", json={"scope": "repo", "target": "ACME/api", "days": 7}).is_success
+    feed = admin.get(url).json()
+    assert feed["unread_count"] == 1
+    assert [item["title"] for item in feed["items"]] == ["acme/worker was made public"]
+
+
+@pytest.mark.parametrize("case", ["padded", "clock_skew", "activity_link"])
+def test_repo_made_public_admin_actions(db, world, case):
+    from src.core.db import set_session_tenant
+
+    set_session_tenant(db, world["acme"].tenant_id)
+    event = AuditLog(
+        tenant_id=world["acme"].tenant_id, actor="alice", action="repository.made_public",
+        target="acme/api", payload="{}", created_at=datetime.now(timezone.utc) + timedelta(minutes=2),
+    )
+    db.add(event)
+    db.commit()
+    admin = _client(db, world["users"]["admin"])
+    url = "/orgs/acme/notifications"
+    [item] = admin.get(url).json()["items"]
+    if case == "activity_link":
+        assert item["href"] == "/settings/org/acme/activity"
+    elif case == "padded":
+        assert admin.post(f"{url}/repo_made_public:00{event.id}/dismiss").status_code == 422
+    else:
+        assert not item["read"]
+        assert admin.post(f"{url}/{item['id']}/dismiss").status_code == 204
+        feed = admin.get(url).json()
+        assert feed["items"][0]["read"] and feed["unread_count"] == 0
