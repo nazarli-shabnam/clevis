@@ -316,7 +316,7 @@ export function AutomationSchedulesCard({ orgLogin }: { orgLogin: string }) {
               <p role="status" className="text-xs text-muted-foreground">
                 {preview.data.count === 0
                   ? "No cache would be deleted now."
-                  : `${preview.data.capped ? "At least " : ""}${preview.data.count} ${preview.data.count === 1 ? "cache" : "caches"} (${formatBytes(preview.data.bytes)}) would be deleted now.`}
+                  : `${preview.data.count} ${preview.data.count === 1 ? "cache" : "caches"} (${formatBytes(preview.data.bytes)}) would be deleted now.${preview.data.capped ? " That is one run's limit; any others go on later runs." : ""}`}
               </p>
             )}
             {previewed && preview.isError && (

@@ -16,8 +16,8 @@ from src.core.rate_limit import rate_limit
 from src.core.rbac import OrgContext, assert_owner_matches_org, require_org_role
 from src.repositories import audit_repo, automation_settings_repo
 from src.services import automation_sweep, stale_cache_clear
-from src.services.github_client import GitHubClient
-from src.services.token_resolution import NoGitHubTokenAvailable, resolve_org_token
+from src.services.github_client import GitHubClient, github_error
+from src.services.token_resolution import SAVED_TOKEN_HINT, NoGitHubTokenAvailable, resolve_org_token
 
 router = APIRouter()
 
@@ -198,11 +198,10 @@ def preview_stale_cache_clear(
         )
         stale = stale_cache_clear.find_stale(GitHubClient(token), owner, repo, idle_days)
     except NoGitHubTokenAvailable as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    except httpx.HTTPStatusError as exc:
-        raise HTTPException(status_code=502, detail=f"GitHub API error: {exc.response.status_code}")
-    except httpx.RequestError:
-        raise HTTPException(status_code=502, detail="GitHub API unreachable")
+        # A saved token is never used here, so don't suggest adding one.
+        raise HTTPException(status_code=400, detail=str(exc).replace(SAVED_TOKEN_HINT, ""))
+    except (httpx.HTTPStatusError, httpx.RequestError) as exc:
+        raise github_error(exc) from exc
     return StaleCachePreview(
         count=len(stale),
         bytes=sum(e.get("size_in_bytes") or 0 for e in stale),

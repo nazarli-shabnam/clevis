@@ -194,14 +194,14 @@ describe("stale-cache preview (#2096)", () => {
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
 
-  it("says when nothing or at least a run's worth would be deleted", async () => {
+  it("says when nothing or a full run's worth would be deleted", async () => {
     previewMock.mockResolvedValue({ count: 0, bytes: 0, capped: false });
     await preview("web");
     expect(await screen.findByRole("status")).toHaveTextContent("No cache would be deleted");
     cleanup();
     previewMock.mockResolvedValue({ count: 500, bytes: 1, capped: true });
     await preview("web");
-    expect(await screen.findByRole("status")).toHaveTextContent("At least 500 caches");
+    expect(await screen.findByRole("status")).toHaveTextContent("any others go on later runs");
     cleanup();
     previewMock.mockResolvedValue({ count: 1, bytes: 1, capped: false });
     await preview("web");
