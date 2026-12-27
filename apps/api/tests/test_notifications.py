@@ -159,6 +159,11 @@ def test_create_returns_422_not_500_for_a_bad_port(db, acme):
 
 
 def test_retry_after_accepts_http_dates_and_falls_back_on_malformed_headers():
+    with patch.object(notifications, "datetime") as clock:
+        clock.now.return_value = datetime(2026, 12, 27, 12, tzinfo=timezone.utc)
+        assert notifications._retry_delay("Sun Dec 27 12:00:02 2026") == 2
+        assert notifications._retry_delay("Sun, 27 Dec 2026 12:00:02 -0000") == 2
+        assert notifications._retry_delay("Sun, 27 Dec 2026 13:00:02 +0100") == 2
     assert notifications._retry_delay("Sun, 06 Nov 1994 08:49:37 GMT") == 0
     assert notifications._retry_delay("invalid") == notifications._retry_delay(None)
     assert notifications._retry_delay(" 42 ") == 42

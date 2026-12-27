@@ -183,6 +183,8 @@ def _retry_delay(value: str | None) -> float:
             return float(value)
         try:
             until = parsedate_to_datetime(value)
+            if until.tzinfo is None:  # HTTP dates without an explicit zone use GMT.
+                until = until.replace(tzinfo=timezone.utc)
             return max(0.0, (until - datetime.now(timezone.utc)).total_seconds())
         except (TypeError, ValueError, OverflowError):
             pass
