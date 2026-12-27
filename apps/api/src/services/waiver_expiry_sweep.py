@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from src.core.db import set_session_tenant
 from src.repositories import audit_repo, scan_results_repo, waiver_repo
 from src.services import notifications, waivers as waiver_service
+from src.services.analytics_service import org_scores_hygiene
 from src.services.sweep_lock import try_acquire_sweep_slot
 
 logger = logging.getLogger(__name__)
@@ -45,10 +46,14 @@ def run_waiver_expiry_sweep(db: Session) -> None:
     now = datetime.now(timezone.utc)
     # tenants has no RLS (identity table) -- read freely, then scope per tenant below.
     tenants = db.execute(
-        text("SELECT t.id, o.github_login FROM tenants t JOIN orgs o ON o.id = t.org_id WHERE t.kind = 'org'")
+        text(
+            "SELECT t.id, o.github_login, o.score_hygiene_checks "
+            "FROM tenants t JOIN orgs o ON o.id = t.org_id WHERE t.kind = 'org'"
+        )
     ).fetchall()
 
-    for tenant_id, org_login in tenants:
+    for tenant in tenants:
+        tenant_id, org_login = tenant.id, tenant.github_login
         try:
             set_session_tenant(db, tenant_id)
             if not try_acquire_sweep_slot(db, _SWEEP_KEY, tenant_id):
@@ -76,6 +81,7 @@ def run_waiver_expiry_sweep(db: Session) -> None:
             expiring = []
             scan = scan_results_repo.latest_for_org(db, org_login, tenant_id) if warnings else None
             active = waiver_repo.active_for_tenant(db, tenant_id, now) if scan else []
+            hygiene = org_scores_hygiene(tenant) if scan else False
             for waiver, stage in warnings:
                 waiver.expiry_warning_stage = stage
                 payload = {
@@ -85,9 +91,11 @@ def run_waiver_expiry_sweep(db: Session) -> None:
                     "owner": waiver.owner,
                     "expires_at": waiver.expires_at.isoformat(),
                     "days_left": waiver_service.WARNING_DAYS[stage - 1],
-                    # Points the score loses when this waiver lapses, from the newest scan (None: no scan).
-                    "score_drop": waiver_service.expiry_score_drop(scan, waiver, active) if scan else None,
+                    # Same-check waivers expiring together share one loss of coverage.
+                    "score_drop": waiver_service.expiry_score_drop(scan, waiver, active, score_hygiene=hygiene) if scan else None,
                 }
+                if payload["score_drop"] and waiver_service.shared_expiry(waiver, active):
+                    payload["score_drop_shared"] = True
                 audit_repo.write(
                     db, actor=ACTOR, action="waiver.expiring", target=org_login,
                     payload=payload, tenant_id=tenant_id, commit=False,

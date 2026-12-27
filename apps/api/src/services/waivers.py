@@ -229,18 +229,27 @@ def waiver_lift(scan: dict, waiver_ids: set[int] | None = None) -> int | None:
     return 0 if without is None else max(0, scan["score"] - without)
 
 
-def expiry_score_drop(scan: dict, waiver: CheckWaiver, active: list[CheckWaiver]) -> int | None:
+def shared_expiry(waiver: CheckWaiver, active: list[CheckWaiver]) -> bool:
+    """A single check loses coverage once, even if several waivers lapse together."""
+    return any(
+        w.id != waiver.id and w.check_id == waiver.check_id and _aware(w.expires_at) == _aware(waiver.expires_at)
+        for w in active
+    )
+
+
+def expiry_score_drop(
+    scan: dict, waiver: CheckWaiver, active: list[CheckWaiver], *, score_hygiene: bool
+) -> int | None:
     """Compare coverage just before and after this check's expiry, including post-scan replacements."""
     if scan.get("score") is None:
         return None
     checks = scan.get("checks") or []
-    hygiene = any(c.get("informational") and c.get("scored") for c in checks)
     expires_at = _aware(waiver.expires_at)
     before = [w for w in active if _aware(w.expires_at) >= expires_at]
     # Keep other checks fixed even when an unrelated waiver lapses at the same instant.
     after = [w for w in before if w.check_id != waiver.check_id or _aware(w.expires_at) > expires_at]
-    covered = tally(rescored(checks, score_hygiene=hygiene, waivers=before))[2]
-    expired = tally(rescored(checks, score_hygiene=hygiene, waivers=after))[2]
+    covered = tally(rescored(checks, score_hygiene=score_hygiene, waivers=before))[2]
+    expired = tally(rescored(checks, score_hygiene=score_hygiene, waivers=after))[2]
     if covered is None or expired is None:
         return 0
     return max(0, covered - expired)

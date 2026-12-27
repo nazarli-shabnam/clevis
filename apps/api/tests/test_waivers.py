@@ -491,7 +491,6 @@ def test_the_expiring_alert_event_reaches_subscribed_destinations_only(db, world
     [
         ([], 50),
         ([(60, None)], 0),
-        ([(2, None)], 50),  # expires at the same instant
         ([(60, ["a"])], 50),
         ([(60, ["A"]), (30, ["b"])], 0),
     ],
@@ -547,7 +546,7 @@ def test_each_warning_window_dates_the_item_so_the_one_day_warning_is_unread_aga
     old = NOW - timedelta(days=30)  # long-lived waivers, so the creation-time lower bound does not apply
     week = _waiver(db, world["org"], BP, days=5, created_at=old)  # inside the 7-day window only
     day = _waiver(db, world["org"], BP, days=0.5, created_at=old)  # inside both: dated at the 1-day window
-    at = {i["id"]: i["at"] for i in _waiver_expiring_items(db, "acme-w", world["org"].tenant_id)}
+    at = {i["id"]: i["at"] for i in _waiver_expiring_items(db, "acme-w", world["org"].tenant_id, world["org"])}
     assert abs(at[f"waiver_expiring:{week.id}"] - (week.expires_at - timedelta(days=7))) < timedelta(seconds=1)
     assert abs(at[f"waiver_expiring:{day.id}"] - (day.expires_at - timedelta(days=1))) < timedelta(seconds=1)
 
@@ -656,3 +655,66 @@ def test_replacement_waiver_warns_of_its_own_expiry_without_a_rescan(db, world):
     assert drops == {first.id: 0, replacement.id: 50}
     assert "score -" not in titles[f"waiver_expiring:{first.id}"]
     assert titles[f"waiver_expiring:{replacement.id}"].endswith("score -50")
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_expiry_uses_org_policy_when_every_hygiene_check_is_waived(db, world, enabled):
+    org = world["org"]
+    org.score_hygiene_checks = enabled
+    db.commit()
+    _waiver(db, org, BP, days=3)
+    scan = _result({"id": BP, "status": "fail", "informational": True}, {"id": MFA, "status": "pass"})
+    scan_service.persist_scan(db, scan, tenant_id=org.tenant_id)
+    assert scan["score"] == 100
+
+    admin = _client(db, world["users"]["admin"], notifications_router)
+    feed = admin.get("/orgs/acme-w/notifications").json()
+    [item] = [i for i in feed["items"] if i["kind"] == "waiver_expiring"]
+    with patch("src.services.waiver_expiry_sweep.notifications.notify_waiver_expiring") as notify:
+        run_waiver_expiry_sweep(db)
+    [alert] = notify.call_args.args[3]
+    assert alert["score_drop"] == (50 if enabled else 0)
+    assert ("score -50" in item["title"]) is enabled
+
+
+def test_expiry_does_not_predict_a_drop_without_a_scored_baseline(db, world):
+    waiver = _waiver(db, world["org"], BP, days=3)
+    scan = _result({"id": BP, "status": "fail"})
+    assert waiver_service.expiry_score_drop(scan, waiver, [waiver], score_hygiene=False) is None
+    # A waiver added after the scan leaves no scored checks immediately before expiry.
+    scan["score"] = 0
+    assert waiver_service.expiry_score_drop(scan, waiver, [waiver], score_hygiene=False) == 0
+
+
+def test_simultaneous_waivers_share_one_score_drop_in_feed_and_alert(db, world):
+    org = world["org"]
+    first = _waiver(db, org, BP, days=3)
+    scan = _result({"id": BP, "status": "fail"}, {"id": MFA, "status": "pass"})
+    scan_service.persist_scan(db, scan, tenant_id=org.tenant_id)
+    second = _waiver(db, org, BP, days=3)
+
+    admin = _client(db, world["users"]["admin"], notifications_router)
+    feed = admin.get("/orgs/acme-w/notifications").json()
+    titles = [item["title"] for item in feed["items"] if item["kind"] == "waiver_expiring"]
+    with patch("src.services.notifications._notify_event") as notify:
+        run_waiver_expiry_sweep(db)
+    message, data = notify.call_args.args[4:6]
+    assert "100 points" not in message
+    assert message.count("50 points") == 1
+    assert {item["waiver_id"] for item in data["waivers"]} == {first.id, second.id}
+    assert all(item["score_drop"] == 50 and item["score_drop_shared"] for item in data["waivers"])
+    assert len(titles) == 2 and all("shared score impact -50" in title for title in titles)
+
+
+def test_alert_does_not_add_independent_estimates_with_different_denominators(db, world):
+    from src.services import notifications
+
+    alerts = [
+        {"waiver_id": i, "check_id": check, "expires_at": NOW.isoformat(), "days_left": 1, "score_drop": 50}
+        for i, check in enumerate((BP, MFA), start=1)
+    ]
+    with patch("src.services.notifications._notify_event") as notify:
+        notifications.notify_waiver_expiring(db, world["org"].tenant_id, "acme-w", alerts)
+    message, data = notify.call_args.args[4:6]
+    assert "100 points" not in message
+    assert data["waivers"] == alerts

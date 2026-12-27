@@ -44,6 +44,7 @@ from src.schemas.notification_feed import (
 )
 from src.services import app_permissions, automation_failures, dependabot_burndown
 from src.services import waivers as waiver_service
+from src.services.analytics_service import org_scores_hygiene
 from src.services.scan_service import comparable_scans
 
 router = APIRouter()
@@ -276,7 +277,7 @@ def _waiver_expired_items(db: Session, org_login: str, tenant_id: int, since: da
     ]
 
 
-def _waiver_expiring_items(db: Session, org_login: str, tenant_id: int) -> list[dict]:
+def _waiver_expiring_items(db: Session, org_login: str, tenant_id: int, org) -> list[dict]:
     """Waivers inside their last warning window (the widest of ``WARNING_DAYS``). Dated by the moment each entered
     its narrowest warning window so far (never before the waiver itself existed, so a new one is not born already
     read): marking the feed read or dismissing the item clears it, and reaching the next window (7 days, then 1)
@@ -288,9 +289,12 @@ def _waiver_expiring_items(db: Session, org_login: str, tenant_id: int) -> list[
     # Use the latest scan findings with the coverage expected at each expiry, including replacements.
     scan = scan_results_repo.latest_for_org(db, org_login, tenant_id) if candidates else None
     active = waiver_repo.active_for_tenant(db, tenant_id, now) if scan else []
+    hygiene = org_scores_hygiene(org) if scan else False
     for w in candidates:
-        drop = waiver_service.expiry_score_drop(scan, w, active) if scan else None
+        drop = waiver_service.expiry_score_drop(scan, w, active, score_hygiene=hygiene) if scan else None
         cost = f", score {-drop:+d}" if drop else ""
+        if drop and waiver_service.shared_expiry(w, active):
+            cost = f", shared score impact -{drop}"
         expires_at = _aware(w.expires_at)
         days_left = max(1, -(-int((expires_at - now).total_seconds()) // 86400))
         window = timedelta(days=min(d for d in waiver_service.WARNING_DAYS if expires_at - now <= timedelta(days=d)))
@@ -656,7 +660,7 @@ def get_notifications(
     if is_admin and "waiver_expired" not in muted:
         raw += _waiver_expired_items(db, org_login, tenant_id, since)
     if is_admin and "waiver_expiring" not in muted:
-        raw += _waiver_expiring_items(db, org_login, tenant_id)
+        raw += _waiver_expiring_items(db, org_login, tenant_id, ctx.org)
     if is_admin and "waiver_request" not in muted:
         raw += _waiver_request_items(db, org_login, tenant_id)
     if is_admin and "api_token_expiring" not in muted:
