@@ -249,7 +249,7 @@ def render_text(content: DigestContent) -> str:
             lines.append(f"Last scanned: {content.scanned_at:%Y-%m-%d %H:%M UTC}")
     if content.target_score is not None:
         gap = 0 if content.latest_score is None else content.target_score - content.latest_score
-        status = "" if content.latest_score is None else f" ({gap} points to go)" if gap > 0 else " (met)"
+        status = "" if content.latest_score is None else f" ({gap} point{'s' if gap != 1 else ''} to go)" if gap > 0 else " (met)"
         lines.append(f"Target: {content.target_score}{status}")
 
     lines.append("")
