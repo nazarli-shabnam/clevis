@@ -17,12 +17,14 @@ test("patterns: claims", () => {
     "Hi maintainer, I would like to take this issue",
     "Taking this. Plan: add a test first.",
     "/take",
+    "I'll do it",
   ]) assert.equal(claim.classify(body), "claim", body);
 });
 
 test("patterns: releases", () => {
   for (const body of ["/drop", "please unassign me", "Sorry, /drop"]) {
     assert.equal(claim.classify(body), "release", body);
+    assert.ok(claim.isCandidate(body), body);
   }
 });
 
@@ -41,6 +43,7 @@ test("patterns: neither", () => {
     "this would be nice to have",
     "I would take this but I have no time",
     "I'm not working on it anymore",
+    "Please don't unassign me",
   ]) assert.equal(claim.classify(body), "neither", body);
 });
 
@@ -48,6 +51,7 @@ test("only comments with claim words go to Gemini", () => {
   assert.ok(claim.isCandidate("could you assign me?"));
   assert.ok(claim.isCandidate("Releasing this one"));
   assert.ok(!claim.isCandidate("GL, looks fine"));
+  assert.ok(claim.isCandidate("I'll do it"));
   assert.ok(!claim.isCandidate("> taking this"));
 });
 
@@ -84,6 +88,19 @@ test("checkReply rejects links, foreign mentions and missing facts", () => {
     "#7\nsecond line",
     "#7 " + "a".repeat(300),
   ]) assert.ok(!claim.checkReply(bad, rules), bad);
+});
+
+test("a refusal reply must still say it was refused", () => {
+  const rules = { mentions: ["new"], numbers: [1], required: ["haven't assigned"] };
+  assert.ok(!claim.checkReply("All yours!", rules));
+  assert.ok(claim.checkReply("I haven\u2019t assigned it, you have enough already.", rules));
+});
+
+test("a claim that cannot be recorded is undone", async () => {
+  const f = fake();
+  f.github.rest.issues.createComment = async () => { throw new Error("boom"); };
+  await assert.rejects(claim.onComment({ ...f, apiKey: "" }), /boom/);
+  assert.deepEqual(f.names(), ["assign", "unassign"]);
 });
 
 test("expiry", () => {
@@ -138,9 +155,9 @@ function fake({ assignees = [], prs = [], comments = [], events = [], labels = [
 test("onComment assigns, reacts and replies without a key", async () => {
   const f = fake();
   await claim.onComment({ ...f, apiKey: "" });
-  assert.deepEqual(f.names(), ["assign", "react", "comment"]);
-  assert.match(f.calls[2][1].body, /<!-- claim:new -->/);
-  assert.match(f.calls[2][1].body, /10 days/);
+  assert.deepEqual(f.names(), ["assign", "comment", "react"]);
+  assert.match(f.calls[1][1].body, /<!-- claim:new -->/);
+  assert.match(f.calls[1][1].body, /10 days/);
 });
 
 test("onComment links another person's PR and assigns nobody", async () => {
@@ -169,7 +186,7 @@ test("onComment uses Gemini's reply only when it passes the check", async () => 
     global.fetch = async () => ({ ok: false, status: 429 });
     const f = fake();
     await claim.onComment({ ...f, apiKey: "k" });
-    assert.deepEqual(f.names(), ["assign", "react", "comment"]);
+    assert.deepEqual(f.names(), ["assign", "comment", "react"]);
   } finally {
     global.fetch = real;
   }

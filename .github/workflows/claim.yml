@@ -26,9 +26,10 @@ jobs:
       contents: read # the script, from the default branch
       issues: write
       pull-requests: read
-    # One claim at a time per issue, in order, so the earlier one wins.
+    # One run at a time, in order: the earlier claim wins, the limit holds across issues,
+    # and the daily job cannot act on a claim that is being changed.
     concurrency:
-      group: claim-${{ github.event.issue.number }}
+      group: claim
       queue: max
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -44,13 +45,17 @@ jobs:
             await claim.onComment({ github, context, core, apiKey: process.env.GEMINI_API_KEY });
 
   expire:
-    if: github.event_name != 'issue_comment'
+    # A manual run from another branch would run that branch's script.
+    if: github.event_name != 'issue_comment' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
       issues: write
       pull-requests: read
+    concurrency:
+      group: claim
+      queue: max
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
