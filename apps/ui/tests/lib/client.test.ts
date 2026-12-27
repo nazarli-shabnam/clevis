@@ -138,7 +138,7 @@ describe("error codes", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it("posts a decline to the invitation's token", async () => {
-    stubOkJson({});
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(new Response(null, { status: 204 }))));
     await api.invitations.decline("tok");
     const [url, init] = (fetch as ReturnType<typeof vi.fn>).mock.calls[0];
     expect(url).toContain("/invitations/tok/decline");
