@@ -908,3 +908,27 @@ def test_the_policy_is_saved_and_kept_when_a_save_omits_it(db, acme):
     got = client.get(url).json()
     assert (got["blocked_packages"], got["allow_dev_minor"]) == (["@scope/*", "foo"], True)
     assert client.put(url, json={"enabled": True, "blocked_packages": ["a b"]}).status_code == 422
+
+
+@pytest.mark.parametrize(
+    ("name", "blocked"),
+    [("uvicorn[standard]", "uvicorn"), ("typing-extensions", "typing_extensions"), ("ruamel-yaml", "ruamel.yaml")],
+)
+def test_a_block_matches_the_ways_a_package_name_is_written(name, blocked):
+    body = _message(name=name, new="1.2.1", level="patch")
+    assert _decide(body, blocked_packages=(blocked,))[0] == "skipped"
+
+
+def test_every_commit_needs_its_own_block_and_a_downgrade_is_not_a_minor_bump():
+    second = _commit("Bumps react from 18.1.0 to 18.2.0.", sha="headsha")
+    pr = {**_pr(), "commits": [_commit(_message(), sha="first"), second]}
+    client = _FakeClient(prs=[pr])
+    for policy in (Policy(allow_dev_minor=True), Policy(blocked_packages=("zzz",))):
+        (decision,) = triage(client, "acme", "api", enabled=True, mode="approve_only", dry_run=True, policy=policy)
+        assert decision.action == "skipped"
+    assert _decide(_message(old="1.5.0", new="1.3.0"), allow_dev_minor=True)[0] == "skipped"
+
+
+def test_an_update_line_with_no_starting_version_is_not_taken_for_a_patch():
+    body = "Bumps foo from 1.2.3 to 1.2.4.\n\nUpdates `setuptools` to 84.2.1"
+    assert _decide(body) == ("skipped", "not a patch-level bump")

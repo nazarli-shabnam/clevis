@@ -44,7 +44,9 @@ _BUMP_RE = re.compile(
 
 # Any "Bumps/Updates ... from X to Y" line, to catch update lines `_BUMP_RE` can't
 # classify (pre-release, 4-part, bare Action bumps) -- those must fail closed, not drop.
-_UPDATE_LINE_RE = re.compile(r"\b(?:bumps|updates)\b.+?\bfrom\s+\S+\s+to\s+\S+", re.IGNORECASE)
+_UPDATE_LINE_RE = re.compile(
+    r"\b(?:bumps|updates)\b.+?\bfrom\s+\S+\s+to\s+\S+|^\s*updates\s+`[^`]+`\s+to\s+\S+", re.IGNORECASE
+)
 
 
 @dataclass
@@ -137,18 +139,39 @@ class Policy:
         return cls(tuple(extra.get("blocked_packages") or ()), extra.get("allow_dev_minor") is True)
 
 
-def _updated_dependencies(messages: str) -> list[dict] | None:
-    """Every entry of every ``updated-dependencies`` block, or ``None`` when there is none or one cannot be read."""
+def _updated_dependencies(messages: list[str]) -> list[dict] | None:
+    """Every entry of the ``updated-dependencies`` blocks, or ``None`` when any commit lacks one or one cannot be read:
+    a commit without a readable block could be updating anything."""
     entries: list[dict] = []
-    for block in _TRAILER_RE.findall(messages):
-        try:
-            found = yaml.safe_load(block.rstrip().removesuffix("..."))["updated-dependencies"]
-        except (yaml.YAMLError, TypeError, KeyError):
+    for message in messages:
+        blocks = _TRAILER_RE.findall(message)
+        if not blocks:
             return None
-        if not found or not all(isinstance(e, dict) and e.get("dependency-name") for e in found):
-            return None
-        entries.extend(found)
+        for block in blocks:
+            try:
+                found = yaml.safe_load(block.rstrip().removesuffix("..."))["updated-dependencies"]
+            except (yaml.YAMLError, TypeError, KeyError):
+                return None
+            if not found or not all(isinstance(e, dict) and e.get("dependency-name") for e in found):
+                return None
+            entries.extend(found)
     return entries or None
+
+
+def _name_forms(name: str) -> set[str]:
+    """How one package can be written: lower-cased, without Python extras (``uvicorn[standard]``), and with runs of
+    ``-``, ``_`` and ``.`` as ``-``, which is how Dependabot normalises Python names."""
+    base = re.sub(r"\[[^\]]*\]$", "", name.lower())
+    return {base, re.sub(r"[-_.]+", "-", base)}
+
+
+def _is_blocked(name: str, blocked: tuple[str, ...]) -> bool:
+    return any(
+        fnmatchcase(form, pattern)
+        for form in _name_forms(name)
+        for entry in blocked
+        for pattern in _name_forms(entry)
+    )
 
 
 def _is_dev_minor(messages: str, entries: list[dict] | None) -> bool:
@@ -170,7 +193,7 @@ def _is_dev_minor(messages: str, entries: list[dict] | None) -> bool:
         if bump is None:
             return False
         old, new = bump.group(1).split("."), bump.group(2).split(".")
-        if old[0] != new[0] or (old[0] == "0" and old[1] != new[1]):
+        if old[0] != new[0] or (old[0] == "0" and old[1] != new[1]) or [int(n) for n in new] < [int(n) for n in old]:
             return False
     return True
 
@@ -179,7 +202,7 @@ def _is_dev_minor(messages: str, entries: list[dict] | None) -> bool:
 _COMMITS_LIMIT = 250
 
 
-def _own_commit_messages(client: GitHubClient, owner: str, repo: str, pr: dict) -> str | None:
+def _own_commit_messages(client: GitHubClient, owner: str, repo: str, pr: dict) -> list[str] | None:
     """The messages of the PR's commits, or ``None`` unless every one of them is Dependabot's: authored by it,
     committed by it or by GitHub, and signature-verified, with the list complete and ending at the head we act on.
     The author is only a claim, and a signature only vouches for the committer: anyone can sign a commit of their
@@ -197,7 +220,7 @@ def _own_commit_messages(client: GitHubClient, owner: str, repo: str, pr: dict) 
             return None
     if commits[-1].get("sha") != (pr.get("head") or {}).get("sha"):
         return None
-    return "\n".join((c.get("commit") or {}).get("message") or "" for c in commits)
+    return [(c.get("commit") or {}).get("message") or "" for c in commits]
 
 
 def _checks_all_green(client: GitHubClient, owner: str, repo: str, sha: str) -> bool:
@@ -258,20 +281,21 @@ def _evaluate(
         return NOT_DEPENDABOT_REASON, False, body
     if pr.get("draft"):
         return "draft PR", False, body
-    messages = _own_commit_messages(client, owner, repo, pr)
-    if messages is None:
+    per_commit = _own_commit_messages(client, owner, repo, pr)
+    if per_commit is None:
         return "has commits that are not verified Dependabot commits", False, body
+    messages = "\n".join(per_commit)
     patch = _bump_is_patch(messages)
     if patch is None:
         return "could not determine the bump level from the commit messages", False, body
-    entries = _updated_dependencies(messages)
+    entries = _updated_dependencies(per_commit)
     if policy.blocked_packages:
         if entries is None:
             return "could not determine which packages are updated", False, body
         for entry in entries:
-            name = str(entry["dependency-name"]).lower()
-            if any(fnmatchcase(name, blocked.lower()) for blocked in policy.blocked_packages):
-                return f"blocked package: {name}", False, body
+            name = str(entry["dependency-name"])
+            if _is_blocked(name, policy.blocked_packages):
+                return f"blocked package: {name.lower()}", False, body
     if not patch:
         if not (policy.allow_dev_minor and _is_dev_minor(messages, entries)):
             return "not a patch-level bump", False, body
