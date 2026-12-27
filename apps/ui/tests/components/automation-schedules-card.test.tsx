@@ -7,6 +7,7 @@ const setMock = vi.fn();
 const repoMock = vi.fn();
 const triageSetMock = vi.fn();
 const cacheRepoMock = vi.fn();
+const previewMock = vi.fn();
 
 vi.mock("@/lib/api/client", () => ({
   api: {
@@ -15,6 +16,7 @@ vi.mock("@/lib/api/client", () => ({
       setAutomationSchedules: (...a: unknown[]) => setMock(...a),
       setPrNudgeRepo: (...a: unknown[]) => repoMock(...a),
       setStaleCacheRepo: (...a: unknown[]) => cacheRepoMock(...a),
+      previewStaleCache: (...a: unknown[]) => previewMock(...a),
     },
     dependabotTriage: {
       setRepo: (...a: unknown[]) => triageSetMock(...a),
@@ -167,5 +169,48 @@ describe("AutomationSchedulesCard", () => {
 
     fireEvent.change(await screen.findByLabelText("Triage Dependabot pull requests automatically"), { target: { value: "on" } });
     expect(await screen.findByRole("alert")).toHaveTextContent("save failed");
+  });
+});
+
+describe("stale-cache preview (#2096)", () => {
+  afterEach(cleanup);
+  beforeEach(() => {
+    getMock.mockReset().mockResolvedValue(schedules());
+    previewMock.mockReset();
+  });
+
+  async function preview(repo: string) {
+    renderCard();
+    fireEvent.change(await screen.findByLabelText("Repository to clear caches of"), { target: { value: repo } });
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+  }
+
+  it("shows what would be deleted and drops it when the input changes", async () => {
+    previewMock.mockResolvedValue({ count: 2, bytes: 2048, capped: false });
+    await preview("web");
+    expect(await screen.findByRole("status")).toHaveTextContent("2 caches");
+    expect(previewMock).toHaveBeenCalledWith("acme", "acme", "web", 7);
+    fireEvent.change(screen.getByLabelText("Idle days before a cache is cleared"), { target: { value: "30" } });
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it("says when nothing or at least a run's worth would be deleted", async () => {
+    previewMock.mockResolvedValue({ count: 0, bytes: 0, capped: false });
+    await preview("web");
+    expect(await screen.findByRole("status")).toHaveTextContent("No cache would be deleted");
+    cleanup();
+    previewMock.mockResolvedValue({ count: 500, bytes: 1, capped: true });
+    await preview("web");
+    expect(await screen.findByRole("status")).toHaveTextContent("At least 500 caches");
+    cleanup();
+    previewMock.mockResolvedValue({ count: 1, bytes: 1, capped: false });
+    await preview("web");
+    expect(await screen.findByRole("status")).toHaveTextContent("1 cache (");
+  });
+
+  it("shows a failed preview", async () => {
+    previewMock.mockRejectedValue(new Error("GitHub API error: 404"));
+    await preview("web");
+    expect(await screen.findByRole("alert")).toHaveTextContent("GitHub API error: 404");
   });
 });

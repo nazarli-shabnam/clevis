@@ -3,6 +3,7 @@
 import { useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { CircleNotch } from "@phosphor-icons/react"
+import { formatBytes } from "@/lib/format"
 import { api } from "@/lib/api/client"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -107,6 +108,21 @@ export function AutomationSchedulesCard({ orgLogin }: { orgLogin: string }) {
       return queryClient.invalidateQueries({ queryKey })
     },
   })
+
+  const preview = useMutation({
+    mutationFn: ({ repo, idleDays }: { repo: string; idleDays: number }) => {
+      const [owner, name] = splitRepo(repo)
+      return api.orgs.previewStaleCache(orgLogin, owner, name, idleDays)
+    },
+  })
+  const cacheDays = Number(newCacheDays)
+  const cacheInput =
+    newCacheRepo.trim() && Number.isInteger(cacheDays) && cacheDays >= 1 && cacheDays <= 90
+      ? { repo: newCacheRepo.trim(), idleDays: cacheDays }
+      : null
+  // An answer for a repository or threshold that has since been edited is not shown.
+  const previewed =
+    preview.variables?.repo === cacheInput?.repo && preview.variables?.idleDays === cacheInput?.idleDays && cacheInput
 
   const data = query.data
   return (
@@ -263,10 +279,7 @@ export function AutomationSchedulesCard({ orgLogin }: { orgLogin: string }) {
               className="flex items-center gap-2"
               onSubmit={(e) => {
                 e.preventDefault()
-                const idleDays = Number(newCacheDays)
-                if (newCacheRepo.trim() && Number.isInteger(idleDays) && idleDays >= 1 && idleDays <= 90) {
-                  setCacheRepo.mutate({ repo: newCacheRepo.trim(), enabled: true, idleDays })
-                }
+                if (cacheInput) setCacheRepo.mutate({ ...cacheInput, enabled: true })
               }}
             >
               <Input
@@ -286,10 +299,31 @@ export function AutomationSchedulesCard({ orgLogin }: { orgLogin: string }) {
                 className="h-7 text-xs w-16"
               />
               <span className="text-xs text-muted-foreground">days idle</span>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={preview.isPending || !cacheInput}
+                onClick={() => cacheInput && preview.mutate(cacheInput)}
+              >
+                Preview
+              </Button>
               <Button type="submit" size="sm" variant="outline" aria-label="Add cache repository" disabled={setCacheRepo.isPending || !newCacheRepo.trim()}>
                 Add
               </Button>
             </form>
+            {previewed && preview.data && (
+              <p role="status" className="text-xs text-muted-foreground">
+                {preview.data.count === 0
+                  ? "No cache would be deleted now."
+                  : `${preview.data.capped ? "At least " : ""}${preview.data.count} ${preview.data.count === 1 ? "cache" : "caches"} (${formatBytes(preview.data.bytes)}) would be deleted now.`}
+              </p>
+            )}
+            {previewed && preview.isError && (
+              <p role="alert" className="text-xs text-destructive">
+                {preview.error.message}
+              </p>
+            )}
           </div>
           {[update, setRepo, setTriageRepo, setCacheRepo].map(
             (mutation, i) =>

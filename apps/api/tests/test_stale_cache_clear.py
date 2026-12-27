@@ -141,3 +141,27 @@ def test_org_controls_save_the_schedule_and_each_repos_idle_days(db):
     assert on["pr_nudges"]["enabled"] is None  # only the sent field changed
     assert saved.status_code == 200 and too_long.status_code == 422
     assert listed["stale_cache_repos"] == {"acme/api": 14}
+
+
+def test_the_preview_counts_what_would_be_deleted_and_writes_nothing(db):
+    org = org_repo.get_or_create(db, github_login="acme")
+    admin = _user(db, "preview-admin@e.com")
+    org_membership_repo.get_or_create(db, org_id=org.id, user_id=admin.id, role="admin")
+    app = FastAPI()
+    app.include_router(schedules_router)
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[require_auth] = lambda: admin
+    db.execute(text(f"SET app.user_id = {admin.id}"))
+    github = _FakeClient([{**_cache(1, 3000), "size_in_bytes": 100}, {**_cache(2, 2000), "size_in_bytes": 50}])
+    url = "/orgs/acme/repos/acme/api/automation/stale-cache-clear/preview"
+
+    with (
+        patch("src.routers.automation_schedules.resolve_org_token", return_value="itok") as token,
+        patch("src.routers.automation_schedules.GitHubClient", return_value=github),
+    ):
+        body = TestClient(app).get(url, params={"idle_days": 7}).json()
+
+    assert body == {"count": 2, "bytes": 150, "capped": False}
+    assert github.deleted == []
+    assert token.call_args.kwargs["client_token"] is None and token.call_args.kwargs["allow_client_token"] is False
+    assert db.execute(text("SELECT COUNT(*) FROM audit_logs")).scalar() == 0
