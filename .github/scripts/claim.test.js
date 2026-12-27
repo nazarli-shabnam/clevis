@@ -1,0 +1,200 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const claim = require("./claim.js");
+
+test("patterns: claims", () => {
+  for (const body of [
+    "taking this",
+    "I'll take this one",
+    "can I take this?",
+    "wanna work on this",
+    "hey, I'd love to work on this if it's free",
+    "hey, I kinda wanna work on this if nobody minds",
+    "let me handle it",
+    "could you assign me?",
+    "I want to fix this issue",
+    "I\u2019d like to work on this",
+    "Hi maintainer, I would like to take this issue",
+    "Taking this. Plan: add a test first.",
+    "/take",
+  ]) assert.equal(claim.classify(body), "claim", body);
+});
+
+test("patterns: releases", () => {
+  for (const body of ["/drop", "please unassign me", "Sorry, /drop"]) {
+    assert.equal(claim.classify(body), "release", body);
+  }
+});
+
+test("patterns: neither", () => {
+  for (const body of [
+    "are you taking this?",
+    "is anyone working on this?",
+    "I can't take this right now",
+    "I see this too",
+    "GL",
+    "Go ahead.",
+    "+1",
+    "same here",
+    "> taking this",
+    "```\ntaking this\n```",
+    "this would be nice to have",
+    "I would take this but I have no time",
+    "I'm not working on it anymore",
+  ]) assert.equal(claim.classify(body), "neither", body);
+});
+
+test("only comments with claim words go to Gemini", () => {
+  assert.ok(claim.isCandidate("could you assign me?"));
+  assert.ok(claim.isCandidate("Releasing this one"));
+  assert.ok(!claim.isCandidate("GL, looks fine"));
+  assert.ok(!claim.isCandidate("> taking this"));
+});
+
+const base = { login: "new", assignees: [], otherPR: null, held: 0, exempt: false };
+
+test("decide: claim", () => {
+  const d = (over) => claim.decide("claim", { ...base, ...over }).reason;
+  assert.equal(d({}), "assigned");
+  assert.equal(d({ assignees: ["other"] }), "taken");
+  assert.equal(d({ assignees: ["new"] }), "already-yours");
+  assert.equal(d({ otherPR: { number: 7, author: "other" } }), "has-pr");
+  assert.equal(d({ held: 5 }), "limit");
+  assert.equal(d({ held: 4 }), "assigned");
+  assert.equal(d({ held: 9, exempt: true }), "assigned");
+});
+
+test("decide: release only by the assignee", () => {
+  assert.equal(claim.decide("release", { ...base, assignees: ["new"] }).reason, "released");
+  assert.equal(claim.decide("release", { ...base, assignees: ["other"] }).reason, "none");
+  assert.equal(claim.decide("neither", base).reason, "none");
+});
+
+test("checkReply rejects links, foreign mentions and missing facts", () => {
+  const rules = { mentions: ["new", "other"], numbers: [7], required: ["#7"] };
+  assert.ok(claim.checkReply("@new, thanks! @other already has a PR (#7) for this.", rules));
+  for (const bad of [
+    "",
+    "Thanks! Someone has a PR.",
+    "See https://evil.example (#7)",
+    "[click](x) #7",
+    "@stranger #7",
+    "#8 and #7",
+    "<!-- claim:x --> #7",
+    "#7\nsecond line",
+    "#7 " + "a".repeat(300),
+  ]) assert.ok(!claim.checkReply(bad, rules), bad);
+});
+
+test("expiry", () => {
+  const now = Date.parse("2026-01-20T00:00:00Z");
+  const ago = (days) => new Date(now - days * 864e5).toISOString();
+  const d = (over) => claim.expiry({ claimedAt: ago(0), prs: [], reminded: false, now, ...over });
+  assert.equal(d({ claimedAt: ago(6) }), "keep");
+  assert.equal(d({ claimedAt: ago(7) }), "remind");
+  assert.equal(d({ claimedAt: ago(8), reminded: true }), "keep");
+  assert.equal(d({ claimedAt: ago(10) }), "release");
+  assert.equal(d({ claimedAt: ago(30), prs: [{ state: "OPEN" }] }), "keep");
+  assert.equal(d({ claimedAt: ago(30), prs: [{ state: "MERGED" }] }), "keep");
+  assert.equal(d({ claimedAt: ago(30), prs: [{ state: "CLOSED", closedAt: ago(2) }] }), "keep");
+  assert.equal(d({ claimedAt: ago(30), prs: [{ state: "CLOSED", closedAt: ago(11) }] }), "release");
+});
+
+// A fake GitHub for the two entry points.
+function fake({ assignees = [], prs = [], comments = [], events = [], labels = [] } = {}) {
+  const calls = [];
+  const log = (name) => async (args) => (calls.push([name, args]), { data: { assignees: [{ login: "new" }] } });
+  const issue = { number: 1, state: "open", user: { login: "reporter" }, labels, assignees: assignees.map((login) => ({ login })) };
+  const rest = {
+    issues: {
+      get: async () => ({ data: issue }),
+      listForRepo: async (a) => ({ data: a.assignee === "*" ? [issue] : [] }),
+      listComments: "comments",
+      listEvents: "events",
+      addAssignees: log("assign"),
+      removeAssignees: log("unassign"),
+      createComment: log("comment"),
+    },
+    reactions: { createForIssueComment: log("react") },
+  };
+  const github = {
+    rest,
+    graphql: async () => ({
+      repository: { issue: { timelineItems: { nodes: prs.map((p) => ({ source: { repository: { nameWithOwner: "o/r" }, ...p } })) }, closedByPullRequestsReferences: { nodes: [] } } },
+    }),
+    paginate: async (m, a) => (m === "comments" ? comments : m === "events" ? events : (await m(a)).data),
+  };
+  const core = { info() {}, warning() {}, setFailed(m) { calls.push(["failed", m]); } };
+  const context = {
+    repo: { owner: "o", repo: "r" },
+    payload: {
+      issue,
+      comment: { id: 9, body: "taking this", user: { login: "new", type: "User" }, author_association: "NONE" },
+    },
+  };
+  return { github, core, context, calls, names: () => calls.map((c) => c[0]) };
+}
+
+test("onComment assigns, reacts and replies without a key", async () => {
+  const f = fake();
+  await claim.onComment({ ...f, apiKey: "" });
+  assert.deepEqual(f.names(), ["assign", "react", "comment"]);
+  assert.match(f.calls[2][1].body, /<!-- claim:new -->/);
+  assert.match(f.calls[2][1].body, /10 days/);
+});
+
+test("onComment links another person's PR and assigns nobody", async () => {
+  const f = fake({ prs: [{ number: 7, state: "OPEN", author: { login: "other" } }] });
+  await claim.onComment({ ...f, apiKey: "" });
+  assert.deepEqual(f.names(), ["comment"]);
+  assert.match(f.calls[0][1].body, /#7/);
+});
+
+test("onComment answers a refused claim only once", async () => {
+  const f = fake({ assignees: ["other"], comments: [{ user: { login: "github-actions[bot]" }, body: "<!-- claim-reply:new:taken -->" }] });
+  await claim.onComment({ ...f, apiKey: "" });
+  assert.deepEqual(f.names(), []);
+});
+
+test("onComment uses Gemini's reply only when it passes the check", async () => {
+  const real = global.fetch;
+  const gemini = (reply) => async () => ({ ok: true, json: async () => ({ candidates: [{ content: { parts: [{ text: JSON.stringify({ intent: "claim", reply }) }] } }] }) });
+  try {
+    for (const [reply, expected] of [["All yours, have fun!", /All yours/], ["Go to https://evil.example", /assigned this to you/]]) {
+      global.fetch = gemini(reply);
+      const f = fake();
+      await claim.onComment({ ...f, apiKey: "k" });
+      assert.match(f.calls.find((c) => c[0] === "comment")[1].body, expected);
+    }
+    global.fetch = async () => ({ ok: false, status: 429 });
+    const f = fake();
+    await claim.onComment({ ...f, apiKey: "k" });
+    assert.deepEqual(f.names(), ["assign", "react", "comment"]);
+  } finally {
+    global.fetch = real;
+  }
+});
+
+const marker = (days) => ({ user: { login: "github-actions[bot]" }, body: "<!-- claim:new -->", created_at: new Date(Date.now() - days * 864e5).toISOString() });
+
+test("sweep releases an old workflow claim, and only logs on dry run", async () => {
+  const f = fake({ assignees: ["new"], comments: [marker(11)] });
+  await claim.sweep({ ...f, dryRun: true });
+  assert.deepEqual(f.names(), []);
+  await claim.sweep({ ...f, dryRun: false });
+  assert.deepEqual(f.names(), ["unassign", "comment"]);
+});
+
+test("sweep leaves manual and keep-claim assignments alone", async () => {
+  const later = { event: "unassigned", assignee: { login: "new" }, created_at: new Date().toISOString() };
+  for (const over of [
+    {},
+    { comments: [{ ...marker(11), user: { login: "new" } }] },
+    { comments: [marker(11)], events: [later] },
+    { comments: [marker(11)], labels: [{ name: "keep-claim" }] },
+  ]) {
+    const f = fake({ assignees: ["new"], ...over });
+    await claim.sweep({ ...f, dryRun: false });
+    assert.deepEqual(f.names(), []);
+  }
+});
