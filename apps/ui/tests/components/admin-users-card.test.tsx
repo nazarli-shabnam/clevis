@@ -181,9 +181,11 @@ describe("AdminUsersCard (#1510)", () => {
 })
 
 it("shows each account's organizations, roles and two-factor state", async () => {
-  listMock.mockResolvedValue([user(2, { two_factor: true, orgs: [{ org: "acme", role: "admin" }, { org: "beta", role: "member" }] })])
+  listMock.mockResolvedValue([user(2, { two_factor: true, orgs: [{ org: "acme", role: "admin" }, { org: "beta", role: "member" }] }), user(3, { last_seen_at: null })])
   renderCard()
 
   expect(await screen.findByText("acme (admin), beta (member)")).toBeInTheDocument()
   expect(screen.getByText(/two-factor on/)).toBeInTheDocument()
+  expect(screen.getByText(/last active never · two-factor off/)).toBeInTheDocument()
+  expect(screen.getByText("No organizations")).toBeInTheDocument()
 })
