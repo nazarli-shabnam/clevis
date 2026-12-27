@@ -1,5 +1,6 @@
 """Tests for the leadership-digest sweep."""
 import json
+from zoneinfo import ZoneInfo
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
@@ -350,3 +351,25 @@ def test_weekly_digest_includes_midweek_drop_and_skips_incomparable_baseline(db)
     assert "down 30 since the previous digest" in body
     assert "Changed since the previous digest:" in body
     assert "newly failing: Require MFA" in body
+
+
+def test_a_chosen_weekday_hour_and_time_zone_move_the_due_moment():
+    berlin = digest_sweep.Schedule(weekday=0, hour=9, tz=ZoneInfo("Europe/Berlin"))  # Mondays 09:00
+    last = datetime(2026, 11, 2, 9, 0, tzinfo=timezone.utc)  # a Monday
+    # Due the next Monday at 09:00 Berlin (08:00 UTC in winter), not at midnight UTC.
+    assert digest_sweep.next_due_at(last, 7, datetime(2026, 11, 9, 7, 59, tzinfo=timezone.utc), berlin) == datetime(
+        2026, 11, 9, 8, 0, tzinfo=timezone.utc
+    )
+    assert digest_sweep._is_due(last, datetime(2026, 11, 9, 8, 0, tzinfo=timezone.utc), 7, berlin)
+    # A missed slot is still sent afterwards rather than waiting another week.
+    assert digest_sweep._is_due(last, datetime(2026, 11, 11, 0, 0, tzinfo=timezone.utc), 7, berlin)
+    # The first digest of an org waits for the chosen day too.
+    assert not digest_sweep._is_due(None, datetime(2026, 11, 10, 12, 0, tzinfo=timezone.utc), 7, berlin)
+    assert digest_sweep._is_due(None, datetime(2026, 11, 9, 12, 0, tzinfo=timezone.utc), 7, berlin)
+
+
+def test_the_default_schedule_is_midnight_utc_of_the_due_day():
+    last = datetime(2026, 11, 2, 15, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 11, 3, tzinfo=timezone.utc)
+    assert digest_sweep.next_due_at(last, 7, now) == datetime(2026, 11, 9, tzinfo=timezone.utc)
+    assert digest_sweep._is_due(None, now, 7)
