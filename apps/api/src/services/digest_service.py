@@ -76,26 +76,34 @@ def build_digest(
 
     comparison_label = "the previous scan"
     if last_sent is not None and latest is not None:
-        # Prefer the actual delivery boundary. A delayed digest can have a gap in
-        # retained history, in which case try the scheduled boundary instead.
         comparison_label = None
         previous = None
-        boundaries = [(last_sent, "the previous digest")]
-        if interval_days is not None:
-            fallback = datetime.now(timezone.utc) - timedelta(days=interval_days)
-            if fallback > last_sent:
-                boundaries.append((fallback, f"{interval_days} days ago"))
-        # An errored latest scan cannot match any historical scan.
-        if latest.score is None or not _comparable(latest, latest):
-            boundaries = []
-        for cutoff, label in boundaries:
-            candidates = history.filter(ScanResult.created_at <= cutoff, ScanResult.score.isnot(None))
-            if cutoff > last_sent:
-                candidates = candidates.filter(ScanResult.created_at > last_sent)
-            previous = next((row for row in candidates.yield_per(50) if _comparable(row, latest)), None)
+        if latest.score is not None and _comparable(latest, latest):
+            scored = history.filter(ScanResult.score.isnot(None))
+            prior = scored.filter(ScanResult.created_at <= last_sent)
+            within = scored.filter(ScanResult.created_at > last_sent, ScanResult.id != latest.id)
+            if interval_days is not None:
+                prior = prior.filter(ScanResult.created_at >= last_sent - timedelta(days=interval_days))
+
+            def baseline(query):
+                return next((row for row in query.yield_per(50) if _comparable(row, latest)), None)
+
+            previous = baseline(prior)
             if previous is not None:
-                comparison_label = label
-                break
+                comparison_label = "the previous digest"
+            elif interval_days is not None:
+                cutoff = datetime.now(timezone.utc) - timedelta(days=interval_days)
+                if cutoff > last_sent:
+                    previous = baseline(within.filter(ScanResult.created_at <= cutoff))
+                    if previous is not None:
+                        comparison_label = f"{interval_days} days ago"
+
+            # A changed set of checks can make every earlier scan incomparable.
+            # Preserve movement within this period without comparing the latest scan to itself.
+            if previous is None:
+                previous = baseline(within.order_by(None).order_by(ScanResult.created_at, ScanResult.id))
+                if previous is not None:
+                    comparison_label = f"{previous.created_at:%Y-%m-%d}"
 
     failing: list[str] = []
     if latest is not None and latest.checks_json:

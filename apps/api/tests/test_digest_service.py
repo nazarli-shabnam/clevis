@@ -300,6 +300,33 @@ def test_digest_uses_cadence_only_when_delivery_predates_available_history(db):
         )
 
     assert "down 20 since 7 days ago" in digest_service.render_text(build(7))
-    unavailable = build(30)
+    assert f"down 20 since {(now - timedelta(days=8)):%Y-%m-%d}" in digest_service.render_text(build(30))
+    unavailable = digest_service.build_digest(
+        db, tenant_id=org.tenant_id, org_login=org.github_login, period_label="weekly",
+        last_sent=now - timedelta(hours=2), interval_days=7,
+    )
     assert unavailable.score_delta is None
     assert "no comparable scan" in digest_service.render_text(unavailable)
+
+
+def test_digest_uses_oldest_comparable_scan_in_period_when_previous_baseline_is_stale(db):
+    org = org_repo.get_or_create(db, github_login="digest-new-basis")
+    sent = datetime.now(timezone.utc) - timedelta(days=7)
+    for offset, score, status in [(-90, 99, "pass"), (-1, 20, "error"), (1, 30, "error"),
+                                  (2, 90, "pass"), (3, 75, "pass"), (5, 60, "fail")]:
+        scan_results_repo.insert(
+            db, owner=org.github_login, score=score, total_checks=1, failed_checks=int(status != "pass"),
+            checks=[_chk("mfa", status)], tenant_id=org.tenant_id,
+        )
+        _set_tenant(db, org.tenant_id)
+        db.execute(
+            text("UPDATE scan_results SET created_at = :ts WHERE owner = 'digest-new-basis' AND score = :score"),
+            {"ts": sent + timedelta(days=offset), "score": score},
+        )
+    content = digest_service.build_digest(
+        db, tenant_id=org.tenant_id, org_login=org.github_login, period_label="weekly",
+        last_sent=sent, interval_days=7,
+    )
+    assert content.previous_score == 90
+    assert content.newly_failing == ["MFA"]
+    assert f"down 30 since {(sent + timedelta(days=2)):%Y-%m-%d}" in digest_service.render_text(content)
