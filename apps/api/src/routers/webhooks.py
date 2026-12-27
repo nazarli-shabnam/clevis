@@ -485,15 +485,25 @@ def _sender(payload: dict) -> str:
     return _as_login((payload.get("sender") or {}).get("login")) or "someone on GitHub"
 
 
+def _current_suspension(installation_id: int, action_says_suspended: bool) -> datetime | None:
+    """What GitHub says now, so a late or redelivered suspend/unsuspend cannot leave the wrong state; the event's own
+    action when GitHub cannot be asked."""
+    try:
+        since = github_app.get_installation(installation_id)["suspended_at"]
+    except Exception:
+        logger.warning("could not read installation %s; trusting the event", installation_id, exc_info=True)
+        return datetime.now(timezone.utc) if action_says_suspended else None
+    return datetime.fromisoformat(since) if since else None
+
+
 def _handle_installation_suspension(db: Session, payload: dict, announce: list[tuple]) -> None:
     installation_id = _resolve_event_installation_id(payload)
     if installation_id is None:
         logger.warning("installation.%s webhook has a missing/non-integer installation.id", payload.get("action"))
         return
-    suspended = payload.get("action") == "suspend"
-    tenant_id = installation_repo.set_suspended(
-        db, installation_id, datetime.now(timezone.utc) if suspended else None, actor="github-webhook"
-    )
+    since = _current_suspension(installation_id, payload.get("action") == "suspend")
+    suspended = since is not None
+    tenant_id = installation_repo.set_suspended(db, installation_id, since, actor="github-webhook")
     if tenant_id is None:
         return
     github_app.forget_installation_tokens(installation_id)

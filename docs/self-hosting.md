@@ -330,6 +330,8 @@ To restore onto a fresh volume: set the same `.env` (the same `DB_*`, any role p
 
 **Review saved notification filters before upgrading.** Older versions treated a leading `!` in a repository pattern literally. A destination filtered to `!sandbox-*` previously matched no GitHub repositories. It now receives alerts from every repository except those matching `sandbox-*`. To limit delivery to a specific set, include a positive pattern, for example `svc-*, !svc-legacy`. Exclusions take precedence in any order.
 
+**GitHub App access notices.** The same applies to the `app_access` notification kind (suspended or uninstalled App): older APIs cannot read preferences that mute it, so drain old replicas first.
+
 **Repository visibility alerts.** When upgrading from a version without `repo_made_public`, drain old API replicas before serving the new version. Older APIs cannot read preferences that mute this new kind. Deploy the matching UI and refresh open dashboards before resuming traffic, as older summaries cannot display the new feed item. For rollback, restore the matching backup as described below. Restoring the backup also reverts preferences saved after it was taken.
 
 **Webhook recovery.** After the API is healthy, check the GitHub App's recent deliveries for failures during the outage. Clevis cannot requeue requests it never received. Follow [GitHub’s redelivery instructions](https://docs.github.com/en/webhooks/testing-and-troubleshooting-webhooks/redelivering-webhooks) promptly. GitHub retains deliveries for redelivery for three days.

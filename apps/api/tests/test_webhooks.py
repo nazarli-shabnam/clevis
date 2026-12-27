@@ -1353,3 +1353,11 @@ def test_uninstall_sends_one_final_message_and_leaves_a_feed_item(db, webhook_cl
     assert send.call_count == 1
     assert "was uninstalled" in send.call_args.args[2]
     assert titles() == ["The GitHub App was uninstalled"]
+
+
+def test_a_late_suspend_delivery_does_not_override_what_github_says_now(db, webhook_client):
+    org, titles = _connected_admin_feed(db, 4242)
+    with patch("src.services.github_app.get_installation", return_value={"suspended_at": None}):
+        assert _post(webhook_client, "installation", _delivery("suspend", "1")).status_code == 200
+    assert installation_repo.list_for_org(db, org_id=org.id)[0].suspended_at is None
+    assert titles() == []
