@@ -1,13 +1,16 @@
 """Workspace-admin user management (#1510): list, force sign-out, disable/enable, delete an unverified account."""
 
+from datetime import datetime, timezone
+
 import pytest
 from sqlalchemy import func
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from src.core.db import AuditLog, User, get_db, set_session_tenant
-from src.repositories import tenant_repo
+from src.repositories import org_membership_repo, org_repo, tenant_repo
 from src.core.rate_limit import _account_buckets, _buckets
+from src.core.rbac import set_tenant_session_context
 from src.routers.admin_users import router as admin_users_router
 from src.routers.auth import router as auth_router
 
@@ -305,3 +308,18 @@ def test_a_hand_over_announces_the_grant_and_the_removal(client, db, admin, vict
     assert "IP address:" in removal_body
     assert "Browser or app:" in removal_body
     assert "If this was you" in removal_body
+
+
+def test_the_list_shows_each_accounts_orgs_roles_and_two_factor_state(client, admin, victim, db):
+    org = org_repo.ensure_tenant_linked(db, org_repo.get_or_create(db, github_login="listed-org"))
+    set_tenant_session_context(db, org.tenant_id, victim["id"])
+    org_membership_repo.get_or_create(db, org_id=org.id, user_id=victim["id"], role="member", source="invite")
+    db.get(User, victim["id"]).totp_enabled_at = datetime.now(timezone.utc)
+    db.commit()
+
+    rows = {u["email"]: u for u in _users(client, admin)}
+
+    assert rows["squat@example.com"]["orgs"] == [{"org": "listed-org", "role": "member"}]
+    assert rows["squat@example.com"]["two_factor"] is True
+    assert rows["root@example.com"]["orgs"] == []
+    assert rows["root@example.com"]["two_factor"] is False

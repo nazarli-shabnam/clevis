@@ -30,7 +30,7 @@ import { AdminUsersCard } from "@/components/admin-users-card"
 
 const user = (id: number, over: Record<string, unknown> = {}) => ({
   id, email: `u${id}@x.com`, name: null, created_at: "2026-12-01T00:00:00Z", email_verified: true, github_login: null,
-  is_workspace_admin: false, disabled: false, last_seen_at: "2026-12-02T00:00:00Z", ...over,
+  is_workspace_admin: false, disabled: false, last_seen_at: "2026-12-02T00:00:00Z", two_factor: false, orgs: [], ...over,
 })
 
 function renderCard() {
@@ -178,4 +178,12 @@ describe("AdminUsersCard (#1510)", () => {
     expect(screen.queryByRole("button", { name: "Remove u1@x.com as workspace admin" })).not.toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "Remove u3@x.com as workspace admin" })).not.toBeInTheDocument()
   })
+})
+
+it("shows each account's organizations, roles and two-factor state", async () => {
+  listMock.mockResolvedValue([user(2, { two_factor: true, orgs: [{ org: "acme", role: "admin" }, { org: "beta", role: "member" }] })])
+  renderCard()
+
+  expect(await screen.findByText("acme (admin), beta (member)")).toBeInTheDocument()
+  expect(screen.getByText(/two-factor on/)).toBeInTheDocument()
 })
