@@ -189,6 +189,7 @@ export type AlertEvent =
   | "sla_breach"
   | "membership_changed"
   | "repo_made_public"
+  | "app_access_lost"
 
 /** A pending invitation addressed to the signed-in, verified user; `token` is the accept link's token. */
 export interface MyInvitation {
@@ -744,6 +745,7 @@ export interface InstallationMeta {
   // `permissions_synced_at` is null when permissions were never observed (`blocked_features` is empty then too).
   // Optional so fixtures that omit them still typecheck; the API always includes them.
   permissions_synced_at?: string | null
+  suspended_at?: string | null
   blocked_features?: BlockedFeature[]
   automations?: AutomationPermission[]
 }
@@ -1307,6 +1309,7 @@ export type NotificationKind =
   | "saved_token_health"
   | "automation_failed"
   | "destination_paused"
+  | "app_access"
   | "repo_made_public"
 
 export interface InstanceStatusRow {

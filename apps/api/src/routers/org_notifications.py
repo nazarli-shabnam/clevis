@@ -59,7 +59,7 @@ _PER_SOURCE = 40
 _MAX_SCANS_IN_WINDOW = 1000
 # How many scans back the alert looks for a clean baseline (scan_results_repo.latest_without_errors).
 _BASELINE_LOOKBACK = 10
-_ITEM_ID = re.compile(r"^(critical_alert|score_drop|job_failed|permission_drift|waiver_expired|waiver_expiring|waiver_request|below_target|sla_breach|api_token_expiring|saved_token_health|automation_failed|destination_paused|repo_made_public):[0-9]{1,18}$")
+_ITEM_ID = re.compile(r"^(critical_alert|score_drop|job_failed|permission_drift|waiver_expired|waiver_expiring|waiver_request|below_target|sla_breach|api_token_expiring|saved_token_health|automation_failed|destination_paused|repo_made_public|app_access):[0-9]{1,18}$")
 
 
 def _aware(value: datetime) -> datetime:
@@ -274,6 +274,41 @@ def _permission_drift_items(db: Session, ctx: OrgContext, org_login: str, since:
             "at": changed_at,
             "title": f"{len(blocked)} automation{'s' if len(blocked) != 1 else ''} need extra GitHub access",
             "detail": labels,
+            "href": "/settings",
+        }
+    ]
+
+
+_APP_ACCESS_ACTIONS = ("installation.suspended", "installation.unsuspended", "installation.deleted")
+
+
+def _app_access_items(db: Session, ctx: OrgContext, org_login: str, since: datetime) -> list[dict]:
+    """The App is suspended (stands until unsuspended), or was uninstalled within the window and nothing has been
+    connected since. Keyed by the audit row of that change."""
+    row = (
+        db.query(AuditLog)
+        .filter(AuditLog.tenant_id == ctx.org.tenant_id, AuditLog.action.in_(_APP_ACCESS_ACTIONS))
+        .order_by(AuditLog.id.desc())
+        .first()
+    )
+    if row is None or row.action == "installation.unsuspended":
+        return []
+    installs = installation_repo.list_for_org(db, org_id=ctx.org.id)
+    if row.action == "installation.suspended":
+        if not any(i.suspended_at for i in installs):
+            return []
+        title = "The GitHub App is suspended"
+    else:
+        if installs or _aware(row.created_at) < since:
+            return []
+        title = "The GitHub App was uninstalled"
+    return [
+        {
+            "id": f"app_access:{row.id}",
+            "kind": "app_access",
+            "at": _aware(row.created_at),
+            "title": title,
+            "detail": "Scans, automations and backfills that need it have stopped.",
             "href": "/settings",
         }
     ]
@@ -678,6 +713,8 @@ def get_notifications(
         raw += _public_repo_items(db, org_login, public_filters, per_source, cursor)
     if is_admin and "permission_drift" not in muted:
         raw += _permission_drift_items(db, ctx, org_login, since)
+    if is_admin and "app_access" not in muted:
+        raw += _app_access_items(db, ctx, org_login, since)
     if is_admin and "waiver_expired" not in muted:
         raw += _waiver_expired_items(db, org_login, tenant_id, since)
     if is_admin and "waiver_expiring" not in muted:
@@ -832,6 +869,10 @@ def _item_exists(db: Session, ctx: OrgContext, org_login: str, kind: str, row_id
     elif kind == "repo_made_public":
         return db.query(AuditLog.id).filter(
             AuditLog.id == row_id, AuditLog.tenant_id == tenant_id, AuditLog.action == "repository.made_public",
+        ).first() is not None
+    elif kind == "app_access":
+        return db.query(AuditLog.id).filter(
+            AuditLog.id == row_id, AuditLog.tenant_id == tenant_id, AuditLog.action.in_(_APP_ACCESS_ACTIONS),
         ).first() is not None
     elif kind == "permission_drift":
         install = installation_repo.get_for_org(db, org_id=ctx.org.id, account_login=org_login)

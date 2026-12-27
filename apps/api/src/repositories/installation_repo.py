@@ -5,7 +5,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from src.core.db import GitHubInstallation, set_session_tenant, tenant_write
-from src.repositories import tenant_repo
+from src.repositories import audit_repo, tenant_repo
 from src.services.sweep_lock import INSTALLATION_REMOVED_MESSAGE
 
 # pg_advisory_xact_lock(namespace, tenant_id): serializes installation writes for a tenant
@@ -325,3 +325,37 @@ def update_permissions(
     count = len(rows)
     db.commit()
     return count, changed
+
+
+def set_suspended(db: Session, installation_id: int, suspended_at: datetime | None, *, actor: str) -> int | None:
+    """Record that GitHub suspended (a time) or unsuspended (None) an installation, and audit it. Returns the tenant id
+    when the state changed, else None (not connected, or a redelivery). Tenant resolved as in update_permissions."""
+    tenant_id = db.execute(
+        text("SELECT resolve_installation_tenant_id(:installation_id)"), {"installation_id": installation_id}
+    ).scalar()
+    if tenant_id is None:
+        return None
+    set_session_tenant(db, tenant_id)
+    rows = (
+        db.query(GitHubInstallation)
+        .filter(GitHubInstallation.installation_id == installation_id)
+        .with_for_update()
+        .all()
+    )
+    changed = [r for r in rows if (r.suspended_at is None) != (suspended_at is None)]
+    if not changed:
+        db.commit()  # release the row locks
+        return None
+    for r in changed:
+        r.suspended_at = suspended_at
+    audit_repo.write(
+        db,
+        actor=actor,
+        action="installation.suspended" if suspended_at else "installation.unsuspended",
+        target=changed[0].account_login,
+        payload={"installation_id": installation_id},
+        tenant_id=tenant_id,
+        commit=False,
+    )
+    db.commit()
+    return tenant_id

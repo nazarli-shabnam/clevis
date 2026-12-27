@@ -14,6 +14,7 @@ EventName = Literal[
     "sla_breach",
     "membership_changed",
     "repo_made_public",
+    "app_access_lost",
 ]
 
 

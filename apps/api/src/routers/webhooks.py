@@ -1,7 +1,7 @@
 """GitHub App webhook receiver: POST /webhooks/github verifies X-Hub-Signature-256 and
-handles installation.deleted (purge) and installation.new_permissions_accepted
-(permissions refresh). installation.created is deliberately a no-op and suspend/unsuspend
-are only logged. A bounded set of other event types is durably queued for apps/worker's
+handles installation.deleted (purge), installation.new_permissions_accepted
+(permissions refresh) and installation.suspend/unsuspend (recorded, and suspension and
+uninstall are announced). installation.created is deliberately a no-op. A bounded set of other event types is durably queued for apps/worker's
 event-processor fleet.
 """
 
@@ -10,13 +10,14 @@ import hmac
 import json
 import logging
 import uuid
+from datetime import datetime, timezone
 
 import anyio
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from src.core.db import WebhookDelivery, get_db
+from src.core.db import Org, SessionLocal, WebhookDelivery, get_db, set_session_tenant
 from src.core.rate_limit import rate_limit
 from src.core.redis_client import get_redis_client
 from src.repositories import (
@@ -28,7 +29,7 @@ from src.repositories import (
     repo_move_repo,
     waiver_repo,
 )
-from src.services import github_app, github_app_credentials, webhook_rejections
+from src.services import github_app, github_app_credentials, notifications, webhook_rejections
 from src.services.sweep_lock import lock_repository_alert_writer
 
 logger = logging.getLogger(__name__)
@@ -113,7 +114,7 @@ _failed_signature_limit = rate_limit(max_requests=120, window_seconds=60)
 
 
 @router.post("/webhooks/github")
-async def github_webhook(request: Request, db: Session = Depends(get_db)):
+async def github_webhook(request: Request, background: BackgroundTasks, db: Session = Depends(get_db)):
     # May read the stored App from the database (cached a few seconds): off the event loop.
     secret = await anyio.to_thread.run_sync(github_app_credentials.webhook_secret)
     if not secret:
@@ -146,25 +147,26 @@ async def github_webhook(request: Request, db: Session = Depends(get_db)):
     # Everything past this point is blocking I/O (Postgres commits, a synchronous Redis XADD with a
     # 2s timeout). Run it in a worker thread so a slow dependency stalls this one delivery, not
     # every in-flight request (health checks included) on the event loop.
-    await anyio.to_thread.run_sync(_dispatch_event, db, event, delivery_id, raw_body, payload)
+    announce: list[tuple] = []
+    await anyio.to_thread.run_sync(_dispatch_event, db, event, delivery_id, raw_body, payload, announce)
+    for args in announce:
+        background.add_task(_announce_access, *args)
 
     return {"ok": True}
 
 
-def _dispatch_event(db: Session, event: str, delivery_id: str, raw_body: bytes, payload: dict) -> None:
-    """Act on one verified webhook delivery. Synchronous: callers run it off the event loop."""
+def _dispatch_event(
+    db: Session, event: str, delivery_id: str, raw_body: bytes, payload: dict, announce: list[tuple] | None = None
+) -> None:
+    """Act on one verified webhook delivery. Synchronous: callers run it off the event loop. Handlers add
+    ``_announce_access`` arguments to ``announce``, sent after the response."""
+    announce = [] if announce is None else announce
     if event == "installation" and payload.get("action") == "deleted":
-        _handle_installation_deleted(db, payload)
+        _handle_installation_deleted(db, payload, announce)
     elif event == "installation" and payload.get("action") == "new_permissions_accepted":
         _handle_installation_permissions_accepted(db, payload)
     elif event == "installation" and payload.get("action") in {"suspend", "unsuspend"}:
-        # Not yet acted on beyond logging (token_resolution already degrades gracefully
-        # against a suspended install) -- kept visible in API logs rather than a silent 200.
-        logger.info(
-            "installation.%s webhook for installation %s (not acted on yet)",
-            payload.get("action"),
-            (payload.get("installation") or {}).get("id"),
-        )
+        _apply_once(db, raw_body, "installation.suspension", lambda: _handle_installation_suspension(db, payload, announce))
     elif event == "installation" and payload.get("action") == "created":
         _handle_installation_created(db, payload)
     # installation.created only records a *notice* (pending_installations): rows are still only ever written to
@@ -479,7 +481,39 @@ def _handle_repository_moved(db: Session, payload: dict) -> None:
         )
 
 
-def _handle_installation_deleted(db: Session, payload: dict) -> None:
+def _sender(payload: dict) -> str:
+    return _as_login((payload.get("sender") or {}).get("login")) or "someone on GitHub"
+
+
+def _handle_installation_suspension(db: Session, payload: dict, announce: list[tuple]) -> None:
+    installation_id = _resolve_event_installation_id(payload)
+    if installation_id is None:
+        logger.warning("installation.%s webhook has a missing/non-integer installation.id", payload.get("action"))
+        return
+    suspended = payload.get("action") == "suspend"
+    tenant_id = installation_repo.set_suspended(
+        db, installation_id, datetime.now(timezone.utc) if suspended else None, actor="github-webhook"
+    )
+    if tenant_id is None:
+        return
+    github_app.forget_installation_tokens(installation_id)
+    if suspended:
+        announce.append((tenant_id, "suspended", _sender(payload)))
+
+
+def _announce_access(tenant_id: int, what: str, sender: str) -> None:
+    """Message the org's ``app_access_lost`` destinations, on an own session since this runs after the response."""
+    try:
+        with SessionLocal() as db:
+            set_session_tenant(db, tenant_id)
+            org_login = db.query(Org.github_login).filter(Org.tenant_id == tenant_id).scalar()
+            if org_login is not None:  # a personal installation has no org to tell
+                notifications.notify_app_access_lost(db, tenant_id, org_login, what, sender)
+    except Exception:
+        logger.exception("could not announce that tenant %s's installation was %s", tenant_id, what)
+
+
+def _handle_installation_deleted(db: Session, payload: dict, announce: list[tuple]) -> None:
     installation_id = (payload.get("installation") or {}).get("id")
     if not isinstance(installation_id, int) or isinstance(installation_id, bool):
         logger.warning("installation.deleted webhook has a missing/non-integer installation.id: %r", installation_id)
@@ -495,3 +529,4 @@ def _handle_installation_deleted(db: Session, payload: dict) -> None:
             payload={"installation_id": installation_id, "rows_removed": removed},
             tenant_id=tenant_id,
         )
+        announce.append((tenant_id, "uninstalled", _sender(payload)))

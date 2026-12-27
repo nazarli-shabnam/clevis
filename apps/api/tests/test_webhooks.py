@@ -1,5 +1,7 @@
 """Tests for the GitHub App webhook receiver."""
 
+from contextlib import nullcontext
+from unittest.mock import patch
 import hashlib
 import hmac
 import json
@@ -12,6 +14,10 @@ from fastapi.testclient import TestClient
 from pydantic import SecretStr
 from sqlalchemy import text
 
+from src.routers.org_notifications import router as notifications_router
+from src.repositories import notification_repo, org_membership_repo
+from src.core.db import User
+from src.core.auth import UserOut, require_auth
 from src.core.config import settings
 from src.core.db import (
     AuditLog,
@@ -1283,3 +1289,67 @@ def test_publicized_writer_holds_sweep_slot_before_allocating_audit_id(db, webho
     payload = {"action": "publicized", "installation": {"id": 42}, "repository": {"full_name": "acme/api"}}
     assert _post(webhook_client, "repository", payload).status_code == 200
     assert slots == [False]
+
+
+def _connected_admin_feed(db, installation_id):
+    """An org with a connected installation, an admin, a subscribed destination and the admin's feed client."""
+    org = org_repo.get_or_create(db, github_login="suspended-org")
+    installation_repo.create(
+        db, account_login="suspended-org", account_type="Organization", auth_mode="app",
+        installation_id=installation_id, org_id=org.id,
+    )
+    admin = User(email="admin@suspended.test", name=None, password_hash=None, is_workspace_admin=False)
+    db.add(admin)
+    db.commit()
+    org_membership_repo.get_or_create(db, org_id=org.id, user_id=admin.id, role="admin")
+    db.refresh(org)
+    notification_repo.create(
+        db, tenant_id=org.tenant_id, kind="slack", name="on", encrypted_url="v2:x", events=["app_access_lost"],
+        min_score_drop=10, enabled=True,
+    )
+    app = FastAPI()
+    app.include_router(notifications_router)
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[require_auth] = lambda: UserOut(id=admin.id, email=admin.email, name=None, is_workspace_admin=False)
+    db.execute(text(f"SET app.user_id = {admin.id}"))
+    feed_client = TestClient(app)
+
+    def titles():
+        items = feed_client.get("/orgs/suspended-org/notifications").json()["items"]
+        return [i["title"] for i in items if i["kind"] == "app_access"]
+
+    return org, titles
+
+
+def _delivery(action, at):
+    return {"action": action, "installation": {"id": 4242, "updated_at": at}, "sender": {"login": "owner<1>"}}
+
+
+def test_suspension_is_recorded_announced_once_and_cleared_on_unsuspend(db, webhook_client):
+    org, titles = _connected_admin_feed(db, 4242)
+    with patch("src.routers.webhooks.SessionLocal", lambda: nullcontext(db)), patch(
+        "src.services.notifications.send", return_value=(True, "ok")
+    ) as send, patch("src.services.notifications.allowed_emails_for", return_value=set()):
+        assert _post(webhook_client, "installation", _delivery("suspend", "1")).status_code == 200
+        assert titles() == ["The GitHub App is suspended"]
+        assert installation_repo.list_for_org(db, org_id=org.id)[0].suspended_at is not None
+        _post(webhook_client, "installation", _delivery("suspend", "2"))  # already suspended: nothing new
+        assert send.call_count == 1
+        assert "suspended by owner&lt;1&gt;" in send.call_args.args[2]
+
+        assert _post(webhook_client, "installation", _delivery("unsuspend", "3")).status_code == 200
+        assert titles() == []
+        assert installation_repo.list_for_org(db, org_id=org.id)[0].suspended_at is None
+        assert send.call_count == 1
+
+
+def test_uninstall_sends_one_final_message_and_leaves_a_feed_item(db, webhook_client):
+    _org, titles = _connected_admin_feed(db, 4242)
+    with patch("src.routers.webhooks.SessionLocal", lambda: nullcontext(db)), patch(
+        "src.services.notifications.send", return_value=(True, "ok")
+    ) as send, patch("src.services.notifications.allowed_emails_for", return_value=set()):
+        _post(webhook_client, "installation", _delivery("deleted", "1"))
+        _post(webhook_client, "installation", _delivery("deleted", "1"))  # redelivery
+    assert send.call_count == 1
+    assert "was uninstalled" in send.call_args.args[2]
+    assert titles() == ["The GitHub App was uninstalled"]

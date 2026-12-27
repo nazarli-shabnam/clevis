@@ -16,6 +16,7 @@ export const KIND_LABEL = {
   automation_failed: "Automation failed",
   destination_paused: "Destination paused",
   repo_made_public: "Repository made public",
+  app_access: "GitHub App access",
 } as const satisfies Record<NotificationKind, string>
 
 export const KIND_ORDER: NotificationKind[] = [
@@ -33,6 +34,7 @@ export const KIND_ORDER: NotificationKind[] = [
   "automation_failed",
   "destination_paused",
   "repo_made_public",
+  "app_access",
 ]
 
 export const KIND_HINT: Record<NotificationKind, string> = {
@@ -49,5 +51,6 @@ export const KIND_HINT: Record<NotificationKind, string> = {
   saved_token_health: "Saved GitHub tokens that expired, are about to, or stopped working (admins)",
   automation_failed: "Scheduled automations (PR nudge, Dependabot triage, cache clear) whose latest run failed (admins)",
   repo_made_public: "Repositories made public on GitHub (admins)",
+  app_access: "The GitHub App being suspended or uninstalled (admins)",
   destination_paused: "Alert destinations paused after repeated failed sends (admins)",
 }

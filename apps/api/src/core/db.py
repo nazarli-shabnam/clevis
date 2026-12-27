@@ -83,6 +83,8 @@ class GitHubInstallation(Base):
     permissions_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # Last time granted_permissions actually differed (permissions_synced_at moves on every sync).
     permissions_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Migration 0125: when GitHub suspended the installation; NULL = not suspended.
+    suspended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class AuditLog(Base):

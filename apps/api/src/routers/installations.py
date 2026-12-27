@@ -7,6 +7,7 @@ local row.
 """
 
 import logging
+from datetime import datetime
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -87,6 +88,15 @@ def _verify_installation(installation_id: int | None, account_login: str, accoun
     return installation
 
 
+def _sync_suspension(db: Session, installation_id: int, installation: dict, actor: str) -> None:
+    """Correct the recorded suspension from GitHub's own answer, so a missed webhook does not leave it wrong."""
+    if "suspended_at" in installation:
+        since = installation["suspended_at"]
+        installation_repo.set_suspended(
+            db, installation_id, datetime.fromisoformat(since) if since else None, actor=actor
+        )
+
+
 def _capture_permissions_best_effort(db: Session, installation_id: int | None, installation: dict | None) -> None:
     """Opportunistically persist GitHub's `permissions` dict for a just-synced install.
     Best-effort: the install already succeeded and this is enrichment, so a failure here
@@ -100,6 +110,7 @@ def _capture_permissions_best_effort(db: Session, installation_id: int | None, i
         _, changed = installation_repo.update_permissions(db, installation_id=installation_id, permissions=permissions)
         if changed:
             github_app.forget_installation_tokens(installation_id)
+        _sync_suspension(db, installation_id, installation, "system:installation_sync")
     except Exception:
         db.rollback()
         logger.exception("failed to capture permissions for installation %s", installation_id)
@@ -151,6 +162,7 @@ def _to_installation_out(row) -> InstallationOut:
         installation_id=row.installation_id,
         created_at=row.created_at,
         permissions_synced_at=row.permissions_synced_at,
+        suspended_at=row.suspended_at,
         blocked_features=[
             BlockedFeatureOut(feature=b.feature, label=b.label, missing=b.missing) for b in blocked
         ],
@@ -161,7 +173,9 @@ def _to_installation_out(row) -> InstallationOut:
 def _refresh_permissions(db: Session, installation_id: int):
     """Re-read the installation's permissions from GitHub and persist them. The caller has
     already confirmed the row belongs to the requester; returns the updated row."""
-    permissions = _fetch_installation(installation_id).get("permissions")
+    installation = _fetch_installation(installation_id)
+    _sync_suspension(db, installation_id, installation, "system:installation_sync")
+    permissions = installation.get("permissions")
     if not isinstance(permissions, dict):
         raise HTTPException(status_code=502, detail="GitHub did not return installation permissions")
     _, changed = installation_repo.update_permissions(db, installation_id=installation_id, permissions=permissions)
