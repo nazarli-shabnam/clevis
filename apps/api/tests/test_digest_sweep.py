@@ -373,3 +373,15 @@ def test_the_default_schedule_is_midnight_utc_of_the_due_day():
     now = datetime(2026, 11, 3, tzinfo=timezone.utc)
     assert digest_sweep.next_due_at(last, 7, now) == datetime(2026, 11, 9, tzinfo=timezone.utc)
     assert digest_sweep._is_due(None, now, 7)
+
+
+def test_a_late_send_does_not_skip_the_next_chosen_weekday():
+    mondays = digest_sweep.Schedule(weekday=0)
+    sent_tuesday = datetime(2026, 11, 10, 1, 0, tzinfo=timezone.utc)  # Monday's digest, delivered late
+    assert digest_sweep.next_due_at(sent_tuesday, 7, sent_tuesday, mondays) == datetime(2026, 11, 16, tzinfo=timezone.utc)
+
+
+def test_a_first_digest_that_misses_its_hour_by_a_little_still_goes_out():
+    late_hour = digest_sweep.Schedule(hour=23)
+    assert digest_sweep._is_due(None, datetime(2026, 11, 10, 1, 0, tzinfo=timezone.utc), 7, late_hour)  # 2 h after
+    assert not digest_sweep._is_due(None, datetime(2026, 11, 10, 12, 0, tzinfo=timezone.utc), 7, late_hour)

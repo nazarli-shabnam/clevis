@@ -139,21 +139,40 @@ def last_sent_info(db: Session, tenant_id: int) -> tuple[datetime | None, int | 
     return row[0], count if isinstance(count, int) else None
 
 
+def _slot_on_or_before(day, schedule: Schedule):
+    """The latest day up to ``day`` that the schedule sends on."""
+    return day if schedule.weekday is None else day - timedelta(days=(day.weekday() - schedule.weekday) % 7)
+
+
 def _due_at(last_sent: datetime | None, interval_days: int, now: datetime, schedule: Schedule) -> datetime:
     """The moment the next digest becomes due: the first chosen weekday and hour, in the chosen time zone, on or after
-    the day ``interval_days`` after the last one (today, when none was ever sent).
+    ``interval_days`` after the slot the last one belonged to.
 
-    Calendar days, not elapsed time: the send lands on a poll tick after the due moment, so an elapsed-time rule with a
-    grace subtracts the grace again every cycle and the digest slides earlier (weekly -> ~6.5 days)."""
-    if last_sent is None:
-        day = now.astimezone(schedule.tz).date()
-    else:
+    Calendar days from the slot, not elapsed time from the send: the send lands on a poll tick after the due moment (or
+    days late after an outage), and counting from it would slide the digest earlier, or skip the next chosen weekday."""
+
+    def at(day) -> datetime:
+        return datetime(day.year, day.month, day.day, schedule.hour or 0, tzinfo=schedule.tz)
+
+    if last_sent is not None:
         if last_sent.tzinfo is None:
             last_sent = last_sent.replace(tzinfo=timezone.utc)
-        day = last_sent.astimezone(schedule.tz).date() + timedelta(days=interval_days)
-    if schedule.weekday is not None:
-        day += timedelta(days=(schedule.weekday - day.weekday()) % 7)
-    return datetime(day.year, day.month, day.day, schedule.hour or 0, tzinfo=schedule.tz)
+        day = _slot_on_or_before(last_sent.astimezone(schedule.tz).date(), schedule) + timedelta(days=interval_days)
+        if schedule.weekday is not None:
+            day += timedelta(days=(schedule.weekday - day.weekday()) % 7)
+        return at(day)
+
+    # Never sent: there is no last slot to count from, so the latest slot counts as due for a while. With no hour
+    # chosen that is its whole day; with one, long enough for a poll (or two, after a restart) to land in it.
+    step = timedelta(days=1 if schedule.weekday is None else 7)
+    day = _slot_on_or_before(now.astimezone(schedule.tz).date(), schedule)
+    if at(day) > now:
+        day -= step
+    window = timedelta(hours=24)
+    if schedule.hour is not None:
+        poll = get_config("digest_poll_seconds", "3600")
+        window = max(timedelta(hours=6), timedelta(seconds=int(poll) if poll.isdigit() else 3600) + timedelta(hours=1))
+    return at(day) if now - at(day) < window else at(day + step)
 
 
 def next_due_at(
