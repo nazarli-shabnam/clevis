@@ -62,7 +62,7 @@ Thanks for helping improve clevis. This document describes how to work in the re
    pytest -q apps/api/tests/test_health.py
    ```
 
-   `docker compose up db` runs the app's own database, but the compose file publishes no host port for it, so tests running on the host cannot connect to it (see issue #2093). [AGENTS.md](AGENTS.md) (Running locally) has the full-stack commands.
+   `docker compose up db` runs the app's own database, but the compose file publishes no host port for it, so tests running on the host cannot connect to it (see issue #2021). [AGENTS.md](AGENTS.md) (Running locally) has the full-stack commands.
 
 ## Line endings
 
@@ -265,7 +265,7 @@ In the PR description, give a detailed explanation of what changed and why, for 
 
 ## Thank-you comment
 
-When a PR from a non-maintainer is merged, `github-actions[bot]` may post a short thank-you comment (`.github/workflows/thank-contributor.yml`). Add the `skip-thanks` label to a PR to opt out. GitHub gives fork PRs a read-only token here, so the comment appears for same-repo PRs only.
+When a PR from a non-maintainer is merged, `github-actions[bot]` may post a short thank-you comment (`.github/workflows/thank-contributor.yml`). Add the `skip-thanks` label to a PR to opt out. The workflow uses `pull_request_target`, so PRs from forks get the comment too.
 
 ## Questions
 

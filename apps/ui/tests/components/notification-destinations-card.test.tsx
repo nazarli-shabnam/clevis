@@ -82,12 +82,13 @@ describe("NotificationDestinationsCard", () => {
   })
 
   it.each([
+    ["! sandbox-*", "in all repositories except those matching sandbox-*"],
     ["!sandbox-*", "in all repositories except those matching sandbox-*"],
     [" !svc-legacy, svc-*, !svc-test ", "in repositories matching svc-* except those matching svc-legacy, svc-test"],
   ])("explains the saved repository filter %s", async (repo_glob, summary) => {
     listMock.mockResolvedValue([dest({ events: ["sla_breach"], repo_glob })])
     renderCard()
-    expect(await screen.findByText(/Security alerts here are limited/)).toHaveTextContent(summary)
+    expect((await screen.findByText(/Security alerts here are limited/)).textContent).toContain(summary)
   })
 
   it("says which security alerts a filtered destination is limited to", async () => {
@@ -501,6 +502,15 @@ describe("NotificationDestinationsCard", () => {
       fireEvent.change(input, { target: { value: "svc-*,!svc-legacy" } })
       fireEvent.click(within(form).getByRole("button", { name: "Save changes" }))
       await waitFor(() => expect(updateMock).toHaveBeenCalledWith("acme", 1, { repo_glob: "svc-*,!svc-legacy" }))
+    })
+
+    it("subscribes to repository visibility changes", async () => {
+      listMock.mockResolvedValue([dest()])
+      updateMock.mockResolvedValue(dest({ events: ["score_drop", "repo_made_public"] }))
+      renderCard()
+      const events = await screen.findByRole("group", { name: "Events for #alerts" })
+      fireEvent.click(within(events).getByLabelText("Repository made public"))
+      await waitFor(() => expect(updateMock).toHaveBeenCalledWith("acme", 1, { add_events: ["repo_made_public"] }))
     })
 
     it("sets and clears the alert filters, sending null to clear (#1350)", async () => {

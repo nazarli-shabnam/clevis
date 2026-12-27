@@ -83,6 +83,16 @@ def test_redis_and_github_failures_are_rows_not_a_500(db):
     assert rows["github_api"]["status"] == "error" and "ConnectError" in rows["github_api"]["detail"]
 
 
+@pytest.mark.parametrize(("code", "expected"), [(200, "ok"), (401, "ok"), (404, "ok"), (500, "error"), (502, "error")])
+def test_only_a_5xx_from_github_counts_as_unreachable(code, expected):
+    """#2368: private mode answers 401 and a server with rate limiting off answers 404, and both are reachable."""
+    reply = httpx.Response(code, request=httpx.Request("GET", "https://api.github.com/rate_limit"))
+    with patch.object(instance_status.httpx, "get", return_value=reply):
+        row = next(r for r in instance_status._github_rows() if r.id == "github_api")
+
+    assert row.status == expected
+
+
 def test_a_missing_consumer_heartbeat_is_a_warning(db, calm):
     calm.get.return_value = None
     assert _rows(_client(db).get("/internal/status"))["redis"]["status"] == "warn"

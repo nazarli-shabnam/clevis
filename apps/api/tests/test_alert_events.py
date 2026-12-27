@@ -207,6 +207,27 @@ def test_announce_open_alerts_sends_the_open_critical_backlog_without_restamping
     assert db.query(AuditLog).filter(AuditLog.action == "notification.open_alerts_announced").count() == 1
 
 
+def test_announce_open_alerts_caps_the_backlog_and_reports_truncation(db, acme, monkeypatch):
+    monkeypatch.setattr("src.routers.notifications._MAX_ANNOUNCED_ALERTS", 2)
+    org = acme["org"]
+    for number in (1, 2, 3):
+        _alert(db, org, number)
+    _dest(db, org, events=("new_critical_alert",))
+
+    with patch("src.services.notifications.send", return_value=(True, "HTTP 200")) as send:
+        resp = _client(db, acme["admin"]).post("/orgs/acme/notification-destinations/announce-open-alerts")
+
+    assert resp.status_code == 200 and resp.json() == {"announced": 2, "truncated": True}
+    message = send.call_args.args[2]
+    assert "#1" in message and "#2" in message and "#3" not in message
+    db.execute(text(f"SET app.tenant_id = {int(org.tenant_id)}"))
+    stamps = db.execute(
+        text("SELECT count(*) FROM security_alerts WHERE tenant_id = :t AND alert_notified_at IS NOT NULL"),
+        {"t": org.tenant_id},
+    ).scalar_one()
+    assert stamps == 0
+
+
 def test_announce_open_alerts_is_admin_only_and_empty_sends_nothing(db, acme):
     assert _client(db, acme["member"]).post("/orgs/acme/notification-destinations/announce-open-alerts").status_code == 403
     _dest(db, acme["org"], events=("new_critical_alert",))
@@ -318,6 +339,8 @@ def test_an_unqualified_glob_matches_the_bare_name_of_an_owner_qualified_repo():
 @pytest.mark.parametrize(
     ("pattern", "repo", "expected"),
     [
+        ("! sandbox-*", "acme/sandbox-demo", False),
+        ("svc-*,! acme/svc-legacy", "acme/svc-legacy", False),
         ("!sandbox-*", "acme/sandbox-demo", False),
         ("!sandbox-*, !archived-*", "acme/new-service", True),
         ("svc-*,!svc-legacy", "svc-legacy", False),
@@ -390,3 +413,28 @@ def test_filters_can_be_set_and_cleared_through_the_api(db, acme):
     cleared = client.patch(url, json={"min_severity": None, "repo_glob": "  "}).json()
     assert (cleared["min_severity"], cleared["repo_glob"]) == (None, None)
     assert client.patch(url, json={"min_severity": "urgent"}).status_code == 422
+
+
+def test_repo_made_public_is_selectable_and_filters_by_repo(db, acme):
+    from src.services.membership_alert_sweep import run_repository_alert_sweep
+
+    org = acme["org"]
+    event = "repo_made_public"
+    assert _create(_client(db, acme["admin"]), events=[event], repo_glob="docs").is_success
+    target = _dest(db, org, events=[event], repo_glob="API*", min_severity="critical")
+    _dest(db, org, events=[event], enabled=False)
+    _dest(db, org)
+    db.execute(text(f"SET app.tenant_id = {org.tenant_id}"))
+    db.add(AuditLog(tenant_id=org.tenant_id, action="repository.made_public", target="acme/api", actor="alice", payload="{}"))
+    db.commit()
+    with patch("src.services.notifications.send", return_value=(True, "HTTP 200")) as send:
+        run_repository_alert_sweep(db)
+        send.assert_not_called()
+        with patch("src.services.membership_alert_sweep._SETTLE_SECONDS", 0):
+            run_repository_alert_sweep(db)
+            run_repository_alert_sweep(db)
+    send.assert_called_once()
+    dest, name, message, data = send.call_args.args
+    assert (dest.id, name) == (target.id, event)
+    assert "acme/api" in message and "alice" in message
+    assert data["repo"] == "acme/api" and data["actor"] == "alice"

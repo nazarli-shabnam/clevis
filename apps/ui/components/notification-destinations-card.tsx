@@ -28,6 +28,7 @@ export const EVENT_LABELS: Record<AlertEvent, string> = {
   waiver_expired: "Waiver expired",
   waiver_expiring: "Waiver about to expire",
   sla_breach: "Dependabot SLA breached",
+  repo_made_public: "Repository made public",
   membership_changed: "Membership changes, including refused ones",
 }
 const ALL_EVENTS = Object.keys(EVENT_LABELS) as AlertEvent[]
@@ -215,7 +216,7 @@ function repositorySummary(filter: string) {
   const excluded: string[] = []
   for (const raw of filter.split(",")) {
     const pattern = raw.trim()
-    if (pattern.startsWith("!") && pattern.length > 1) excluded.push(pattern.slice(1))
+    if (pattern.startsWith("!") && pattern.length > 1) excluded.push(pattern.slice(1).trim())
     else if (pattern) included.push(pattern)
   }
   if (!excluded.length) return `in repositories matching ${filter}`

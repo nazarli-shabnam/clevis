@@ -15,6 +15,18 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 
+REPOSITORY_ALERTS = "repository_alerts"
+
+
+def lock_repository_alert_writer(db: Session, tenant_id: int) -> None:
+    """Serialize publication inserts before allocating audit IDs. A sweep can skip a busy tenant,
+    but a webhook must wait for its turn so a later ID cannot commit and be announced first."""
+    db.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext(:job_type), :tenant_id)"),
+        {"job_type": REPOSITORY_ALERTS, "tenant_id": tenant_id},
+    )
+
+
 def try_acquire_sweep_slot(db: Session, job_type: str, tenant_id: int) -> bool:
     """True if this session now holds the (job_type, tenant_id) advisory lock for the
     current transaction. False means another connection holds it right now -- skip this
