@@ -128,8 +128,14 @@ def _publicized_repositories(db: Session, tenant_id: int, org_login: str, cutoff
         # Claim only this attempt. A shutdown during delivery must leave later rows pending.
         audit_repo.write(
             db, actor="system:repository_alerts", action=cursor, target=org_login,
-            payload={"through_id": row.id}, tenant_id=tenant_id,
+            payload={"through_id": row.id}, tenant_id=tenant_id, commit=False,
         )
+        # The insert can block. Leave it pending for the next worker if shutdown
+        # arrived while it ran. Once commit starts, finish this delivery attempt.
+        if stop.is_set():
+            db.rollback()
+            return
+        db.commit()
         try:
             notifications.notify_repo_made_public(db, tenant_id, org_login, row.target, row.actor)
         except Exception:

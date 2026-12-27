@@ -237,7 +237,7 @@ def _failed_job_items(
     ]
 
 
-def _public_repo_items(db: Session, filters: list, per_source: int, cursor: Cursor | None) -> list[dict]:
+def _public_repo_items(db: Session, org_login: str, filters: list, per_source: int, cursor: Cursor | None) -> list[dict]:
     rows = (
         db.query(AuditLog)
         .filter(*filters, *_after_cursor(AuditLog.created_at, AuditLog.id, "repo_made_public", cursor))
@@ -252,7 +252,7 @@ def _public_repo_items(db: Session, filters: list, per_source: int, cursor: Curs
             "at": row.created_at,
             "title": f"{row.target} was made public",
             "detail": f"Changed by {row.actor} on GitHub",
-            "href": "/audit",
+            "href": f"/settings/org/{quote(org_login, safe='')}/activity",
         }
         for row in rows
     ]
@@ -675,7 +675,7 @@ def get_notifications(
     if snoozed_repos:
         public_filters.append(func.lower(AuditLog.target).notin_([repo.lower() for repo in snoozed_repos]))
     if is_admin and "repo_made_public" not in muted:
-        raw += _public_repo_items(db, public_filters, per_source, cursor)
+        raw += _public_repo_items(db, org_login, public_filters, per_source, cursor)
     if is_admin and "permission_drift" not in muted:
         raw += _permission_drift_items(db, ctx, org_login, since)
     if is_admin and "waiver_expired" not in muted:
@@ -704,7 +704,10 @@ def get_notifications(
     items = [
         NotificationItem(
             **i,
-            read=(i["id"] in dismissed and _aware(dismissed[i["id"]]) >= _aware(i["at"]))
+            # Publication IDs identify immutable audit events. Clock skew cannot make one recur.
+            read=(i["id"] in dismissed and (
+                i["kind"] == "repo_made_public" or _aware(dismissed[i["id"]]) >= _aware(i["at"])
+            ))
             or (last_read is not None and _aware(i["at"]) <= _aware(last_read)),
         )
         for i in raw
@@ -872,9 +875,11 @@ def dismiss_notification(
 ):
     """Mark one notification read for the caller only, without moving the read-up-to marker. ``item_id`` is
     an id from the feed; anything else is rejected so the table only ever holds ids the feed can produce."""
-    if not _ITEM_ID.match(item_id):
+    if not _ITEM_ID.fullmatch(item_id):
         raise HTTPException(status_code=422, detail="Not a notification id")
     kind, _, raw_id = item_id.partition(":")
+    if raw_id != str(int(raw_id)):
+        raise HTTPException(status_code=422, detail="Not a notification id")
     if not _item_exists(db, ctx, org_login, kind, int(raw_id)):
         raise HTTPException(status_code=404, detail="No such notification")
     notification_dismissal_repo.dismiss(db, user.id, ctx.org.tenant_id, item_id)

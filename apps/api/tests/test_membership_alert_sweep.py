@@ -241,3 +241,27 @@ async def test_repo_made_public_cancelled_loop_leaves_later_claims_to_successor(
         run_repository_alert_sweep(db)
     successor.assert_called_once()
     assert successor.call_args.args[3] == "acme-m/second"
+
+
+def test_repo_made_public_shutdown_during_cursor_insert_leaves_event_pending(db, org):
+    from threading import Event
+
+    from src.repositories import audit_repo
+
+    _row(db, org, "repository.made_public", target="acme-m/api")
+    stop = Event()
+    write = audit_repo.write
+
+    def stop_during_insert(*args, **kwargs):
+        stop.set()
+        write(*args, **kwargs)
+
+    with patch.object(audit_repo, "write", side_effect=stop_during_insert), patch.object(
+        notifications, "notify_repo_made_public"
+    ) as interrupted:
+        run_repository_alert_sweep(db, stop=stop)
+    interrupted.assert_not_called()
+    with patch.object(notifications, "notify_repo_made_public") as successor:
+        run_repository_alert_sweep(db)
+    successor.assert_called_once()
+    assert successor.call_args.args[3] == "acme-m/api"

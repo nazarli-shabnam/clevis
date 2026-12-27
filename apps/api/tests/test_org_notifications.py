@@ -669,7 +669,7 @@ def test_an_sla_alert_dismissed_before_it_breached_still_counts_as_unread(db, wo
     ids = {n: i for i, n in db.query(SecurityAlert.id, SecurityAlert.number).filter(SecurityAlert.tenant_id == t)}
     db.add(NotificationDismissal(user_id=member_user.id, tenant_id=t, item_id=f"sla_breach:{ids[0]}", dismissed_at=NOW))
     db.add(NotificationDismissal(user_id=member_user.id, tenant_id=t, item_id=f"sla_breach:{ids[1]}", dismissed_at=NOW - timedelta(days=5)))
-    # A zero-padded id passes validation and is stored as sent; it must neither crash the count nor be ignored.
+    # A legacy dismissal may have been stored with a zero-padded id; it must neither crash the count nor be ignored.
     db.add(NotificationDismissal(user_id=member_user.id, tenant_id=t, item_id=f"sla_breach:000{ids[2]}", dismissed_at=NOW))
     db.commit()
 
@@ -1023,3 +1023,28 @@ def test_repo_made_public_snooze_ignores_case_in_list_and_count(db, world):
     feed = admin.get(url).json()
     assert feed["unread_count"] == 1
     assert [item["title"] for item in feed["items"]] == ["acme/worker was made public"]
+
+
+@pytest.mark.parametrize("case", ["padded", "clock_skew", "activity_link"])
+def test_repo_made_public_admin_actions(db, world, case):
+    from src.core.db import set_session_tenant
+
+    set_session_tenant(db, world["acme"].tenant_id)
+    event = AuditLog(
+        tenant_id=world["acme"].tenant_id, actor="alice", action="repository.made_public",
+        target="acme/api", payload="{}", created_at=datetime.now(timezone.utc) + timedelta(minutes=2),
+    )
+    db.add(event)
+    db.commit()
+    admin = _client(db, world["users"]["admin"])
+    url = "/orgs/acme/notifications"
+    [item] = admin.get(url).json()["items"]
+    if case == "activity_link":
+        assert item["href"] == "/settings/org/acme/activity"
+    elif case == "padded":
+        assert admin.post(f"{url}/repo_made_public:00{event.id}/dismiss").status_code == 422
+    else:
+        assert not item["read"]
+        assert admin.post(f"{url}/{item['id']}/dismiss").status_code == 204
+        feed = admin.get(url).json()
+        assert feed["items"][0]["read"] and feed["unread_count"] == 0
