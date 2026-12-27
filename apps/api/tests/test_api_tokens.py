@@ -375,6 +375,27 @@ def test_an_enabled_badge_with_no_scan_is_a_valid_unknown_image(db, acme):
     assert "unknown" in resp.text and "#9f9f9f" in resp.text
 
 
+@pytest.mark.parametrize(
+    ("score", "label", "color"),
+    [
+        (100, "100", "#4c1"),
+        (90, "90", "#4c1"),
+        (89, "89", "#dfb317"),
+        (70, "70", "#dfb317"),
+        (69, "69", "#e05d44"),
+        (0, "0", "#e05d44"),
+        (None, "unknown", "#9f9f9f"),
+    ],
+)
+def test_badge_colour_thresholds(score, label, color):
+    from src.routers import api_tokens
+
+    svg = api_tokens._badge_svg(score)
+
+    assert f">{label}</text>" in svg
+    assert f'fill="{color}"' in svg
+
+
 def test_badge_can_show_how_old_the_score_is(db, acme):
     _scan(db, acme["org"], score=88)
     db.execute(text("UPDATE scan_results SET created_at = now() - interval '12 days'"))
