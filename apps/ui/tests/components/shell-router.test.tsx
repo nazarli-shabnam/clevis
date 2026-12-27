@@ -95,6 +95,13 @@ describe("ShellRouter", () => {
 
     expect(screen.getByRole("main")).toHaveClass("min-w-0")
   })
+
+  it("lets the breadcrumb group shrink while the header controls keep their width (#2400)", () => {
+    renderAt("/settings/org/acme/activity")
+
+    expect(screen.getByTestId("breadcrumb").parentElement).toHaveClass("min-w-0")
+    expect(screen.getByTestId("bell").parentElement).toHaveClass("shrink-0")
+  })
 })
 
 describe("AuthGuard + ShellRouter wiring", () => {
