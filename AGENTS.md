@@ -201,6 +201,12 @@ pytest -q                                    # all tests from repo root
 pytest -q apps/api/tests/test_health.py     # single file
 ```
 
+The suite needs a Postgres and a Redis that the host can reach, and a migrated database (`cd apps/api && alembic upgrade head` before the first run). Neither Compose service publishes a port; for Redis run a throwaway one (the tests flush it) and set `REDIS_URL=redis://127.0.0.1:6379/0`:
+
+```bash
+docker run --rm -d --name clevis-test-redis -p 127.0.0.1:6379:6379 redis:8-alpine
+```
+
 Tests hit a real Postgres database — no mocks. `pytest.ini` adds `apps/api` and `apps/worker/src` to `pythonpath`. Each test function runs inside a transaction with a savepoint; the savepoint is rolled back after the test, giving a clean DB state without truncating tables per-test. Once, at the very end of the whole pytest session, `apps/api/tests/conftest.py`'s `_engine` fixture teardown does truncate every ORM table on whatever database `DATABASE_URL` points at for that test run — this exists to recover from non-test traffic (a manually-run `uvicorn`/E2E session against the same local DB) committing real rows that would otherwise make the next `pytest -q` run's `/auth/setup`-dependent tests fail with 409s. This is the one narrow, test-only exception to the "no dropping or truncating tables" guardrail below: it never runs outside a pytest session, and it's guarded fail-closed by an explicit hostname allowlist (`localhost`/`127.0.0.1`/`db` — the only hosts this repo's own dev/CI setup ever points `DATABASE_URL` at) that skips the truncate (with a warning) for any other host, so pointing a test run's `DATABASE_URL` at a real deployment can't trigger it. (CI's constrained-role test job also lacks TRUNCATE privilege by design and the fixture skips itself there too, rather than failing.)
 
 ### UI
@@ -266,7 +272,7 @@ A bug fix doesn't need surrounding cleanup. Don't touch files outside what was a
 
 ### 5. Complete setup before your first commit or push
 
-**Mandatory:** before touching this repo, run the full One-time setup block (see Development setup above) — `npm ci --include=dev` at the repository root (plain `npm ci` omits dev dependencies when `NODE_ENV=production`, so the `prepare`/husky step fails), `pip install -r apps/api/requirements.txt`, `pip install -r requirements-test.txt`, `pip install -e packages/checks`, `cd apps/ui && bun install`. The `pre-commit` hook shells out to `bun run typecheck && bun run lint && bun run build`; without `bun install` first it fails with confusing "command not found" / missing-`node_modules` errors rather than a real typecheck/lint/build result. Before your first `git push`, also make sure a local Postgres is reachable (`docker compose up db`, with `DB_*`/`DATABASE_URL` set) — `pre-push` runs `pytest -q`, which hits a real database.
+**Mandatory:** before touching this repo, run the full One-time setup block (see Development setup above) — `npm ci --include=dev` at the repository root (plain `npm ci` omits dev dependencies when `NODE_ENV=production`, so the `prepare`/husky step fails), `pip install -r apps/api/requirements.txt`, `pip install -r requirements-test.txt`, `pip install -e packages/checks`, `cd apps/ui && bun install`. The `pre-commit` hook shells out to `bun run typecheck && bun run lint && bun run build`; without `bun install` first it fails with confusing "command not found" / missing-`node_modules` errors rather than a real typecheck/lint/build result. Before your first `git push`, also make sure a migrated Postgres and a Redis are reachable from the host (see Commands → Python tests) — `pre-push` runs `pytest -q`, which uses both.
 
 Never bypass a failing hook with `--no-verify`, `HUSKY=0`, or by editing/deleting files under `.husky/` — fix the underlying failure (usually a missing dependency or a real lint/type/test error) instead.
 
