@@ -38,12 +38,13 @@ export function MemberWaiversCard({ orgLogin }: { orgLogin: string }) {
     const by = <>by {r.decided_by ?? "an admin"}</>
     if (r.status === "denied") return <>{by}{r.decision_note ? `: ${r.decision_note}` : ""}</>
     const waiver = waivers.data?.find((w) => w.id === r.waiver_id)
-    if (!waiver) return <>{by}{waivers.data && " · waiver since revoked"}</>
+    // Revoking clears waiver_id. An id that is not in the list just means the two lists were read at different moments.
+    if (!waiver) return <>{by}{r.waiver_id === null && " · waiver since revoked"}</>
     return <>{by} · {waiver.active ? "expires" : "expired"} <Time iso={waiver.expires_at} due /></>
   }
 
   return (
-    <div className="card mb-6">
+    <div className="card mt-6">
       <div className="px-4 py-3 border-b border-border">
         <span className="section-title">Waivers</span>
       </div>
