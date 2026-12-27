@@ -188,6 +188,7 @@ export type AlertEvent =
   | "automation_failed"
   | "sla_breach"
   | "membership_changed"
+  | "repo_made_public"
 
 /** A pending invitation addressed to the signed-in, verified user; `token` is the accept link's token. */
 export interface MyInvitation {
@@ -1305,6 +1306,7 @@ export type NotificationKind =
   | "saved_token_health"
   | "automation_failed"
   | "destination_paused"
+  | "repo_made_public"
 
 export interface InstanceStatusRow {
   id: string

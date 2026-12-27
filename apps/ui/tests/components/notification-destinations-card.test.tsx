@@ -484,6 +484,15 @@ describe("NotificationDestinationsCard", () => {
       await waitFor(() => expect(screen.queryByRole("form", { name: /^Edit / })).not.toBeInTheDocument())
     })
 
+    it("subscribes to repository visibility changes", async () => {
+      listMock.mockResolvedValue([dest()])
+      updateMock.mockResolvedValue(dest({ events: ["score_drop", "repo_made_public"] }))
+      renderCard()
+      const events = await screen.findByRole("group", { name: "Events for #alerts" })
+      fireEvent.click(within(events).getByLabelText("Repository made public"))
+      await waitFor(() => expect(updateMock).toHaveBeenCalledWith("acme", 1, { add_events: ["repo_made_public"] }))
+    })
+
     it("sets and clears the alert filters, sending null to clear (#1350)", async () => {
       updateMock.mockResolvedValue(dest())
       const form = await openEdit({ events: ["new_critical_alert"] })

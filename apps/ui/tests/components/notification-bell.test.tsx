@@ -337,6 +337,12 @@ describe("SinceLastVisitCard", () => {
     expect(await screen.findByText("3 unread notifications")).toBeInTheDocument();
   });
 
+  it("keeps the summary when a newer API returns an unfamiliar notification kind", async () => {
+    feedMock.mockResolvedValue({ ...feed([item("a", "repo_made_public"), item("b", "future_kind"), item("c", "score_drop")]), unread_count: 5 });
+    wrap(<SinceLastVisitCard />);
+    expect(await screen.findByText("1 repository made public, 1 notification, 1 score drop and 2 more")).toBeInTheDocument();
+  });
+
   it("links to the first unread item rather than always to Security", async () => {
     feedMock.mockResolvedValue(feed([item("a", "job_failed", false, { href: "/settings/org/acme/activity" })]));
     wrap(<SinceLastVisitCard />);

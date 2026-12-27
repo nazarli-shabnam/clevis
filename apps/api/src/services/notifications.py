@@ -44,6 +44,7 @@ EVENT_NEW_CRITICAL_ALERT = "new_critical_alert"
 EVENT_STALE_PR_SUMMARY = "stale_pr_summary"
 EVENT_AUTOMATION_FAILED = "automation_failed"
 EVENT_SLA_BREACH = "sla_breach"
+EVENT_REPO_MADE_PUBLIC = "repo_made_public"
 EVENT_MEMBERSHIP_CHANGED = "membership_changed"
 EVENTS = (
     EVENT_SCORE_DROP,
@@ -54,6 +55,7 @@ EVENTS = (
     EVENT_AUTOMATION_FAILED,
     EVENT_SLA_BREACH,
     EVENT_MEMBERSHIP_CHANGED,
+    EVENT_REPO_MADE_PUBLIC,
 )
 _TIMEOUT_SECONDS = 5
 # httpx's timeout bounds each socket operation, not the whole request: an endpoint that drips its response
@@ -251,6 +253,7 @@ _EMAIL_SUBJECTS = {
     "stale_pr_summary": "Clevis: stale PR summary for {org}",
     "automation_failed": "Clevis: automation failed for {org}",
     "sla_breach": "Clevis: Dependabot SLA breached for {org}",
+    "repo_made_public": "Clevis: repository made public in {org}",
     "membership_changed": "Clevis: membership changes in {org}",
     "test": "Clevis: test message for {org}",
 }
@@ -490,6 +493,7 @@ def _notify_event(
     *,
     actor: str,
     plain_text: str | None = None,
+    repo: str | None = None,
     items: list[dict] | None = None,
     rebuild: Callable[[list[dict]], tuple[str, str, dict]] | None = None,
 ) -> None:
@@ -500,6 +504,8 @@ def _notify_event(
     ``text`` goes to Slack/Teams; ``plain_text`` (when given) to email and generic webhooks instead, so a
     message built with _chat_safe names doesn't reach them with chat escaping such as ``&amp;``."""
     targets = [d for d in notification_repo.list_for_tenant(db, tenant_id) if d.enabled and event in d.events]
+    if repo is not None:
+        targets = [d for d in targets if passes_filter(d, {"repo": repo})]
     # `items` (with `rebuild`) lets a destination's severity floor and repo glob drop alerts from its own copy of
     # the message: (chat text, plain text, data) is rebuilt for the ones that remain, and a destination left with
     # none is not messaged at all.
@@ -613,6 +619,16 @@ def notify_new_critical_alerts(
     chat, plain, data = build(alerts)
     _notify_event(
         db, tenant_id, org_login, EVENT_NEW_CRITICAL_ALERT, chat, data, actor=actor, plain_text=plain, items=alerts, rebuild=build
+    )
+
+
+def notify_repo_made_public(db: Session, tenant_id: int, org_login: str, repo: str, sender: str) -> None:
+    _notify_event(
+        db, tenant_id, org_login, EVENT_REPO_MADE_PUBLIC,
+        f"Clevis: {_chat_safe(sender)} made {_chat_safe(repo, 160)} public.",
+        {"org": org_login, "repo": repo, "actor": sender},
+        actor="system:repository_alerts", repo=repo,
+        plain_text=f"Clevis: {_plain_safe(sender)} made {_plain_safe(repo, 160)} public.",
     )
 
 

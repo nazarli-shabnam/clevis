@@ -17,6 +17,7 @@ const NOUN: Record<NotificationItem["kind"], [string, string]> = {
   api_token_expiring: ["expiring API token", "expiring API tokens"],
   saved_token_health: ["saved-token warning", "saved-token warnings"],
   automation_failed: ["failed automation", "failed automations"],
+  repo_made_public: ["repository made public", "repositories made public"],
   destination_paused: ["paused destination", "paused destinations"],
 }
 
@@ -29,7 +30,10 @@ export function SinceLastVisitCard() {
   const listed = items.filter((n) => !n.read)
   const counts = new Map<NotificationItem["kind"], number>()
   for (const n of listed) counts.set(n.kind, (counts.get(n.kind) ?? 0) + 1)
-  const parts = [...counts.entries()].map(([kind, n]) => `${n} ${NOUN[kind][n === 1 ? 0 : 1]}`)
+  const parts = [...counts.entries()].map(([kind, n]) => {
+    const labels = NOUN[kind] ?? ["notification", "notifications"]
+    return `${n} ${labels[n === 1 ? 0 : 1]}`
+  })
   // The feed is one page, while `unread` counts past it: say how many are not listed instead of dropping them.
   const more = unread - listed.length
   const summary =
