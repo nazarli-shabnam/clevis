@@ -637,3 +637,22 @@ def test_updating_a_waiver_revoked_after_the_load_is_a_404_and_a_missing_one_bea
     assert resp.status_code == 404 and resp.json()["detail"] == "Waiver not found"
     # A bad body for an id that does not exist is a 404, not a 422.
     assert admin.put("/orgs/acme-w/waivers/999999", json=_body(days=-1)).status_code == 404
+
+
+def test_replacement_waiver_warns_of_its_own_expiry_without_a_rescan(db, world):
+    org = world["org"]
+    first = _waiver(db, org, BP, days=3)
+    scan = _result({"id": BP, "status": "fail"}, {"id": MFA, "status": "pass"})
+    scan_service.persist_scan(db, scan, tenant_id=org.tenant_id)
+    assert scan["score"] == 100
+    replacement = _waiver(db, org, BP, days=6)
+
+    admin = _client(db, world["users"]["admin"], notifications_router)
+    feed = admin.get("/orgs/acme-w/notifications").json()
+    titles = {item["id"]: item["title"] for item in feed["items"]}
+    with patch("src.services.waiver_expiry_sweep.notifications.notify_waiver_expiring") as notify:
+        run_waiver_expiry_sweep(db)
+    drops = {item["waiver_id"]: item["score_drop"] for item in notify.call_args.args[3]}
+    assert drops == {first.id: 0, replacement.id: 50}
+    assert "score -" not in titles[f"waiver_expiring:{first.id}"]
+    assert titles[f"waiver_expiring:{replacement.id}"].endswith("score -50")
