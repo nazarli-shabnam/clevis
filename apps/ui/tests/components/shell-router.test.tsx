@@ -89,6 +89,12 @@ describe("ShellRouter", () => {
       expect(screen.getByRole("main")).toHaveTextContent("page content")
     },
   )
+
+  it("lets wide page content shrink inside the shell so it scrolls in its own card (#2400)", () => {
+    renderAt("/settings/org/acme/activity")
+
+    expect(screen.getByRole("main")).toHaveClass("min-w-0")
+  })
 })
 
 describe("AuthGuard + ShellRouter wiring", () => {
