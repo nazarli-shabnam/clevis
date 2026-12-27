@@ -492,8 +492,9 @@ def _look_up_slug(app: tuple[str, str], configured_slug: str | None) -> tuple[st
         with httpx.Client(timeout=5) as client:
             resp = client.get(f"{settings.github_api_base}/app", headers=headers)
         resp.raise_for_status()
+        body = resp.json()  # a 200 that isn't the App (a proxy or maintenance page) is no answer
+        slug = configured_slug or body.get("slug") or None
         answered = True
-        slug = configured_slug or resp.json().get("slug") or None
         if slug:
             ttl = _SLUG_TTL_SECONDS
     # TypeError: an encrypted PEM (jwt loads the key without a password).
@@ -507,6 +508,16 @@ def _look_up_slug(app: tuple[str, str], configured_slug: str | None) -> tuple[st
             slug, rejected = None, True
         _slug_cache = (app, slug, rejected, time.monotonic() + ttl)
     return slug, rejected
+
+
+def mark_rejected() -> None:
+    """Record a rejection another call just saw, so no install link is offered until the next recheck."""
+    global _slug_cache
+    app_id, private_key, _ = github_app_credentials.app_snapshot()
+    if not app_id or not private_key:
+        return
+    with _lock:
+        _slug_cache = ((app_id, private_key), None, True, time.monotonic() + _SLUG_MISS_TTL_SECONDS)
 
 
 def clear_cache() -> None:

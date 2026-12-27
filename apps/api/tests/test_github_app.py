@@ -358,10 +358,11 @@ def test_a_configured_slug_is_answered_without_waiting_for_github(app_configured
     assert mock_client.get.call_count == 1
 
 
-def test_an_outage_does_not_bring_back_a_rejected_app(app_configured, monkeypatch):
+@pytest.mark.parametrize("status,body", [(500, b""), (200, b"<html>maintenance</html>")])
+def test_an_outage_does_not_bring_back_a_rejected_app(app_configured, monkeypatch, status, body):
     monkeypatch.setattr(settings, "github_app_slug", "from-env")
     request = httpx.Request("GET", "https://api.github.com/app")
-    answers = [httpx.Response(404, request=request), httpx.Response(500, request=request)]
+    answers = [httpx.Response(404, request=request), httpx.Response(status, request=request, content=body)]
     client = _mock_get_client(MagicMock())
     client.get.side_effect = answers
     with patch.object(github_app.httpx, "Client", return_value=client):
@@ -371,6 +372,15 @@ def test_an_outage_does_not_bring_back_a_rejected_app(app_configured, monkeypatc
             github_app._slug_cache = (*github_app._slug_cache[:3], 0.0)
         github_app.get_app_slug_status()
         assert _rechecked_slug_status() == (None, True)
+
+
+def test_a_rejection_seen_elsewhere_drops_the_cached_install_slug(app_configured, monkeypatch):
+    monkeypatch.setattr(settings, "github_app_slug", "from-env")
+    with patch("src.services.github_app.httpx.Client") as mock_cls:
+        mock_cls.return_value = _mock_get_client(_slug_response("from-github"))
+        assert _rechecked_slug_status() == ("from-env", False)
+    github_app.mark_rejected()
+    assert github_app.get_app_slug_status() == (None, True)
 
 
 def test_a_recheck_thread_that_cannot_start_releases_the_lock(app_configured, monkeypatch):

@@ -117,6 +117,7 @@ def app_status(_user: UserOut = Depends(require_workspace_admin)) -> AppStatus:
             logger.warning("could not read the GitHub App's permissions from GitHub", exc_info=True)
             status.app_check_error = "Could not read the App's permissions from GitHub."
             if github_app.is_rejection(exc):
+                github_app.mark_rejected()
                 fix = (
                     "Replace or blank the GITHUB_APP_* environment variables and restart."
                     if status.source == "env"

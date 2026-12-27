@@ -206,8 +206,10 @@ def test_status_says_so_when_github_rejects_the_app(db, monkeypatch):
 
     monkeypatch.setattr(github_app, "credentials_configured", lambda: True)
     monkeypatch.setattr(github_app, "get_app", gone)
+    marked = []
+    monkeypatch.setattr(github_app, "mark_rejected", lambda: marked.append(True))
     body = _client(db, _user(db)).get("/github-app").json()
-    assert "deleted" in body["app_check_error"]
+    assert "deleted" in body["app_check_error"] and marked
 
 
 def test_status_still_answers_when_github_cannot_be_asked(db, monkeypatch):
