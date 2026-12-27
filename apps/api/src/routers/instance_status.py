@@ -156,7 +156,8 @@ def _github_rows() -> list[StatusRow]:
         # /rate_limit costs no quota. Unauthenticated, so the remaining figure is the server's anonymous allowance,
         # shown only to prove GitHub answers; per-org limits come from each org's own token.
         r = httpx.get(f"{settings.github_api_base}/rate_limit", timeout=4.0)
-        r.raise_for_status()
+        if r.status_code >= 500:
+            r.raise_for_status()
         rows.append(StatusRow(id="github_api", label="GitHub API", status="ok", detail=f"Reachable (HTTP {r.status_code})"))
     except httpx.HTTPError as exc:
         rows.append(StatusRow(id="github_api", label="GitHub API", status="error", detail=f"Not reachable from the API container: {type(exc).__name__}"))
