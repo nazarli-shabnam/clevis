@@ -350,7 +350,7 @@ Before restoring an older backup, preserve a separate snapshot of the current da
 
 ### System status page
 
-Settings → System status (workspace admins only, backed by `GET /internal/status`) shows in one place whether the database is reachable, how many jobs are queued and how long the oldest has waited, whether a running job's heartbeat is stale, the jobs that failed in the last 24 hours with their error text, the webhook backlog, whether Redis is up and the event consumer is reporting in, whether SMTP is configured, whether the GitHub App credentials are set and whether the API container can reach GitHub. A row that is not green links back here. Typical causes: a growing queue or no consumer heartbeat means the worker container is down or stuck (`docker compose logs worker`, then `docker compose restart worker`); a webhook backlog with Redis down means Redis needs attention first; "GitHub API not reachable" is the API container's outbound network or `GITHUB_API_BASE`.
+Settings → System status (workspace admins only, backed by `GET /internal/status`) shows in one place whether the database is reachable, how many jobs are queued and how long the oldest has waited, whether a running job's heartbeat is stale, the jobs that failed in the last 24 hours with their error text, the webhook backlog, whether Redis is up and the event consumer is reporting in, whether SMTP is configured, whether the GitHub App credentials are set and whether the API container can reach GitHub. It also shows the running build's version and commit (published images carry them; a build from source says "unknown"). A row that is not green links back here. Typical causes: a growing queue or no consumer heartbeat means the worker container is down or stuck (`docker compose logs worker`, then `docker compose restart worker`); a webhook backlog with Redis down means Redis needs attention first; "GitHub API not reachable" is the API container's outbound network or `GITHUB_API_BASE`.
 
 ### Operator metrics (`/internal/metrics`)
 
@@ -358,6 +358,7 @@ The API serves Prometheus text at `GET /internal/metrics` for the things that st
 
 | Metric | Meaning |
 | --- | --- |
+| `clevis_build_info{version,commit}` | Always 1; the labels say which build is running (`unknown` for a build from source). |
 | `clevis_jobs{status}` | Jobs by status (`queued`, `processing`, `failed`, `done`). |
 | `clevis_jobs_oldest_queued_age_seconds` | Age of the oldest queued job; 0 when none. Grows when no worker is claiming. |
 | `clevis_jobs_processing_stalest_heartbeat_age_seconds` | Longest time since a processing job last touched its heartbeat (normally under ~10 s). |
