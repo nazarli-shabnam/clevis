@@ -8,13 +8,13 @@ import logging
 from datetime import datetime, timezone
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 from sqlalchemy import text
 from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.orm import Session
 
 from src.core.auth import UserOut, require_auth
-from src.core.db import CheckWaiver, WaiverRequest, get_db
+from src.core.db import CheckWaiver, WaiverRequest, get_db, SessionLocal, set_session_tenant
 from src.core.path_params import RowId
 from src.core.rbac import OrgContext, require_org_role
 from src.repositories import audit_repo, waiver_repo, waiver_request_repo
@@ -211,6 +211,7 @@ def _request_payload(r: WaiverRequest) -> dict:
 @router.post("/orgs/{org_login}/waiver-requests", response_model=WaiverRequestOut, status_code=status.HTTP_201_CREATED)
 def request_waiver(
     body: WaiverRequestIn,
+    background: BackgroundTasks,
     ctx: OrgContext = Depends(require_org_role(min_role="member")),
     user: UserOut = Depends(require_auth),
     db: Session = Depends(get_db),
@@ -241,15 +242,22 @@ def request_waiver(
     )
     db.commit()
     db.refresh(request)
-    out = WaiverRequestOut.model_validate(request)
-    # The request is stored: nothing about announcing it may fail the response, or the member would send it again.
+    # Sent after the response: a slow webhook or SMTP host must not make the member think the request failed and
+    # send it again.
+    background.add_task(_announce_request, tenant_id, org_login, payload, user.email)
+    return request
+
+
+def _announce_request(tenant_id: int, org_login: str, payload: dict, actor: str) -> None:
+    """Own session: the request's one is not for use after the response."""
     try:
-        title = next((c["title"] for c in waiver_service.waivable_checks() if c["id"] == body.check_id), body.check_id)
-        notifications.notify_waiver_requested(db, tenant_id, org_login, payload, title=title, actor=user.email)
+        with SessionLocal() as db:
+            set_session_tenant(db, tenant_id)
+            check_id = payload["check_id"]
+            title = next((c["title"] for c in waiver_service.waivable_checks() if c["id"] == check_id), check_id)
+            notifications.notify_waiver_requested(db, tenant_id, org_login, payload, title=title, actor=actor)
     except Exception:
-        db.rollback()
-        logger.exception("could not announce waiver request %s", out.id)
-    return out
+        logger.exception("could not announce waiver request %s", payload["request_id"])
 
 
 @router.get("/orgs/{org_login}/waiver-requests", response_model=list[WaiverRequestOut])

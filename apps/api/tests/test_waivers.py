@@ -1,5 +1,6 @@
 """Check waivers: CRUD + audit, score integration, expiry announcement, notification item."""
 
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
@@ -518,7 +519,9 @@ def test_a_waiver_request_is_announced_once_and_a_failed_delivery_does_not_fail_
     member = _client(db, world["users"]["member"])
     with patch("src.services.notifications.send", **delivery) as send, patch(
         "src.services.notifications.allowed_emails_for", return_value=set()
-    ), patch("src.services.notifications.settings.cors_origins", ["https://clevis.example"]):
+    ), patch("src.services.notifications.settings.cors_origins", ["https://clevis.example"]), patch(
+        "src.routers.waivers.SessionLocal", lambda: nullcontext(db)
+    ):
         resp = member.post("/orgs/acme-w/waiver-requests", json=_body(repos=["<!channel>"], reason="moving off"))
     assert resp.status_code == 201
     assert send.call_count == 1
