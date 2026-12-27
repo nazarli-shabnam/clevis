@@ -9,8 +9,9 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from src.core.auth import create_access_token
+from src.core._crypto import decrypt_job_token, encrypt_job_token
 from src.core.config import settings
-from src.core.db import AuditLog, Membership, ScanResult, Tenant, User, UserSession, get_db, set_session_tenant
+from src.core.db import AuditLog, Membership, NotificationDestination, ScanResult, Tenant, User, UserSession, get_db, set_session_tenant
 from src.core.rate_limit import _account_buckets as _account_rate_limit_buckets
 from src.core.rate_limit import _buckets as _rate_limit_buckets
 from src.repositories import audit_repo, invitation_repo, org_membership_repo, org_repo
@@ -445,3 +446,52 @@ def test_admin_verify_drops_an_unproven_link(client, db, monkeypatch):
     assert resp.status_code == 200
     db.expire_all()
     assert user.github_user_id is None and user.token_version == 1
+
+
+@pytest.mark.parametrize("role", [None, "clevis_api"])
+def test_an_email_change_moves_the_digest_and_email_alert_recipients(client, db, role):
+    owner = _setup_owner(client)
+    user = db.query(User).filter(User.id == owner["user"]["id"]).one()
+    user.email_verified = True
+    old = user.email
+    org = _org_with(db, (user.id, "admin"))
+    other = org_repo.get_or_create(db, github_login="unrelated")
+    org.digest_recipients = [old.upper(), "keep@example.com"]
+    other.digest_recipients = [old]  # not their org: left alone
+    key = settings.job_secret_key.get_secret_value()
+    set_session_tenant(db, org.tenant_id)
+    destination = NotificationDestination(
+        tenant_id=org.tenant_id, kind="email", name="on-call", encrypted_url=encrypt_job_token(json.dumps([old]), key), events=[]
+    )
+    # A Slack destination, another person's email list and an unreadable one are all left as they were.
+    others = [
+        NotificationDestination(tenant_id=org.tenant_id, kind=kind, name=name, encrypted_url=url, events=[])
+        for kind, name, url in (
+            ("slack", "chat", encrypt_job_token("https://hooks.example.com/x", key)),
+            ("email", "others", encrypt_job_token(json.dumps(["keep@example.com"]), key)),
+            ("email", "broken", "v2:not-a-token"),
+        )
+    ]
+    before = [d.encrypted_url for d in others]
+    db.add_all([destination, *others])
+    db.commit()
+    token = email_change.make_token(user, "moved@example.com")
+    if role:
+        if not db.execute(text("SELECT 1 FROM pg_roles WHERE rolname = :r"), {"r": role}).scalar():
+            pytest.skip("the clevis_api role is not provisioned in this database")
+        db.execute(text(f"SET ROLE {role}"))
+    try:
+        response = client.post("/auth/confirm-email-change", json={"token": token, "password": "supersecret1234"})
+    finally:
+        db.execute(text("RESET ROLE"))
+    assert response.status_code == 200, response.text
+    set_session_tenant(db, org.tenant_id)
+    db.refresh(org)
+    db.refresh(other)
+    db.refresh(destination)
+    assert org.digest_recipients == ["moved@example.com", "keep@example.com"]
+    assert other.digest_recipients == [old]
+    assert json.loads(decrypt_job_token(destination.encrypted_url, key)) == ["moved@example.com"]
+    assert [db.get(NotificationDestination, d.id).encrypted_url for d in others] == before
+    (row,) = _rows(db, "notification.recipient_email_changed")
+    assert row.tenant_id == org.tenant_id
