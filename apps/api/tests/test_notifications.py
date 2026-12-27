@@ -158,6 +158,75 @@ def test_create_returns_422_not_500_for_a_bad_port(db, acme):
     assert resp.status_code == 422
 
 
+def test_retry_after_accepts_http_dates_and_falls_back_on_malformed_headers():
+    assert notifications._retry_delay("Sun, 06 Nov 1994 08:49:37 GMT") == 0
+    assert notifications._retry_delay("invalid") == notifications._retry_delay(None)
+    assert notifications._retry_delay(" 42 ") == 42
+
+
+def test_transient_429_retries_once_without_pausing_or_recording_a_failed_delivery(db, acme):
+    org = acme["org"]
+    dest = _dest(db, org)
+    dest.consecutive_failures = notifications.PAUSE_AFTER_FAILURES - 1
+    db.commit()
+    cm = _client_cm(200)
+    stream = cm.__aenter__.return_value.stream
+    stream.return_value.__aenter__.side_effect = [
+        httpx.Response(429, headers={"Retry-After": "2"}), httpx.Response(200)
+    ]
+    with (
+        _public_dns() as dns,
+        patch("src.services.notifications.decrypt_job_token", return_value=HOOK),
+        patch("src.services.notifications.httpx.AsyncClient", return_value=cm),
+        patch("src.services.notifications.anyio.sleep", new_callable=AsyncMock) as sleep,
+    ):
+        notifications.notify_score_drop(db, org.tenant_id, "acme", previous=90, current=70)
+
+    sleep.assert_awaited_once_with(2)
+    assert dns.call_count == 1
+    assert stream.call_count == 2 and stream.call_args_list[0] == stream.call_args_list[1]
+    db.refresh(dest)
+    assert (dest.enabled, dest.consecutive_failures, dest.last_status) == (True, 0, "ok")
+    [log] = db.query(AuditLog).filter(AuditLog.action == "notification.sent").all()
+    assert json.loads(log.payload)["ok"] is True
+
+
+@pytest.mark.parametrize("first", [httpx.Response(503), httpx.ReadTimeout("slow")])
+def test_transient_post_attempts_are_bounded(first):
+    cm = _client_cm(503)
+    stream = cm.__aenter__.return_value.stream
+    stream.return_value.__aenter__.side_effect = [first, httpx.Response(502)]
+    with patch("src.services.notifications.httpx.AsyncClient", return_value=cm):
+        assert notifications._post(HOOK, "8.8.8.8", b"{}", {}) == (502, False)
+    assert stream.call_count == 2
+
+
+@pytest.mark.parametrize(("budget", "attempts"), [(1, 2), (0.1, 1)])
+def test_post_repeated_timeout_respects_remaining_delivery_budget(budget, attempts):
+    cm = _client_cm(200)
+    stream = cm.__aenter__.return_value.stream
+    stream.return_value.__aenter__.side_effect = httpx.ReadTimeout("slow")
+    with (
+        patch("src.services.notifications.httpx.AsyncClient", return_value=cm),
+        patch("src.services.notifications.anyio.sleep", new_callable=AsyncMock) as sleep,
+        pytest.raises(httpx.ReadTimeout),
+    ):
+        notifications._post(HOOK, "8.8.8.8", b"{}", {}, deadline=budget)
+    assert stream.call_count == attempts
+    assert sleep.await_count == attempts - 1
+
+
+@pytest.mark.parametrize("code", [302, 400, 401, 403, 404, 422, 429, 503])
+def test_post_skips_permanent_errors_and_delays_beyond_budget(code):
+    cm = _client_cm(code)
+    stream = cm.__aenter__.return_value.stream
+    delay = "30" if code in (429, 503) else "0"
+    stream.return_value.__aenter__.return_value = httpx.Response(code, headers={"Retry-After": delay})
+    with patch("src.services.notifications.httpx.AsyncClient", return_value=cm):
+        assert notifications._post(HOOK, "8.8.8.8", b"{}", {}, deadline=1) == (code, False)
+    stream.assert_called_once()
+
+
 def test_post_connects_to_the_pinned_ip_but_verifies_and_names_the_hostname():
     client_cm = _client_cm(204)
     with patch("src.services.notifications.httpx.AsyncClient", return_value=client_cm) as ctor:

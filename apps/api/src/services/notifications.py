@@ -21,6 +21,7 @@ import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from urllib.parse import quote, urlsplit, urlunsplit
 
 import anyio
@@ -174,6 +175,20 @@ def validate_destination_url(url: str) -> None:
     _resolve_public_ip(url)
 
 
+def _retry_delay(value: str | None) -> float:
+    """Retry-After allows either delta seconds or an HTTP date."""
+    if value:
+        value = value.strip()
+        if value.isascii() and value.isdecimal():
+            return float(value)
+        try:
+            until = parsedate_to_datetime(value)
+            return max(0.0, (until - datetime.now(timezone.utc)).total_seconds())
+        except (TypeError, ValueError, OverflowError):
+            pass
+    return 0.25
+
+
 async def _post_async(url: str, ip: str, body: bytes, headers: dict) -> tuple[int, bool]:
     """POST to the validated `ip` instead of re-resolving the hostname, closing the DNS-rebinding
     window between validation and connect. TLS still verifies the certificate against the hostname
@@ -190,18 +205,34 @@ async def _post_async(url: str, ip: str, body: bytes, headers: dict) -> tuple[in
         host_header = f"{host_header}:{parts.port}"
     # stream(): only the status is needed, so a hostile endpoint can't make us buffer a huge body.
     async with httpx.AsyncClient(timeout=_TIMEOUT_SECONDS, follow_redirects=False) as client:
-        async with client.stream(
-            "POST",
-            pinned,
-            content=body,
-            headers={**headers, "Host": host_header},
-            extensions={"sni_hostname": hostname},
-        ) as resp:
-            return resp.status_code, resp.is_success
+        # Keep the same validated address and signed bytes. Close the response
+        # before sleeping and account for both attempts as one delivery.
+        retried = False
+        while True:
+            try:
+                async with client.stream(
+                    "POST",
+                    pinned,
+                    content=body,
+                    headers={**headers, "Host": host_header},
+                    extensions={"sni_hostname": hostname},
+                ) as resp:
+                    status = resp.status_code
+                    if retried or not (status == 429 or 500 <= status < 600):
+                        return status, resp.is_success
+                    delay = _retry_delay(resp.headers.get("Retry-After"))
+                    if delay >= anyio.current_effective_deadline() - anyio.current_time():
+                        return status, False
+            except httpx.TimeoutException:
+                delay = _retry_delay(None)
+                if retried or delay >= anyio.current_effective_deadline() - anyio.current_time():
+                    raise
+            retried = True
+            await anyio.sleep(delay)
 
 
 def _post(url: str, ip: str, body: bytes, headers: dict, deadline: float | None = None) -> tuple[int, bool]:
-    """Deliver one POST within _DELIVERY_DEADLINE_SECONDS in total, raising DeliveryTimeout past it.
+    """Deliver a POST with at most one retry within _DELIVERY_DEADLINE_SECONDS in total, raising DeliveryTimeout past it.
 
     httpx's timeout bounds each socket operation, so an endpoint dripping its response a byte at a time never
     trips it. The request therefore runs as a cancellable task under a hard deadline: on expiry the task is
