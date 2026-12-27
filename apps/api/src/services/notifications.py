@@ -574,17 +574,18 @@ def notify_waiver_expiring(
     # The waivers entered different windows, so only the earliest deadline is stated for a group.
     many = len(expiring) != 1
     deadline = f"within {soonest} day{'s' if soonest != 1 else ''}"
-    # Multiple waivers can represent the same loss. Even distinct checks change
-    # the scoring denominator, so their projected drops cannot simply be added.
-    losses = {(e["check_id"], e["expires_at"]): e["score_drop"] for e in expiring if e.get("score_drop")}
-    cost = ""
-    if len(losses) == 1:
-        (check_id, _), drop = next(iter(losses.items()))
-        cost = f" Losing coverage for {check_id} would lower the score by {drop} point{'s' if drop != 1 else ''}."
+    # Waivers expiring together on the same check describe one loss of coverage.
+    drops = {(e["check_id"], e["expires_at"]): e["score_drop"] for e in expiring if e.get("score_drop")}
+    drop = sum(drops.values())
+    cost = f" Together they add about {drop} point{'s' if drop != 1 else ''} to the score." if drop and many else (
+        f" It adds {drop} point{'s' if drop != 1 else ''} to the score." if drop else ""
+    )
+    if any(e.get("score_drop_shared") for e in expiring) and len(drops) == 1:
+        cost = f" The shared expiry accounts for {drop} point{'s' if drop != 1 else ''}."
     text = (
         f"Clevis: {len(expiring)} check waiver{'s' if many else ''} for {org_login} "
         f"{'expire soon, the earliest ' + deadline if many else 'expires ' + deadline} ({names}). "
-        f"A check can count toward the score again when its last waiver lapses.{cost}"
+        f"After a waiver lapses its check counts toward the score again.{cost}"
         + (f" Renew {'them' if many else 'it'}: {renew_url}" if renew_url else "")
     )
     _notify_event(

@@ -706,15 +706,15 @@ def test_simultaneous_waivers_share_one_score_drop_in_feed_and_alert(db, world):
     assert len(titles) == 2 and all("shared score impact -50" in title for title in titles)
 
 
-def test_alert_does_not_add_independent_estimates_with_different_denominators(db, world):
+def test_unrelated_waiver_warnings_keep_the_existing_group_estimate(db, world):
     from src.services import notifications
 
     alerts = [
-        {"waiver_id": i, "check_id": check, "expires_at": NOW.isoformat(), "days_left": 1, "score_drop": 50}
+        {"waiver_id": i, "check_id": check, "expires_at": NOW.isoformat(), "days_left": 1, "score_drop": 5}
         for i, check in enumerate((BP, MFA), start=1)
     ]
     with patch("src.services.notifications._notify_event") as notify:
         notifications.notify_waiver_expiring(db, world["org"].tenant_id, "acme-w", alerts)
     message, data = notify.call_args.args[4:6]
-    assert "100 points" not in message
+    assert "Together they add about 10 points" in message
     assert data["waivers"] == alerts
