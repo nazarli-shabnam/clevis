@@ -489,7 +489,7 @@ def test_an_email_change_moves_the_digest_and_email_alert_recipients(client, db,
     db.refresh(org)
     db.refresh(other)
     db.refresh(destination)
-    assert org.digest_recipients == ["moved@example.com", "keep@example.com"]
+    assert org.digest_recipients == ["keep@example.com", "moved@example.com"]
     assert other.digest_recipients == [old]
     assert json.loads(decrypt_job_token(destination.encrypted_url, key)) == ["moved@example.com"]
     assert [db.get(NotificationDestination, d.id).encrypted_url for d in others] == before

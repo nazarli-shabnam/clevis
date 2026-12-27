@@ -73,11 +73,14 @@ def move_org_alerts(db: Session, user_id: int, old_email: str, new_email: str) -
     old, new = old_email.lower(), new_email.lower()
 
     def moved(addresses: list[str]) -> list[str]:
-        return list(dict.fromkeys(new if a.lower() == old else a for a in addresses))
+        # Sorted and lower-cased, as both settings routes store a list, so re-saving it does not look like a change.
+        return sorted({new if a.lower() == old else a.lower() for a in addresses})
 
     set_session_user(db, user_id)
     for org, _membership in tenant_repo.list_org_memberships_for_user(db, user_id):
         set_session_tenant(db, org.tenant_id)
+        # Locked, so an admin's edit of either list that is committing now is read, not overwritten.
+        db.refresh(org, attribute_names=["digest_recipients"], with_for_update=True)
         changed: dict = {}
         if org.digest_recipients and old in (str(r).lower() for r in org.digest_recipients):
             org.digest_recipients = moved(org.digest_recipients)
@@ -85,6 +88,7 @@ def move_org_alerts(db: Session, user_id: int, old_email: str, new_email: str) -
         for dest in notification_repo.list_for_tenant(db, org.tenant_id):
             if dest.kind != "email":
                 continue
+            db.refresh(dest, with_for_update=True)
             key = settings.job_secret_key.get_secret_value()
             try:
                 stored = json.loads(decrypt_job_token(dest.encrypted_url, key))
