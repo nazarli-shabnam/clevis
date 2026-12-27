@@ -16,6 +16,7 @@ import redis
 from fastapi import APIRouter, Depends, Header, HTTPException, Response
 from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from src.core.auth import require_auth, require_workspace_admin
@@ -186,5 +187,14 @@ def _redis_lines() -> list[str]:
 @router.get("/metrics", response_class=Response)
 def metrics(authorization: str | None = Header(default=None), db: Session = Depends(get_db)) -> Response:
     _authorize(authorization, db)
-    body = "\n".join(_db_lines(db) + _loop_lines(db) + _org_lines(db) + _redis_lines()) + "\n"
+    lines = _db_lines(db)
+    try:
+        # Roll back just the loop query so the org queries can still run on this transaction.
+        with db.begin_nested():
+            loop_lines = _loop_lines(db)
+    except SQLAlchemyError:
+        logger.warning("metrics: background loop status unavailable", exc_info=True)
+    else:
+        lines.extend(loop_lines)
+    body = "\n".join(lines + _org_lines(db) + _redis_lines()) + "\n"
     return Response(content=body, media_type="text/plain; version=0.0.4; charset=utf-8")
