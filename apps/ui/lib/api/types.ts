@@ -141,6 +141,8 @@ export interface CheckWaivedStamp {
 }
 
 export interface CheckWaiver {
+  revoked_at?: string | null
+  revoked_by?: string | null
   id: number
   check_id: string
   /** null = the whole org. */

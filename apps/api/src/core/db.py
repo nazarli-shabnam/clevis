@@ -758,6 +758,9 @@ class CheckWaiver(Base):
     # current expiry; 0 = none. Create and renew set it to the windows the expiry is already inside, so the
     # admin who just chose a date is not warned about it, and a renewal re-arms the later warnings.
     expiry_warning_stage: Mapped[int] = mapped_column(SmallInteger, nullable=False, server_default="0")
+    # A revoked waiver stays in the register but no longer applies, holds no cap slot and cannot be changed.
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_by: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class WaiverRequest(Base):

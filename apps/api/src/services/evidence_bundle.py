@@ -280,15 +280,17 @@ def build_bundle(
     )
     files["outside_collaborators.csv"] = {"rows": len(outside), "truncated": outside_truncated}
 
-    # The register is the current state, so the date range does not apply. A tenant is capped at a handful of
-    # waivers, so it is never truncated.
+    # The register is the current state, revoked waivers included, so the date range does not apply and nothing
+    # is truncated.
     waivers = waiver_repo.list_for_tenant(db, tenant_id)
     contents["waivers.csv"] = to_csv(
-        ["check_id", "repos", "reason", "owner", "created_by", "created_at", "expires_at", "status"],
+        ["check_id", "repos", "reason", "owner", "created_by", "created_at", "expires_at", "status", "revoked_by", "revoked_at"],
         [
             [
                 w.check_id, "; ".join(w.repos) if w.repos else "whole organization", w.reason, w.owner,
-                w.created_by, _iso(w.created_at), _iso(w.expires_at), "active" if w.expires_at > now else "expired",
+                w.created_by, _iso(w.created_at), _iso(w.expires_at),
+                "revoked" if w.revoked_at else "active" if w.expires_at > now else "expired",
+                w.revoked_by or "", _iso(w.revoked_at) if w.revoked_at else "",
             ]
             for w in waivers
         ],

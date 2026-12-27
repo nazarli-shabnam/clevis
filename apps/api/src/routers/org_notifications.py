@@ -328,7 +328,7 @@ def _waiver_expired_items(db: Session, org_login: str, tenant_id: int, since: da
             "href": f"/settings/org/{quote(org_login, safe='')}/members?waiver={w.id}",
         }
         for w in waiver_repo.list_for_tenant(db, tenant_id)
-        if since <= _aware(w.expires_at) <= now
+        if w.revoked_at is None and since <= _aware(w.expires_at) <= now
     ]
 
 
