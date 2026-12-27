@@ -159,7 +159,9 @@ def run_repository_alert_sweep(db: Session, *, stop: Event | None = None) -> Non
             logger.exception("Repository alert sweep failed for tenant %d", tenant_id)
 
 
-def _unannounced(db: Session, tenant_id: int, org_login: str, cutoff: datetime, cursor_action: str, matches) -> list[AuditLog]:
+def _unannounced(
+    db: Session, tenant_id: int, org_login: str, cutoff: datetime, cursor_action: str, matches, limit: int = _MAX_PER_TICK
+) -> list[AuditLog]:
     """This stream's new settled rows, with its cursor already moved past them (and the advisory slot released)."""
     if not try_acquire_sweep_slot(db, _SWEEP_KEY, tenant_id):
         return []
@@ -175,7 +177,7 @@ def _unannounced(db: Session, tenant_id: int, org_login: str, cutoff: datetime, 
         db.query(AuditLog)
         .filter(AuditLog.tenant_id == tenant_id, AuditLog.id > last, matches)
         .order_by(AuditLog.id)
-        .limit(_MAX_PER_TICK)
+        .limit(limit)
         .all()
     )
     # Only the unbroken run of settled rows: the cursor moves to the last one, so a settled row behind a
@@ -219,12 +221,15 @@ def run_membership_alert_sweep(db: Session) -> None:
             if changes:
                 _send(db, tenant_id, org_login, changes)
             # Accepted invitations (access gained) keep their own cursor, so a tenant that already has a membership
-            # cursor does not have its old invitations replayed. One message each.
-            rows = _unannounced(
-                db, tenant_id, org_login, cutoff, INVITE_CURSOR_ACTION, AuditLog.action == "invitation.accept"
-            )
-            for change in [c for c in (_describe(db, r, org_login) for r in rows) if c is not None]:
-                _send(db, tenant_id, org_login, [change])
+            # cursor does not have its old invitations replayed. One message each, claimed one at a time so a
+            # restart between sends leaves the rest pending.
+            for _ in range(_MAX_PER_TICK):
+                rows = _unannounced(
+                    db, tenant_id, org_login, cutoff, INVITE_CURSOR_ACTION, AuditLog.action == "invitation.accept", limit=1
+                )
+                if not rows:
+                    break
+                _send(db, tenant_id, org_login, [_describe(db, rows[0], org_login)])
         except Exception:
             db.rollback()
             logger.exception("membership alert sweep: iteration failed for tenant %d", tenant_id)
