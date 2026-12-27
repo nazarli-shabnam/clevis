@@ -30,13 +30,13 @@ function NotificationsView() {
   // Kinds shown; all by default. Client-side: the feed is already one bounded request, and the per-user
   // mute preferences (in the bell) are what hide a kind server-side.
   const [shown, setShown] = useState<Set<NotificationKind>>(new Set(KIND_ORDER))
-  const [urlKinds, setUrlKinds] = useState<NotificationKind[]>([])
+  const [pinnedKinds, setPinnedKinds] = useState<NotificationKind[]>([])
   const [unreadOnly, setUnreadOnly] = useState(false)
   // The filters live in the URL (?kind=sla_breach&unread=1) so a view can be bookmarked and a bell item, digest or
   // alert email can open it filtered.
-  useUrlView({ kinds: KIND_ORDER.filter((k) => shown.has(k)), unreadOnly }, notificationsViewCodec, (v) => {
+  useUrlView({ kinds: KIND_ORDER.filter((k) => shown.has(k)), pinnedKinds, unreadOnly }, notificationsViewCodec, (v) => {
     setShown(new Set(v.kinds))
-    setUrlKinds(v.kinds.length < KIND_ORDER.length ? v.kinds : [])
+    setPinnedKinds(v.pinnedKinds)
     setUnreadOnly(v.unreadOnly)
   })
 
@@ -50,10 +50,11 @@ function NotificationsView() {
 
   const visible = items.filter((n) => shown.has(n.kind) && (!unreadOnly || !n.read))
   const countByKind = new Map<NotificationKind, number>()
-  for (const { kind } of items) {
-    countByKind.set(kind, (countByKind.get(kind) ?? 0) + 1)
+  for (const { kind, read } of items) {
+    // Keep a loaded kind's chip visible when Unread only takes its count to zero.
+    countByKind.set(kind, (countByKind.get(kind) ?? 0) + (unreadOnly && read ? 0 : 1))
   }
-  const primaryKinds = KIND_ORDER.filter((kind) => countByKind.has(kind) || (shown.has(kind) && urlKinds.includes(kind)))
+  const primaryKinds = KIND_ORDER.filter((kind) => countByKind.has(kind) || pinnedKinds.includes(kind))
   const hasEmptyKinds = primaryKinds.length < KIND_ORDER.length
   // Unread loaded items per shown kind, for the "mark this kind read" buttons.
   const unreadByKind = KIND_ORDER.filter((k) => shown.has(k)).map((kind) => ({ kind, count: items.filter((n) => n.kind === kind && !n.read).length })).filter((k) => k.count > 0)
@@ -89,7 +90,10 @@ function NotificationsView() {
                 {KIND_LABEL[kind]} ({countByKind.get(kind) ?? 0}{hasMore ? " loaded" : ""})
               </button>
             ))}
-            {hasEmptyKinds && (
+            {query.isLoading && primaryKinds.length === 0 && (
+              <span role="status" className="text-xs text-muted-foreground">Loading filters…</span>
+            )}
+            {hasEmptyKinds && !query.isLoading && (
               <Button size="sm" variant="ghost" aria-expanded={showEmptyKinds} onClick={() => setShowEmptyKinds((value) => !value)}>
                 {showEmptyKinds ? "Less" : "More"}
               </Button>

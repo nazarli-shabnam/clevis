@@ -42,16 +42,20 @@ describe("notifications URL codec (#1419)", () => {
   it("reads ?kind=sla_breach&unread=1 as one kind, unread only", () => {
     expect(notificationsViewCodec.fromParams(new URLSearchParams("kind=sla_breach&unread=1"))).toEqual({
       kinds: ["sla_breach"],
+      pinnedKinds: ["sla_breach"],
       unreadOnly: true,
     });
   });
 
   it("round-trips a subset, no kind at all, and unread", () => {
     for (const view of [
-      { kinds: ["critical_alert", "sla_breach"], unreadOnly: false },
-      { kinds: [], unreadOnly: true },
+      { kinds: ["critical_alert", "sla_breach"], pinnedKinds: ["critical_alert", "sla_breach"], unreadOnly: false },
+      { kinds: ["critical_alert"], pinnedKinds: [], unreadOnly: false },
+      { kinds: [], pinnedKinds: ["sla_breach"], unreadOnly: true },
+      { kinds: [], pinnedKinds: [], unreadOnly: true },
     ] as const) {
-      expect(notificationsViewCodec.fromParams(notificationsViewCodec.toParams({ kinds: [...view.kinds], unreadOnly: view.unreadOnly }))).toEqual(view);
+      const params = notificationsViewCodec.toParams({ ...view, kinds: [...view.kinds], pinnedKinds: [...view.pinnedKinds] });
+      expect(notificationsViewCodec.fromParams(params)).toEqual(view);
     }
   });
 
@@ -61,8 +65,8 @@ describe("notifications URL codec (#1419)", () => {
     expect(notificationsViewCodec.fromParams(new URLSearchParams("unread=yes")).unreadOnly).toBe(false);
   });
 
-  it("owns only kind and unread, so ?org= from a deep link survives", () => {
-    expect(notificationsViewCodec.keys).toEqual(["kind", "unread"]);
+  it("owns only the notification filters, so ?org= from a deep link survives", () => {
+    expect(notificationsViewCodec.keys).toEqual(["kind", "kind_pins", "unread"]);
   });
 });
 

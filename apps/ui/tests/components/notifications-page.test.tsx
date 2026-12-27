@@ -73,6 +73,8 @@ describe("NotificationsPage", () => {
 
     expect(screen.queryByText(/Nothing in the last/)).not.toBeInTheDocument();
     expect(feedMock).not.toHaveBeenCalled();
+    expect(screen.getByRole("status")).toHaveTextContent("Loading filters");
+    expect(screen.queryByRole("button", { name: "More" })).not.toBeInTheDocument();
     resolveMine([{ org_login: "acme", role: "member" }]);
     expect(await screen.findByText("title a")).toBeInTheDocument();
   });
@@ -98,9 +100,9 @@ describe("NotificationsPage", () => {
     expect(screen.queryByRole("button", { name: /^SLA breach/ })).not.toBeInTheDocument();
   });
 
-  it("keeps empty kinds collapsed when a populated filter is deselected", async () => {
+  it("keeps empty kinds collapsed after reloading a view with a kind switched off", async () => {
     feedMock.mockResolvedValue(feed([item("a", "score_drop")]));
-    renderPage();
+    const page = renderPage();
     await screen.findByText("title a");
 
     fireEvent.click(screen.getByRole("button", { name: "Score drop (1)" }));
@@ -108,6 +110,42 @@ describe("NotificationsPage", () => {
     expect(screen.getByRole("button", { name: "Score drop (1)", pressed: false })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^SLA breach/ })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "More", expanded: false })).toBeInTheDocument();
+
+    page.unmount();
+    renderPage();
+    await screen.findByText(/every kind that has items is switched off/);
+
+    expect(screen.getByRole("button", { name: "Score drop (1)", pressed: false })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "SLA breach (0)" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "More", expanded: false })).toBeInTheDocument();
+  });
+
+  it("keeps a bookmarked empty kind visible and focused when switched off", async () => {
+    window.history.replaceState(null, "", "/notifications?org=acme&kind=sla_breach");
+    feedMock.mockResolvedValue(feed([]));
+    const page = renderPage();
+    await screen.findByText(/Nothing in the last/);
+    const chip = screen.getByRole("button", { name: "SLA breach (0)", pressed: true });
+
+    chip.focus();
+    fireEvent.click(chip);
+
+    expect(chip).toHaveFocus();
+    expect(chip).toHaveAttribute("aria-pressed", "false");
+    page.unmount();
+    renderPage();
+    await screen.findByText(/Nothing in the last/);
+    expect(screen.getByRole("button", { name: "SLA breach (0)", pressed: false })).toBeInTheDocument();
+  });
+
+  it("counts only unread items while the unread filter is on", async () => {
+    feedMock.mockResolvedValue(feed([item("a", "score_drop"), item("b", "score_drop", true), item("c", "job_failed", true)]));
+    renderPage();
+    await screen.findByText("title a");
+
+    fireEvent.click(screen.getByLabelText("Unread only"));
+    expect(screen.getByRole("button", { name: "Score drop (1)" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Job failed (0)" })).toBeInTheDocument();
   });
 
   it("offers the SLA breach kind as a filter and lists its items (#834)", async () => {
