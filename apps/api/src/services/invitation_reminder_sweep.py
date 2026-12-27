@@ -28,11 +28,16 @@ REMINDER_WINDOW = timedelta(hours=24)
 
 def _email_was_asked_for(db: Session, tenant_id: int, address: str) -> bool:
     """Whether the admin had Clevis email this address (``send_email`` on create, or a later resend) rather than
-    sharing the link themselves. The newest create or resend row for the address is the current invitation's."""
+    sharing the link themselves. The newest create, resend or regenerate row for the address decides: a regenerated
+    link is handed to the admin to share, so it is not emailed."""
     rows = (
         db.query(AuditLog.action, AuditLog.payload)
-        .filter(AuditLog.tenant_id == tenant_id, AuditLog.action.in_(("invitation.create", "invitation.resend")))
+        .filter(
+            AuditLog.tenant_id == tenant_id,
+            AuditLog.action.in_(("invitation.create", "invitation.resend", "invitation.regenerate")),
+        )
         .order_by(AuditLog.id.desc())
+        .yield_per(200)  # audit rows are never purged, and the match is usually among the newest
     )
     for action, raw in rows:
         payload = json.loads(raw)

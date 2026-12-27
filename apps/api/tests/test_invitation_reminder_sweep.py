@@ -110,6 +110,20 @@ def test_a_link_the_admin_shares_privately_is_not_emailed_until_they_resend(db, 
     assert _run(db).call_args.args[0] == private.email
 
 
+def test_a_regenerated_link_is_not_emailed(db, invitation):
+    audit_repo.write(
+        db, "admin@example.com", "invitation.create", "acme",
+        {"email": invitation.email, "email_requested": True}, tenant_id=invitation.tenant_id,
+    )
+    audit_repo.write(
+        db, "admin@example.com", "invitation.regenerate", "acme", {"email": invitation.email},
+        tenant_id=invitation.tenant_id,
+    )
+    _expires_in(db, invitation, timedelta(hours=12))
+
+    assert not _run(db).called
+
+
 def test_nothing_is_sent_or_stamped_without_smtp(db, invitation):
     _expires_in(db, invitation, timedelta(hours=12))
 
