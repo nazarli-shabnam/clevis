@@ -287,3 +287,119 @@ def test_concurrent_backups_to_same_dir_are_serialized(backup_raw, tmp_path):
     ), f"expected 1 remaining archive, got {remaining}\n1:{out1}\n2:{out2}"
     assert remaining[0] == "clevis-backup-20260101T000002Z.tgz"
     assert not older.exists()
+
+
+def test_keep_ignores_hand_named_clevis_archives(backup_raw, tmp_path):
+    out_dir = tmp_path / "elsewhere" / "manual"
+    out_dir.mkdir(parents=True)
+    oldest = out_dir / "clevis-backup-20250101T000000Z.tgz"
+    hand_named = out_dir / "clevis-backup-before-upgrade.tgz"
+    oldest.write_text("stub")
+    hand_named.write_text("manual")
+
+    res = backup_raw("--keep", "1", "manual")
+    assert res.returncode == 0, res.stderr
+    assert not oldest.exists()
+    assert hand_named.is_file()
+    assert len(list(out_dir.glob("clevis-backup-*.tgz"))) == 2
+
+
+def test_unwritable_output_dir_fails_immediately_without_hanging(backup_raw, tmp_path):
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        pytest.skip("root ignores directory mode 0555")
+    out_dir = tmp_path / "elsewhere" / "readonly"
+    out_dir.mkdir(parents=True)
+    out_dir.chmod(0o555)
+    try:
+        res = backup_raw("readonly")
+    finally:
+        out_dir.chmod(0o755)
+    assert res.returncode != 0
+    assert "cannot acquire lock" in res.stderr
+
+
+def test_stale_lock_times_out_and_names_lock_path(tmp_path):
+    script = tmp_path / "repo" / "scripts" / "backup.sh"
+    script.parent.mkdir(parents=True)
+    script.write_bytes(_SCRIPT.read_bytes())
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    docker = bin_dir / "docker"
+    docker.write_text("#!/bin/sh\necho 'name: stub'\n")
+    docker.chmod(0o755)
+
+    cwd = tmp_path / "elsewhere"
+    out_dir = cwd / "locked"
+    out_dir.mkdir(parents=True)
+    lock_dir = out_dir / ".clevis-backup.lock"
+    lock_dir.mkdir()
+
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "BACKUP_LOCK_TIMEOUT": "1",
+    }
+    res = subprocess.run(
+        ["sh", str(script), "locked"],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert res.returncode != 0
+    assert str(lock_dir) in res.stderr
+    assert lock_dir.is_dir()
+
+
+def test_sighup_cleans_up_lock_and_temp_dir(tmp_path):
+    import signal
+
+    script = tmp_path / "repo" / "scripts" / "backup.sh"
+    script.parent.mkdir(parents=True)
+    script.write_bytes(_SCRIPT.read_bytes())
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    events = tmp_path / "events.log"
+    docker = bin_dir / "docker"
+    docker.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = compose ] && [ "$2" = exec ] && [ "$5" = sh ]; then\n'
+        f"  echo dump-started >> '{events}'\n"
+        "  sleep 5\n"
+        "fi\n"
+        "echo 'name: stub'\n"
+    )
+    docker.chmod(0o755)
+
+    cwd = tmp_path / "elsewhere"
+    out_dir = cwd / "hup"
+    out_dir.mkdir(parents=True)
+    work_tmp = tmp_path / "worktmp"
+    work_tmp.mkdir()
+
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "TMPDIR": str(work_tmp),
+    }
+    proc = subprocess.Popen(
+        ["sh", str(script), "hup"],
+        cwd=cwd,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+        preexec_fn=lambda: signal.signal(signal.SIGHUP, signal.SIG_DFL),
+    )
+    deadline = time.monotonic() + 3.0
+    while not events.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert events.exists(), "backup.sh never entered pg_dump"
+    os.killpg(proc.pid, signal.SIGHUP)
+    proc.communicate(timeout=5)
+    assert proc.returncode == 129
+    assert not (out_dir / ".clevis-backup.lock").exists()
+    assert list(work_tmp.iterdir()) == []

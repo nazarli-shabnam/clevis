@@ -9,8 +9,8 @@
 #
 # Writes <output-dir>/clevis-backup-<UTC timestamp>.tgz (mode 0600, it holds both secrets: store it like a
 # password), refuses to overwrite an existing archive, and prints what it saved. With --keep N (positive integer),
-# removes older clevis-backup-*.tgz archives in <output-dir> after a successful write, keeping the N newest.
-# Restore with scripts/restore.sh.
+# removes older timestamped clevis-backup-<UTC timestamp>.tgz archives in <output-dir> after a successful write,
+# keeping the N newest. Restore with scripts/restore.sh.
 # Your .env is not included: keep it with the archive (the DB_* and GITHUB_APP_* values are not stored in the stack).
 set -eu
 umask 077
@@ -105,12 +105,35 @@ cleanup() {
   return "$rc"
 }
 trap cleanup EXIT
+trap 'cleanup; exit 129' HUP
 trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 143' TERM
 
 # Serialize archive creation through pruning per output directory so overlapping runs cannot delete each other's backups.
-while ! mkdir "$lock_dir" 2>/dev/null; do
-  sleep 0.1 2>/dev/null || sleep 1
+LOCK_TIMEOUT=${BACKUP_LOCK_TIMEOUT:-300}
+case "$LOCK_TIMEOUT" in *[!0-9]*|"") LOCK_TIMEOUT=300 ;; esac
+lock_elapsed=0
+lock_step_tenths=0
+while true; do
+  lock_err=$(mkdir "$lock_dir" 2>&1) && break
+  if [ ! -d "$lock_dir" ]; then
+    echo "backup: cannot acquire lock $lock_dir: $lock_err" >&2
+    exit 1
+  fi
+  if [ "$lock_elapsed" -ge "$LOCK_TIMEOUT" ]; then
+    echo "backup: timed out after ${LOCK_TIMEOUT}s waiting for lock $lock_dir (if no backup is running, remove $lock_dir)" >&2
+    exit 1
+  fi
+  if sleep 0.1 2>/dev/null; then
+    lock_step_tenths=$((lock_step_tenths + 1))
+    if [ "$lock_step_tenths" -ge 10 ]; then
+      lock_elapsed=$((lock_elapsed + 1))
+      lock_step_tenths=0
+    fi
+  else
+    sleep 1
+    lock_elapsed=$((lock_elapsed + 1))
+  fi
 done
 lock_held=1
 
@@ -149,13 +172,13 @@ echo "  keep it:    the archive holds both secrets; store it like a password, wi
 
 if [ "$KEEP_SET" -eq 1 ] && [ "${#KEEP}" -le 9 ]; then
   count=0
-  for f in "$OUT_DIR"/clevis-backup-*.tgz; do
+  for f in "$OUT_DIR"/clevis-backup-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z.tgz; do
     [ -f "$f" ] && count=$((count + 1))
   done
   pruned=0
   if [ "$count" -gt "$KEEP" ]; then
     to_remove=$((count - KEEP))
-    for f in "$OUT_DIR"/clevis-backup-*.tgz; do
+    for f in "$OUT_DIR"/clevis-backup-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z.tgz; do
       [ "$to_remove" -gt 0 ] || break
       [ -f "$f" ] || continue
       [ "$f" != "$archive" ] || continue
