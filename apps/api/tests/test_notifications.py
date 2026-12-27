@@ -902,6 +902,15 @@ def test_a_failed_scheduled_automation_reaches_automation_failed_destinations(db
     assert "PR nudge has failed 3 times" in send.call_args.args[2] and "NoGitHubTokenAvailable" in send.call_args.args[2]
 
 
+def test_a_long_automation_failure_reason_reaches_the_message_whole(db, acme):
+    org = acme["org"]
+    _dest(db, org, events=("automation_failed",))
+    reason = "A GitHub App installation exists for 'acme' but minting a token for it failed. It may need to be reinstalled"
+    with patch("src.services.notifications.send", return_value=(True, "HTTP 200")) as send:
+        notifications.notify_scheduled_automation_failed(db, org.tenant_id, "acme", "PR nudge", 1, reason, actor="system:pr_nudge")
+    assert reason in send.call_args.args[2]
+
+
 # --- auto-pause after repeated failures (#1408) ---------------------------------------------------------------------
 
 

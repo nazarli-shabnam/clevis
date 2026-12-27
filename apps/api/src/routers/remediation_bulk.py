@@ -20,6 +20,7 @@ from src.core.auth import UserOut, require_auth
 from src.core.db import get_db
 from src.core.rbac import OrgContext, require_org_role
 from src.repositories import audit_repo
+from src.services.branch_protection_bulk import RepositoryArchived
 from src.services import api_job_runner, check_remediation, check_remediation_bulk
 from src.services.github_client import GitHubClient
 from src.services.token_resolution import NoGitHubTokenAvailable, pick_client_token, resolve_org_token
@@ -61,6 +62,8 @@ class BulkRemediateResponse(BaseModel):
 def _all_forbidden(items: list[check_remediation_bulk.BulkItem]) -> bool:
     # A single repo is not evidence of a missing App permission: it may just be archived or not
     # granted to the installation.
+    # Archived repos are refused before any write, so they say nothing about the App's permissions.
+    items = [i for i in items if i.detail != str(RepositoryArchived())]
     failed = [i for i in items if i.status == "failed"]
     return len(items) > 1 and len(failed) == len(items) and all("403" in i.detail for i in failed)
 
