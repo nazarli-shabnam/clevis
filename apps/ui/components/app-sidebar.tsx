@@ -134,9 +134,9 @@ function ProfileDropdown({
           {addInstallUrl && (
             <a
               href={addInstallUrl}
-              className="flex items-center gap-2 px-2 py-1.5 text-left rounded-md hover:bg-sidebar-accent/60 transition-colors text-primary hover:text-primary font-medium"
+              className="flex items-center gap-2 px-2 py-1.5 text-left rounded-md hover:bg-sidebar-accent/60 transition-colors text-sidebar-foreground font-medium"
             >
-              <Plus className="size-3.5 shrink-0" weight="bold" />
+              <Plus className="size-3.5 shrink-0 text-primary" weight="bold" />
               <span className="text-[0.8125rem] flex-1">
                 {scopeOptions.some((o) => o.scope.kind === "personal")
                   ? "Add another account or org"
@@ -171,9 +171,9 @@ function ProfileDropdown({
       <div className="border-t border-sidebar-border/60 p-1.5">
         <button
           onClick={onSignOut}
-          className="flex w-full items-center gap-2 px-2.5 py-1.5 text-[0.8125rem] text-destructive/70 hover:text-destructive hover:bg-sidebar-accent/60 transition-colors"
+          className="flex w-full items-center gap-2 px-2.5 py-1.5 text-[0.8125rem] text-sidebar-foreground/70 hover:text-sidebar-foreground hover:bg-sidebar-accent/60 transition-colors"
         >
-          <SignOut className="size-3.5" />
+          <SignOut className="size-3.5 text-destructive" />
           Sign out
         </button>
       </div>
@@ -485,7 +485,7 @@ export function AppSidebar() {
                             </span>
                           )}
                           {"showUnreadBadge" in item && item.showUnreadBadge && unreadCount > 0 && (
-                            <span className="ml-auto text-[0.625rem] font-medium bg-primary/20 text-primary rounded-full px-1.5 py-0.5 tabular-nums">
+                            <span className="ml-auto text-[0.625rem] font-medium bg-primary/20 text-foreground rounded-full px-1.5 py-0.5 tabular-nums">
                               {unreadCount}
                             </span>
                           )}
