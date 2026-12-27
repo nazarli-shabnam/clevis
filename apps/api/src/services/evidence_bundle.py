@@ -8,7 +8,7 @@ Contents (all scoped to one org's tenant, over an optional date range):
 - ``members.csv`` and ``outside_collaborators.csv``: the org roster with role and 2FA status, and the
   repository access held by outside collaborators;
 - ``waivers.csv``: the waiver (accepted-risk) register as it stands, whether or not a waiver currently masks a
-  failing check; a revoked waiver is deleted, so its revocation is in ``audit_log.csv`` instead;
+  failing check, revoked waivers included, with who revoked each and when;
 - ``audit_log.csv``: the org's audit slice, read server-side with the same tenant filter as
   ``GET /orgs/{org}/audit`` (not whatever rows a browser happened to load);
 - ``manifest.json``: when, for whom, what range, which Clevis version, row counts, truncation flags and the
@@ -322,9 +322,9 @@ def build_bundle(
         "members.csv and outside_collaborators.csv are Clevis's ingested copy (GitHub webhooks plus the "
         "membership reconciliation poll), not a live GitHub read; see roster_last_synced_at.",
         "two_factor_enabled is empty when the reconciliation poll has not read it yet (unknown, not off).",
-        "waivers.csv is the register as of generated_at, regardless of the date range; a revoked waiver is "
-        "deleted from it. Its waiver.revoke audit row is recorded in the audit log and appears in audit_log.csv only "
-        "when the date range and row limit include it.",
+        "waivers.csv is the register as of generated_at, regardless of the date range, revoked waivers included "
+        "(status, revoked_by, revoked_at). Waivers revoked before Clevis kept them were deleted and appear only as "
+        "waiver.revoke rows in the audit log.",
         "audit_log.csv lists the rows that existed when this export was generated; the export itself is "
         "recorded as an evidence.export row afterwards.",
         "To check that the bundle was not edited after export, first compare the SHA-256 of manifest.json with "

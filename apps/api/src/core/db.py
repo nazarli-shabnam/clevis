@@ -784,7 +784,7 @@ class WaiverRequest(Base):
     decided_by: Mapped[str | None] = mapped_column(Text, nullable=True)
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     decision_note: Mapped[str | None] = mapped_column(Text, nullable=True)
-    # The waiver an approval created; cleared if that waiver is later revoked.
+    # The waiver an approval created. A revoked waiver is kept, so this stays set.
     waiver_id: Mapped[int | None] = mapped_column(ForeignKey("check_waivers.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
