@@ -1,11 +1,12 @@
 "use client"
 
 import { useState } from "react"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { CircleNotch, GithubLogo } from "@phosphor-icons/react"
 import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
+import { ME_QUERY_KEY, useMe } from "@/hooks/use-me"
 import { api } from "@/lib/api/client"
 import { useAuth } from "@/lib/auth-context"
 import { isHttpUrl } from "@/lib/safe-url"
@@ -25,16 +26,16 @@ export function githubLinkErrorMessage(code: string): string {
 }
 
 /**
- * Profile row that shows the GitHub account linked to this Clevis account, or starts linking one. A password
- * account needs a linked GitHub account to connect an organization or a personal installation. The API starts
- * the flow with the caller's own credentials and answers with GitHub's authorize URL, which this opens.
+* Profile row that shows the GitHub account linked to this Clevis account, or starts linking one. A password
+* account needs a linked GitHub account to connect an organization or a personal installation. The API starts
+* the flow with the caller's own credentials and answers with GitHub's authorize URL, which this opens.
  */
 export function GithubLinkField() {
   const { setSession } = useAuth()
   const queryClient = useQueryClient()
   const [confirming, setConfirming] = useState(false)
   const [password, setPassword] = useState("")
-  const me = useQuery({ queryKey: ["me"], queryFn: () => api.auth.me(), retry: false })
+  const me = useMe({ retry: false })
   const unlink = useMutation({
     mutationFn: () => api.auth.unlinkGithub(password),
     onSuccess: (data) => {
@@ -42,7 +43,7 @@ export function GithubLinkField() {
       setSession(data.access_token, data.user, data.pending_invitations)
       setConfirming(false)
       setPassword("")
-      queryClient.invalidateQueries({ queryKey: ["me"] })
+      queryClient.invalidateQueries({ queryKey: ME_QUERY_KEY })
       queryClient.invalidateQueries({ queryKey: ["my-orgs"] })
       queryClient.invalidateQueries({ queryKey: ["auth.sessions"] })
     },

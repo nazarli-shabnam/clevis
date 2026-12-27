@@ -1,3 +1,4 @@
+import { ME_QUERY_KEY } from "@/hooks/use-me"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -976,7 +977,7 @@ describe("SettingsPage", () => {
       configGetAllMock.mockResolvedValue({ worker_poll_seconds: "5", registration_enabled: "true" });
       renderPage();
       expect(await screen.findByText("GitHub account linked.")).toBeInTheDocument();
-      expect(invalidate).toHaveBeenCalledWith({ queryKey: ["me"] });
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: ME_QUERY_KEY });
       expect(invalidate).toHaveBeenCalledWith({ queryKey: ["my-orgs"] });
     } finally {
       invalidate.mockRestore();
