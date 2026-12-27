@@ -26,6 +26,8 @@ export function DependabotTriageCard({ org, owner, repo, token }: Props) {
   const [enabled, setEnabled] = useState(false)
   const [mode, setMode] = useState<Mode>("approve_only")
   const [mergeMethod, setMergeMethod] = useState("squash")
+  const [blocked, setBlocked] = useState("")
+  const [allowDevMinor, setAllowDevMinor] = useState(false)
   const [confirmRun, setConfirmRun] = useState(false)
 
   const ready = org.trim().length > 0 && owner.trim().length > 0 && repo.trim().length > 0
@@ -48,11 +50,16 @@ export function DependabotTriageCard({ org, owner, repo, token }: Props) {
     setEnabled(current.data.enabled)
     setMode(current.data.mode)
     setMergeMethod(current.data.merge_method || "squash")
+    setBlocked((current.data.blocked_packages ?? []).join(", "))
+    setAllowDevMinor(current.data.allow_dev_minor ?? false)
   }, [current.data, repo])
 
   useEffect(() => {
     setConfirmRun(false)
-  }, [enabled, mode, mergeMethod, repo])
+  }, [enabled, mode, mergeMethod, blocked, allowDevMinor, repo])
+
+  // Lower-cased and sorted, as the API stores it, so an unchanged list does not read as an edit.
+  const blockedList = [...new Set(blocked.toLowerCase().split(/[\s,]+/).filter(Boolean))].sort()
 
   const save = useMutation({
     mutationFn: () =>
@@ -60,6 +67,8 @@ export function DependabotTriageCard({ org, owner, repo, token }: Props) {
         enabled,
         mode,
         merge_method: mergeMethod,
+        blocked_packages: blockedList,
+        allow_dev_minor: allowDevMinor,
       }),
     // The org settings page's schedule card counts the repos triage is enabled on.
     onSuccess: () =>
@@ -82,7 +91,9 @@ export function DependabotTriageCard({ org, owner, repo, token }: Props) {
     !!saved &&
     (enabled !== saved.enabled ||
       mode !== saved.mode ||
-      (mode === "approve_and_merge" && mergeMethod !== (saved.merge_method || "squash")))
+      (mode === "approve_and_merge" && mergeMethod !== (saved.merge_method || "squash")) ||
+      allowDevMinor !== (saved.allow_dev_minor ?? false) ||
+      blockedList.join() !== (saved.blocked_packages ?? []).join())
 
   const run = useMutation({
     mutationFn: (dryRun: boolean) =>
@@ -99,7 +110,8 @@ export function DependabotTriageCard({ org, owner, repo, token }: Props) {
       <div className="px-4 py-3 border-b border-border">
         <span className="section-title">Dependabot auto-triage</span>
         <p className="text-xs text-muted-foreground mt-1">
-          Off by default per repo. Only patch-level <code>dependabot[bot]</code> bumps with every
+          Off by default per repo. Only patch-level <code>dependabot[bot]</code> bumps (plus minor
+          development-dependency bumps if you allow them) with every
           check green and no pending human review are acted on. <strong>approve_and_merge</strong> is
           the only mode that merges. Needs the App&rsquo;s Pull requests (+ Contents, to merge) write.
         </p>
@@ -154,6 +166,22 @@ export function DependabotTriageCard({ org, owner, repo, token }: Props) {
           </Button>
         </div>
 
+        <div className="flex flex-col gap-2 text-xs">
+          <label className="flex flex-col gap-1">
+            Blocked packages (names or patterns, comma-separated)
+            <input
+              value={blocked}
+              onChange={(e) => setBlocked(e.target.value)}
+              placeholder="react, @types/*"
+              className="h-7 max-w-md rounded-md border border-input bg-transparent px-2 text-xs"
+            />
+          </label>
+          <label className="flex items-center gap-1.5">
+            <input type="checkbox" checked={allowDevMinor} onChange={(e) => setAllowDevMinor(e.target.checked)} />
+            Also allow minor bumps of development dependencies
+          </label>
+        </div>
+
         {save.isSuccess && <p className="text-xs text-muted-foreground">Settings saved.</p>}
         {saveErr && <p role="alert" className="text-xs text-red-500">{saveErr}</p>}
 
@@ -184,7 +212,7 @@ export function DependabotTriageCard({ org, owner, repo, token }: Props) {
           onOpenChange={setConfirmRun}
           variant="default"
           title={`${merges ? "Approve and merge" : "Approve"} eligible Dependabot PRs in ${owner.trim()}/${repo.trim()}?`}
-          description={`Open patch-level dependabot[bot] PRs with every check green and no pending human review will be approved${
+          description={`Open ${saved?.allow_dev_minor ? "patch-level (and minor development-dependency)" : "patch-level"} dependabot[bot] PRs with every check green and no pending human review will be approved${
             merges ? ` and merged (${saved?.merge_method || "squash"})` : ""
           }. This writes to GitHub; a dry run shows which PRs qualify first.`}
           confirmLabel={merges ? "Approve & merge" : "Approve"}

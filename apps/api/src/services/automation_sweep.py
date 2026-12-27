@@ -145,6 +145,7 @@ def _run_dependabot_triage(
                 mode=setting.mode or dependabot_triage.MODE_APPROVE_ONLY,
                 merge_method=(setting.extra or {}).get("merge_method", "squash"),
                 dry_run=False,
+                policy=dependabot_triage.Policy.from_extra(setting.extra),
             )
         except (httpx.HTTPStatusError, httpx.RequestError) as exc:
             if _is_stale_repo(exc, owner, name):

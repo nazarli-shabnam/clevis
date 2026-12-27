@@ -4,11 +4,11 @@ Approving needs ``pull_requests: write``; merging needs ``contents: write``. Wit
 runs as a tracked job (``202 {"job_id"}``, result via ``GET /jobs/{id}``).
 """
 
-from typing import NamedTuple
+from typing import Annotated, NamedTuple
 
 import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
-from pydantic import BaseModel, Field, SecretStr, field_validator
+from pydantic import BaseModel, Field, SecretStr, StringConstraints, field_validator
 from sqlalchemy.orm import Session
 
 from src.core.path_params import OWNER_RE, REPO_NAME_RE, Owner, Repo
@@ -38,6 +38,11 @@ class SettingRequest(BaseModel):
     # that only switches `enabled` cannot overwrite a mode or merge method saved meanwhile.
     mode: str | None = None
     merge_method: str | None = None
+    # Package names or globs that are never auto-approved, and whether minor bumps of development dependencies are.
+    blocked_packages: list[Annotated[str, StringConstraints(pattern=r"^[@A-Za-z0-9._/:*?-]{1,214}$")]] | None = Field(
+        default=None, max_length=100
+    )
+    allow_dev_minor: bool | None = None
 
 
 # Each entry is triaged (one GitHub sweep) and audited, so the list is bounded.
@@ -77,6 +82,11 @@ class _TriageSetting(NamedTuple):
     enabled: bool
     mode: str | None
     merge_method: str
+    policy: dependabot_triage.Policy
+
+
+def _policy_fields(policy: dependabot_triage.Policy) -> dict:
+    return {"blocked_packages": list(policy.blocked_packages), "allow_dev_minor": policy.allow_dev_minor}
 
 
 @router.get("/orgs/{org_login}/repos/{owner}/{repo}/automation/dependabot-triage")
@@ -93,6 +103,7 @@ def get_triage_setting(
         "enabled": bool(row and row.enabled),
         "mode": (row.mode if row and row.mode else dependabot_triage.MODE_APPROVE_ONLY),
         "merge_method": (row.extra or {}).get("merge_method", "squash") if row else "squash",
+        **_policy_fields(dependabot_triage.Policy.from_extra(row.extra if row else None)),
     }
 
 
@@ -114,6 +125,12 @@ def set_triage_setting(
         raise HTTPException(status_code=422, detail=f"mode must be one of: {', '.join(dependabot_triage.MODES)}")
     if merge_method not in _MERGE_METHODS:
         raise HTTPException(status_code=422, detail=f"merge_method must be one of: {', '.join(_MERGE_METHODS)}")
+    previous = dependabot_triage.Policy.from_extra(saved.extra if saved else None)
+    policy = dependabot_triage.Policy(
+        previous.blocked_packages if body.blocked_packages is None
+        else tuple(sorted({p.lower() for p in body.blocked_packages})),
+        previous.allow_dev_minor if body.allow_dev_minor is None else body.allow_dev_minor,
+    )
     automation_settings_repo.upsert(
         db,
         ctx.org.tenant_id,
@@ -121,15 +138,15 @@ def set_triage_setting(
         _FEATURE,
         enabled=body.enabled,
         mode=mode,
-        extra={"merge_method": merge_method},
+        extra={"merge_method": merge_method, **_policy_fields(policy)},
     )
     audit_repo.write(
         db, user.email, "dependabot_triage.setting_saved", f"{owner}/{repo}",
-        {"enabled": body.enabled, "mode": mode, "merge_method": merge_method},
+        {"enabled": body.enabled, "mode": mode, "merge_method": merge_method, **_policy_fields(policy)},
         tenant_id=ctx.org.tenant_id, commit=False,
     )
     db.commit()
-    return {"enabled": body.enabled, "mode": mode, "merge_method": merge_method}
+    return {"enabled": body.enabled, "mode": mode, "merge_method": merge_method, **_policy_fields(policy)}
 
 
 @router.post("/orgs/{org_login}/dependabot-triage", response_model=TriageResponse)
@@ -157,7 +174,8 @@ def run_triage(
     # Plain snapshots, not ORM rows: an async run outlives this request's session.
     settings = {
         s.repo.lower(): _TriageSetting(
-            s.repo, bool(s.enabled), s.mode, (s.extra or {}).get("merge_method", "squash")
+            s.repo, bool(s.enabled), s.mode, (s.extra or {}).get("merge_method", "squash"),
+            dependabot_triage.Policy.from_extra(s.extra),
         )
         for s in automation_settings_repo.list_for_feature(db, ctx.org.tenant_id, _FEATURE)
     }
@@ -200,6 +218,7 @@ def run_triage(
                     mode=(setting.mode if setting else dependabot_triage.MODE_APPROVE_ONLY),
                     merge_method=(setting.merge_method if setting else "squash"),
                     dry_run=body.dry_run,
+                    policy=(setting.policy if setting else dependabot_triage.Policy()),
                 )
             except httpx.HTTPStatusError as exc:
                 # 403 is almost always a missing scope. Record it against this repo so earlier

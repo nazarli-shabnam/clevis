@@ -4,7 +4,8 @@ High-risk (approving/merging is hard to undo), so every safety rail is on by def
 per-repo opt-in (default disabled), ``mode`` defaults to ``approve_only``, and a PR is
 only acted on when all of: author is dependabot[bot], every commit is Dependabot's own and
 signature-verified, not draft, patch-level bump only (read from those signed commit messages,
-since anyone with write access can edit the PR body), all checks green, and no pending/requested human review. Capped per-run (default 5);
+since anyone with write access can edit the PR body; a repo may also allow minor bumps of direct development
+dependencies and block packages by name, both read from the same messages), all checks green, and no pending/requested human review. Capped per-run (default 5);
 every acted-on or failed decision is audit-logged individually, skips as one summary row
 per repo (``audit_decisions``).
 
@@ -16,8 +17,10 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from fnmatch import fnmatchcase
 
 import httpx
+import yaml
 from sqlalchemy.orm import Session
 
 from src.repositories import audit_repo
@@ -115,6 +118,63 @@ def _bump_is_patch(body: str) -> bool | None:
     return True if seen_patch else None
 
 
+# Dependabot ends each commit message with a YAML block describing what it updated.
+_TRAILER_RE = re.compile(r"^---\r?\nupdated-dependencies:\r?\n.*?^\.\.\.\r?$", re.MULTILINE | re.DOTALL)
+_DEV_TYPE = "direct:development"
+_PATCH_OR_MINOR = ("version-update:semver-patch", "version-update:semver-minor")
+
+
+@dataclass(frozen=True)
+class Policy:
+    """A repository's extra triage rules. The defaults are patch-only with nothing blocked."""
+
+    blocked_packages: tuple[str, ...] = ()
+    allow_dev_minor: bool = False
+
+    @classmethod
+    def from_extra(cls, extra: dict | None) -> "Policy":
+        extra = extra or {}
+        return cls(tuple(extra.get("blocked_packages") or ()), extra.get("allow_dev_minor") is True)
+
+
+def _updated_dependencies(messages: str) -> list[dict] | None:
+    """Every entry of every ``updated-dependencies`` block, or ``None`` when there is none or one cannot be read."""
+    entries: list[dict] = []
+    for block in _TRAILER_RE.findall(messages):
+        try:
+            found = yaml.safe_load(block.rstrip().removesuffix("..."))["updated-dependencies"]
+        except (yaml.YAMLError, TypeError, KeyError):
+            return None
+        if not found or not all(isinstance(e, dict) and e.get("dependency-name") for e in found):
+            return None
+        entries.extend(found)
+    return entries or None
+
+
+def _is_dev_minor(messages: str, entries: list[dict] | None) -> bool:
+    """A bump that is not patch-only but may still be acted on: every update is patch or minor, each minor one is a
+    direct development dependency, and every "from ... to ..." line stays within one non-zero major version
+    (a 0.x minor is a breaking change by convention)."""
+    if entries is None:
+        return False
+    for entry in entries:
+        if entry.get("update-type") not in _PATCH_OR_MINOR:
+            return False
+        if entry["update-type"] == "version-update:semver-minor" and entry.get("dependency-type") != _DEV_TYPE:
+            return False
+    lines = [line for line in messages.splitlines() if _UPDATE_LINE_RE.search(line)]
+    if not lines:
+        return False
+    for line in lines:
+        bump = _BUMP_RE.search(line)
+        if bump is None:
+            return False
+        old, new = bump.group(1).split("."), bump.group(2).split(".")
+        if old[0] != new[0] or (old[0] == "0" and old[1] != new[1]):
+            return False
+    return True
+
+
 # GitHub lists at most this many commits of a PR, so a list this long may be cut off.
 _COMMITS_LIMIT = 250
 
@@ -168,6 +228,7 @@ def _checks_all_green(client: GitHubClient, owner: str, repo: str, sha: str) -> 
 
 
 _APPROVAL_BODY = "Auto-approved by Clevis: patch-level Dependabot bump, all checks green."
+_DEV_MINOR_APPROVAL_BODY = "Auto-approved by Clevis: minor development-dependency bump, all checks green."
 
 
 def _review_state(client: GitHubClient, owner: str, repo: str, pr: dict) -> tuple[bool, bool]:
@@ -184,31 +245,44 @@ def _review_state(client: GitHubClient, owner: str, repo: str, pr: dict) -> tupl
         if r.get("state") in _REVIEW_VERDICTS
     }
     blocked = "CHANGES_REQUESTED" in verdicts.values()
-    approved = any(r.get("state") == "APPROVED" and r.get("body") == _APPROVAL_BODY for r in reviews)
+    approved = any(r.get("state") == "APPROVED" and r.get("body") in (_APPROVAL_BODY, _DEV_MINOR_APPROVAL_BODY) for r in reviews)
     return blocked, approved
 
 
-def _evaluate(client: GitHubClient, owner: str, repo: str, pr: dict) -> tuple[str | None, bool]:
-    """(skip-reason or ``None`` when eligible, whether Clevis already approved it)."""
+def _evaluate(
+    client: GitHubClient, owner: str, repo: str, pr: dict, policy: Policy
+) -> tuple[str | None, bool, str]:
+    """(skip-reason or ``None`` when eligible, whether Clevis already approved it, the approval text)."""
+    body = _APPROVAL_BODY
     if (pr.get("user") or {}).get("login") != DEPENDABOT_LOGIN:
-        return NOT_DEPENDABOT_REASON, False
+        return NOT_DEPENDABOT_REASON, False, body
     if pr.get("draft"):
-        return "draft PR", False
+        return "draft PR", False, body
     messages = _own_commit_messages(client, owner, repo, pr)
     if messages is None:
-        return "has commits that are not verified Dependabot commits", False
+        return "has commits that are not verified Dependabot commits", False, body
     patch = _bump_is_patch(messages)
     if patch is None:
-        return "could not determine the bump level from the commit messages", False
+        return "could not determine the bump level from the commit messages", False, body
+    entries = _updated_dependencies(messages)
+    if policy.blocked_packages:
+        if entries is None:
+            return "could not determine which packages are updated", False, body
+        for entry in entries:
+            name = str(entry["dependency-name"]).lower()
+            if any(fnmatchcase(name, blocked.lower()) for blocked in policy.blocked_packages):
+                return f"blocked package: {name}", False, body
     if not patch:
-        return "not a patch-level bump", False
+        if not (policy.allow_dev_minor and _is_dev_minor(messages, entries)):
+            return "not a patch-level bump", False, body
+        body = _DEV_MINOR_APPROVAL_BODY
     sha = (pr.get("head") or {}).get("sha")
     if not sha or not _checks_all_green(client, owner, repo, sha):
-        return "checks are not all green", False
+        return "checks are not all green", False, body
     blocked, approved = _review_state(client, owner, repo, pr)
     if blocked:
-        return "a human review is pending or requested changes", approved
-    return None, approved
+        return "a human review is pending or requested changes", approved, body
+    return None, approved, body
 
 
 def triage(
@@ -221,6 +295,7 @@ def triage(
     merge_method: str = "squash",
     cap: int = DEFAULT_CAP,
     dry_run: bool = False,
+    policy: Policy = Policy(),
 ) -> list[Decision]:
     """One repo. Returns a decision per open PR (acted on, or skipped-with-reason).
     ``enabled=False`` short-circuits to an empty list."""
@@ -236,7 +311,7 @@ def triage(
         number, title = pr.get("number"), pr.get("title", "")
         try:
             acted += _triage_pr(client, owner, repo, pr, decisions, mode=mode, merge_method=merge_method,
-                                cap_reached=acted >= cap, dry_run=dry_run)
+                                cap_reached=acted >= cap, dry_run=dry_run, policy=policy)
         except httpx.HTTPStatusError:
             # Nothing acted on yet in this repo: let the caller classify the error (e.g. a 403
             # permission hint). Otherwise keep the approvals/merges already made so they are
@@ -259,11 +334,11 @@ _WRITE_ACTIONS = ("approved", "merged", "merge_failed")
 
 def _triage_pr(
     client: GitHubClient, owner: str, repo: str, pr: dict, decisions: list[Decision], *,
-    mode: str, merge_method: str, cap_reached: bool, dry_run: bool,
+    mode: str, merge_method: str, cap_reached: bool, dry_run: bool, policy: Policy,
 ) -> int:
     """Appends this PR's decision(s); returns 1 if it counts against the per-run cap."""
     number, title = pr.get("number"), pr.get("title", "")
-    reason, already_approved = _evaluate(client, owner, repo, pr)
+    reason, already_approved, approval_body = _evaluate(client, owner, repo, pr, policy)
     will_merge = mode == MODE_APPROVE_AND_MERGE
     if reason is None and already_approved and not will_merge:
         reason = "already approved by Clevis"
@@ -284,7 +359,7 @@ def _triage_pr(
             "POST",
             f"/repos/{owner}/{repo}/pulls/{number}/reviews",
             # Pinned: an approval must not count for a commit pushed after the checks above.
-            json={"event": "APPROVE", "body": _APPROVAL_BODY, "commit_id": (pr.get("head") or {}).get("sha")},
+            json={"event": "APPROVE", "body": approval_body, "commit_id": (pr.get("head") or {}).get("sha")},
         )
         approved_now = True
     if will_merge:

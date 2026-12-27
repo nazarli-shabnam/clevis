@@ -61,7 +61,38 @@ describe("DependabotTriageCard", () => {
       enabled: true,
       mode: "approve_and_merge",
       merge_method: "rebase",
+      blocked_packages: [],
+      allow_dev_minor: false,
     })
+  })
+
+  it("loads and saves the blocked packages and the dev-dependency option (#2098)", async () => {
+    mockGetRepo.mockResolvedValue({
+      enabled: true,
+      mode: "approve_only",
+      merge_method: "squash",
+      blocked_packages: ["react"],
+      allow_dev_minor: true,
+    })
+    mockSetRepo.mockResolvedValue({})
+    renderCard()
+    const blocked = await screen.findByLabelText(/Blocked packages/)
+    await waitFor(() => expect(blocked).toHaveValue("react"))
+    expect(screen.getByLabelText(/minor bumps of development/)).toBeChecked()
+    expect(screen.queryByRole("button", { name: "Save settings first" })).not.toBeInTheDocument()
+
+    fireEvent.change(blocked, { target: { value: "React, @types/*" } })
+    expect(screen.getByRole("button", { name: "Save settings first" })).toBeDisabled()
+    fireEvent.click(screen.getByRole("button", { name: "Save settings" }))
+    await waitFor(() =>
+      expect(mockSetRepo).toHaveBeenCalledWith("acme", "acme", "api", {
+        enabled: true,
+        mode: "approve_only",
+        merge_method: "squash",
+        blocked_packages: ["@types/*", "react"],
+        allow_dev_minor: true,
+      }),
+    )
   })
 
   it("refreshes the automation-schedules card's repo count after saving (#1159)", async () => {
