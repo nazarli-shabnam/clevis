@@ -3,7 +3,7 @@
 Contents (all scoped to one org's tenant, over an optional date range):
 - ``scan_history.csv`` and ``failed_checks.csv``: every scan, and per scan each failing/erroring check
   (with any waiver that excluded it from the score);
-- ``remediation_timeline.csv``: one row per check failure episode (first fail to first pass/not_applicable);
+- ``remediation_timeline.csv``: one row per check failure episode (first fail to pass/not_applicable/stop);
 - ``control_mapping.csv``: which SOC 2, CIS v8 and ISO 27001 controls each check gives evidence for (a static table,
   ``services/control_mapping.py``); ``failed_checks.csv`` carries the same controls per failing check;
 - ``members.csv`` and ``outside_collaborators.csv``: the org roster with role and 2FA status, and the
@@ -213,12 +213,25 @@ def _parse_utc(value: str | None) -> datetime | None:
     return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
 
 
-def _remediation_timeline(scans: list[dict], now: datetime) -> tuple[str, int]:
+def _as_utc(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+
+
+def _remediation_timeline(
+    scans: list[dict],
+    as_of: datetime,
+    *,
+    window_start_clipped: bool = False,
+) -> tuple[str, int]:
     """Derive one row per check failure episode from oldest to newest loaded scan."""
     open_episodes: dict[str, dict[str, object]] = {}
     episodes: list[dict[str, object]] = []
     # list_for_export returns scans newest-first; walk chronologically to pair failures with fixes.
-    for scan in reversed(scans):
+    chronological = list(reversed(scans))
+    last_idx = len(chronological) - 1
+    for idx, scan in enumerate(chronological):
         scanned_at = scan.get("created_at") or ""
         for check in scan.get("checks", []):
             raw_id = check.get("id")
@@ -231,25 +244,46 @@ def _remediation_timeline(scans: list[dict], now: datetime) -> tuple[str, int]:
                 if check_id not in open_episodes:
                     episode: dict[str, object] = {
                         "check_id": check_id,
+                        "status": "open",
                         "first_failed_scan_at": scanned_at,
-                        "first_passing_scan_at": "",
+                        "closed_at": "",
+                        "last_seen_scan_at": scanned_at,
+                        "last_seen_idx": idx,
                         "waived": waived,
+                        "first_scan_in_window": idx == 0 and window_start_clipped,
                     }
                     open_episodes[check_id] = episode
                     episodes.append(episode)
                 else:
+                    open_episodes[check_id]["last_seen_scan_at"] = scanned_at
+                    open_episodes[check_id]["last_seen_idx"] = idx
                     open_episodes[check_id]["waived"] = waived
             elif status in ("pass", "not_applicable"):
                 episode = open_episodes.pop(check_id, None)
                 if episode is not None:
-                    episode["first_passing_scan_at"] = scanned_at
+                    episode["closed_at"] = scanned_at
+                    episode["last_seen_scan_at"] = scanned_at
+                    episode["last_seen_idx"] = idx
+                    episode["status"] = "passed" if status == "pass" else "not_applicable"
+            elif check_id in open_episodes:
+                # Transient errors (or other non-closing states) keep the episode open and evaluated.
+                open_episodes[check_id]["last_seen_scan_at"] = scanned_at
+                open_episodes[check_id]["last_seen_idx"] = idx
+
+    for episode in open_episodes.values():
+        if int(episode["last_seen_idx"]) < last_idx:
+            episode["status"] = "no_longer_evaluated"
 
     rows: list[list[object]] = []
     for episode in episodes:
         start_ts = str(episode["first_failed_scan_at"])
-        end_ts = str(episode["first_passing_scan_at"])
+        closed_ts = str(episode["closed_at"])
+        last_seen_ts = str(episode["last_seen_scan_at"])
         start_dt = _parse_utc(start_ts)
-        end_dt = _parse_utc(end_ts) or now
+        if episode["status"] == "no_longer_evaluated":
+            end_dt = _parse_utc(last_seen_ts) or as_of
+        else:
+            end_dt = _parse_utc(closed_ts) or as_of
         days_open: object = (
             round(max((end_dt - start_dt).total_seconds() / 86400, 0.0), 2)
             if start_dt is not None
@@ -257,15 +291,27 @@ def _remediation_timeline(scans: list[dict], now: datetime) -> tuple[str, int]:
         )
         rows.append([
             episode["check_id"],
+            episode["status"],
             start_ts,
-            end_ts,
+            closed_ts,
+            last_seen_ts,
             days_open,
             episode["waived"],
+            episode["first_scan_in_window"],
         ])
 
     return (
         to_csv(
-            ["check_id", "first_failed_scan_at", "first_passing_scan_at", "days_open", "waived"],
+            [
+                "check_id",
+                "status",
+                "first_failed_scan_at",
+                "closed_at",
+                "last_seen_scan_at",
+                "days_open",
+                "waived",
+                "first_scan_in_window",
+            ],
             rows,
         ),
         len(rows),
@@ -293,7 +339,13 @@ def build_bundle(
     scans_truncated = len(scans) > SCAN_LIMIT
     scans = scans[:SCAN_LIMIT]
     history_csv, failed_csv, failing_rows, repos_truncated, unknown_rows = _scan_files(scans)
-    timeline_csv, timeline_rows = _remediation_timeline(scans, now)
+    until_utc = _as_utc(until)
+    timeline_as_of = min(until_utc, now) if until_utc is not None else now
+    timeline_csv, timeline_rows = _remediation_timeline(
+        scans,
+        timeline_as_of,
+        window_start_clipped=(since is not None) or scans_truncated,
+    )
     contents["scan_history.csv"] = history_csv
     contents["failed_checks.csv"] = failed_csv
     contents["remediation_timeline.csv"] = timeline_csv
@@ -386,9 +438,12 @@ def build_bundle(
         "when the date range and row limit include it.",
         "audit_log.csv lists the rows that existed when this export was generated; the export itself is "
         "recorded as an evidence.export row afterwards.",
-        "remediation_timeline.csv records one row per failure episode (first_failed_scan_at to "
-        "first_passing_scan_at, empty when still open); transient error scans keep an episode open, and "
-        "pass or not_applicable closes it.",
+        "remediation_timeline.csv records one row per failure episode derived from loaded scans in the exported "
+        "date range (first_failed_scan_at to closed_at, empty when open or no_longer_evaluated). Open episodes "
+        "age to min(until, generated_at); checks absent from later scans are marked no_longer_evaluated and stop "
+        "aging at last_seen_scan_at. When since is set or truncated is true, a check already failing earlier starts "
+        "at the earliest in-window scan (first_scan_in_window=true). waived reflects the last failing scan of the "
+        "episode; transient error scans keep an episode open, and pass or not_applicable closes it.",
     ]
     if unclassified:
         notes.append(
