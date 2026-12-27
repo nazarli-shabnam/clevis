@@ -6,6 +6,7 @@ import { useParams, useRouter } from "next/navigation"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { PageHeader } from "@/components/page-header"
 import { Button } from "@/components/ui/button"
+import { ConfirmDialog } from "@/components/ui/confirm-dialog"
 import { Warning, CheckCircle, CircleNotch } from "@phosphor-icons/react"
 import { api } from "@/lib/api/client"
 import { useAuth } from "@/lib/auth-context"
@@ -15,7 +16,7 @@ import type { InvitationPreview } from "@/lib/api/types"
 
 const INACTIVE_COPY: Record<Exclude<InvitationPreview["status"], "pending">, string> = {
   expired: "This invitation has expired. Ask an org admin to resend it.",
-  revoked: "This invitation was withdrawn by an org admin.",
+  revoked: "This invitation is no longer open: it was withdrawn or declined.",
   accepted: "This invitation has already been accepted.",
 }
 
@@ -44,6 +45,15 @@ export default function InviteAcceptPage() {
       setActiveScope({ kind: "org", login: accepted.org_login })
       router.push("/")
     },
+  })
+
+  const [confirmDecline, setConfirmDecline] = useState(false)
+  const decline = useMutation({
+    mutationFn: () => api.invitations.decline(token),
+    onSuccess: () => {
+      if (preview) removePendingInvitation(preview.org_login)
+    },
+    onSettled: () => setConfirmDecline(false),
   })
 
   // Known before accepting, so someone signed in with another address is told now rather than by a 403.
@@ -89,6 +99,15 @@ export default function InviteAcceptPage() {
               Back to Clevis
             </Link>
             </>
+          ) : decline.isSuccess ? (
+            <>
+              <p role="status" className="text-sm text-muted-foreground">
+                You declined the invitation to join {preview.org_login}.
+              </p>
+              <Link href="/" className="text-sm text-primary hover:underline">
+                Back to Clevis
+              </Link>
+            </>
           ) : preview.status !== "pending" ? (
             <>
               <p className="text-sm text-muted-foreground">{INACTIVE_COPY[preview.status]}</p>
@@ -127,9 +146,32 @@ export default function InviteAcceptPage() {
                   <CheckCircle className="size-3.5" /> Joined {preview.org_login} — redirecting…
                 </p>
               ) : (
-                <Button onClick={() => accept.mutate()} disabled={accept.isPending}>
-                  {accept.isPending ? "Joining…" : "Accept invitation"}
-                </Button>
+                <div className="flex flex-col gap-2">
+                  <Button onClick={() => accept.mutate()} disabled={accept.isPending || decline.isPending}>
+                    {accept.isPending ? "Joining…" : "Accept invitation"}
+                  </Button>
+                  {!wrongAccount && (
+                    <Button
+                      variant="outline"
+                      onClick={() => setConfirmDecline(true)}
+                      disabled={accept.isPending || decline.isPending}
+                    >
+                      Decline
+                    </Button>
+                  )}
+                  {decline.isError && (
+                    <p role="alert" className="text-xs text-destructive">{decline.error.message}</p>
+                  )}
+                  <ConfirmDialog
+                    open={confirmDecline}
+                    onOpenChange={setConfirmDecline}
+                    title={`Decline the invitation to ${preview.org_login}?`}
+                    description="The link stops working. An org admin can invite you again."
+                    confirmLabel="Decline invitation"
+                    pending={decline.isPending}
+                    onConfirm={() => decline.mutate()}
+                  />
+                </div>
               )}
               {user && !accept.isSuccess && (
                 <p className={wrongAccount ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>

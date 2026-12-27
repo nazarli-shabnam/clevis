@@ -137,6 +137,14 @@ describe("openActivityStream() 401 handling (#904)", () => {
 describe("error codes", () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  it("posts a decline to the invitation's token", async () => {
+    stubOkJson({});
+    await api.invitations.decline("tok");
+    const [url, init] = (fetch as ReturnType<typeof vi.fn>).mock.calls[0];
+    expect(url).toContain("/invitations/tok/decline");
+    expect(init.method).toBe("POST");
+  });
+
   it("exposes a machine-readable `code` from the error body on the thrown error", async () => {
     vi.stubGlobal(
       "fetch",

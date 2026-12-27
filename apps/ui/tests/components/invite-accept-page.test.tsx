@@ -11,6 +11,7 @@ vi.mock("next/navigation", () => ({
 
 const previewMock = vi.fn();
 const acceptMock = vi.fn();
+const declineMock = vi.fn();
 const resendVerificationMock = vi.fn();
 const unverifiedError = () =>
   Object.assign(new Error("Verify your email before accepting this invitation"), { code: "email_unverified" });
@@ -20,6 +21,7 @@ vi.mock("@/lib/api/client", () => ({
     invitations: {
       preview: (...args: unknown[]) => previewMock(...args),
       accept: (...args: unknown[]) => acceptMock(...args),
+      decline: (...args: unknown[]) => declineMock(...args),
     },
     auth: {
       resendVerification: (...args: unknown[]) => resendVerificationMock(...args),
@@ -335,5 +337,42 @@ describe("InviteAcceptPage", () => {
     fireEvent.click(await screen.findByRole("button", { name: /accept invitation/i }));
 
     await waitFor(() => expect(screen.getByTestId("pending-orgs")).toHaveTextContent(/^globex$/));
+  });
+});
+
+describe("InviteAcceptPage decline (#2138)", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    previewMock.mockReset();
+    declineMock.mockReset();
+    previewMock.mockResolvedValue({ org_login: "acme", status: "pending" });
+    localStorage.setItem(TOKEN_KEY, makeJwt());
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve(jsonResponse({ id: 1, email: "user@example.com", name: null, is_workspace_admin: false }))),
+    );
+  });
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it("asks first, then says the invitation was declined", async () => {
+    declineMock.mockResolvedValue(undefined);
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Decline" }));
+    expect(declineMock).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByRole("button", { name: "Decline invitation" }));
+    expect(await screen.findByText(/You declined the invitation to join acme/)).toBeInTheDocument();
+    expect(declineMock).toHaveBeenCalledWith("abc123");
+    expect(screen.queryByRole("button", { name: /accept invitation/i })).not.toBeInTheDocument();
+  });
+
+  it("shows why declining failed", async () => {
+    declineMock.mockRejectedValue(new Error("Invitation is no longer pending"));
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Decline" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Decline invitation" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Invitation is no longer pending");
   });
 });
