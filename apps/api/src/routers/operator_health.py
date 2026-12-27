@@ -23,6 +23,7 @@ from src.core.db import get_db, set_session_tenant
 from src.core.redis_client import get_redis_client
 from src.core.config import settings
 from src.routers.internal_jobs import bearer_matches
+from src.services.background_loop_health import loop_health
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/internal", tags=["internal"])
@@ -84,6 +85,22 @@ def _db_lines(db: Session) -> list[str]:
         f"clevis_webhook_deliveries_oldest_backlog_age_seconds {max(0.0, now - float(oldest_backlog)) if oldest_backlog else 0}",
     ]
     return lines
+
+
+def _loop_lines(db: Session) -> list[str]:
+    stale = [
+        "# HELP clevis_background_loop_stale Whether the last tick is overdue.",
+        "# TYPE clevis_background_loop_stale gauge",
+    ]
+    failing = [
+        "# HELP clevis_background_loop_failing Whether the latest tick failed.",
+        "# TYPE clevis_background_loop_failing gauge",
+    ]
+    for row, overdue in loop_health(db):
+        label = row.label.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+        stale.append(f'clevis_background_loop_stale{{loop="{label}"}} {int(overdue)}')
+        failing.append(f'clevis_background_loop_failing{{loop="{label}"}} {int(row.last_error is not None)}')
+    return stale + failing
 
 
 def _org_lines(db: Session) -> list[str]:
@@ -169,5 +186,5 @@ def _redis_lines() -> list[str]:
 @router.get("/metrics", response_class=Response)
 def metrics(authorization: str | None = Header(default=None), db: Session = Depends(get_db)) -> Response:
     _authorize(authorization, db)
-    body = "\n".join(_db_lines(db) + _org_lines(db) + _redis_lines()) + "\n"
+    body = "\n".join(_db_lines(db) + _loop_lines(db) + _org_lines(db) + _redis_lines()) + "\n"
     return Response(content=body, media_type="text/plain; version=0.0.4; charset=utf-8")
