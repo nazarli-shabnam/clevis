@@ -1361,3 +1361,59 @@ def test_a_late_suspend_delivery_does_not_override_what_github_says_now(db, webh
         assert _post(webhook_client, "installation", _delivery("suspend", "1")).status_code == 200
     assert installation_repo.list_for_org(db, org_id=org.id)[0].suspended_at is None
     assert titles() == []
+
+
+def test_suspension_events_that_cannot_be_applied_are_harmless(webhook_client):
+    assert _post(webhook_client, "installation", {"action": "suspend", "installation": {}}).status_code == 200
+    unknown = {"action": "suspend", "installation": {"id": 999999}}
+    assert _post(webhook_client, "installation", unknown).status_code == 200
+
+
+def test_a_failed_announcement_does_not_break_the_delivery(db, webhook_client):
+    _connected_admin_feed(db, 4242)
+    with patch("src.routers.webhooks.SessionLocal", side_effect=RuntimeError("no database")):
+        assert _post(webhook_client, "installation", _delivery("suspend", "1")).status_code == 200
+
+
+def test_the_app_access_item_can_be_dismissed_and_goes_once_it_no_longer_applies(db, webhook_client):
+    org, titles = _connected_admin_feed(db, 4242)
+    _post(webhook_client, "installation", _delivery("suspend", "1"))
+    app = FastAPI()
+    app.include_router(notifications_router)
+    app.dependency_overrides[get_db] = lambda: db
+    admin = db.query(User).filter(User.email == "admin@suspended.test").one()
+    app.dependency_overrides[require_auth] = lambda: UserOut(
+        id=admin.id, email=admin.email, name=None, is_workspace_admin=False
+    )
+    client = TestClient(app)
+    items = client.get("/orgs/suspended-org/notifications").json()["items"]
+    item = next(i["id"] for i in items if i["kind"] == "app_access")
+    assert client.post(f"/orgs/suspended-org/notifications/{item}/dismiss").status_code == 204
+    assert next(i for i in client.get("/orgs/suspended-org/notifications").json()["items"] if i["id"] == item)["read"]
+
+    # The state was corrected without an unsuspend row: the suspended row alone is not enough for an item.
+    install = installation_repo.list_for_org(db, org_id=org.id)[0]
+    install.suspended_at = None
+    db.commit()
+    assert titles() == []
+
+    # An uninstall followed by a reconnect leaves nothing to tell.
+    _post(webhook_client, "installation", _delivery("deleted", "2"))
+    installation_repo.create(
+        db, account_login="suspended-org", account_type="Organization", auth_mode="app",
+        installation_id=4243, org_id=org.id,
+    )
+    assert titles() == []
+
+
+def test_a_permissions_sync_corrects_the_recorded_suspension(db):
+    from src.routers.installations import _sync_suspension
+
+    org = org_repo.get_or_create(db, github_login="acme")
+    installation_repo.create(
+        db, account_login="acme", account_type="Organization", auth_mode="app", installation_id=42, org_id=org.id
+    )
+    _sync_suspension(db, 42, {"suspended_at": "2026-12-01T00:00:00Z"}, "system:test")
+    assert installation_repo.list_for_org(db, org_id=org.id)[0].suspended_at is not None
+    _sync_suspension(db, 42, {"suspended_at": None}, "system:test")
+    assert installation_repo.list_for_org(db, org_id=org.id)[0].suspended_at is None
