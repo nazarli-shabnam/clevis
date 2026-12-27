@@ -165,3 +165,27 @@ def test_the_preview_counts_what_would_be_deleted_and_writes_nothing(db):
     assert github.deleted == []
     assert token.call_args.kwargs["client_token"] is None and token.call_args.kwargs["allow_client_token"] is False
     assert db.execute(text("SELECT COUNT(*) FROM audit_logs")).scalar() == 0
+
+
+def test_the_preview_reports_a_missing_installation_and_a_github_error(db):
+    org = org_repo.get_or_create(db, github_login="acme")
+    admin = _user(db, "preview-errors@e.com")
+    org_membership_repo.get_or_create(db, org_id=org.id, user_id=admin.id, role="admin")
+    app = FastAPI()
+    app.include_router(schedules_router)
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[require_auth] = lambda: admin
+    db.execute(text(f"SET app.user_id = {admin.id}"))
+    client = TestClient(app)
+    url = "/orgs/acme/repos/acme/api/automation/stale-cache-clear/preview"
+
+    missing = client.get(url)
+    assert missing.status_code == 400 and "personal access token" not in missing.json()["detail"]
+
+    github = MagicMock()
+    github.request.side_effect = httpx.RequestError("down", request=MagicMock())
+    with (
+        patch("src.routers.automation_schedules.resolve_org_token", return_value="itok"),
+        patch("src.routers.automation_schedules.GitHubClient", return_value=github),
+    ):
+        assert client.get(url).status_code == 503
