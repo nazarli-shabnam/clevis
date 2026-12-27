@@ -201,7 +201,7 @@ pytest -q                                    # all tests from repo root
 pytest -q apps/api/tests/test_health.py     # single file
 ```
 
-The suite needs a Postgres and a Redis that the host can reach, and a migrated database (`cd apps/api && alembic upgrade head` before the first run). Neither Compose service publishes a port; for Redis run a throwaway one (the tests flush it) and set `REDIS_URL=redis://127.0.0.1:6379/0`:
+The suite needs a Postgres and a Redis that the host can reach, and a migrated database (`cd apps/api && alembic upgrade head` before the first run). Neither Compose service publishes a port; `CONTRIBUTING.md` (set-up step 4) has the command for a throwaway Postgres and its `DATABASE_URL`. For Redis run a throwaway one (the tests flush it) and set `REDIS_URL=redis://127.0.0.1:6379/0`:
 
 ```bash
 docker run --rm -d --name clevis-test-redis -p 127.0.0.1:6379:6379 redis:8-alpine
