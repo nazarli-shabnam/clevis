@@ -191,6 +191,15 @@ def _retry_delay(value: str | None) -> float:
     return 0.25
 
 
+async def _wait_for_retry(delay: float) -> bool:
+    """Reserve one HTTP timeout for the next attempt, even if the scheduler wakes us late."""
+    deadline = anyio.current_effective_deadline()
+    if delay + _TIMEOUT_SECONDS >= deadline - anyio.current_time():
+        return False
+    await anyio.sleep(delay)
+    return _TIMEOUT_SECONDS < deadline - anyio.current_time()
+
+
 async def _post_async(url: str, ip: str, body: bytes, headers: dict) -> tuple[int, bool]:
     """POST to the validated `ip` instead of re-resolving the hostname, closing the DNS-rebinding
     window between validation and connect. TLS still verifies the certificate against the hostname
@@ -223,14 +232,13 @@ async def _post_async(url: str, ip: str, body: bytes, headers: dict) -> tuple[in
                     if retried or not (status == 429 or 500 <= status < 600):
                         return status, resp.is_success
                     delay = _retry_delay(resp.headers.get("Retry-After"))
-                    if delay >= anyio.current_effective_deadline() - anyio.current_time():
-                        return status, False
             except httpx.TimeoutException:
-                delay = _retry_delay(None)
-                if retried or delay >= anyio.current_effective_deadline() - anyio.current_time():
+                if retried or not await _wait_for_retry(_retry_delay(None)):
                     raise
+            else:
+                if not await _wait_for_retry(delay):
+                    return status, False
             retried = True
-            await anyio.sleep(delay)
 
 
 def _post(url: str, ip: str, body: bytes, headers: dict, deadline: float | None = None) -> tuple[int, bool]:

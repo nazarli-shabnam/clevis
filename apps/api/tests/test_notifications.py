@@ -206,7 +206,7 @@ def test_transient_post_attempts_are_bounded(first):
     assert stream.call_count == 2
 
 
-@pytest.mark.parametrize(("budget", "attempts"), [(1, 2), (0.1, 1)])
+@pytest.mark.parametrize(("budget", "attempts"), [(10, 2), (1, 1), (0.1, 1)])
 def test_post_repeated_timeout_respects_remaining_delivery_budget(budget, attempts):
     cm = _client_cm(200)
     stream = cm.__aenter__.return_value.stream
@@ -219,6 +219,35 @@ def test_post_repeated_timeout_respects_remaining_delivery_budget(budget, attemp
         notifications._post(HOOK, "8.8.8.8", b"{}", {}, deadline=budget)
     assert stream.call_count == attempts
     assert sleep.await_count == attempts - 1
+
+
+@pytest.mark.parametrize("code", [429, 503])
+def test_post_skips_retry_when_delay_leaves_too_little_request_time(code):
+    cm = _client_cm(code)
+    stream = cm.__aenter__.return_value.stream
+    stream.return_value.__aenter__.return_value = httpx.Response(code, headers={"Retry-After": "14"})
+    with (
+        patch("src.services.notifications.httpx.AsyncClient", return_value=cm),
+        patch("src.services.notifications.anyio.sleep", new_callable=AsyncMock) as sleep,
+    ):
+        assert notifications._post(HOOK, "8.8.8.8", b"{}", {}, deadline=15) == (code, False)
+    sleep.assert_not_awaited()
+    assert stream.call_count == 1
+
+
+@pytest.mark.parametrize(("remaining", "sleeps"), [(5.25, 0), (10, 1)])
+def test_post_rechecks_request_time_after_backoff(remaining, sleeps):
+    cm = _client_cm(503)
+    stream = cm.__aenter__.return_value.stream
+    with (
+        patch("src.services.notifications.httpx.AsyncClient", return_value=cm),
+        patch("src.services.notifications.anyio.sleep", new_callable=AsyncMock) as sleep,
+        patch("src.services.notifications.anyio.current_effective_deadline", return_value=remaining),
+        patch("src.services.notifications.anyio.current_time", side_effect=[0, remaining - 5]),
+    ):
+        assert notifications._post(HOOK, "8.8.8.8", b"{}", {}) == (503, False)
+    assert sleep.await_count == sleeps
+    assert stream.call_count == 1
 
 
 @pytest.mark.parametrize("code", [302, 400, 401, 403, 404, 422, 429, 503])
