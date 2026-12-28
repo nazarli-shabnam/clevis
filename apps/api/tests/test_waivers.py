@@ -721,7 +721,7 @@ def test_simultaneous_waivers_share_one_score_drop_in_feed_and_alert(db, world):
     assert message.count("50 points") == 1
     assert {item["waiver_id"] for item in data["waivers"]} == {first.id, second.id}
     assert "Shared expiries count once" in message
-    assert all(item["score_drop"] == 50 for item in data["waivers"])
+    assert sorted(item["score_drop"] for item in data["waivers"]) == [0, 50]
     assert len(titles) == 2 and all("shared score impact -50" in title for title in titles)
 
 
@@ -741,6 +741,8 @@ def test_shared_expiry_batch_can_still_be_resent(db, world):
         run_waiver_expiry_sweep(db)
     message, data = notify.call_args.args[4:6]
     assert len(data["waivers"]) == 17
+    assert sum(bool(item.get("score_drop_shared")) for item in data["waivers"]) == 1
+    assert sum(item["score_drop"] for item in data["waivers"]) == 50
     assert message.count("50 points") == 1
     dest = SimpleNamespace(id=1, kind="webhook")
     payload = notifications.sent_payload(dest, "waiver_expiring", False, "timeout", message, data)

@@ -574,17 +574,27 @@ def notify_waiver_expiring(
     # The waivers entered different windows, so only the earliest deadline is stated for a group.
     many = len(expiring) != 1
     deadline = f"within {soonest} day{'s' if soonest != 1 else ''}"
-    # Waivers expiring together on the same check describe one loss of coverage.
-    drops = {(e["check_id"], e["expires_at"]): e["score_drop"] for e in expiring if e.get("score_drop")}
-    drop = sum(drops.values())
-    cost = f" Together they add about {drop} point{'s' if drop != 1 else ''} to the score." if drop and many else (
-        f" It adds {drop} point{'s' if drop != 1 else ''} to the score." if drop else ""
-    )
-    if any(e.get("score_drop_shared") for e in expiring):
-        # Explain shared impact once. Repeating the audit marker on each delivery
-        # row can push a replayable batch over sent_payload's storage limit.
+    shared = any(e.get("score_drop_shared") for e in expiring)
+    if shared:
+        # Attribute each shared loss once in the webhook as well as the text.
+        # Keep the marker only on the contributing row to bound replay size.
+        expiring = [e.copy() for e in expiring]
+        seen = set()
+        for entry in expiring:
+            if not entry.get("score_drop_shared"):
+                continue
+            key = (entry["check_id"], entry["expires_at"])
+            if key in seen:
+                entry["score_drop"] = 0
+                del entry["score_drop_shared"]
+            seen.add(key)
+    drop = sum(e.get("score_drop") or 0 for e in expiring)
+    if shared:
         cost = f" Shared expiries count once toward an estimated {drop} point{'s' if drop != 1 else ''}."
-        expiring = [{k: v for k, v in e.items() if k != "score_drop_shared"} for e in expiring]
+    else:
+        cost = f" Together they add about {drop} point{'s' if drop != 1 else ''} to the score." if drop and many else (
+            f" It adds {drop} point{'s' if drop != 1 else ''} to the score." if drop else ""
+        )
     text = (
         f"Clevis: {len(expiring)} check waiver{'s' if many else ''} for {org_login} "
         f"{'expire soon, the earliest ' + deadline if many else 'expires ' + deadline} ({names}). "
