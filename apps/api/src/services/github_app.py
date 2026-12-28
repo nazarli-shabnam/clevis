@@ -425,16 +425,6 @@ def _fresh_cached_slug(app: tuple[str | None, str | None]) -> tuple[str | None, 
     return cached[1], cached[2]
 
 
-def get_app_slug() -> str | None:
-    """The App's public slug, or None. See ``get_app_slug_status``."""
-    return get_app_slug_status()[0]
-
-
-def get_app_slug_status() -> tuple[str | None, bool]:
-    """``(slug, rejected)``: ``get_app_slug_state`` without the in-progress flag."""
-    return get_app_slug_state()[:2]
-
-
 def get_app_slug_state() -> tuple[str | None, bool, bool]:
     """``(slug, rejected, checking)`` from one lookup; ``checking`` is whether this answer is about to be rechecked. The slug is ``GITHUB_APP_SLUG`` (or the stored one), else asked from
     GitHub with the App JWT; ``rejected`` is whether GitHub no longer accepts the App.
@@ -471,7 +461,7 @@ def get_app_slug_state() -> tuple[str | None, bool, bool]:
 
 
 def _recheck_slug(app: tuple[str, str], configured_slug: str) -> None:
-    """Background half of ``get_app_slug_status``; releases the lookup lock its caller took."""
+    """Background half of ``get_app_slug_state``; releases the lookup lock its caller took."""
     try:
         if _fresh_cached_slug(app) is None:
             _look_up_slug(app, configured_slug)

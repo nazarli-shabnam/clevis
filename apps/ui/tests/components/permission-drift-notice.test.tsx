@@ -337,6 +337,29 @@ describe("PermissionDriftNotice", () => {
     await waitFor(() => expect(link).toHaveAttribute("href", expect.stringContaining("/organizations/acme/settings/apps/clevis/permissions")))
   })
 
+  it("offers no App permissions link once GitHub rejects the App", async () => {
+    signInAs(true)
+    const blocked = install({
+      blocked_features: [
+        { feature: "stale_pr_nudges", label: "Stale pull-request nudges", missing: { pull_requests: "write" } },
+      ],
+    })
+    const fetchMock = vi.fn(async (url: string) => {
+      const path = String(url)
+      const body = path.endsWith("/auth/setup-required")
+        ? { github_app_rejected: true }
+        : path.endsWith("/github-app")
+          ? { slug: "clevis" }
+          : blocked
+      return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } })
+    })
+    vi.stubGlobal("fetch", fetchMock)
+    render(<PermissionDriftNotice install={blocked} />)
+    fireEvent.click(screen.getByRole("button", { name: /i approved it/i }))
+    expect(await screen.findByText(/still reports these permissions as missing/i)).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByRole("link", { name: /open app permissions/i })).not.toBeInTheDocument())
+  })
+
   it("tells a non-workspace-admin to ask their workspace admin, with no App link", async () => {
     signInAs(false)
     vi.stubGlobal(
