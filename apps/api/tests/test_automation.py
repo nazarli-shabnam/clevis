@@ -797,3 +797,26 @@ def test_bulk_dispatch_still_attempts_actions_when_contents_read_is_denied(db, a
     assert resp.status_code == 200
     assert [r["status"] for r in resp.json()["results"]] == ["dispatched", "skipped"]
     assert [c.args[0] for c in request.call_args_list] == ["GET", "GET", "POST", "GET"]
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.parametrize("unavailable", [{"encoding": "none", "content": ""}, {"size": 42}, {"size": 42, "content": ""}])
+def test_bulk_dispatch_distinguishes_unavailable_contents_from_an_empty_file(db, acme_org, dry_run, unavailable):
+    client = _org_client(db, acme_org["admin"].id, email=acme_org["admin"].email)
+    empty = {"encoding": "base64", "size": 0, "content": ""}
+    with patch("src.routers.automation.GitHubClient") as github:
+        request = github.return_value.request
+        request.side_effect = [_WORKFLOWS_3, unavailable, *([] if dry_run else [{}]), empty]
+        resp = client.post(
+            "/orgs/acme/repos/acme/demo/workflows/dispatch-all",
+            json={"token": "ghp_testtoken123456789012345678901234", "ref": "main", "dry_run": dry_run},
+        )
+    assert resp.status_code == 200
+    unreadable, blank = resp.json()["results"]
+    if dry_run:
+        assert unreadable["status"] == "failed" and unreadable["message"] == "workflow file could not be read"
+    else:
+        assert unreadable["status"] == "dispatched"
+    assert blank["status"] == "skipped" and blank["message"] == "No workflow_dispatch trigger"
+    posts = [c.args[1] for c in request.call_args_list if c.args[0] == "POST"]
+    assert posts == ([] if dry_run else ["/repos/acme/demo/actions/workflows/1/dispatches"])

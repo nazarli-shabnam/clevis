@@ -200,8 +200,13 @@ def _dispatch_skip_reason(client: GitHubClient, owner: str, repo: str, path: str
     blob = client.request("GET", f"/repos/{owner}/{repo}/contents/{quote_path(path)}", params={"ref": ref})
     if not isinstance(blob, dict):  # a directory on this ref comes back as a list
         raise ValueError("workflow file could not be read")
+    # The Contents API can return metadata without the file bytes. Only a
+    # genuinely empty file is evidence that there is no dispatch trigger.
+    content = blob.get("content")
+    if blob.get("encoding") == "none" or not isinstance(content, str) or (not content and blob.get("size") != 0):
+        raise ValueError("workflow file could not be read")
     try:
-        doc = yaml.safe_load(base64.b64decode(blob.get("content", "")).decode("utf-8"))
+        doc = yaml.safe_load(base64.b64decode(content).decode("utf-8"))
     except (binascii.Error, UnicodeDecodeError, yaml.YAMLError) as exc:
         raise ValueError("workflow file could not be read") from exc
     # YAML 1.1 reads a bare `on:` key as the boolean True.
