@@ -5,6 +5,8 @@ Contents (all scoped to one org's tenant, over an optional date range):
   (with any waiver that excluded it from the score);
 - ``control_mapping.csv``: which SOC 2, CIS v8 and ISO 27001 controls each check gives evidence for (a static table,
   ``services/control_mapping.py``); ``failed_checks.csv`` carries the same controls per failing check;
+- ``open_alerts_sla.csv``: per repo and kind (Dependabot, code scanning), the open critical and high alerts Clevis
+  has stored, the oldest one's age and how many are past their SLA window, with the windows in force at export time;
 - ``members.csv`` and ``outside_collaborators.csv``: the org roster with role and 2FA status, and the
   repository access held by outside collaborators;
 - ``waivers.csv``: the waiver (accepted-risk) register as it stands, whether or not a waiver currently masks a
@@ -43,13 +45,14 @@ from sqlalchemy.orm import Session
 
 from src.core.path_params import REPO_NAME_RE
 from src.core.version import VERSION
-from src.core.db import OrgMember, OrgMembershipSyncCursor, RepoCollaborator
+from src.core.db import OrgMember, OrgMembershipSyncCursor, RepoCollaborator, SecurityAlert
 from src.repositories import audit_repo, scan_results_repo, waiver_repo
-from src.services import control_mapping
+from src.services import control_mapping, dependabot_burndown
 
 SCAN_LIMIT = 5000
 AUDIT_LIMIT = 10000
 ROSTER_LIMIT = 10000
+ALERT_REPO_LIMIT = 10000
 
 _FORMULA_PREFIX = re.compile(r"^[=+\-@\t\r]")
 _PLAIN_NUMBER = re.compile(r"^-?\d+(\.\d+)?$")
@@ -213,6 +216,24 @@ def _scan_files(scans: list[dict]) -> tuple[str, str, int, bool, int]:
     )
 
 
+def _open_alert_rows(alerts: list, now: datetime, sla: dict[str, dict[str, int | None]]) -> list[list[object]]:
+    """One row per (kind, repo) with open critical/high alerts; counts and breaches as the burn-down page has them."""
+    rows: list[list[object]] = []
+    for kind, windows in sla.items():
+        of_kind = [a for a in alerts if a.kind == kind]
+        # by_repo's own "oldest" prefers a breaching alert (it is a link target), so it can be younger than the oldest.
+        opened: dict[str, datetime] = {}
+        for a in of_kind:
+            opened[a.repo] = min(a.created_at, opened.get(a.repo, a.created_at))
+        for r in dependabot_burndown.by_repo(of_kind, now, windows):
+            age = max((now - opened[r["repo"]]).total_seconds() / 86400, 0.0)
+            rows.append([
+                r["repo"], kind, r["open"]["critical"], r["open"]["high"], round(age, 1), r["breaches"],
+                windows["critical"], windows["high"],
+            ])
+    return rows
+
+
 def build_bundle(
     db: Session,
     *,
@@ -252,6 +273,29 @@ def build_bundle(
     ]
     contents["control_mapping.csv"] = to_csv(["check_id", "framework", "control_id", "control_name"], mapping_rows)
     files["control_mapping.csv"] = {"rows": len(mapping_rows), "truncated": False}
+
+    # The alert table keeps the current state only, so like the roster this ignores the date range.
+    sla = dependabot_burndown.sla_by_kind()
+    alerts = (
+        db.query(SecurityAlert.repo, SecurityAlert.number, SecurityAlert.kind, SecurityAlert.state,
+                 SecurityAlert.severity, SecurityAlert.created_at)
+        .filter(
+            SecurityAlert.tenant_id == tenant_id,
+            SecurityAlert.kind.in_(dependabot_burndown.KINDS),
+            SecurityAlert.state == "open",
+            SecurityAlert.severity.in_(tuple(dependabot_burndown.SLA_DEFAULTS)),
+        )
+        .all()
+    )
+    alert_rows = _open_alert_rows(alerts, now, sla)
+    alerts_truncated = len(alert_rows) > ALERT_REPO_LIMIT
+    alert_rows = alert_rows[:ALERT_REPO_LIMIT]
+    contents["open_alerts_sla.csv"] = to_csv(
+        ["repo", "kind", "open_critical", "open_high", "oldest_open_age_days", "sla_breaches",
+         "sla_critical_days", "sla_high_days"],
+        alert_rows,
+    )
+    files["open_alerts_sla.csv"] = {"rows": len(alert_rows), "truncated": alerts_truncated}
 
     members = (
         db.query(OrgMember).filter(OrgMember.tenant_id == tenant_id).order_by(OrgMember.login).limit(ROSTER_LIMIT + 1).all()
@@ -317,6 +361,10 @@ def build_bundle(
         "control_mapping.csv is Clevis's static, indicative mapping of checks to SOC 2 (2017 TSC), CIS Controls v8 and "
         "ISO/IEC 27001:2022 Annex A controls: evidence toward a control, not proof that it is met. Checks with no "
         "clear counterpart are not listed.",
+        "open_alerts_sla.csv is a snapshot at generated_at, regardless of the date range, of the open critical and high "
+        "Dependabot and code scanning alerts Clevis has stored (GitHub webhooks plus a periodic sync). A repository that "
+        "is not listed has no such alert on record, which is not proof that it has none on GitHub. Ages count from when "
+        "GitHub opened the alert; alert_sla_days holds the windows, in days, that breaches were measured against.",
         "members.csv and outside_collaborators.csv are Clevis's ingested copy (GitHub webhooks plus the "
         "membership reconciliation poll), not a live GitHub read; see roster_last_synced_at.",
         "two_factor_enabled is empty when the reconciliation poll has not read it yet (unknown, not off).",
@@ -343,6 +391,7 @@ def build_bundle(
         "range": {"since": _iso(since) or None, "until": _iso(until) or None},
         "clevis_version": VERSION,
         "roster_last_synced_at": _iso(cursor.last_synced_at) if cursor and cursor.last_synced_at else None,
+        "alert_sla_days": sla,
         "truncated": any(f["truncated"] for f in files.values()),
         "files": files,
         "sha256": hashes,
