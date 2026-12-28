@@ -201,6 +201,7 @@ class VerificationPendingResponse(BaseModel):
 
     verification_required: bool = True
     email: str
+    email_sent: bool
 
 
 class MeResponse(BaseModel):
@@ -415,7 +416,7 @@ def register(body: RegisterRequest, request: Request, db: Session = Depends(get_
     if email_verification_required(db):
         # No session: the address is not proven yet, and the domain list (or the verification email) is only
         # worth anything if the account is unusable until the mailbox owner follows the emailed link.
-        return {"verification_required": True, "email": user.email}
+        return {"verification_required": True, "email": user.email, "email_sent": smtp_configured()}
     token = start_session(db, request, user)
     auth_audit.record(db, user, "auth.login", request=request, extra={"method": "register"})
     return {
@@ -978,7 +979,8 @@ def login(body: LoginRequest, request: Request, background: BackgroundTasks, db:
         raise HTTPException(status_code=401, detail="Invalid credentials")
     if not user.email_verified and email_verification_required(db):
         # Only reached with the right password, so this tells nobody anything they could not already do.
-        raise HTTPException(status_code=403, detail="Verify your email first: follow the link we sent you")
+        next_step = "follow the link we sent you" if smtp_configured() else "ask a workspace admin to verify your account"
+        raise HTTPException(status_code=403, detail=f"Verify your email first: {next_step}")
     if user.totp_enabled_at is not None:
         # Only reached with the right password. A password reset or email change never gets around this: both
         # leave the second factor in place and neither starts a session.

@@ -105,7 +105,7 @@ describe("RegisterPage", () => {
 
   it("shows a check-your-inbox notice and starts no session when verification is required", async () => {
     setupRequiredMock.mockResolvedValue({ setup_required: false, registration_enabled: true, github_oauth_enabled: false });
-    registerMock.mockResolvedValue({ verification_required: true, email: "ann@corp.example" });
+    registerMock.mockResolvedValue({ verification_required: true, email: "ann@corp.example", email_sent: true });
     searchParams = new URLSearchParams();
     renderPage();
 
@@ -117,6 +117,15 @@ describe("RegisterPage", () => {
     expect(await screen.findByText(/verification link to ann@corp.example/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /create account/i })).not.toBeInTheDocument();
     expect(replace).not.toHaveBeenCalledWith("/");
+  });
+
+  it("asks for a workspace admin instead of claiming a link was sent when no email could go out (#2372)", async () => {
+    registerMock.mockResolvedValue({ verification_required: true, email: "new@example.com", email_sent: false });
+    renderPage();
+    await submitRegistration();
+
+    expect(await screen.findByText(/Ask a workspace admin to verify your account/)).toBeInTheDocument();
+    expect(screen.queryByText(/verification link/)).not.toBeInTheDocument();
   });
 
   it("renders inside a main landmark (public routes get no shell <main>)", () => {
