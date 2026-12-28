@@ -917,6 +917,7 @@ describe("SecurityPage", () => {
           total_checks: 2,
           failed_checks: 1,
           created_at: "2026-07-10T00:00:00Z",
+          excluded_repos: ["sandbox-1", "sandbox-2"],
           checks: [
             { id: "organization_members_mfa_required", title: "Org 2FA", severity: "high", status: "fail", scored: true },
             {
@@ -941,9 +942,9 @@ describe("SecurityPage", () => {
     expect(filename).toMatch(/^clevis-scan-history-acme-\d{4}-\d{2}-\d{2}\.csv$/);
     expect(mime).toBe("text/csv");
     expect(csv.split("\r\n")).toEqual([
-      "scanned_at,owner,score,total_checks,failed_checks,check_id,check_title,severity,status,scored,waived,waived_until,waived_reason,repos,repos_may_be_partial",
-      "2026-07-10T00:00:00Z,acme,70,2,1,organization_members_mfa_required,Org 2FA,high,fail,true,false,,,,false",
-      `2026-07-10T00:00:00Z,acme,70,2,1,branch_protection,Protected branches,medium,fail,false,true,2026-08-01T00:00:00Z,"'=pending, review","api; web",false`,
+      "scanned_at,owner,score,total_checks,failed_checks,check_id,check_title,severity,status,scored,waived,waived_until,waived_reason,repos,repos_may_be_partial,excluded_repos",
+      '2026-07-10T00:00:00Z,acme,70,2,1,organization_members_mfa_required,Org 2FA,high,fail,true,false,,,,false,"sandbox-1; sandbox-2"',
+      `2026-07-10T00:00:00Z,acme,70,2,1,branch_protection,Protected branches,medium,fail,false,true,2026-08-01T00:00:00Z,"'=pending, review","api; web",false,"sandbox-1; sandbox-2"`,
     ]);
   });
 
@@ -976,7 +977,7 @@ describe("SecurityPage", () => {
 
     await waitFor(() => expect(downloadTextFileMock).toHaveBeenCalled());
     const row = downloadTextFileMock.mock.calls[0][1].split("\r\n")[1];
-    expect(row).toBe(`2026-07-10T00:00:00Z,acme,70,1,1,branch_protection,Protected,high,fail,,false,,,"${value.repos.join("; ")}",${partial}`);
+    expect(row).toBe(`2026-07-10T00:00:00Z,acme,70,1,1,branch_protection,Protected,high,fail,,false,,,"${value.repos.join("; ")}",${partial},`);
   });
 
   it("passes the chosen date window to the export and tolerates entries without checks", async () => {
@@ -1006,7 +1007,7 @@ describe("SecurityPage", () => {
     const [, csv] = downloadTextFileMock.mock.calls[0];
     // One data row, all check columns empty.
     expect(csv.trim().split("\r\n")).toHaveLength(2);
-    expect(csv.split("\r\n")[1]).toBe("2026-07-10T00:00:00Z,acme,70,2,1,,,,,,,,,,");
+    expect(csv.split("\r\n")[1]).toBe("2026-07-10T00:00:00Z,acme,70,2,1,,,,,,,,,,,");
   });
 
   it("shows an inline error when the export request fails", async () => {

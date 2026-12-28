@@ -173,7 +173,8 @@ def _scan_files(scans: list[dict]) -> tuple[str, str, int, bool, int]:
         for check_id in control_mapping.CHECK_CONTROLS
     }
     for s in scans:
-        history.append([s["id"], s["created_at"], s["owner"], s["score"], s["total_checks"], s["failed_checks"]])
+        history.append([s["id"], s["created_at"], s["owner"], s["score"], s["total_checks"], s["failed_checks"],
+                        "; ".join(s["excluded_repos"] or [])])
         for c in s["checks"]:
             if c.get("status") not in ("fail", "error"):
                 continue
@@ -201,7 +202,7 @@ def _scan_files(scans: list[dict]) -> tuple[str, str, int, bool, int]:
                 repos_truncated,
             ])
     return (
-        to_csv(["scan_id", "scanned_at", "owner", "score", "total_checks", "failed_checks"], history),
+        to_csv(["scan_id", "scanned_at", "owner", "score", "total_checks", "failed_checks", "excluded_repos"], history),
         to_csv(
             ["scan_id", "scanned_at", "check_id", "title", "severity", "status", "scored", "repos",
              "waived_until", "waived_owner", "waived_reason", "controls", "repos_truncated"],

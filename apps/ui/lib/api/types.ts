@@ -349,6 +349,8 @@ export interface LatestScanResponse {
   failed_checks: number
   scanned_at: string
   checks: CheckResult[]
+  /** Repositories this scan left out of scoring; null = stored before they were recorded. */
+  excluded_repos?: string[] | null
   /** Days after which the newest scan counts as stale (the instance's `stale_scan_days`). */
   stale_after_days?: number
 }
@@ -443,6 +445,7 @@ export interface ScanExportEntry extends ScanHistoryEntry {
   // Permissive on purpose: replays historical audit data that older runner
   // revisions may have stored with a slightly different shape.
   checks: Partial<ScanExportCheck>[]
+  excluded_repos?: string[] | null
 }
 
 export interface ScanExportResponse {

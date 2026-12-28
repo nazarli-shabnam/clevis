@@ -335,6 +335,7 @@ export default function SecurityPage() {
         { header: "waived_reason", value: ({ check }) => check?.waived?.reason ?? "" },
         { header: "repos", value: ({ repos }) => repos },
         { header: "repos_may_be_partial", value: ({ check, partial }) => check ? partial : "" },
+        { header: "excluded_repos", value: ({ scanRow }) => (scanRow.excluded_repos ?? []).join("; ") },
       ])
       const stamp = new Date().toISOString().slice(0, 10)
       downloadTextFile(`clevis-scan-history-${owner.trim()}-${stamp}.csv`, csv, "text/csv")

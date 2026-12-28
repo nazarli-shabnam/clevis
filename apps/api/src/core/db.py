@@ -654,6 +654,8 @@ class ScanResult(Base):
     total_checks: Mapped[int] = mapped_column(Integer, nullable=False)
     failed_checks: Mapped[int] = mapped_column(Integer, nullable=False)
     checks_json: Mapped[str] = mapped_column(Text, nullable=False)
+    # Repositories the org's scoring exclusions left out of this scan; NULL = unknown (stored before 0127).
+    excluded_repos: Mapped[list[str] | None] = mapped_column(ARRAY(Text), nullable=True)
     # Set for personal-endpoint scans only, to gate GET /me/analytics/history; org scans leave it null.
     scanned_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
