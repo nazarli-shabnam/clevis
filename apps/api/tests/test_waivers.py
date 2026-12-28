@@ -638,6 +638,24 @@ def test_updating_a_waiver_revoked_after_the_load_is_a_404_and_a_missing_one_bea
     assert admin.put("/orgs/acme-w/waivers/999999", json=_body(days=-1)).status_code == 404
 
 
+def test_waiver_added_after_an_unwaived_scan_does_not_predict_a_score_drop(db, world):
+    org = world["org"]
+    scan = _result({"id": BP, "status": "fail"}, {"id": MFA, "status": "pass"})
+    scan.update(score=50, total_checks=2, failed_checks=1)
+    scan_service.persist_scan(db, scan, tenant_id=org.tenant_id)
+    assert scan["score"] == 50
+    _waiver(db, org, BP, days=3)
+
+    admin = _client(db, world["users"]["admin"], notifications_router)
+    feed = admin.get("/orgs/acme-w/notifications").json()
+    [item] = [i for i in feed["items"] if i["kind"] == "waiver_expiring"]
+    with patch("src.services.waiver_expiry_sweep.notifications.notify_waiver_expiring") as notify:
+        run_waiver_expiry_sweep(db)
+    [alert] = notify.call_args.args[3]
+    assert alert["score_drop"] == 0
+    assert "score -" not in item["title"]
+
+
 def test_replacement_waiver_warns_of_its_own_expiry_without_a_rescan(db, world):
     org = world["org"]
     first = _waiver(db, org, BP, days=3)
@@ -681,7 +699,7 @@ def test_expiry_does_not_predict_a_drop_without_a_scored_baseline(db, world):
     waiver = _waiver(db, world["org"], BP, days=3)
     scan = _result({"id": BP, "status": "fail"})
     assert waiver_service.expiry_score_drop(scan, waiver, [waiver], score_hygiene=False) is None
-    # A waiver added after the scan leaves no scored checks immediately before expiry.
+    # A waiver added after the scan cannot change an unstamped failure.
     scan["score"] = 0
     assert waiver_service.expiry_score_drop(scan, waiver, [waiver], score_hygiene=False) == 0
 

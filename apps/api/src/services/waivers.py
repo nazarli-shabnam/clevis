@@ -248,8 +248,16 @@ def expiry_score_drop(
     before = [w for w in active if _aware(w.expires_at) >= expires_at]
     # Keep other checks fixed even when an unrelated waiver lapses at the same instant.
     after = [w for w in before if w.check_id != waiver.check_id or _aware(w.expires_at) > expires_at]
-    covered = tally(rescored(checks, score_hygiene=score_hygiene, waivers=before))[2]
-    expired = tally(rescored(checks, score_hygiene=score_hygiene, waivers=after))[2]
+    # Like refresh_lapsed, only revisit checks waived by the stored scan. A later
+    # waiver can replace that coverage but cannot change an unstamped check.
+    stamped, unchanged = [], []
+    for check in checks:
+        if isinstance(check.get("waived"), dict):
+            stamped.append(check)
+        else:
+            unchanged.append({**check, "scored": check.get("scored", not check.get("informational"))})
+    covered = tally(unchanged + rescored(stamped, score_hygiene=score_hygiene, waivers=before))[2]
+    expired = tally(unchanged + rescored(stamped, score_hygiene=score_hygiene, waivers=after))[2]
     if covered is None or expired is None:
         return 0
     return max(0, covered - expired)
