@@ -456,8 +456,13 @@ def test_an_email_change_moves_the_digest_and_email_alert_recipients(client, db,
     old = user.email
     org = _org_with(db, (user.id, "admin"))
     other = org_repo.get_or_create(db, github_login="unrelated")
-    org.digest_recipients = [old.upper(), "keep@example.com"]
+    # Each org row is only writable under its own tenant (CI runs the suite as clevis_api).
+    set_session_tenant(db, other.tenant_id)
     other.digest_recipients = [old]  # not their org: left alone
+    db.flush()
+    set_session_tenant(db, org.tenant_id)
+    org.digest_recipients = [old.upper(), "keep@example.com"]
+    db.flush()
     key = settings.job_secret_key.get_secret_value()
     set_session_tenant(db, org.tenant_id)
     destination = NotificationDestination(
@@ -487,11 +492,12 @@ def test_an_email_change_moves_the_digest_and_email_alert_recipients(client, db,
     assert response.status_code == 200, response.text
     set_session_tenant(db, org.tenant_id)
     db.refresh(org)
-    db.refresh(other)
     db.refresh(destination)
     assert org.digest_recipients == ["keep@example.com", "moved@example.com"]
-    assert other.digest_recipients == [old]
     assert json.loads(decrypt_job_token(destination.encrypted_url, key)) == ["moved@example.com"]
     assert [db.get(NotificationDestination, d.id).encrypted_url for d in others] == before
     (row,) = _rows(db, "notification.recipient_email_changed")
     assert row.tenant_id == org.tenant_id
+    set_session_tenant(db, other.tenant_id)
+    db.refresh(other)
+    assert other.digest_recipients == [old]
