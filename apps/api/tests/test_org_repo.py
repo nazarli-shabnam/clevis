@@ -8,8 +8,8 @@ from sqlalchemy.orm import Query
 
 from sqlalchemy import text
 from src.cli import release_org_login
-from src.core.db import AuditLog, ScanResult, Tenant, set_session_tenant, tenant_write
-from src.repositories import audit_repo, org_repo
+from src.core.db import AuditLog, Invitation, ScanResult, Tenant, User, set_session_tenant, tenant_write
+from src.repositories import audit_repo, invitation_repo, org_repo
 
 
 def test_creates_new_org(db):
@@ -318,3 +318,19 @@ def test_the_cli_reports_a_missing_org_and_bad_usage(db, monkeypatch):
     monkeypatch.setattr("src.core.db.SessionLocal", lambda: nullcontext(db))
     assert release_org_login.main(["x", "absent"]) == 1
     assert release_org_login.main(["x"]) == 2
+
+
+def test_releasing_a_long_login_stays_routable_and_closes_invitations(db):
+    admin = User(email="rel-admin@e.com", password_hash="x")
+    db.add(admin)
+    db.commit()
+    org = org_repo.get_or_create(db, github_login="a" * 39, github_org_id=900)
+    invitation_repo.create(db, org_id=org.id, email="late@e.com", invited_by_user_id=admin.id)
+
+    released = org_repo.release_login(db, org)
+
+    assert len(released) == 39 and released.endswith(f"_released_{org.id}")
+    db.refresh(org)
+    assert (org.pr_nudge_schedule, org.dependabot_triage_schedule, org.stale_cache_clear_schedule) == (False,) * 3
+    set_session_tenant(db, org.tenant_id)
+    assert [i.status for i in db.query(Invitation).filter(Invitation.org_id == org.id)] == ["revoked"]

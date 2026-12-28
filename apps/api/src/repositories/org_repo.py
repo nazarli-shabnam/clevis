@@ -4,7 +4,7 @@ from sqlalchemy import func, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from src.core.db import ActivitySyncCursor, GitHubInstallation, NotificationDestination, Org, OrgMembershipSyncCursor, SavedToken, ScanResult, set_session_tenant, tenant_write
+from src.core.db import ActivitySyncCursor, GitHubInstallation, Invitation, NotificationDestination, Org, OrgMembershipSyncCursor, SavedToken, ScanResult, set_session_tenant, tenant_write
 from src.repositories import audit_repo, automation_settings_repo, tenant_repo
 
 logger = logging.getLogger(__name__)
@@ -104,9 +104,15 @@ def release_login(db: Session, org: Org) -> str:
     deleted. Returns the placeholder login ("_" cannot occur in a GitHub login, so it never collides)."""
     org = ensure_tenant_linked(db, org)
     old_login = org.github_login
-    released = f"{old_login}_released_{org.id}"
+    suffix = f"_released_{org.id}"
+    released = old_login[: 39 - len(suffix)] + suffix  # 39: the longest owner the API and UI routes accept
     set_session_tenant(db, org.tenant_id)
     org.badge_enabled, org.digest_enabled, org.scheduled_scans = False, False, False
+    org.pr_nudge_schedule, org.dependabot_triage_schedule, org.stale_cache_clear_schedule = False, False, False
+    # An old "join <login>" link would still admit people to the old organization's data.
+    db.query(Invitation).filter(Invitation.org_id == org.id, Invitation.status == "pending").update(
+        {Invitation.status: "revoked"}, synchronize_session=False
+    )
     db.query(NotificationDestination).filter(NotificationDestination.tenant_id == org.tenant_id).update(
         {NotificationDestination.enabled: False}, synchronize_session=False
     )
