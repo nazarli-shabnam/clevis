@@ -486,7 +486,7 @@ def test_workflow_token_check_is_error_when_unreadable_and_not_applicable_for_a_
     check = h.OrgWorkflowTokenPermissions()
     for code in (403, 404):
         out = _run(check, [], lambda u, t, code=code: (_ for _ in ()).throw(_status_error(code)))
-        assert out["status"] == "error"
+        assert out["status"] == "error" and "organization Administration (read)" in out["value"]
     assert _run(check, [], lambda u, t: {})["status"] == "error"  # no default reported
     with patch("checks.github_checks._get", side_effect=AssertionError("no call for a personal account")):
         assert check.run("octocat", "t", account_type="User")["status"] == "not_applicable"
