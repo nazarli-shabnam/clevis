@@ -348,6 +348,7 @@ def test_an_invitation_token_opens_a_closed_registration_for_its_own_address_onl
 
     assert attempt("newcomer@example.com", None).status_code == 403  # no token: still closed
     assert attempt("newcomer@example.com", "not-the-token").status_code == 403
+    assert attempt("newcomer@example.com", "\u00e9").status_code == 403  # non-ASCII: refused, not a 500
     assert attempt("someone-else@example.com", token).status_code == 403  # a token opens only its own address
     resp = attempt("Newcomer@Example.com", token)
     assert resp.status_code == 201 and resp.json()["user"]["email"] == "newcomer@example.com"

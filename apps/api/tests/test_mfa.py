@@ -113,6 +113,25 @@ def test_sign_in_asks_for_the_code_after_the_password_and_a_code_works_once(clie
     assert _login(client, code=good).status_code == 401  # the same code cannot be replayed
 
 
+@pytest.mark.parametrize("zero", ["\u0660", "\uff10"], ids=["arabic-indic", "fullwidth"])
+def test_a_code_in_non_ascii_digits_is_refused_like_a_wrong_code(client, db, owner, zero):
+    def translate(code):
+        return "".join(chr(ord(zero) + int(digit)) for digit in code)
+
+    setup = client.post("/auth/me/mfa/setup", headers=_h(owner), json={"password": PASSWORD}).json()
+    enable = client.post("/auth/me/mfa/enable", headers=_h(owner), json={"code": translate(_code(setup["secret"]))})
+    assert enable.status_code == 400
+    secret, _, owner = _enrol(client, owner)
+
+    disable = client.post(
+        "/auth/me/mfa/disable", headers=_h(owner), json={"password": PASSWORD, "code": translate(_code(secret, 1))}
+    )
+    assert disable.status_code == 400
+    assert _login(client, code=translate(_code(secret, 1))).status_code == 401
+    assert db.query(AuditLog).filter(AuditLog.action == "auth.mfa_failed").count() >= 1
+    assert _login(client, code=_code(secret, 1)).status_code == 200
+
+
 def test_a_recovery_code_signs_in_once_and_is_then_spent(client, owner):
     _, codes, owner = _enrol(client, owner)
 
