@@ -83,7 +83,7 @@ describe("useSavedToken", () => {
 
     const { result, rerender } = renderHook(({ owner }) => useSavedToken(owner), {
       wrapper: makeWrapper(qc),
-      initialProps: { owner: "  acme-org  " },
+      initialProps: { owner: "  ACME-org  " },
     })
 
     await waitFor(() => expect(result.current).toBe(true))
@@ -113,7 +113,7 @@ describe("useSavedToken", () => {
 describe("useNonMemberOrg", () => {
   it("matches org membership logins case-insensitively", async () => {
     const qc = makeClient()
-    useActiveScopeMock.mockReturnValue({ scope: { kind: "org", login: "acmecorp" } })
+    useActiveScopeMock.mockReturnValue({ scope: { kind: "org", login: "ACMEcorp" } })
     orgsMineMock.mockResolvedValue([{ org_login: "AcmeCorp", role: "member" }] satisfies MyOrgMembership[])
 
     const { result } = renderHook(() => useNonMemberOrg(), { wrapper: makeWrapper(qc) })
