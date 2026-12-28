@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 
 from src.core.auth import UserOut, require_auth
-from src.core.db import tenant_write, AuditLog, OrgMember, RepoCollaborator, ScanResult, User, get_db
+from src.core.db import tenant_write, AuditLog, OrgMember, RepoCollaborator, ScanResult, User, get_db, set_session_tenant
 from src.repositories import audit_repo, org_membership_repo, org_repo, scan_results_repo
 from src.routers.evidence import router
 from src.services import evidence_bundle
@@ -198,6 +198,7 @@ def test_the_manifest_records_the_defaults_of_an_org_that_set_no_scoring_policy(
 
 def test_the_manifest_records_the_scoring_policy_the_org_set(db, world):
     acme = world["acme"]
+    set_session_tenant(db, acme.tenant_id)  # RLS: an org row is only updatable under its own tenant
     acme.scoring_excluded_repos = ["sandbox-*", "docs"]
     acme.score_hygiene_checks = True
     acme.target_score = 85
