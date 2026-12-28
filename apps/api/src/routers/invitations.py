@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from src.core.coded_errors import CodedHTTPException
 from src.core.auth import UserOut, require_auth
 from src.core.config import settings
-from src.core.db import Org, User, get_db
+from src.core.db import Membership, Org, Tenant, User, get_db
 from src.core.rate_limit import check_account_rate_limit, rate_limit
 from src.core.path_params import RowId
 from src.core.rbac import OrgContext, require_org_role
@@ -435,10 +435,17 @@ def my_invitations(user: UserOut = Depends(require_auth), db: Session = Depends(
         return []
     invitations = invitation_repo.list_pending_for_email(db, db_user.email)
     orgs = {o.id: o for o in db.query(Org).filter(Org.id.in_([i.org_id for i in invitations])).all()} if invitations else {}
+    # Someone who got access another way has nothing left to accept.
+    joined = {
+        org_id
+        for (org_id,) in db.query(Tenant.org_id)
+        .join(Membership, Membership.tenant_id == Tenant.id)
+        .filter(Membership.user_id == user.id)
+    }
     return [
         MyInvitation(org_login=orgs[i.org_id].github_login, token=i.token, expires_at=i.expires_at)
         for i in invitations
-        if i.org_id in orgs
+        if i.org_id in orgs and i.org_id not in joined
     ]
 
 

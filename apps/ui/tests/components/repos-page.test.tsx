@@ -748,4 +748,26 @@ describe("ReposPage", () => {
     await waitFor(() => expect(screen.getAllByText(/failed to load/i).length).toBeGreaterThan(0));
     expect(screen.queryByText(/no recent activity/i)).not.toBeInTheDocument();
   });
+
+  it("pins a repository first and remembers it for the org (#2319)", async () => {
+    const repo = (name: string, pushed_at: string) => ({
+      name, full_name: `acme/${name}`, private: false, description: null, language: null,
+      stargazers_count: 0, forks_count: 0, watchers_count: 0, open_issues_count: 0,
+      pushed_at, default_branch: "main", html_url: `https://github.com/acme/${name}`,
+    });
+    reposListMock.mockResolvedValue({ org: "acme", total: 2, repos: [repo("web", "2026-07-02T00:00:00Z"), repo("api", "2026-07-01T00:00:00Z")] });
+    renderPage();
+    fireEvent.change(screen.getByPlaceholderText("e.g. octocat"), { target: { value: "acme" } });
+    fireEvent.click(screen.getByRole("button", { name: /load repositories/i }));
+
+    const pin = await screen.findByRole("button", { name: "Pin api" });
+    expect(pin).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(pin);
+
+    const unpin = await screen.findByRole("button", { name: "Unpin api" });
+    expect(unpin).toHaveAttribute("aria-pressed", "true");
+    expect(localStorage.getItem("clevis.pinned-repos.acme")).toBe(JSON.stringify(["api"]));
+    const names = screen.getAllByRole("link").map((a) => a.textContent).filter((t) => t === "api" || t === "web");
+    expect(names).toEqual(["api", "web"]);
+  });
 });

@@ -1,10 +1,11 @@
 """Tests for the leadership-digest sweep."""
+import json
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 from sqlalchemy import text
 
-from src.core.db import User
+from src.core.db import ScanResult, User
 from src.repositories import org_repo, scan_results_repo, tenant_repo
 from src.services import digest_sweep
 from src.services.digest_sweep import run_digest_sweep
@@ -323,3 +324,29 @@ def test_weekly_digest_does_not_slide_earlier_each_cycle():
     assert len(sends) == 11  # the first, then exactly one per week
     assert all(b - a >= timedelta(days=6) for a, b in zip(sends, sends[1:]))
     assert len({s.weekday() for s in sends[1:]}) == 1 and len({s.hour for s in sends[1:]}) == 1
+
+
+def test_weekly_digest_includes_midweek_drop_and_skips_incomparable_baseline(db):
+    org = org_repo.get_or_create(db, github_login="digest-midweek")
+    _admin(db, org.tenant_id, "weekly-admin@e.com")
+    db.execute(text(f"SET app.tenant_id = {int(org.tenant_id)}"))
+    sent = datetime.now(timezone.utc) - timedelta(days=8)
+    db.execute(
+        text(
+            "INSERT INTO audit_logs (actor, action, target, payload, tenant_id, created_at) "
+            "VALUES ('system:digest', 'digest.sent', 'digest-midweek', '{}', :t, :ts)"
+        ),
+        {"t": org.tenant_id, "ts": sent},
+    )
+    for offset, score, status in [(-2, 90, "pass"), (-1, 0, "error"), (3, 60, "fail"), (6, 60, "fail")]:
+        db.add(ScanResult(
+            tenant_id=org.tenant_id, owner="digest-midweek", score=score, total_checks=1,
+            failed_checks=int(status != "pass"), created_at=sent + timedelta(days=offset),
+            checks_json=json.dumps([{"id": "mfa", "title": "Require MFA", "status": status, "severity": "high"}]),
+        ))
+    db.commit()
+
+    body = _run(db).call_args[0][2]
+    assert "down 30 since the previous digest" in body
+    assert "Changed since the previous digest:" in body
+    assert "newly failing: Require MFA" in body

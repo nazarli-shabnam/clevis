@@ -101,22 +101,31 @@ def pause_if_failing(db: Session, destination_id: int, threshold: int, *, commit
     return paused_at
 
 
-def record_delivery(db: Session, destination_id: int, ok: bool, detail: str) -> None:
+def record_delivery(
+    db: Session, destination_id: int, ok: bool, detail: str, *, count_failure: bool = True
+) -> None:
     """Record one send attempt on the destination: status, short reason, time and the consecutive-failure
     count (reset by a success). One atomic UPDATE so concurrent sends cannot lose an increment. A paused
-    destination keeps its marker, error and count until an admin re-enables it, so a test send or a send that
-    was already in flight cannot hide why it was paused."""
+    destination keeps its marker, error, attempt timestamp and count until an admin re-enables it, so a
+    test send or a send that was already in flight cannot hide why it was paused or make a dismissed
+    ``destination_paused`` item unread again. Manual sends pass ``count_failure=False`` so failed probes
+    record health without advancing the auto-pause counter."""
     paused = NotificationDestination.last_status == PAUSED_STATUS
+    failure_count = (
+        NotificationDestination.consecutive_failures + 1
+        if count_failure
+        else NotificationDestination.consecutive_failures
+    )
     db.execute(
         update(NotificationDestination)
         .where(NotificationDestination.id == destination_id)
         .values(
             last_status=case((paused, PAUSED_STATUS), else_="ok" if ok else "failed"),
             last_error=case((paused, NotificationDestination.last_error), else_=None if ok else detail[:300]),
-            last_attempt_at=func.now(),
+            last_attempt_at=case((paused, NotificationDestination.last_attempt_at), else_=func.now()),
             consecutive_failures=case(
                 (paused, NotificationDestination.consecutive_failures),
-                else_=0 if ok else NotificationDestination.consecutive_failures + 1,
+                else_=0 if ok else failure_count,
             ),
         )
     )

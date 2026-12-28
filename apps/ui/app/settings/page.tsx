@@ -1,6 +1,7 @@
 "use client"
 
 import { useEffect, useRef, useState } from "react"
+import { ME_QUERY_KEY } from "@/hooks/use-me"
 import { useRouter, useSearchParams } from "next/navigation"
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Trash, Plus, CircleNotch, Check, ArrowSquareOut, CheckCircle } from "@phosphor-icons/react"
@@ -1201,12 +1202,12 @@ export default function SettingsPage() {
       router.replace("/settings")
     } else if (linkError) {
       setLinkResult({ ok: false, text: githubLinkErrorMessage(linkError) })
-      queryClient.invalidateQueries({ queryKey: ["me"] })
+      queryClient.invalidateQueries({ queryKey: ME_QUERY_KEY })
       router.replace("/settings")
     } else if (linked) {
       setLinkResult({ ok: true, text: "GitHub account linked." })
       // The profile and the org list both depend on the link.
-      queryClient.invalidateQueries({ queryKey: ["me"] })
+      queryClient.invalidateQueries({ queryKey: ME_QUERY_KEY })
       queryClient.invalidateQueries({ queryKey: ["my-orgs"] })
       router.replace("/settings")
     }

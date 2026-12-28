@@ -262,7 +262,8 @@ def run_digest_sweep(db: Session) -> None:
 
             # Read the last-sent marker *after* taking the slot -- another replica may have
             # sent and committed between this tick's tenant query and now.
-            if not _is_due(_last_sent_at(db, tenant_id), now, interval_days):
+            last_sent = _last_sent_at(db, tenant_id)
+            if not _is_due(last_sent, now, interval_days):
                 db.commit()  # release the advisory slot; not due yet
                 continue
 
@@ -272,7 +273,8 @@ def run_digest_sweep(db: Session) -> None:
                 continue
 
             content = digest_service.build_digest(
-                db, tenant_id=tenant_id, org_login=org_login, period_label=cadence
+                db, tenant_id=tenant_id, org_login=org_login, period_label=cadence,
+                last_sent=last_sent, interval_days=interval_days,
             )
             if content.is_empty:
                 db.commit()

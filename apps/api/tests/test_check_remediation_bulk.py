@@ -57,6 +57,7 @@ class FakeGitHub:
         if method == "GET" and len(parts) == 3:
             return {
                 "default_branch": "main",
+                "archived": state.get("archived", False),
                 "security_and_analysis": state.get("security_and_analysis"),
             }
         if parts[-1] == "protection":
@@ -226,6 +227,18 @@ def test_every_repo_403_adds_the_permission_hint_but_keeps_the_per_repo_results(
     assert {i["repo"]: i["status"] for i in resp.json()["items"]} == {"a": "failed", "b": "failed"}
 
 
+def test_an_archived_repo_does_not_hide_the_permission_hint(db, acme):
+    gh = FakeGitHub({
+        "old": {"archived": True},
+        "a": {"error": _status_error(403)},
+        "b": {"error": _status_error(403)},
+    })
+    resp = _run(db, acme, gh, {"check_id": SS, "repos": ["old", "a", "b"]})
+
+    assert _by_repo(resp)["old"]["detail"] == "repository is archived"
+    assert "Administration" in resp.json()["hint"]
+
+
 def test_a_lone_repo_403_is_not_blamed_on_the_apps_permissions(db, acme):
     # one archived or ungranted repo is not evidence that the App lacks Administration
     gh = FakeGitHub({"only": {"error": _status_error(403)}})
@@ -355,3 +368,36 @@ def test_a_non_object_repo_payload_is_treated_as_empty():
 
     needed, detail = check_remediation_bulk.needs_change(Odd(), SS, "acme", "api")
     assert needed is True and "isn't visible" in detail
+
+
+# --- archived repos -------------------------------------------------------
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.parametrize("check_id", [SS, BP, FP])
+def test_archived_repo_is_reported_and_never_written(db, acme, check_id, dry_run):
+    gh = FakeGitHub(
+        {
+            "old": {
+                "archived": True,
+                "security_and_analysis": _DISABLED,
+                "protection": _protection(force_push=True) if check_id == FP else None,
+            }
+        }
+    )
+    resp = _run(db, acme, gh, {"check_id": check_id, "repos": ["old"], "dry_run": dry_run})
+
+    assert resp.status_code == 200
+    assert _by_repo(resp)["old"] == {"repo": "old", "status": "failed", "detail": "repository is archived"}
+    assert gh.writes == []
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_all_archived_batch_shows_no_permission_hint(db, acme, dry_run):
+    gh = FakeGitHub({"old": {"archived": True}, "older": {"archived": True}})
+    resp = _run(db, acme, gh, {"check_id": BP, "repos": ["old", "older"], "dry_run": dry_run})
+
+    assert resp.status_code == 200
+    assert [i["detail"] for i in resp.json()["items"]] == ["repository is archived"] * 2
+    assert resp.json()["hint"] is None
+    assert gh.writes == []

@@ -10,7 +10,9 @@ let searchParams = new URLSearchParams()
 
 vi.mock("next/navigation", () => ({ useSearchParams: () => searchParams }))
 vi.mock("@/lib/auth-context", () => ({
+  _TOKEN_KEY: "clevis_token",
   useAuth: () => ({ user: { id: 1, email: "me@example.com" }, logout: logoutMock }),
+  useOptionalAuth: () => null,
 }))
 vi.mock("@/lib/api/client", () => ({
   api: {

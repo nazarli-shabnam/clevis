@@ -62,7 +62,7 @@ Thanks for helping improve clevis. This document describes how to work in the re
    pytest -q apps/api/tests/test_health.py
    ```
 
-   `docker compose up db` runs the app's own database, but the compose file publishes no host port for it, so tests running on the host cannot connect to it (see issue #2093). [AGENTS.md](AGENTS.md) (Running locally) has the full-stack commands.
+   `docker compose up db` runs the app's own database, but the compose file publishes no host port for it, so tests running on the host cannot connect to it (see issue #2021). [AGENTS.md](AGENTS.md) (Running locally) has the full-stack commands.
 
 ## Line endings
 
@@ -245,11 +245,20 @@ AI coding agents are welcome here. In addition to the rules in this file, they f
 - [Guardrail 4: Don't scope-creep](AGENTS.md#4-dont-scope-creep)
 - [Guardrail 5: Complete setup before your first commit or push](AGENTS.md#5-complete-setup-before-your-first-commit-or-push)
 
-Before starting, comment `taking this` on the issue so two agents do not duplicate the work. Small, well-scoped tasks use the [agent task template](.github/ISSUE_TEMPLATE/agent_task.md); if a task needs a migration, a secret, or an architectural decision, stop and comment on the issue instead of widening the scope.
+Before starting, comment `taking this` on the issue so two agents do not duplicate the work (see [Claiming an issue](#claiming-an-issue)). Small, well-scoped tasks use the [agent task template](.github/ISSUE_TEMPLATE/agent_task.md); if a task needs a migration, a secret, or an architectural decision, stop and comment on the issue instead of widening the scope.
 
 **Never bypass hooks.** AI agents must not commit with `--no-verify`, set `HUSKY=0`, or edit `.husky/`. The `--no-verify` exception in [Git hooks (Husky)](#git-hooks-husky) does not apply to agents: before your first commit, run [Initial setup](#initial-setup) (its root `npm ci` registers the hooks) and complete the one-time setup in [guardrail 5](AGENTS.md#5-complete-setup-before-your-first-commit-or-push), including a filled-in `.env` and a reachable Postgres before your first push; fix a failing hook instead of skipping it.
 
 In the PR description, give a detailed explanation of what changed and why, for every change included, and follow the [AI Attribution Policy](AGENTS.md#ai-attribution-policy). Run the verify command from the issue and paste its output into the PR description.
+
+## Claiming an issue
+
+Comment `taking this` (or say in your own words that you want the issue) and `github-actions[bot]` assigns it to you (`.github/workflows/claim.yml`). It does not assign an issue that someone else holds or has an open PR for, and you can hold at most 5 issues without a PR.
+
+- Open a PR that references the issue within 10 days. You get a reminder on day 7, and on day 10 without a PR you are unassigned. If your PR is closed without merging, the 10 days start again.
+- Comment `/drop` or `unassign me` to release the issue.
+- The owner and collaborators are not limited or expired. Maintainers can add the `keep-claim` label to work that is legitimately slow.
+- Comments that contain a claim or release word are sent to Google's Gemini API (free tier, where Google may use them to improve its products) to judge them and word the reply. The repository secret `GEMINI_API_KEY` enables this; without it, fixed patterns and replies are used.
 
 ## Pull requests
 
@@ -265,7 +274,7 @@ In the PR description, give a detailed explanation of what changed and why, for 
 
 ## Thank-you comment
 
-When a PR from a non-maintainer is merged, `github-actions[bot]` may post a short thank-you comment (`.github/workflows/thank-contributor.yml`). Add the `skip-thanks` label to a PR to opt out. GitHub gives fork PRs a read-only token here, so the comment appears for same-repo PRs only.
+When a PR from a non-maintainer is merged, `github-actions[bot]` may post a short thank-you comment (`.github/workflows/thank-contributor.yml`). Add the `skip-thanks` label to a PR to opt out. The workflow uses `pull_request_target`, so PRs from forks get the comment too.
 
 ## Questions
 
