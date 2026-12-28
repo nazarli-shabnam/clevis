@@ -1,8 +1,8 @@
-"""Backfill of already-open Dependabot and code scanning alerts into security_alerts.
+"""Backfill of already-open Dependabot, code scanning and secret scanning alerts into security_alerts.
 
 The webhook path only sees alerts raised after the App was installed, so a repo with old critical alerts could
-look clean until a new alert event arrived. This reads each repo's open Dependabot and code scanning
-alerts through GitHub's REST list endpoints and records, per (repo, kind), that the list was read in
+look clean until a new alert event arrived. This reads each repo's open Dependabot, code scanning and secret
+scanning alerts through GitHub's REST list endpoints and records, per (repo, kind), that the list was read in
 full (security_alert_syncs), which is what lets the API trust the stored rows for that repo and kind.
 
 REST alert objects have the same fields as the webhook payloads' ``alert``, so they go through the event
@@ -22,12 +22,11 @@ _PER_PAGE = 100
 _MAX_PAGES = 30
 _MAX_REPOS = 500
 
-# security_alerts.kind -> the list endpoint (all with state=open). Secret scanning is left out on purpose: its
-# Security view lists every state from GitHub live, and open-only backfilled rows would make the stored
-# path under-report resolved alerts.
+# security_alerts.kind -> the list endpoint (all with state=open).
 _ALERT_PATHS = {
     "dependabot": "dependabot/alerts",
     "code_scanning": "code-scanning/alerts",
+    "secret_scanning": "secret-scanning/alerts",
 }
 # security_alerts.kind -> the webhook event type the consumer's normalizer expects.
 _EVENT_TYPE = {kind: f"{kind}_alert" for kind in _ALERT_PATHS}
@@ -91,6 +90,8 @@ def fetch_open_alerts(client: httpx.Client, base: str, headers: dict, full_name:
     Raises httpx.HTTPStatusError for any other failure (see is_unreadable) and IncompleteListing past the page cap."""
     url = f"{base}/repos/{full_name}/{_ALERT_PATHS[kind]}"
     params: dict | None = {"state": "open", "per_page": _PER_PAGE}
+    if kind == "secret_scanning":
+        params["hide_secret"] = "true"  # the list otherwise carries the literal secrets
     alerts: list[dict] = []
     for _ in range(_MAX_PAGES):
         resp = _get_with_retry(client, url, headers, params)
@@ -133,7 +134,7 @@ def sla_windows(read_config) -> dict[str, dict[str, int]]:
     """Critical/high SLA windows in days per alert kind from app_config (`read_config(key, default) -> str`);
     a bad stored value falls back to the default, like the API's reader."""
     out: dict[str, dict[str, int]] = {}
-    for kind in _ALERT_PATHS:
+    for kind in ("dependabot", "code_scanning"):  # secret scanning alerts have no severity, so no window
         out[kind] = {}
         for severity, default in _SLA_DEFAULTS.items():
             try:
@@ -162,6 +163,9 @@ def mark_announced(
     )
 
 
+# What a sync calls an alert it closes: secret scanning has no "fixed" state.
+_CLOSED_STATE_SQL = "CASE WHEN kind = 'secret_scanning' THEN 'resolved' ELSE 'fixed' END"
+
 # Marks a row the sync closed because a listing no longer held it, not because GitHub said it was fixed (it may
 # have been dismissed, deleted or moved). A later webhook for the alert replaces ``details``, so the mark goes
 # away once the real state is known; the burn-down keeps these closures in its trend but out of fix times.
@@ -178,7 +182,7 @@ def close_missing(cur, *, tenant_id: int, repo: str, kind: str, open_numbers: li
     commit time: the alert was last seen closed then, and a reopen GitHub stamps after it must still win the
     webhook upsert's ``updated_at`` comparison instead of being dropped as older than the close."""
     cur.execute(
-        "UPDATE security_alerts SET state = 'fixed', updated_at = %s, details = details || %s::jsonb "
+        f"UPDATE security_alerts SET state = {_CLOSED_STATE_SQL}, updated_at = %s, details = details || %s::jsonb "
         "WHERE tenant_id = %s AND repo = %s AND kind = %s AND state = 'open' "
         "AND NOT (number = ANY(%s)) AND ingested_at < %s AND updated_at < %s",
         (fetched_before, _CLOSED_BY_SYNC, tenant_id, repo, kind, open_numbers, fetched_before, fetched_before),
@@ -196,7 +200,7 @@ def close_unlisted_repos(
     like close_missing only to rows stored and last updated before the listing began. The caller must only pass a listing that
     was read in full (not truncated at _MAX_REPOS). The close is stamped with ``fetched_before``, as in close_missing."""
     cur.execute(
-        "UPDATE security_alerts SET state = 'fixed', updated_at = %s, details = details || %s::jsonb "
+        f"UPDATE security_alerts SET state = {_CLOSED_STATE_SQL}, updated_at = %s, details = details || %s::jsonb "
         "WHERE tenant_id = %s AND kind = ANY(%s) AND state = 'open' "
         "AND lower(split_part(repo, '/', 1)) = lower(%s) AND NOT (repo = ANY(%s)) AND ingested_at < %s "
         "AND updated_at < %s",

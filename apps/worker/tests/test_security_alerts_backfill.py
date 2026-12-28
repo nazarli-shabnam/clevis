@@ -1,4 +1,4 @@
-"""Backfill of already-open Dependabot / code scanning alerts, and the per-(repo, kind) completeness record (#814)."""
+"""Backfill of already-open Dependabot / code scanning / secret scanning alerts, and the per-(repo, kind) completeness record (#814)."""
 
 import json
 import uuid
@@ -191,6 +191,7 @@ def _routes(**over):
         "acme/api/code-scanning/alerts": _NO_ANALYSIS,  # code scanning never ran on this repo
         "acme/locked/dependabot/alerts": _Resp({}, status_code=403),  # the token cannot read these
         "acme/locked/code-scanning/alerts": _Resp([_alert(7, "error")]),
+        "secret-scanning/alerts": _Resp({"message": "Secret scanning is disabled"}, status_code=404),
     }
     routes.update(over)
     return routes
@@ -384,13 +385,16 @@ def test_a_retry_resumes_after_the_repos_an_earlier_attempt_finished(pg_conn, te
     from datetime import datetime, timezone
 
     enqueued = datetime.now(timezone.utc) - timedelta(minutes=5)
+    api_secrets = {"acme/api/secret-scanning/alerts": _Resp([])}
     rate_limited = _routes(**{"acme/locked/dependabot/alerts": _Resp({}, status_code=429)})
+    # Listed before the catch-all secret route, so the fake client matches it first.
+    rate_limited = {**api_secrets, **rate_limited}
     with patch.object(sab, "job_created_at", return_value=enqueued):
         _run(pg_conn, _Client(rate_limited), tenant_id)
 
     # The first repo was committed before the second one hit the limit.
     _alerts, synced = _rows(pg_conn, tenant_id)
-    assert synced == [("acme/api", "code_scanning"), ("acme/api", "dependabot")]
+    assert synced == [("acme/api", "code_scanning"), ("acme/api", "dependabot"), ("acme/api", "secret_scanning")]
 
     retry = _Client(_routes())
     with patch.object(sab, "job_created_at", return_value=enqueued):
@@ -573,3 +577,36 @@ def test_a_listing_does_not_reopen_an_alert_github_itself_closed(pg_conn, tenant
     pg_conn.commit()
 
     assert _state_and_mark(pg_conn, tenant_id, 99) == ("fixed", False)
+
+
+def test_open_secret_alerts_are_stored_announced_and_never_carry_the_secret(pg_conn, tenant_id):
+    seen = {}
+
+    class _Recording(_Client):
+        def get(self, url, headers=None, params=None):
+            seen[url] = dict(params or {})
+            return super().get(url, headers, params)
+
+    def row():
+        with pg_conn.cursor() as cur:
+            cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
+            cur.execute(
+                "SELECT state, details::text, alert_notified_at FROM security_alerts "
+                "WHERE tenant_id = %s AND repo = 'acme/api' AND kind = 'secret_scanning'",
+                (tenant_id,),
+            )
+            return cur.fetchone()
+
+    secret = {"number": 3, "state": "open", "secret_type": "aws_key", "secret": "AKIA-LITERAL",
+              "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-02T00:00:00Z"}
+    _run(pg_conn, _Recording(_routes(**{"secret-scanning/alerts": _Resp([secret])})), tenant_id)
+
+    assert seen[f"{BASE}/repos/acme/api/secret-scanning/alerts"]["hide_secret"] == "true"
+    assert ("acme/api", "secret_scanning") in _rows(pg_conn, tenant_id)[1]
+    state, details, announced = row()
+    assert state == "open" and announced is not None
+    assert "aws_key" in details and "AKIA-LITERAL" not in details
+
+    # No longer listed as open: it was resolved while its webhook was missed.
+    _run(pg_conn, _Client(_routes(**{"secret-scanning/alerts": _Resp([])})), tenant_id)
+    assert row()[0] == "resolved"
