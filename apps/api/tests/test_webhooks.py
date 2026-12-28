@@ -840,7 +840,7 @@ def test_repository_renamed_moves_destination_filters_and_snoozes(db, webhook_cl
 
 
 def test_a_snooze_follows_a_case_only_rename_and_matches_alerts_in_any_case(db, webhook_client):
-    from src.core.db import NotificationSnooze, SecurityAlert
+    from src.core.db import NotificationSnooze
     from src.routers.org_notifications import _repo_not_snoozed
 
     org, _ = _tenant_with_repo_rows(db)
