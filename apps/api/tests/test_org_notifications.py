@@ -140,6 +140,34 @@ def test_only_new_open_critical_dependabot_and_code_scanning_alerts_count(db, wo
     }
 
 
+def test_open_secret_alert_shows_to_org_admins_only_until_resolved_muted_or_snoozed(db, world):
+    t = world["acme"].tenant_id
+    _alert(db, t, number=1, kind="secret_scanning", severity=None)
+    admin = _client(db, world["users"]["admin"])
+    feed = admin.get("/orgs/acme/notifications").json()
+    assert [(i["kind"], i["title"], i["href"]) for i in feed["items"]] == [
+        ("critical_alert", "New secret-scanning alert in acme/api", "/security?secrets=acme%2Fapi")
+    ]
+    assert feed["unread_count"] == 1
+    # The row limit must not lose it from the unread count.
+    _alert(db, t, number=2, kind="secret_scanning", severity=None)
+    assert admin.get("/orgs/acme/notifications?limit=1").json()["unread_count"] == 2
+
+    admin.put("/orgs/acme/notifications/snoozes", json={"scope": "repo", "target": "acme/api", "days": 1})
+    assert admin.get("/orgs/acme/notifications").json()["unread_count"] == 0
+    admin.delete("/orgs/acme/notifications/snoozes?scope=repo&target=acme/api")
+    admin.put("/orgs/acme/notifications/preferences", json={"muted_kinds": ["critical_alert"]})
+    assert admin.get("/orgs/acme/notifications").json()["items"] == []
+    admin.put("/orgs/acme/notifications/preferences", json={"muted_kinds": []})
+
+    member = _client(db, world["users"]["member"]).get("/orgs/acme/notifications").json()
+    assert (member["items"], member["unread_count"]) == ([], 0)
+
+    db.execute(text("UPDATE security_alerts SET state = 'resolved' WHERE tenant_id = :t"), {"t": t})
+    db.commit()
+    assert _client(db, world["users"]["admin"]).get("/orgs/acme/notifications").json()["items"] == []
+
+
 def test_score_changes_that_are_not_real_drops_are_ignored(db, world):
     t = world["acme"].tenant_id
     _scan(db, t, 60, age_days=4)

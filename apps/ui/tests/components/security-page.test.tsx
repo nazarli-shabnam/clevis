@@ -1662,4 +1662,26 @@ describe("SecurityPage", () => {
     await waitFor(() => expect(screen.getByText("GitHub Personal Access Token")).toBeInTheDocument());
     expect(screen.queryByRole("link", { name: /GitHub Personal Access Token/i })).not.toBeInTheDocument();
   });
+
+  it("opens one repo's secret alerts from ?secrets= without running the matrix (#2086)", async () => {
+    localStorage.setItem("active_scope", JSON.stringify({ kind: "org", login: "acme" }));
+    mockSearchParams = new URLSearchParams("secrets=acme%2Fapi");
+
+    renderPage();
+
+    await waitFor(() => expect(secretScanningMock).toHaveBeenCalledWith("acme", "api", ""));
+    expect(await screen.findByText("No secret scanning alerts for this repo")).toBeInTheDocument();
+    expect(securityMatrixMock).not.toHaveBeenCalled();
+  });
+
+  it("ignores a ?secrets= link for another org", async () => {
+    localStorage.setItem("active_scope", JSON.stringify({ kind: "org", login: "acme" }));
+    mockSearchParams = new URLSearchParams("secrets=globex%2Fapi");
+
+    renderPage();
+
+    await waitFor(() => expect(analyticsHistoryMock).toHaveBeenCalledWith("acme"));
+    expect(screen.queryByText("Secret Scanning Alerts")).not.toBeInTheDocument();
+    expect(secretScanningMock).not.toHaveBeenCalled();
+  });
 });

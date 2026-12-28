@@ -38,7 +38,7 @@ export const KIND_ORDER: NotificationKind[] = [
 ]
 
 export const KIND_HINT: Record<NotificationKind, string> = {
-  critical_alert: "New critical Dependabot and code-scanning alerts",
+  critical_alert: "New critical Dependabot and code-scanning alerts, and secret-scanning alerts for org admins",
   score_drop: "Security score drops",
   job_failed: "Failed background jobs (admins)",
   permission_drift: "GitHub App permission changes (admins)",

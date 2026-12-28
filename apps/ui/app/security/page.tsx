@@ -388,12 +388,16 @@ export default function SecurityPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [owner])
 
+  // ?secrets=owner/repo (a notification) shows that repo's alerts without running the matrix, for the org in the box.
+  const [linkedOwner = "", linkedRepo = ""] = (searchParams.get("secrets") ?? "").split("/")
+  const linked = !!linkedRepo && linkedOwner.toLowerCase() === owner.toLowerCase()
   // The selected repo belongs to the owner that was scanned, not whatever is in the input now.
-  const scannedOwner = matrixMutation.data?.owner ?? ""
+  const scannedOwner = matrixMutation.data?.owner ?? (linked ? linkedOwner : "")
+  const secretsRepo = matrixMutation.data ? selectedRepo : linked ? linkedRepo : ""
   const secretScanning = useQuery({
-    queryKey: ["security.secret-scanning", scannedOwner, selectedRepo],
-    queryFn: () => api.security.secretScanning(scannedOwner, selectedRepo, token),
-    enabled: !!selectedRepo && !!scannedOwner && !isOrgMemberOnly(memberships, scannedOwner),
+    queryKey: ["security.secret-scanning", scannedOwner, secretsRepo],
+    queryFn: () => api.security.secretScanning(scannedOwner, secretsRepo, token),
+    enabled: !!secretsRepo && !!scannedOwner && !isOrgMemberOnly(memberships, scannedOwner),
   })
   // The alerts are admin-only on the API, as they are on GitHub.
   const secretsHidden = isOrgMemberOnly(memberships, scannedOwner)
@@ -471,6 +475,81 @@ export default function SecurityPage() {
     // Errored checks count against the score and the "Failed" filter, so the donut total must include them.
     { name: "Errored", value: allChecks.filter((c) => c.status === "error").length, color: "#a78bfa" },
   ].filter((d) => d.value > 0)
+
+  const secretsCard = (
+    <div className="card">
+      <div className="px-4 py-3 border-b border-border flex items-center justify-between gap-3">
+        <span className="flex items-center gap-2">
+          <span className="section-title">Secret Scanning Alerts</span>
+          {!matrixMutation.data && secretsRepo && <span className="text-xs text-muted-foreground">{secretsRepo}</span>}
+          {secretScanning.data?.source === "aggregate" && (
+            <span
+              className="text-[0.6875rem] text-muted-foreground/70"
+              title="From ingested webhook events, not a live GitHub call."
+            >
+              (estimated)
+            </span>
+          )}
+        </span>
+        {matrixMutation.data && matrixMutation.data.repos.length > 0 && (
+          <select
+            aria-label="Repository"
+            value={selectedRepo}
+            onChange={(e) => setSelectedRepo(e.target.value)}
+            className="text-xs card text-muted-foreground px-2 py-1 focus:outline-none focus:ring-1 focus:ring-ring"
+          >
+            {matrixMutation.data.repos.map((r) => <option key={r.repo} value={r.repo}>{r.repo}</option>)}
+          </select>
+        )}
+      </div>
+      <p className="px-4 pt-3 text-[0.6875rem] text-muted-foreground flex items-center gap-1.5">
+        <ShieldWarning className="size-3 shrink-0" />
+        Secret values are never shown here — metadata only.
+      </p>
+      {secretScanning.data?.truncated && (
+        <p className="px-4 pt-2 text-[0.6875rem] text-muted-foreground">
+          Showing the newest {secretScanning.data.alerts.length} alerts; this repo has more.
+        </p>
+      )}
+      {secretsHidden ? (
+        <p className="p-4 text-sm text-muted-foreground">Only organization admins can see secret scanning alerts.</p>
+      ) : secretScanning.isLoading ? (
+        <div className="p-4"><Skeleton className="h-16 w-full" /></div>
+      ) : secretScanning.isError ? (
+        <p className="p-4 text-sm text-destructive">{secretScanning.error.message}</p>
+      ) : (secretScanning.data?.alerts.length ?? 0) === 0 ? (
+        <p className="p-4 text-sm text-muted-foreground">No secret scanning alerts for this repo</p>
+      ) : (
+        <div className="divide-y divide-border">
+          {secretScanning.data!.alerts.map((a) => {
+            const row = (
+              <>
+                <span className="flex flex-col">
+                  <span className="text-foreground/90">{a.secret_type_display}</span>
+                  <span className="text-[0.6875rem] text-muted-foreground">#{a.number}</span>
+                </span>
+                <span
+                  className={`stat-chip ${a.state === "open" ? "text-red-400 border-red-500/30" : ""}`}
+                >
+                  {a.state}
+                </span>
+              </>
+            )
+            const rowClassName = "flex items-center justify-between px-4 py-2.5 text-sm hover:bg-elevated transition-colors"
+            return a.url ? (
+              <a key={a.number} href={a.url} target="_blank" rel="noreferrer" className={rowClassName}>
+                {row}
+              </a>
+            ) : (
+              <div key={a.number} className={rowClassName}>
+                {row}
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
 
   return (
     <>
@@ -799,6 +878,10 @@ export default function SecurityPage() {
         )}
       </div>
 
+      {linked && !(matrixIsForOwner && (matrixMutation.data || matrixMutation.isPending || matrixMutation.error)) && (
+        <div className="mt-6">{secretsCard}</div>
+      )}
+
       {matrixIsForOwner && (matrixMutation.data || matrixMutation.isPending || matrixMutation.error) && (
         <div className="grid gap-4 lg:grid-cols-2 mt-6">
           <div className="card">
@@ -869,77 +952,7 @@ export default function SecurityPage() {
             </div>
           </div>
 
-          <div className="card">
-            <div className="px-4 py-3 border-b border-border flex items-center justify-between gap-3">
-              <span className="flex items-center gap-2">
-                <span className="section-title">Secret Scanning Alerts</span>
-                {secretScanning.data?.source === "aggregate" && (
-                  <span
-                    className="text-[0.6875rem] text-muted-foreground/70"
-                    title="From ingested webhook events, not a live GitHub call."
-                  >
-                    (estimated)
-                  </span>
-                )}
-              </span>
-              {matrixMutation.data && matrixMutation.data.repos.length > 0 && (
-                <select
-                  aria-label="Repository"
-                  value={selectedRepo}
-                  onChange={(e) => setSelectedRepo(e.target.value)}
-                  className="text-xs card text-muted-foreground px-2 py-1 focus:outline-none focus:ring-1 focus:ring-ring"
-                >
-                  {matrixMutation.data.repos.map((r) => <option key={r.repo} value={r.repo}>{r.repo}</option>)}
-                </select>
-              )}
-            </div>
-            <p className="px-4 pt-3 text-[0.6875rem] text-muted-foreground flex items-center gap-1.5">
-              <ShieldWarning className="size-3 shrink-0" />
-              Secret values are never shown here — metadata only.
-            </p>
-            {secretScanning.data?.truncated && (
-              <p className="px-4 pt-2 text-[0.6875rem] text-muted-foreground">
-                Showing the newest {secretScanning.data.alerts.length} alerts; this repo has more.
-              </p>
-            )}
-            {secretsHidden ? (
-              <p className="p-4 text-sm text-muted-foreground">Only organization admins can see secret scanning alerts.</p>
-            ) : secretScanning.isLoading ? (
-              <div className="p-4"><Skeleton className="h-16 w-full" /></div>
-            ) : secretScanning.isError ? (
-              <p className="p-4 text-sm text-destructive">{secretScanning.error.message}</p>
-            ) : (secretScanning.data?.alerts.length ?? 0) === 0 ? (
-              <p className="p-4 text-sm text-muted-foreground">No secret scanning alerts for this repo</p>
-            ) : (
-              <div className="divide-y divide-border">
-                {secretScanning.data!.alerts.map((a) => {
-                  const row = (
-                    <>
-                      <span className="flex flex-col">
-                        <span className="text-foreground/90">{a.secret_type_display}</span>
-                        <span className="text-[0.6875rem] text-muted-foreground">#{a.number}</span>
-                      </span>
-                      <span
-                        className={`stat-chip ${a.state === "open" ? "text-red-400 border-red-500/30" : ""}`}
-                      >
-                        {a.state}
-                      </span>
-                    </>
-                  )
-                  const rowClassName = "flex items-center justify-between px-4 py-2.5 text-sm hover:bg-elevated transition-colors"
-                  return a.url ? (
-                    <a key={a.number} href={a.url} target="_blank" rel="noreferrer" className={rowClassName}>
-                      {row}
-                    </a>
-                  ) : (
-                    <div key={a.number} className={rowClassName}>
-                      {row}
-                    </div>
-                  )
-                })}
-              </div>
-            )}
-          </div>
+          {secretsCard}
 
           <div className="card">
             <div className="px-4 py-3 border-b border-border">
