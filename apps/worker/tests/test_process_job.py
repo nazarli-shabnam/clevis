@@ -541,6 +541,49 @@ def test_global_clear_skips_a_cache_that_is_already_gone():
     assert json.loads(params[0]) == {"ok": True, "deleted": 1}
 
 
+@pytest.mark.parametrize("failure", ["server", "quota", "network"])
+def test_global_clear_counts_confirmed_deletes_across_retries(worker_db, failure):
+    conn, created_ids = worker_db
+    payload = _global_payload(ref="refs/heads/main")
+    with conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO jobs (job_type, payload, status, retry_count, updated_at) "
+            "VALUES ('github.clear_actions_cache', %s, 'processing', 0, NOW()) RETURNING id",
+            (payload,),
+        )
+        job_id = cur.fetchone()[0]
+    created_ids.append(job_id)
+    conn.commit()
+
+    error = _resp(500)
+    if failure == "quota":
+        error = _resp(403)
+        error.headers = {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": str(int(time.time()) + 1800)}
+    elif failure == "network":
+        error = httpx.ReadTimeout("connection lost")
+
+    get = MagicMock(side_effect=[
+        _resp(200, {"actions_caches": [{"id": 1}, {"id": 2}, {"id": 3}]}),
+        _resp(200, {"actions_caches": [{"id": 3}]}),
+    ])
+    delete = MagicMock(side_effect=[_resp(204), _resp(204), error, _resp(204)])
+    with patch("worker.httpx.Client", return_value=_mock_client(get=get, delete=delete)):
+        process_job(conn, job_id, "github.clear_actions_cache", payload)
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE jobs SET status='processing' WHERE id=%s AND status='queued' RETURNING payload, retry_count",
+                (job_id,),
+            )
+            retry_payload, count = cur.fetchone()
+        conn.commit()
+        process_job(conn, job_id, "github.clear_actions_cache", retry_payload, retry_count=count)
+
+    with conn.cursor() as cur:
+        cur.execute("SELECT result FROM jobs WHERE id=%s AND status='done'", (job_id,))
+        assert json.loads(cur.fetchone()[0]) == {"ok": True, "deleted": 3}
+    assert get.call_args.kwargs["params"]["ref"] == "refs/heads/main"
+
+
 def test_global_clear_requeues_when_a_delete_returns_5xx():
     conn = _FakeConn()
 

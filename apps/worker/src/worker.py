@@ -138,6 +138,7 @@ class ClearActionsCachePayload(BaseModel):
     token: str = Field(min_length=1)
     key: str | None = None
     ref: str | None = None
+    deleted_so_far: int = Field(default=0, ge=0)
 
     @field_validator("repo")
     @classmethod
@@ -278,7 +279,8 @@ def _hand_back_unstarted(conn: psycopg.Connection, job_id: int, retry_count: int
 
 
 def _requeue_for_retry(
-    conn: psycopg.Connection, job_id: int, retry_count: int, error_text: str, wait_seconds: float | None = None
+    conn: psycopg.Connection, job_id: int, retry_count: int, error_text: str,
+    wait_seconds: float | None = None, *, deleted_so_far: int = 0,
 ) -> bool:
     """Put the job back for another attempt, consuming one retry. ``wait_seconds`` holds it back that long
     (a spent GitHub quota resetting later) instead of just the usual backoff."""
@@ -292,25 +294,28 @@ def _requeue_for_retry(
             "WHERE id=%s AND status='processing' AND retry_count=%s",
             (new_count, f"exceeded max retry attempts ({MAX_RETRIES}): {error_text}", job_id, retry_count),
         )
+    # Persist confirmed bulk deletes in the same fenced write as the retry.
+    # Patch the stored payload so credentials and any additional fields survive.
+    updates = "UPDATE jobs SET status='queued', retry_count=%s, result=%s, "
+    params = (new_count, error_text)
+    if deleted_so_far:
+        updates += "payload=jsonb_set(payload::jsonb, '{deleted_so_far}', to_jsonb(%s::bigint))::text, "
+        params += (deleted_so_far,)
     if wait_seconds is not None:
         # The claim query only takes a job once updated_at <= NOW() - backoff(retry_count), so stamp updated_at
         # ahead by the wait *minus* that backoff and the job becomes claimable exactly when the wait ends.
         backoff = min(_RETRY_BACKOFF_BASE_SECONDS * 2**new_count, _RETRY_BACKOFF_CAP_SECONDS)
-        return _fenced_update(
-            conn,
-            job_id,
-            "UPDATE jobs SET status='queued', retry_count=%s, result=%s, "
-            "updated_at=NOW() + make_interval(secs => %s) "
-            "WHERE id=%s AND status='processing' AND retry_count=%s",
-            (new_count, error_text, wait_seconds - backoff, job_id, retry_count),
-        )
+        updates += "updated_at=NOW() + make_interval(secs => %s) "
+        params += (wait_seconds - backoff,)
+    else:
+        updates += "updated_at=NOW() "
     return _fenced_update(
         conn,
         job_id,
-        "UPDATE jobs SET status='queued', retry_count=%s, result=%s, updated_at=NOW() "
-        "WHERE id=%s AND status='processing' AND retry_count=%s",
-        (new_count, error_text, job_id, retry_count),
+        updates + "WHERE id=%s AND status='processing' AND retry_count=%s",
+        (*params, job_id, retry_count),
     )
+
 
 
 def _token_expiry(payload_raw: str) -> float | None:
@@ -475,7 +480,8 @@ def _is_transient_github_error(resp: httpx.Response) -> bool:
 
 
 def _github_response_is_error(
-    conn: psycopg.Connection, job_id: int, retry_count: int, resp: httpx.Response, payload_raw: str | None = None
+    conn: psycopg.Connection, job_id: int, retry_count: int, resp: httpx.Response,
+    payload_raw: str | None = None, *, deleted_so_far: int = 0,
 ) -> bool:
     """Apply the transient/permanent split to one GitHub response.
 
@@ -502,6 +508,7 @@ def _github_response_is_error(
             log.warning("job %d: GitHub quota spent, holding the job %.0f s until it resets", job_id, wait)
         _requeue_for_retry(
             conn, job_id, retry_count, sanitize_error(_github_error_message(resp)),
+            deleted_so_far=deleted_so_far,
             wait_seconds=None if wait is None else min(wait + _QUOTA_RESET_SLACK_SECONDS, _MAX_QUOTA_WAIT_SECONDS),
         )
         return True
@@ -539,6 +546,7 @@ def _handle_clear_actions_cache(conn: psycopg.Connection, job_id: int, payload_r
         "X-GitHub-Api-Version": "2022-11-28",
     }
 
+    deleted = payload.deleted_so_far
     try:
         with httpx.Client(timeout=20, follow_redirects=True) as client:
             if payload.key:
@@ -573,18 +581,17 @@ def _handle_clear_actions_cache(conn: psycopg.Connection, job_id: int, payload_r
                     break
                 page += 1
 
-            deleted = 0
             for cache_id in cache_ids:
                 resp = client.delete(f"{repo_path}/{cache_id}", headers=headers)
                 if resp.status_code == 404:
                     # Already gone (retry after partial success, or a concurrent clear).
                     continue
-                if _github_response_is_error(conn, job_id, retry_count, resp, payload_raw):
+                if _github_response_is_error(conn, job_id, retry_count, resp, payload_raw, deleted_so_far=deleted):
                     return
                 deleted += 1
     except httpx.RequestError as error:
         log.warning("job %d hit a network error (attempt %d): %s", job_id, retry_count + 1, error)
-        _requeue_for_retry(conn, job_id, retry_count, sanitize_error(error))
+        _requeue_for_retry(conn, job_id, retry_count, sanitize_error(error), deleted_so_far=deleted)
         return
     except json.JSONDecodeError as error:
         _requeue_unreadable_body(conn, job_id, retry_count, error)
