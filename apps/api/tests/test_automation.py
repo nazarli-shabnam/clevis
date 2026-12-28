@@ -746,6 +746,9 @@ on:
     inputs:
       environment: {required: true, type: string}
       region: {required: true, type: string}
+      on: {required: true, type: string}
+      yes: {required: true, type: string}
+      off: {required: true, type: boolean, default: false}
       optional: {type: string}
 """)
     has_defaults = _file("""
@@ -769,7 +772,7 @@ on:
     assert resp.status_code == 200
     body = resp.json()
     skipped, ready = body["results"]
-    assert skipped["status"] == "skipped" and skipped["message"] == "Needs inputs: environment, region"
+    assert skipped["status"] == "skipped" and skipped["message"] == "Needs inputs: environment, region, on, yes"
     assert ready["status"] == ("would_dispatch" if dry_run else "dispatched")
     assert body["failed_count"] == 0 and body["skipped_count"] == 1
     alert.assert_not_called()
@@ -800,7 +803,10 @@ def test_bulk_dispatch_still_attempts_actions_when_contents_read_is_denied(db, a
 
 
 @pytest.mark.parametrize("dry_run", [True, False])
-@pytest.mark.parametrize("unavailable", [{"encoding": "none", "content": ""}, {"size": 42}, {"size": 42, "content": ""}])
+@pytest.mark.parametrize(
+    "unavailable",
+    [{"encoding": "none", "content": ""}, {"size": 42}, {"size": 42, "content": ""}, _file("on: [")],
+)
 def test_bulk_dispatch_distinguishes_unavailable_contents_from_an_empty_file(db, acme_org, dry_run, unavailable):
     client = _org_client(db, acme_org["admin"].id, email=acme_org["admin"].email)
     empty = {"encoding": "base64", "size": 0, "content": ""}

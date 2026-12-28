@@ -195,6 +195,17 @@ def _list_all_workflows(client: GitHubClient, owner: str, repo: str) -> list[dic
     return workflows
 
 
+class _WorkflowLoader(yaml.SafeLoader):
+    """Use YAML 1.2 boolean spelling without changing PyYAML's global resolvers."""
+
+    def resolve(self, kind, value, implicit):
+        tag = super().resolve(kind, value, implicit)
+        # Otherwise distinct input names such as on and yes collapse to the same key.
+        if tag == "tag:yaml.org,2002:bool" and value.lower() not in ("true", "false"):
+            return self.DEFAULT_SCALAR_TAG
+        return tag
+
+
 def _dispatch_skip_reason(client: GitHubClient, owner: str, repo: str, path: str, ref: str) -> str | None:
     """Why this workflow cannot run with the empty inputs sent by bulk dispatch."""
     blob = client.request("GET", f"/repos/{owner}/{repo}/contents/{quote_path(path)}", params={"ref": ref})
@@ -206,11 +217,10 @@ def _dispatch_skip_reason(client: GitHubClient, owner: str, repo: str, path: str
     if blob.get("encoding") == "none" or not isinstance(content, str) or (not content and blob.get("size") != 0):
         raise ValueError("workflow file could not be read")
     try:
-        doc = yaml.safe_load(base64.b64decode(content).decode("utf-8"))
+        doc = yaml.load(base64.b64decode(content).decode("utf-8"), Loader=_WorkflowLoader)
     except (binascii.Error, UnicodeDecodeError, yaml.YAMLError) as exc:
         raise ValueError("workflow file could not be read") from exc
-    # YAML 1.1 reads a bare `on:` key as the boolean True.
-    triggers = doc.get("on", doc.get(True)) if isinstance(doc, dict) else None
+    triggers = doc.get("on") if isinstance(doc, dict) else None
     if triggers == "workflow_dispatch" or isinstance(triggers, list) and "workflow_dispatch" in triggers:
         return None
     if not isinstance(triggers, dict) or "workflow_dispatch" not in triggers:
