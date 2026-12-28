@@ -169,6 +169,15 @@ def _expire(db: Session, invitation) -> None:
     db.refresh(invitation)
 
 
+def _reject_existing_member(db: Session, tenant_id: int, address: str) -> None:
+    member_note = invitation_repo.existing_member_note(db, tenant_id, address)
+    if member_note is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"{address} is {member_note}, so there is nothing to invite them to",
+        )
+
+
 @router.post(
     "/orgs/{org_login}/invitations",
     response_model=InvitationCreateResponse,
@@ -184,12 +193,7 @@ def create_invitation(
     # Plain values, read before the commit below expires the ORM org: reading it afterwards would reload it and
     # check a connection out for the whole SMTP exchange.
     org_id, org_login, tenant_id = ctx.org.id, ctx.org.github_login, ctx.org.tenant_id
-    member_note = invitation_repo.existing_member_note(db, tenant_id, body.email)
-    if member_note is not None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"{body.email} is {member_note}, so there is nothing to invite them to",
-        )
+    _reject_existing_member(db, tenant_id, body.email)
     existing = invitation_repo.get_pending_for_org_and_email(db, org_id=org_id, email=body.email)
     if existing is not None:
         raise HTTPException(
@@ -361,6 +365,7 @@ def _reissue(db: Session, ctx: OrgContext, invitation_id: int):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail="Only pending or expired invitations can be reissued"
         )
+    _reject_existing_member(db, ctx.org.tenant_id, invitation.email)
     # Acceptance requires the sender to still be an admin; whoever sends the new link is the sender now.
     invitation.invited_by_user_id = ctx.membership.user_id
     try:

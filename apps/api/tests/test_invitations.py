@@ -553,6 +553,33 @@ def test_resend_reports_a_failed_send_as_502(db, acme_org):
     assert _client(db, acme_org["invitee"]).get(f"/invitations/{_token(created)}").status_code == 404
 
 
+@pytest.mark.parametrize("action", ["regenerate", "resend"])
+def test_reissue_rejects_expired_invite_after_joining_via_another_link(db, acme_org, action):
+    admin = _client(db, acme_org["admin"])
+    invitee = _client(db, acme_org["invitee"])
+    url = "/orgs/acme/invitations"
+    payload = {"email": "bob@acme.com"}
+    old_id = admin.post(url, json=payload).json()["invitation"]["id"]
+    _expire_invitation(db, old_id)
+    newer = admin.post(url, json=payload).json()
+    assert invitee.post(f"/invitations/{_token(newer)}/accept").status_code == 200
+    create = admin.post(url, json=payload)
+    assert create.status_code == 409 and "already a member" in create.json()["detail"]
+    old = db.get(Invitation, old_id)
+    before = (old.status, old.token, old.expires_at, old.invited_by_user_id)
+
+    with patch("src.services.email.is_configured", return_value=True), patch(
+        "src.services.email.send_email"
+    ) as send:
+        resp = admin.post(f"{url}/{old_id}/{action}")
+
+    assert resp.status_code == 409
+    assert resp.json()["detail"] == create.json()["detail"]
+    send.assert_not_called()
+    db.refresh(old)
+    assert (old.status, old.token, old.expires_at, old.invited_by_user_id) == before
+
+
 def test_regenerate_ignores_a_newer_pending_invitation_that_has_lapsed(db, acme_org):
     from src.core.db import Invitation
 
