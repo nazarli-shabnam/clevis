@@ -303,7 +303,7 @@ class DefaultBranchRulesetRequired(_PerRepoCheck):
         if not branch:
             return True, 0  # empty repository: no branch to protect
         try:
-            rules = _gh._get_all_pages(base_url, f"/repos/{_gh._repo_api_path(owner, repo)}/rules/branches/{_gh._q(branch)}", token)
+            rules = _gh._branch_rules(base_url, _gh._repo_api_path(owner, repo), branch, token)
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code == 404:
                 return True, 0  # the branch does not exist yet (empty repository)
@@ -334,7 +334,7 @@ class DefaultBranchRequiresReview(_PerRepoCheck):
             return True, 0  # empty repository: no branch to protect
         path = f"/repos/{_gh._repo_api_path(owner, repo)}"
         try:
-            rules = _gh._get_all_pages(base_url, f"{path}/rules/branches/{_gh._q(branch)}", token)
+            rules = _gh._branch_rules(base_url, _gh._repo_api_path(owner, repo), branch, token)
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code == 404:
                 return True, 0  # the branch does not exist yet (empty repository)
@@ -344,7 +344,7 @@ class DefaultBranchRequiresReview(_PerRepoCheck):
         try:
             protection = _gh._get(f"{base_url}{path}/branches/{_gh._q(branch)}/protection", token)
         except httpx.HTTPStatusError as exc:
-            if exc.response.status_code != 404:
+            if exc.response.status_code != 404 and not _gh._plan_unavailable(exc):
                 raise
             # No classic protection, protection the token may not read (GitHub hides it behind the same 404), or no
             # branch at all: an empty repository keeps a default_branch name, and the rules endpoint answers for
