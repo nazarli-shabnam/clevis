@@ -12,7 +12,7 @@ def access_rows(db: Session, tenant_id: int, *, limit: int) -> tuple[list[list[o
     """One row per membership of the tenant in ``COLUMNS`` order, oldest first, and whether ``limit`` cut the list.
 
     ``last_sign_in`` is the newest session still on record for the person (sessions are dropped on logout, revoke
-    and expiry, so it can be empty for someone who signed in long ago). ``two_factor`` comes from the GitHub roster
+    and expiry, so it can be earlier than the real last sign-in, or empty). ``two_factor`` comes from the GitHub roster
     Clevis stores and is empty when it is not known (never polled, or the person is not in that roster)."""
     rows = (
         db.query(Membership, User)

@@ -327,8 +327,9 @@ def build_bundle(
         "membership reconciliation poll), not a live GitHub read; see roster_last_synced_at.",
         "two_factor_enabled is empty when the reconciliation poll has not read it yet (unknown, not off).",
         "clevis_access.csv lists who can open the organization in Clevis as of generated_at, regardless of the date "
-        "range; members.csv is the GitHub roster. last_sign_in is the newest session still on record, so it can be "
-        "empty for someone who signed in before; two_factor is the GitHub status and is empty when unknown.",
+        "range; members.csv is the GitHub roster. last_sign_in is the newest session still on record: "
+        "sessions are dropped on sign-out, revocation and expiry, so it can be earlier than the real last sign-in, or "
+        "empty; two_factor is the GitHub status and is empty when unknown.",
         "waivers.csv is the register as of generated_at, regardless of the date range; a revoked waiver is "
         "deleted from it. Its waiver.revoke audit row is recorded in the audit log and appears in audit_log.csv only "
         "when the date range and row limit include it.",
