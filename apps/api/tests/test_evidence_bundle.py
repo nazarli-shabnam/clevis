@@ -92,8 +92,8 @@ def test_admin_downloads_a_zip_with_every_section_and_a_manifest(db, world):
     assert "clevis-evidence-acme-ev-" in resp.headers["content-disposition"]
     z, manifest = _bundle(resp)
     assert sorted(z.namelist()) == [
-        "SHA256SUMS", "audit_log.csv", "control_mapping.csv", "failed_checks.csv", "manifest.json", "members.csv",
-        "outside_collaborators.csv", "scan_history.csv", "waivers.csv",
+        "SHA256SUMS", "audit_log.csv", "clevis_access.csv", "control_mapping.csv", "failed_checks.csv", "manifest.json",
+        "members.csv", "outside_collaborators.csv", "scan_history.csv", "waivers.csv",
     ]
     assert manifest["org"] == "acme-ev" and manifest["generated_by"] == "ev-admin@e.com"
     assert manifest["clevis_version"] and manifest["truncated"] is False
@@ -190,6 +190,26 @@ def test_it_contains_only_this_orgs_data(db, world):
     assert [r["score"] for r in _rows(z, "scan_history.csv")] == ["90"]
 
 
+def test_the_access_list_matches_the_members_export_and_holds_only_this_orgs_people(db, world):
+    from src.routers.org_memberships import router as members_router
+
+    admin, member = world["users"]["admin"], world["users"]["member"]
+    member.name = "=HYPERLINK(1)"
+    stranger = User(email="ev-stranger@e.com", name=None, password_hash=None, is_workspace_admin=False)
+    db.add(stranger)
+    db.commit()
+    org_membership_repo.get_or_create(db, org_id=world["other"].id, user_id=stranger.id, role="admin")
+
+    client = _client(db, admin)
+    client.app.include_router(members_router)
+    z, manifest = _bundle(client.get("/orgs/acme-ev/evidence"))
+    rows = {r["email"]: r for r in _rows(z, "clevis_access.csv")}
+    assert {email: r["role"] for email, r in rows.items()} == {"ev-admin@e.com": "admin", "ev-member@e.com": "member"}
+    assert rows["ev-member@e.com"]["name"] == "'=HYPERLINK(1)"
+    assert manifest["files"]["clevis_access.csv"] == {"rows": 2, "truncated": False}
+    assert z.read("clevis_access.csv") == client.get("/orgs/acme-ev/members/export.csv").content
+
+
 def test_only_org_admins_can_export(db, world):
     assert _client(db, world["users"]["member"]).get("/orgs/acme-ev/evidence").status_code == 403
 
@@ -265,6 +285,8 @@ def test_lists_are_capped_and_flagged_truncated(db, world, monkeypatch):
     assert resp.headers["x-evidence-truncated"] == "true" and manifest["truncated"] is True
     assert manifest["files"]["scan_history.csv"] == {"rows": 2, "truncated": True}
     assert manifest["files"]["members.csv"] == {"rows": 1, "truncated": True}
+    assert manifest["files"]["clevis_access.csv"] == {"rows": 1, "truncated": True}
+    assert len(_rows(z, "clevis_access.csv")) == 1
     assert len(_rows(z, "scan_history.csv")) == 2
     assert manifest["files"]["failed_checks.csv"]["truncated"] is True
     assert manifest["files"]["failed_checks.csv"]["repos_truncated"] is False
