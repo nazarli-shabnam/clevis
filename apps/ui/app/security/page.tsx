@@ -57,15 +57,15 @@ function ScoreGauge({ score, failed, total, change, waivers }: { score: number |
   const r = 38
   const circumference = 2 * Math.PI * r
   const progress = ((score ?? 0) / 100) * circumference
-  // Use Tailwind palette custom properties so the light-theme remap in globals.css applies.
+  // Gauge-specific tokens preserve exact dark-theme hex values while reusing globals.css light-theme AA overrides.
   const color =
     score === null
       ? "var(--muted-foreground)"
       : score >= 80
-        ? "var(--color-green-400)"
+        ? "var(--score-good)"
         : score >= 50
-          ? "var(--color-yellow-400)"
-          : "var(--color-red-400)"
+          ? "var(--score-mid)"
+          : "var(--score-low)"
 
   return (
     <div className="flex items-center gap-5 px-4 py-4 border-b border-border">

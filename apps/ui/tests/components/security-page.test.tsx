@@ -211,9 +211,9 @@ describe("SecurityPage", () => {
   });
 
   it.each([
-    [90, "var(--color-green-400)"],
-    [50, "var(--color-yellow-400)"],
-    [20, "var(--color-red-400)"],
+    [90, "var(--score-good)"],
+    [50, "var(--score-mid)"],
+    [20, "var(--score-low)"],
     [null, "var(--muted-foreground)"],
   ] as const)("uses theme-aware CSS variable for score %s gauge ring and number (#2404)", async (score, expectedColor) => {
     localStorage.setItem("active_scope", JSON.stringify({ kind: "org", login: "acme" }));

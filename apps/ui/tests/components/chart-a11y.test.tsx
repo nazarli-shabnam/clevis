@@ -5,10 +5,13 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 vi.mock("recharts", () => {
   const Empty = () => null
   const Box = ({ children }: { children?: React.ReactNode }) => <div>{children}</div>
+  const Legend = ({ formatter }: { formatter?: (value: string) => React.ReactNode }) => (
+    <div data-testid="chart-legend">{formatter ? formatter("critical") : null}</div>
+  )
   return {
     ResponsiveContainer: Box, AreaChart: Box, BarChart: Box, LineChart: Box, PieChart: Box,
     Area: Empty, Bar: Empty, Line: Empty, Pie: Box, Cell: Empty, XAxis: Empty, YAxis: Empty,
-    CartesianGrid: Empty, Tooltip: Empty, Legend: Empty,
+    CartesianGrid: Empty, Tooltip: Empty, Legend,
   }
 })
 
@@ -41,6 +44,7 @@ describe("chart text alternatives (#1291)", () => {
       "alerts: 3 in total (high 2, low 1).",
       "Trend over 3 points: from 1 to 3, low 1, high 5.",
     ])
+    expect(screen.getByTestId("chart-legend").querySelector("span")).toHaveClass("text-foreground")
   })
 
   it("summarises the heatmap with its peak and total instead of anonymous cells", () => {
