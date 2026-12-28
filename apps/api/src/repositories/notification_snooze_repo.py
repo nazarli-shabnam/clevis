@@ -69,8 +69,7 @@ _MOVE_REPO_SQL = """
 def rename_repo(db: Session, tenant_id: int, old_repo: str, new_repo: str) -> None:
     """Move every user's snooze of ``owner/name`` to the repository's new name; where one is already snoozed
     under the new name, the later end wins. Does not commit."""
-    if old_repo.lower() != new_repo.lower():  # repo targets already match case-insensitively
-        db.execute(text(_MOVE_REPO_SQL), {"tenant_id": tenant_id, "old": old_repo.lower(), "new": new_repo})
+    db.execute(text(_MOVE_REPO_SQL), {"tenant_id": tenant_id, "old": old_repo.lower(), "new": new_repo})
 
 
 def rename_owner(db: Session, tenant_id: int, old_owner: str, new_owner: str) -> None:

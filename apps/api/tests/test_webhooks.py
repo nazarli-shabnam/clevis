@@ -839,6 +839,23 @@ def test_repository_renamed_moves_destination_filters_and_snoozes(db, webhook_cl
     assert rows[users[1].id][1] == later  # the later of the two ends
 
 
+def test_a_snooze_follows_a_case_only_rename_and_matches_alerts_in_any_case(db, webhook_client):
+    from src.core.db import NotificationSnooze, SecurityAlert
+    from src.routers.org_notifications import _repo_not_snoozed
+
+    org, _ = _tenant_with_repo_rows(db)
+    tenant_id = org.tenant_id
+    _dest, users, _later = _alert_filters(db, tenant_id)
+
+    resp = _post(webhook_client, "repository", _repo_event("renamed", name="API", old_name="api"))
+
+    assert resp.status_code == 200
+    db.expire_all()
+    db.execute(text(f"SET LOCAL app.tenant_id = {int(tenant_id)}"))
+    assert db.query(NotificationSnooze).filter(NotificationSnooze.target == "acme/API").count() == 2
+    assert "lower" in str(_repo_not_snoozed(["acme/API"])[0].compile()).lower()
+
+
 def test_org_renamed_moves_snoozes_and_full_name_filters(db):
     from src.core.db import NotificationSnooze
 

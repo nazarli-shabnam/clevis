@@ -89,7 +89,8 @@ def _after_cursor(at_col, id_col, kind: str, cursor: Cursor | None) -> list:
 
 
 def _repo_not_snoozed(skip_repos: Sequence[str]) -> list:
-    return [SecurityAlert.repo.notin_(list(skip_repos))] if skip_repos else []
+    # Case-insensitive, as GitHub names are: a snooze moved by a rename may not carry GitHub's casing.
+    return [func.lower(SecurityAlert.repo).notin_([r.lower() for r in skip_repos])] if skip_repos else []
 
 
 def _critical_alert_filters(tenant_id: int, since: datetime, skip_repos: Sequence[str] = ()) -> list:
