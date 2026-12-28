@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
 import httpx
+import psycopg
 
 from _crypto import encrypt_job_token
 from config import settings
@@ -582,6 +583,48 @@ def test_global_clear_counts_confirmed_deletes_across_retries(worker_db, failure
         cur.execute("SELECT result FROM jobs WHERE id=%s AND status='done'", (job_id,))
         assert json.loads(cur.fetchone()[0]) == {"ok": True, "deleted": 3}
     assert get.call_args.kwargs["params"]["ref"] == "refs/heads/main"
+
+
+@pytest.mark.parametrize("timeout", [psycopg.errors.QueryCanceled, psycopg.errors.LockNotAvailable])
+@pytest.mark.parametrize("write", ["done", "queued"])
+def test_cache_clear_keeps_progress_when_status_write_times_out(worker_db, timeout, write):
+    conn, created_ids = worker_db
+    payload = _global_payload()
+    job_id = _insert_processing_job(conn, created_ids)
+    with conn.cursor() as cur:
+        cur.execute("UPDATE jobs SET job_type='github.clear_actions_cache', payload=%s WHERE id=%s", (payload, job_id))
+    conn.commit()
+
+    get = MagicMock(side_effect=[
+        _resp(200, {"actions_caches": [{"id": 1}, {"id": 2}]}),
+        _resp(200, {"actions_caches": [] if write == "done" else [{"id": 2}]}),
+    ])
+    delete = MagicMock(side_effect=[_resp(204), _resp(204 if write == "done" else 503), _resp(204)])
+    original = worker._fenced_update
+    writes = []
+
+    def interrupt_once(*args):
+        writes.append(args[2])
+        if len(writes) == 1:
+            raise timeout("database timeout")
+        return original(*args)
+
+    with patch("worker.httpx.Client", return_value=_mock_client(get=get, delete=delete)):
+        with patch.object(worker, "_fenced_update", side_effect=interrupt_once):
+            process_job(conn, job_id, "github.clear_actions_cache", payload)
+        assert f"status='{write}'" in writes[0]
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE jobs SET status='processing' WHERE id=%s AND status='queued' RETURNING payload, retry_count",
+                (job_id,),
+            )
+            retry_payload, count = cur.fetchone()
+        conn.commit()
+        process_job(conn, job_id, "github.clear_actions_cache", retry_payload, retry_count=count)
+
+    with conn.cursor() as cur:
+        cur.execute("SELECT result FROM jobs WHERE id=%s AND status='done'", (job_id,))
+        assert json.loads(cur.fetchone()[0]) == {"ok": True, "deleted": 2}
 
 
 def test_global_clear_requeues_when_a_delete_returns_5xx():

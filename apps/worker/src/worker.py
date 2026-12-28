@@ -411,6 +411,14 @@ def _set_job_session_timeouts(conn: psycopg.Connection) -> None:
     conn.commit()
 
 
+class _CacheWriteTimeout(RuntimeError):
+    """Keep confirmed GitHub deletes until process_job can safely retry the database write."""
+
+    def __init__(self, error: psycopg.Error, deleted_so_far: int):
+        super().__init__(str(error))
+        self.deleted_so_far = deleted_so_far
+
+
 def process_job(
     conn: psycopg.Connection,
     job_id: int,
@@ -445,12 +453,13 @@ def process_job(
         finally:
             if on_handler_done is not None:
                 on_handler_done()  # the deadline's cancel must not hit the recovery statements below
-    except (psycopg.errors.QueryCanceled, psycopg.errors.LockNotAvailable) as error:
+    except (psycopg.errors.QueryCanceled, psycopg.errors.LockNotAvailable, _CacheWriteTimeout) as error:
         # statement_timeout, lock_timeout or the job deadline's cancel: likely a transient wait on another
         # session, so retry later (bounded by MAX_RETRIES). Roll back first: the transaction is aborted.
         conn.rollback()
         log.warning("job %d timed out in the database (attempt %d): %s", job_id, retry_count + 1, error)
-        _requeue_for_retry(conn, job_id, retry_count, sanitize_error(error))
+        deleted = error.deleted_so_far if isinstance(error, _CacheWriteTimeout) else 0
+        _requeue_for_retry(conn, job_id, retry_count, sanitize_error(error), deleted_so_far=deleted)
     except Exception as error:
         # Safety net for anything unhandled, so the job fails/retries now instead of
         # waiting for the reclaim sweep.
@@ -538,6 +547,18 @@ def _handle_clear_actions_cache(conn: psycopg.Connection, job_id: int, payload_r
     if token is None:
         return
 
+    try:
+        _clear_actions_cache(conn, job_id, payload_raw, retry_count, payload, token)
+    except (psycopg.errors.QueryCanceled, psycopg.errors.LockNotAvailable) as error:
+        # Let process_job stop the deadline and roll back before writing the retry.
+        if payload.deleted_so_far:
+            raise _CacheWriteTimeout(error, payload.deleted_so_far) from error
+        raise
+
+
+def _clear_actions_cache(
+    conn: psycopg.Connection, job_id: int, payload_raw: str, retry_count: int, payload: ClearActionsCachePayload, token: str
+) -> None:
     base = settings.github_api_base
     repo_path = f"{base}/repos/{payload.owner}/{payload.repo}/actions/caches"
     headers = {
@@ -546,7 +567,6 @@ def _handle_clear_actions_cache(conn: psycopg.Connection, job_id: int, payload_r
         "X-GitHub-Api-Version": "2022-11-28",
     }
 
-    deleted = payload.deleted_so_far
     try:
         with httpx.Client(timeout=20, follow_redirects=True) as client:
             if payload.key:
@@ -586,19 +606,19 @@ def _handle_clear_actions_cache(conn: psycopg.Connection, job_id: int, payload_r
                 if resp.status_code == 404:
                     # Already gone (retry after partial success, or a concurrent clear).
                     continue
-                if _github_response_is_error(conn, job_id, retry_count, resp, payload_raw, deleted_so_far=deleted):
+                if _github_response_is_error(conn, job_id, retry_count, resp, payload_raw, deleted_so_far=payload.deleted_so_far):
                     return
-                deleted += 1
+                payload.deleted_so_far += 1
     except httpx.RequestError as error:
         log.warning("job %d hit a network error (attempt %d): %s", job_id, retry_count + 1, error)
-        _requeue_for_retry(conn, job_id, retry_count, sanitize_error(error), deleted_so_far=deleted)
+        _requeue_for_retry(conn, job_id, retry_count, sanitize_error(error), deleted_so_far=payload.deleted_so_far)
         return
     except json.JSONDecodeError as error:
         _requeue_unreadable_body(conn, job_id, retry_count, error)
         return
 
-    if _mark_done(conn, job_id, {"ok": True, "deleted": deleted}, retry_count):
-        log.info("job %d done (%d cache entries deleted)", job_id, deleted)
+    if _mark_done(conn, job_id, {"ok": True, "deleted": payload.deleted_so_far}, retry_count):
+        log.info("job %d done (%d cache entries deleted)", job_id, payload.deleted_so_far)
 
 
 def _handle_backfill_repo_events(conn: psycopg.Connection, job_id: int, payload_raw: str, retry_count: int) -> None:
