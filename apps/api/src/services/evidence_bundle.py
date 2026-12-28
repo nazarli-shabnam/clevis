@@ -54,6 +54,12 @@ AUDIT_LIMIT = 10000
 ROSTER_LIMIT = 10000
 ALERT_REPO_LIMIT = 10000
 
+# Checks whose controls another file in the bundle also gives evidence for, named in control_mapping.csv.
+_SUPPORTING_FILES = {
+    "repository_dependabot_alerts_clear": "open_alerts_sla.csv",
+    "repository_code_scanning_alerts_clear": "open_alerts_sla.csv",
+}
+
 _FORMULA_PREFIX = re.compile(r"^[=+\-@\t\r]")
 _PLAIN_NUMBER = re.compile(r"^-?\d+(\.\d+)?$")
 
@@ -267,11 +273,13 @@ def build_bundle(
     }
 
     mapping_rows = [
-        [cid, control_mapping.framework_name(r["framework"]), r["id"], r["name"]]
+        [cid, control_mapping.framework_name(r["framework"]), r["id"], r["name"], _SUPPORTING_FILES.get(cid, "")]
         for cid in control_mapping.CHECK_CONTROLS
         for r in control_mapping.controls_for(cid)
     ]
-    contents["control_mapping.csv"] = to_csv(["check_id", "framework", "control_id", "control_name"], mapping_rows)
+    contents["control_mapping.csv"] = to_csv(
+        ["check_id", "framework", "control_id", "control_name", "supporting_file"], mapping_rows
+    )
     files["control_mapping.csv"] = {"rows": len(mapping_rows), "truncated": False}
 
     # The alert table keeps the current state only, so like the roster this ignores the date range.
@@ -360,7 +368,7 @@ def build_bundle(
         "repos_truncation_unknown_rows. Only confirmed omissions set the manifest truncation flag.",
         "control_mapping.csv is Clevis's static, indicative mapping of checks to SOC 2 (2017 TSC), CIS Controls v8 and "
         "ISO/IEC 27001:2022 Annex A controls: evidence toward a control, not proof that it is met. Checks with no "
-        "clear counterpart are not listed.",
+        "clear counterpart are not listed. supporting_file names a file here with more evidence for the same control.",
         "open_alerts_sla.csv is a snapshot at generated_at, regardless of the date range, of the open critical and high "
         "Dependabot and code scanning alerts Clevis has stored (GitHub webhooks plus a periodic sync). A repository that "
         "is not listed has no such alert on record, which is not proof that it has none on GitHub. Ages count from when "

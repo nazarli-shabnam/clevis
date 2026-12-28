@@ -105,7 +105,10 @@ def test_admin_downloads_a_zip_with_every_section_and_a_manifest(db, world):
     assert {r["controls"] for r in failed} == {"SOC 2 CC8.1; CIS Controls 16.1; ISO/IEC 27001 A.8.32; ISO/IEC 27001 A.8.4"}
     mapping = _rows(z, "control_mapping.csv")
     assert {"check_id": "repository_secret_scanning_enabled", "framework": "ISO/IEC 27001", "control_id": "A.5.17",
-            "control_name": "Authentication information"} in mapping
+            "control_name": "Authentication information", "supporting_file": ""} in mapping
+    assert {r["check_id"] for r in mapping if r["supporting_file"] == "open_alerts_sla.csv"} == {
+        "repository_dependabot_alerts_clear", "repository_code_scanning_alerts_clear",
+    }
     assert not [r for r in mapping if r["check_id"] == "repository_license_present"]  # unmapped checks are not listed
     assert manifest["files"]["control_mapping.csv"] == {"rows": len(mapping), "truncated": False} and mapping
     members = {r["login"]: r for r in _rows(z, "members.csv")}
