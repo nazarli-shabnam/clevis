@@ -1,10 +1,10 @@
 from datetime import datetime, timezone
 
-from sqlalchemy import func, text
+from sqlalchemy import func, or_, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from src.core.db import GitHubInstallation, set_session_tenant, tenant_write
+from src.core.db import ActivitySyncCursor, GitHubInstallation, ScanResult, set_session_tenant, tenant_write
 from src.repositories import tenant_repo
 from src.services.sweep_lock import INSTALLATION_REMOVED_MESSAGE
 
@@ -108,6 +108,44 @@ def upsert(
             return existing
         db.refresh(row)
         return row
+
+
+def rename_personal_account(
+    db: Session, user_id: int, new_login: str, *, installation_id: int | None = None, old_login: str | None = None
+) -> None:
+    """Follow a renamed personal GitHub account: its installation row (found by installation_id and/or the old
+    login), the backfill cursor and the personal scan history, all of which are matched by login. Commits."""
+    matches = []
+    if installation_id is not None:
+        matches.append(GitHubInstallation.installation_id == installation_id)
+    if old_login:
+        matches.append(func.lower(GitHubInstallation.account_login) == old_login.lower())
+    if not matches:
+        return
+    tenant_id = tenant_repo.ensure_personal_tenant(db, user_id).id
+    with tenant_write(db, tenant_id):
+        _lock_tenant_installs(db, tenant_id)
+        mine = db.query(GitHubInstallation).filter(
+            GitHubInstallation.owner_user_id == user_id, GitHubInstallation.account_type == "User"
+        )
+        stale = [row for row in mine.filter(or_(*matches)).all() if row.account_login != new_login]
+        if not stale:
+            return
+        old_logins = {row.account_login.lower() for row in stale}
+        # A row already under the new name (a re-sync made it) stays; otherwise one stale row becomes it.
+        current = mine.filter(GitHubInstallation.account_login == new_login).first()
+        if current is None:
+            current = stale.pop(0)
+            current.account_login, current.token_ref = new_login, f"tok_{new_login}"
+        for row in stale:
+            db.delete(row)
+        db.query(ActivitySyncCursor).filter(
+            ActivitySyncCursor.tenant_id == tenant_id, func.lower(ActivitySyncCursor.account_login).in_(old_logins)
+        ).update({ActivitySyncCursor.account_login: new_login}, synchronize_session=False)
+        db.query(ScanResult).filter(
+            ScanResult.tenant_id == tenant_id, func.lower(ScanResult.owner).in_(old_logins)
+        ).update({ScanResult.owner: new_login}, synchronize_session=False)
+        db.commit()
 
 
 # Deliveries that arrived before the installation was synced (installation.created is a no-op) are adopted

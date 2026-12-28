@@ -41,7 +41,7 @@ from src.core.auth import (
 from src.core.config import settings
 from src.core.db import RevokedToken, User, get_db, set_session_user
 from src.core.rate_limit import rate_limit
-from src.repositories import invitation_repo, tenant_repo
+from src.repositories import installation_repo, invitation_repo, tenant_repo
 from src.services import account_deletion, auth_audit, github_oauth, org_provisioning, security_notice
 
 logger = logging.getLogger(__name__)
@@ -81,11 +81,25 @@ def _refresh_profile(user: User, identity: github_oauth.GitHubIdentity) -> None:
         user.name = identity.name
 
 
+def _follow_rename(db: Session, user_id: int, old_login: str | None, new_login: str) -> None:
+    """The same GitHub identity signed in under a new login: move its personal connection too. Best effort, so a
+    failure never blocks the sign-in."""
+    if not old_login or old_login == new_login:
+        return
+    try:
+        installation_repo.rename_personal_account(db, user_id, new_login, old_login=old_login)
+    except Exception:
+        db.rollback()
+        logger.exception("could not move the personal installation from %r to %r", old_login, new_login)
+
+
 def find_or_create_user(db: Session, identity: github_oauth.GitHubIdentity) -> User:
     user = db.query(User).filter(User.github_user_id == identity.github_user_id).first()
     if user is not None:
+        old_login = user.github_login
         _refresh_profile(user, identity)
         db.commit()
+        _follow_rename(db, user.id, old_login, identity.login)
         db.refresh(user)
         return user
 

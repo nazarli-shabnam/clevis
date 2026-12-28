@@ -562,10 +562,14 @@ def sync_personal_installation(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="account_login must match your own GitHub account",
         )
+    # GitHub's canonical login from the verified installation, else the linked account's login.
+    login = ((installation or {}).get("account") or {}).get("login") or db_user.github_login
+    if installation is not None:
+        # A re-sync after the account was renamed updates the row of this installation instead of adding one.
+        installation_repo.rename_personal_account(db, user.id, login, installation_id=payload.installation_id)
     row = installation_repo.create(
         db,
-        # GitHub's canonical login from the verified installation, else the linked account's login.
-        account_login=((installation or {}).get("account") or {}).get("login") or db_user.github_login,
+        account_login=login,
         account_type=payload.account_type,
         auth_mode=payload.auth_mode,
         installation_id=payload.installation_id,

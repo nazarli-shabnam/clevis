@@ -1283,3 +1283,68 @@ def test_publicized_writer_holds_sweep_slot_before_allocating_audit_id(db, webho
     payload = {"action": "publicized", "installation": {"id": 42}, "repository": {"full_name": "acme/api"}}
     assert _post(webhook_client, "repository", payload).status_code == 200
     assert slots == [False]
+
+
+def _personal_connection(db, *, github_id=4321, login="oldname"):
+    from src.core.db import ActivitySyncCursor, ScanResult, User
+    from src.repositories import tenant_repo
+
+    user = User(email="renamed@e.com", password_hash="x", github_login=login, github_user_id=github_id)
+    db.add(user)
+    db.commit()
+    installation_repo.create(
+        db, account_login=login, account_type="User", auth_mode="app", installation_id=88, owner_user_id=user.id
+    )
+    tenant_id = tenant_repo.ensure_personal_tenant(db, user.id).id
+    db.execute(text(f"SET LOCAL app.tenant_id = {int(tenant_id)}"))
+    db.add(ActivitySyncCursor(tenant_id=tenant_id, account_login=login, account_type="User"))
+    db.add(ScanResult(tenant_id=tenant_id, owner=login, score=1, total_checks=1, failed_checks=0, checks_json="[]",
+                      scanned_by_user_id=user.id))
+    db.commit()
+    return user, tenant_id
+
+
+def _logins(db, tenant_id):
+    from src.core.db import ActivitySyncCursor, GitHubInstallation, ScanResult
+
+    db.expire_all()
+    db.execute(text(f"SET LOCAL app.tenant_id = {int(tenant_id)}"))
+    return (
+        [r.account_login for r in db.query(GitHubInstallation).filter(GitHubInstallation.tenant_id == tenant_id)],
+        [c.account_login for c in db.query(ActivitySyncCursor).filter(ActivitySyncCursor.tenant_id == tenant_id)],
+        [s.owner for s in db.query(ScanResult).filter(ScanResult.tenant_id == tenant_id)],
+    )
+
+
+@pytest.mark.parametrize("role", [None, "clevis_api"])
+def test_a_renamed_personal_account_keeps_its_connection(db, webhook_client, role):
+    if role and not db.execute(text("SELECT 1 FROM pg_roles WHERE rolname = :r"), {"r": role}).scalar():
+        pytest.skip("the clevis_api role is not provisioned in this database")
+    user, tenant_id = _personal_connection(db)
+    payload = {
+        "action": "renamed", "target_type": "User", "installation": {"id": 88},
+        "account": {"id": 4321, "login": "newname"}, "changes": {"login": {"from": "oldname"}},
+    }
+
+    if role:
+        db.execute(text(f"SET ROLE {role}"))
+    try:
+        resp = _post(webhook_client, "installation_target", payload)
+    finally:
+        db.execute(text("RESET ROLE"))
+
+    assert resp.status_code == 200
+    assert _logins(db, tenant_id) == (["newname"], ["newname"], ["newname"])
+    assert user.github_login == "newname"
+
+
+@pytest.mark.parametrize("account", [{"id": 9999, "login": "newname"}, {"login": "newname"}])
+def test_a_personal_rename_for_another_account_changes_nothing(db, webhook_client, account):
+    _user, tenant_id = _personal_connection(db)
+
+    resp = _post(webhook_client, "installation_target", {
+        "action": "renamed", "target_type": "User", "installation": {"id": 88}, "account": account,
+    })
+
+    assert resp.status_code == 200
+    assert _logins(db, tenant_id) == (["oldname"], ["oldname"], ["oldname"])

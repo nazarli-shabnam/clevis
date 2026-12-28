@@ -835,3 +835,27 @@ def test_a_link_is_refused_if_the_account_is_no_longer_verified_at_the_callback(
     db.refresh(user)
     assert user.github_user_id is None
     sync.assert_not_called()
+
+
+def test_signing_in_under_a_new_login_moves_the_personal_installation(db):
+    from src.repositories import installation_repo, tenant_repo
+    from src.services.token_resolution import resolve_personal_token
+
+    user = find_or_create_user(db, _identity(login="oldname"))
+    installation_repo.create(
+        db, account_login="oldname", account_type="User", auth_mode="app", installation_id=91, owner_user_id=user.id
+    )
+
+    find_or_create_user(db, _identity(login="newname"))
+
+    assert [r.account_login for r in installation_repo.list_for_user(db, user.id)] == ["newname"]
+    with patch("src.services.token_resolution._github_app_configured", return_value=True), patch(
+        "src.services.token_resolution._from_installation", side_effect=lambda row, *a: "tok" if row else None
+    ):
+        assert resolve_personal_token(db, owner_user_id=user.id, account_login="newname", client_token=None) == "tok"
+
+
+def test_a_failed_rename_does_not_block_the_sign_in(db):
+    user = find_or_create_user(db, _identity(login="oldname"))
+    with patch("src.repositories.installation_repo.rename_personal_account", side_effect=RuntimeError):
+        assert find_or_create_user(db, _identity(login="newname")).id == user.id
