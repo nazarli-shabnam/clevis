@@ -87,10 +87,11 @@ function NotificationsView() {
                   shown.has(kind) ? "border-border bg-elevated text-foreground" : "border-transparent text-muted-foreground hover:bg-elevated"
                 }`}
               >
-                {KIND_LABEL[kind]} ({countByKind.get(kind) ?? 0}{hasMore ? " loaded" : ""})
+                {KIND_LABEL[kind]}
+                {!query.isLoading && ` (${countByKind.get(kind) ?? 0}${hasMore ? " loaded" : ""})`}
               </button>
             ))}
-            {query.isLoading && primaryKinds.length === 0 && (
+            {query.isLoading && (
               <span role="status" className="text-xs text-muted-foreground">Loading filters…</span>
             )}
             {hasEmptyKinds && !query.isLoading && (

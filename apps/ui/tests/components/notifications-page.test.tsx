@@ -87,6 +87,23 @@ describe("NotificationsPage", () => {
     expect(feedMock).toHaveBeenCalledWith("acme", { days: 90, limit: 50 });
   });
 
+  it("shows a bookmarked filter without a count until the feed loads", async () => {
+    window.history.replaceState(null, "", "/notifications?org=acme&kind=sla_breach");
+    let resolveFeed: (value: ReturnType<typeof feed>) => void = () => {};
+    feedMock.mockReturnValue(new Promise((resolve) => { resolveFeed = resolve; }));
+    renderPage();
+    await waitFor(() => expect(feedMock).toHaveBeenCalled());
+
+    expect(screen.getByRole("status")).toHaveTextContent("Loading filters");
+    const chip = screen.getByRole("button", { name: "SLA breach", pressed: true });
+    chip.focus();
+
+    resolveFeed(feed([]));
+    expect(await screen.findByRole("button", { name: "SLA breach (0)", pressed: true })).toBe(chip);
+    expect(chip).toHaveFocus();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
   it("counts loaded notifications and hides empty kinds behind More", async () => {
     feedMock.mockResolvedValue(feed([item("a", "score_drop"), item("b", "score_drop", true)]));
     renderPage();
