@@ -43,7 +43,7 @@ from src.services import automation_failures, dependabot_triage, notifications, 
 from src.services.github_client import GitHubClient
 from src.services.scan_schedule import CADENCE_INTERVAL
 from src.services.sweep_lock import try_acquire_sweep_slot
-from src.services.token_resolution import NoGitHubTokenAvailable, resolve_org_token
+from src.services.token_resolution import SAVED_TOKEN_HINT, NoGitHubTokenAvailable, resolve_org_token
 
 logger = logging.getLogger(__name__)
 
@@ -288,7 +288,8 @@ def _failure_reason(exc: Exception) -> str:
     are in the server log."""
     if isinstance(exc, (AutomationRunFailed, NoGitHubTokenAvailable)):
         # The alert and the feed put the reason inside a sentence of their own.
-        return sanitize_error(str(exc)).rstrip(".")
+        # Scheduled runs never use a saved token, so don't suggest adding one.
+        return sanitize_error(str(exc)).replace(SAVED_TOKEN_HINT, "").rstrip(".")
     return type(exc).__name__
 
 

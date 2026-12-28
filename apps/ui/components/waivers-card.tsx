@@ -152,7 +152,7 @@ export function WaiversCard({ orgLogin }: { orgLogin: string }) {
             ids={selection.chosen}
             label="Revoke selected"
             confirmTitle={`Revoke ${selection.chosen.length} waiver${selection.chosen.length === 1 ? "" : "s"}?`}
-            confirmDescription="The checks count toward the score again from the next scan. This can't be undone."
+            confirmDescription="The checks count toward the score again right away in the badge and score API, subject to their cache. Pages in this app pick them up from the next scan. This can't be undone."
             confirmLabel="Revoke"
             run={bulkRevoke}
             onDone={afterBulk}
@@ -241,7 +241,7 @@ export function WaiversCard({ orgLogin }: { orgLogin: string }) {
         open={confirming !== null}
         onOpenChange={(open) => !open && setConfirming(null)}
         title={`Revoke the waiver for ${confirming ? titleOf(confirming.check_id) : ""}?`}
-        description="The check counts toward the score again from the next scan. This can't be undone."
+        description="The check counts toward the score again right away in the badge and score API, subject to their cache. Pages in this app pick it up from the next scan. This can't be undone."
         confirmLabel="Revoke"
         pending={revoke.isPending}
         onConfirm={() => confirming && revoke.mutate(confirming.id)}

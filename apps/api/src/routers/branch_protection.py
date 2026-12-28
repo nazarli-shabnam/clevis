@@ -66,6 +66,8 @@ class BulkApplyResponse(BaseModel):
 def _all_forbidden(errors: list[str | None]) -> bool:
     # More than one repo, as in remediation_bulk: a single 403 is as likely an archived or ungranted repo as a
     # missing App permission, and the per-repo result is more useful than the "re-approve" hint.
+    # Archived repos are refused before any write, so they say nothing about the App's permissions.
+    errors = [e for e in errors if e != str(branch_protection_bulk.RepositoryArchived())]
     real = [e for e in errors if e]
     return len(errors) > 1 and len(real) == len(errors) and all("403" in e for e in real)
 

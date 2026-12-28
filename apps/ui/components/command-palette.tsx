@@ -14,7 +14,9 @@ import { useAuth } from "@/lib/auth-context"
 import { adminOrgLogin, membersHref, orgSettingsHref } from "@/lib/members-href"
 import { NAV_GROUPS } from "@/lib/nav-items"
 import { chordFor } from "@/lib/shortcuts"
+import { confirmLeave } from "@/lib/use-unsaved-guard"
 import { rankCommands, type Command } from "@/lib/command-palette"
+import { pinnedFirst, readPinnedRepos } from "@/lib/pinned-repos"
 import { settingsCommands } from "@/lib/settings-palette"
 import type { InstallationMeta, MyOrgMembership } from "@/lib/api/types"
 
@@ -134,7 +136,8 @@ export function CommandPalette() {
         scope: { kind: s.kind, login: s.login },
       }))
 
-    const repos: Command[] = (reposQuery.data?.repos ?? []).map((r) => {
+    // Pinned repositories come first among repositories; `open` is a dependency below so reopening rereads pins.
+    const repos: Command[] = pinnedFirst(reposQuery.data?.repos ?? [], open ? readPinnedRepos(org) : new Set<string>(), (r) => r.name).map((r) => {
       const [owner, name] = r.full_name.split("/")
       return {
         id: `repo:${r.full_name}`,
@@ -150,7 +153,7 @@ export function CommandPalette() {
       org: adminOrgLogin(memberships, scope),
     })
     return [...pages, ...settings, ...actions, ...scopes, ...repos]
-  }, [user?.is_workspace_admin, user?.email, memberships, installs, scope, org, reposQuery.data])
+  }, [user?.is_workspace_admin, user?.email, memberships, installs, scope, org, reposQuery.data, open])
 
   const ranked = useMemo(() => rankCommands(commands, query), [commands, query])
   const results = useMemo(() => ranked.slice(0, MAX_RESULTS), [ranked])
@@ -172,7 +175,7 @@ export function CommandPalette() {
       toast.info(`Scanning ${org}…`)
       scanMutation.mutate(org)
     } else if (cmd.action === "mark-notifications-read") markReadMutation.mutate(org)
-    else if (cmd.href) router.push(cmd.href)
+    else if (cmd.href && confirmLeave(cmd.href)) router.push(cmd.href)
   }
 
   function onInputKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {

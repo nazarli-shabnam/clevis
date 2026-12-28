@@ -12,7 +12,7 @@
 # After Dependabot bumps a requirements.txt, run it and commit the .lock files (a test checks they agree).
 set -eu
 cd "$(dirname "$0")/.."
-IMAGE="python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"
+IMAGE="python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76"
 # `set -e` again inside the container shell: the outer one does not reach it, so without it a failed lock for one
 # file would be hidden by a later one succeeding and leave a stale file behind a zero exit status.
 MSYS_NO_PATHCONV=1 docker run --rm -v "$PWD:/w" -w /w "$IMAGE" sh -c '

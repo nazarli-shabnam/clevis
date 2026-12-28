@@ -1,0 +1,70 @@
+name: Claim issues
+
+on:
+  # Safe: only default-branch code runs, and the comment is read from the payload as data.
+  issue_comment: # zizmor: ignore[dangerous-triggers]
+    types: [created]
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Log what would change and change nothing
+        type: boolean
+        default: true
+
+permissions: {}
+
+jobs:
+  claim:
+    if: >-
+      github.event_name == 'issue_comment' && !github.event.issue.pull_request &&
+      github.event.issue.state == 'open' && github.event.comment.user.type != 'Bot'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read # the script, from the default branch
+      issues: write
+      pull-requests: read
+    # One run at a time, in order: the earlier claim wins, the limit holds across issues,
+    # and the daily job cannot act on a claim that is being changed.
+    concurrency:
+      group: claim
+      queue: max
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        with:
+          script: |
+            const claim = require("./.github/scripts/claim.js");
+            await claim.onComment({ github, context, core, apiKey: process.env.GEMINI_API_KEY });
+
+  expire:
+    # A manual run from another branch would run that branch's script.
+    if: github.event_name != 'issue_comment' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+    concurrency:
+      group: claim
+      queue: max
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          DRY_RUN: ${{ inputs.dry_run }} # empty on the schedule
+        with:
+          script: |
+            const claim = require("./.github/scripts/claim.js");
+            await claim.sweep({ github, context, core, dryRun: process.env.DRY_RUN === "true" });

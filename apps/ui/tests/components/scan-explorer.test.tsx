@@ -85,10 +85,28 @@ describe("ScanExplorer", () => {
     expect(onChange).toHaveBeenCalledWith(2, 1)
   })
 
+  it("opens a scan from 200 days ago in the one-year trend", async () => {
+    const now = Date.parse("2026-12-01T12:00:00Z")
+    const oldScan = scan(3, "2026-05-15T12:00:00Z", 75, [])
+    exportMock.mockImplementation(async (_owner: string, since: string) => {
+      const entries = [oldScan].filter((entry) => entry.created_at >= since)
+      return { truncated: false, row_count: entries.length, entries }
+    })
+
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now)
+    try {
+      renderExplorer(3, null)
+      expect(exportMock).toHaveBeenCalledWith("acme", "2025-11-30")
+      expect(await screen.findByRole("region", { name: "Scan details" })).toHaveTextContent("score 75")
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
   it("says so when a deep-linked scan is outside the loaded history", async () => {
     renderExplorer(99, null)
 
-    expect(await screen.findByText(/That scan is not in the last 180 days/)).toBeInTheDocument()
+    expect(await screen.findByText(/That scan is not in the last 366 days/)).toBeInTheDocument()
   })
 
   it("shows a loading state, then an error with Retry when the history fails", async () => {
@@ -102,7 +120,7 @@ describe("ScanExplorer", () => {
   it("says so when there are no scans, and when the history is capped", async () => {
     exportMock.mockResolvedValue({ truncated: false, row_count: 0, entries: [] })
     renderExplorer(null, null)
-    expect(await screen.findByText(/No scans in the last 180 days/)).toBeInTheDocument()
+    expect(await screen.findByText(/No scans in the last 366 days/)).toBeInTheDocument()
     cleanup()
 
     exportMock.mockResolvedValue({ truncated: true, row_count: 2, entries: [NEWER, OLDER] })

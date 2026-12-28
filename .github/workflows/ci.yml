@@ -46,6 +46,19 @@ jobs:
         if: ${{ github.event_name == 'pull_request' }}
         run: npx commitlint --from ${{ github.event.pull_request.base.sha }} --to ${{ github.sha }} --verbose
 
+  scripts:
+    name: Workflow Scripts Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - run: node --test .github/scripts/claim.test.js
+
   ui:
     name: UI Typecheck + Test + Build
     runs-on: ubuntu-latest
@@ -513,6 +526,20 @@ jobs:
           docker run --rm -v "${project}_auth-secret:/v:ro" busybox:1.38 cat /v/auth_secret | cmp - "$RUNNER_TEMP/auth_secret.before"
           # init-secrets must keep, not regenerate, the restored values.
           docker compose up init-secrets
+          docker run --rm -v "${project}_job-secret:/v:ro" busybox:1.38 cat /v/job_secret | cmp - "$RUNNER_TEMP/job_secret.before"
+
+      # Only the database is lost, and the archive lists the job-secret files in another order than the volume does.
+      - name: Restore the database onto the same secrets
+        run: |
+          project=$(docker compose config | sed -n 's/^name: *//p' | head -n 1)
+          mkdir "$RUNNER_TEMP/reordered"
+          tar xzf "$RUNNER_TEMP"/backups/*.tgz -C "$RUNNER_TEMP/reordered"
+          docker run --rm -v "${project}_job-secret:/v:ro" busybox:1.38 tar cf - -C /v ./worker_db_password ./job_secret > "$RUNNER_TEMP/reordered/job-secret.tar"
+          tar czf "$RUNNER_TEMP/reordered.tgz" -C "$RUNNER_TEMP/reordered" .
+          docker compose down
+          docker volume rm "${project}_pgdata"
+          sh scripts/restore.sh "$RUNNER_TEMP/reordered.tgz"
+          test "$(docker compose exec -T db psql -At -U clevis clevis -c 'SELECT v FROM backup_smoke')" = survives
           docker run --rm -v "${project}_job-secret:/v:ro" busybox:1.38 cat /v/job_secret | cmp - "$RUNNER_TEMP/job_secret.before"
 
       - name: Logs (on failure)

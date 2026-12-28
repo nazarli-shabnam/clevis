@@ -669,7 +669,7 @@ def test_an_sla_alert_dismissed_before_it_breached_still_counts_as_unread(db, wo
     ids = {n: i for i, n in db.query(SecurityAlert.id, SecurityAlert.number).filter(SecurityAlert.tenant_id == t)}
     db.add(NotificationDismissal(user_id=member_user.id, tenant_id=t, item_id=f"sla_breach:{ids[0]}", dismissed_at=NOW))
     db.add(NotificationDismissal(user_id=member_user.id, tenant_id=t, item_id=f"sla_breach:{ids[1]}", dismissed_at=NOW - timedelta(days=5)))
-    # A zero-padded id passes validation and is stored as sent; it must neither crash the count nor be ignored.
+    # A legacy dismissal may have been stored with a zero-padded id; it must neither crash the count nor be ignored.
     db.add(NotificationDismissal(user_id=member_user.id, tenant_id=t, item_id=f"sla_breach:000{ids[2]}", dismissed_at=NOW))
     db.commit()
 
@@ -928,3 +928,123 @@ def test_an_ended_snooze_no_longer_applies_and_a_bad_snooze_is_refused(db, world
     ):
         assert admin.put("/orgs/acme/notifications/snoozes", json=body).status_code == 422
 
+
+def test_manual_test_or_resend_on_paused_destination_keeps_dismissed_item_read(db, world):
+    from unittest.mock import patch
+    from src.routers.notifications import router as destinations_router
+
+    t = world["acme"].tenant_id
+    dest_id = _paused_destination(db, t)
+    db.execute(
+        text("UPDATE notification_destinations SET last_attempt_at = now() - interval '1 hour' WHERE id = :i"),
+        {"i": dest_id},
+    )
+    paused_at = db.execute(text("SELECT last_attempt_at FROM notification_destinations WHERE id = :i"), {"i": dest_id}).scalar_one()
+    failed_alert = AuditLog(
+        actor="system",
+        action="notification.sent",
+        target="acme",
+        tenant_id=t,
+        payload=json.dumps({
+            "destination_id": dest_id,
+            "kind": "slack",
+            "event": "score_drop",
+            "ok": False,
+            "detail": "HTTP 404",
+            "message": {"text": "Score dropped", "data": {"org": "acme"}},
+        }),
+    )
+    db.add(failed_alert)
+    db.commit()
+
+    app = FastAPI()
+    app.include_router(router)
+    app.include_router(destinations_router)
+    user = world["users"]["admin"]
+    app.dependency_overrides[require_auth] = lambda: UserOut(
+        id=user.id, email=user.email, name=None, is_workspace_admin=False
+    )
+    app.dependency_overrides[get_db] = lambda: db
+    db.execute(text(f"SET app.user_id = {user.id}"))
+    admin = TestClient(app)
+
+    assert admin.get("/orgs/acme/notifications").json()["unread_count"] == 1
+    assert admin.post(f"/orgs/acme/notifications/destination_paused:{dest_id}/dismiss").status_code == 204
+    assert admin.get("/orgs/acme/notifications").json()["unread_count"] == 0
+
+    with patch("src.routers.notifications.check_account_rate_limit"), patch(
+        "src.services.notifications.send", return_value=(False, "HTTP 500")
+    ):
+        assert admin.post(f"/orgs/acme/notification-destinations/{dest_id}/test").status_code == 200
+        assert admin.post(f"/orgs/acme/notification-destinations/{dest_id}/deliveries/{failed_alert.id}/resend").status_code == 200
+
+    db.expire_all()
+    after = db.execute(
+        text("SELECT last_attempt_at, last_status, last_error, consecutive_failures FROM notification_destinations WHERE id = :i"),
+        {"i": dest_id},
+    ).one()
+    assert (after.last_attempt_at, after.last_status, after.last_error, after.consecutive_failures) == (
+        paused_at,
+        "paused",
+        "HTTP 404",
+        10,
+    )
+    feed = admin.get("/orgs/acme/notifications").json()
+    assert feed["unread_count"] == 0
+    paused_items = [i for i in feed["items"] if i["kind"] == "destination_paused"]
+    assert len(paused_items) == 1 and paused_items[0]["read"] is True
+
+
+
+def test_repo_made_public_feed_is_scoped_and_dismissible(db, world):
+    for name in ("acme", "globex"):
+        audit_repo.write(db, actor="alice", action="repository.made_public", target=f"{name}/api",
+                         payload={}, tenant_id=world[name].tenant_id)
+    admin = _client(db, world["users"]["admin"])
+    url = "/orgs/acme/notifications"
+    response = admin.get(url)
+    assert _kinds(response) == ["repo_made_public"]
+    item = response.json()["items"][0]
+    assert "acme/api" in item["title"] and "alice" in item["detail"]
+    assert admin.post(f"{url}/{item['id']}/dismiss").is_success
+    assert admin.get(url).json()["unread_count"] == 0
+    member = _client(db, world["users"]["member"])
+    assert _kinds(member.get(url)) == []
+    assert not member.post(f"{url}/{item['id']}/dismiss").is_success
+
+
+def test_repo_made_public_snooze_ignores_case_in_list_and_count(db, world):
+    tenant = world["acme"].tenant_id
+    for repo in ("Acme/API", "acme/worker"):
+        audit_repo.write(db, actor="alice", action="repository.made_public", target=repo, payload={}, tenant_id=tenant)
+    admin = _client(db, world["users"]["admin"])
+    url = "/orgs/acme/notifications"
+    assert admin.put(f"{url}/snoozes", json={"scope": "repo", "target": "ACME/api", "days": 7}).is_success
+    feed = admin.get(url).json()
+    assert feed["unread_count"] == 1
+    assert [item["title"] for item in feed["items"]] == ["acme/worker was made public"]
+
+
+@pytest.mark.parametrize("case", ["padded", "clock_skew", "activity_link"])
+def test_repo_made_public_admin_actions(db, world, case):
+    from src.core.db import set_session_tenant
+
+    set_session_tenant(db, world["acme"].tenant_id)
+    event = AuditLog(
+        tenant_id=world["acme"].tenant_id, actor="alice", action="repository.made_public",
+        target="acme/api", payload="{}", created_at=datetime.now(timezone.utc) + timedelta(minutes=2),
+    )
+    db.add(event)
+    db.commit()
+    admin = _client(db, world["users"]["admin"])
+    url = "/orgs/acme/notifications"
+    [item] = admin.get(url).json()["items"]
+    if case == "activity_link":
+        assert item["href"] == "/settings/org/acme/activity"
+    elif case == "padded":
+        assert admin.post(f"{url}/repo_made_public:00{event.id}/dismiss").status_code == 422
+    else:
+        assert not item["read"]
+        assert admin.post(f"{url}/{item['id']}/dismiss").status_code == 204
+        feed = admin.get(url).json()
+        assert feed["items"][0]["read"] and feed["unread_count"] == 0

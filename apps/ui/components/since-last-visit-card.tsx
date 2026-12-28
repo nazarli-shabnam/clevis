@@ -17,6 +17,7 @@ const NOUN: Record<NotificationItem["kind"], [string, string]> = {
   api_token_expiring: ["expiring API token", "expiring API tokens"],
   saved_token_health: ["saved-token warning", "saved-token warnings"],
   automation_failed: ["failed automation", "failed automations"],
+  repo_made_public: ["repository made public", "repositories made public"],
   destination_paused: ["paused destination", "paused destinations"],
 }
 
@@ -26,17 +27,25 @@ export function SinceLastVisitCard() {
   const { items, unread } = useNotifications()
   if (unread === 0) return null
 
+  const listed = items.filter((n) => !n.read)
   const counts = new Map<NotificationItem["kind"], number>()
-  for (const n of items) if (!n.read) counts.set(n.kind, (counts.get(n.kind) ?? 0) + 1)
-  const parts = [...counts.entries()].map(([kind, n]) => `${n} ${NOUN[kind][n === 1 ? 0 : 1]}`)
+  for (const n of listed) counts.set(n.kind, (counts.get(n.kind) ?? 0) + 1)
+  const parts = [...counts.entries()].map(([kind, n]) => {
+    const labels = NOUN[kind] ?? ["notification", "notifications"]
+    return `${n} ${labels[n === 1 ? 0 : 1]}`
+  })
+  // The feed is one page, while `unread` counts past it: say how many are not listed instead of dropping them.
+  const more = unread - listed.length
+  const summary =
+    parts.length === 0 ? `${unread} unread notification${unread === 1 ? "" : "s"}` : `${parts.join(", ")}${more > 0 ? ` and ${more} more` : ""}`
 
   return (
     <div className="card mb-6 px-4 py-3 flex items-center justify-between gap-3 text-sm">
       <span>
         <span className="font-medium">Since you last checked:</span>{" "}
-        <span className="text-muted-foreground">{parts.join(", ")}</span>
+        <span className="text-muted-foreground">{summary}</span>
       </span>
-      <Link href={items.find((n) => !n.read)?.href ?? "/security"} className="text-xs text-primary hover:underline shrink-0">
+      <Link href={listed[0]?.href ?? "/security"} className="text-xs text-primary hover:underline shrink-0">
         Review
       </Link>
     </div>
