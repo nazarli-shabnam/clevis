@@ -788,6 +788,72 @@ def test_repository_renamed_rewrites_waivers_and_automation_opt_ins(db, webhook_
     assert [r.repo for r in db.query(AutomationRepoSetting)] == ["acme/service"]
 
 
+def _alert_filters(db, tenant_id):
+    """A destination filtered on the repo and two users' snoozes of it; one has already snoozed the new name."""
+    from datetime import datetime, timedelta, timezone
+
+    from src.core.db import NotificationDestination, NotificationSnooze, User
+
+    users = [User(email=f"snooze{i}@e.com", password_hash="x") for i in (1, 2)]
+    db.add_all(users)
+    db.commit()
+    db.execute(text(f"SET LOCAL app.tenant_id = {int(tenant_id)}"))
+    soon = datetime.now(timezone.utc) + timedelta(days=1)
+    later = soon + timedelta(days=30)
+    dest = NotificationDestination(
+        tenant_id=tenant_id, name="d", kind="slack", encrypted_url="x", events=["new_critical_alert"],
+        repo_glob="API, !Acme/api,api-*",
+    )
+    db.add(dest)
+    for user, target, until in ((users[0], "Acme/API", soon), (users[1], "acme/api", later),
+                                (users[1], "acme/service", soon)):
+        db.add(NotificationSnooze(user_id=user.id, tenant_id=tenant_id, scope="repo", target=target, until=until))
+    db.commit()
+    return dest, users, later
+
+
+@pytest.mark.parametrize("role", [None, "clevis_api"])
+def test_repository_renamed_moves_destination_filters_and_snoozes(db, webhook_client, role):
+    from src.core.db import NotificationSnooze
+
+    if role and not db.execute(text("SELECT 1 FROM pg_roles WHERE rolname = :r"), {"r": role}).scalar():
+        pytest.skip("the clevis_api role is not provisioned in this database")
+    org, _ = _tenant_with_repo_rows(db)
+    tenant_id = org.tenant_id
+    dest, users, later = _alert_filters(db, tenant_id)
+
+    if role:
+        db.execute(text(f"SET ROLE {role}"))
+    try:
+        resp = _post(webhook_client, "repository", _repo_event("renamed", name="service", old_name="api"))
+    finally:
+        db.execute(text("RESET ROLE"))
+
+    assert resp.status_code == 200
+    db.expire_all()
+    db.execute(text(f"SET LOCAL app.tenant_id = {int(tenant_id)}"))
+    assert dest.repo_glob == "service,!acme/service,api-*"
+    rows = {r.user_id: (r.target, r.until) for r in db.query(NotificationSnooze)}
+    assert db.query(NotificationSnooze).count() == 2
+    assert [rows[u.id][0] for u in users] == ["acme/service", "acme/service"]
+    assert rows[users[1].id][1] == later  # the later of the two ends
+
+
+def test_org_renamed_moves_snoozes_and_full_name_filters(db):
+    from src.core.db import NotificationSnooze
+
+    org, _ = _tenant_with_repo_rows(db)
+    tenant_id = org.tenant_id
+    dest, _users, _later = _alert_filters(db, tenant_id)
+
+    org_repo.get_or_create(db, github_login="newco", github_org_id=5)
+
+    db.expire_all()
+    db.execute(text(f"SET LOCAL app.tenant_id = {int(tenant_id)}"))
+    assert dest.repo_glob == "API,!newco/api,api-*"
+    assert sorted(r.target.lower() for r in db.query(NotificationSnooze)) == ["newco/api", "newco/api", "newco/service"]
+
+
 def test_repository_transferred_moves_the_automation_key_only(db, webhook_client):
     from src.core.db import AutomationRepoSetting
 

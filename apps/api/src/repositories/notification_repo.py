@@ -3,6 +3,7 @@ context first (``require_org_role`` does); RLS scopes every row by ``tenant_id``
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import timedelta
 
 from sqlalchemy import case, func, select, update
@@ -130,3 +131,22 @@ def record_delivery(
         )
     )
     db.commit()
+
+
+def rewrite_repo_globs(db: Session, tenant_id: int, renamed: Callable[[str], str | None]) -> None:
+    """Rewrite the entries of the tenant's destination repo filters after a rename: ``renamed`` gets each
+    lower-cased entry (without its "!") and returns its new name, or None to keep it. A wildcard pattern never
+    equals a repository name, so it stays as typed. Rows are locked against a concurrent edit; does not commit."""
+    query = db.query(NotificationDestination).filter(
+        NotificationDestination.tenant_id == tenant_id, NotificationDestination.repo_glob.isnot(None)
+    )
+    for dest in query.with_for_update().populate_existing():
+        entries, changed = [], False
+        for raw in dest.repo_glob.split(","):
+            entry = raw.strip()
+            bang = "!" if entry.startswith("!") else ""
+            new = renamed(entry[len(bang):].strip().lower())
+            entries.append(entry if new is None else bang + new)
+            changed = changed or new is not None
+        if changed:
+            dest.repo_glob = ",".join(entries)
