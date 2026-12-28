@@ -607,6 +607,10 @@ def test_open_secret_alerts_are_stored_announced_and_never_carry_the_secret(pg_c
     assert state == "open" and announced is not None
     assert "aws_key" in details and "AKIA-LITERAL" not in details
 
-    # No longer listed as open: it was resolved while its webhook was missed.
+    # Missing from the list is not proof it was resolved (the list leaves out generic patterns).
     _run(pg_conn, _Client(_routes(**{"secret-scanning/alerts": _Resp([])})), tenant_id)
+    assert row()[0] == "open"
+
+    # A repo that left the listing altogether does close it.
+    _run(pg_conn, _Client(_routes(**{"/orgs/acme/repos": _Resp([{"full_name": "acme/locked"}])})), tenant_id)
     assert row()[0] == "resolved"
