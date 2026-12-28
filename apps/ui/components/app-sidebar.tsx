@@ -136,7 +136,7 @@ function ProfileDropdown({
               href={addInstallUrl}
               className="flex items-center gap-2 px-2 py-1.5 text-left rounded-md hover:bg-sidebar-accent/60 transition-colors text-sidebar-foreground font-medium"
             >
-              <Plus className="size-3.5 shrink-0 text-primary" weight="bold" />
+              <Plus className="size-3.5 shrink-0 text-sidebar-foreground" weight="bold" />
               <span className="text-[0.8125rem] flex-1">
                 {scopeOptions.some((o) => o.scope.kind === "personal")
                   ? "Add another account or org"

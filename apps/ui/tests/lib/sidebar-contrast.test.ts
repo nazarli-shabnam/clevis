@@ -63,4 +63,24 @@ describe("sidebar text contrast", () => {
       expect(contrast(composite(fg, bg, alpha), bg), `sidebar text at /${alpha} (${theme})`).toBeGreaterThanOrEqual(4.5)
     }
   })
+
+  it.each(Object.keys(themes))("%s: the add-account link icon and the unread badge reach WCAG AA (4.5:1)", (theme) => {
+    const block = themes[theme as keyof typeof themes]
+    const fg = token(block, "--sidebar-foreground")
+    const bg = token(block, "--sidebar")
+    const primary = token(block, "--primary")
+    const text = token(block, "--foreground")
+
+    // The add-account link: its icon colour must be readable on the sidebar surface.
+    const plus = sidebar.match(/<Plus [^>]*text-(sidebar-foreground|primary)\b/)
+    expect(plus, "add-account icon colour").not.toBeNull()
+    const plusColor = plus![1] === "primary" ? primary : fg
+    expect(contrast(plusColor, bg), `add-account icon (${theme})`).toBeGreaterThanOrEqual(4.5)
+
+    // The unread badge: text-foreground on a bg-primary/N tint composited over the sidebar.
+    const badge = sidebar.match(/bg-primary\/(\d+) text-foreground/)
+    expect(badge, "unread badge classes").not.toBeNull()
+    const tint = composite(primary, bg, Number(badge![1]))
+    expect(contrast(text, tint), `unread badge (${theme})`).toBeGreaterThanOrEqual(4.5)
+  })
 })
