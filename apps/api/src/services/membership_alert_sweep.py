@@ -57,12 +57,19 @@ def _payload(row: AuditLog) -> dict:
 
 def _subject(db: Session, row: AuditLog, org_login: str, payload: dict) -> str:
     """Who the change is about. The API routes name the member by ``user_id`` and the actor is the admin; the
-    OAuth reconcile acts as the member itself; the worker targets the member's GitHub login."""
+    OAuth reconcile acts as the member itself; the worker targets a login or a GitHub ID during reconciliation."""
     user_id = payload.get("user_id")
     if isinstance(user_id, int):
         member = db.get(User, user_id)
         return member.email if member is not None else f"user #{user_id}"
     if row.target and row.target != org_login:
+        if row.actor == "github-reconcile" and row.target.startswith("github_user:"):
+            raw_id = row.target.removeprefix("github_user:")
+            # Keep malformed targets out of the signed BIGINT lookup so the sweep can continue.
+            if len(raw_id) <= 19 and raw_id.isascii() and raw_id.isdecimal() and int(raw_id) < 2**63:
+                identity = db.query(User.github_login, User.email).filter(User.github_user_id == int(raw_id)).one_or_none()
+                if identity is not None:
+                    return identity.github_login or identity.email
         return row.target
     return row.actor
 

@@ -77,6 +77,34 @@ def test_worker_and_oauth_rows_name_the_member_and_a_refused_last_admin_revoke_i
     assert "last admin" in changes[1]["detail"]
 
 
+def test_reconcile_alerts_resolve_github_ids_without_changing_the_audit_target(db, org):
+    db.add_all([
+        User(email="old@m.com", github_user_id=111, github_login="oldowner"),
+        User(email="member@m.com", github_user_id=222),
+    ])
+    db.commit()
+    _sweep(db)
+    cases = [
+        ("membership.github_revoked", "github_user:111", "oldowner"),
+        ("membership.github_demoted", "github_user:222", "member@m.com"),
+        ("membership.github_revoke_refused", "github_user:111", "oldowner"),
+        ("membership.github_demote_refused", "github_user:222", "member@m.com"),
+        ("membership.github_revoked", "github_user:333", "github_user:333"),
+        ("membership.github_revoked", "github_user:bad", "github_user:bad"),
+        ("membership.github_revoked", "github_user:9223372036854775808", "github_user:9223372036854775808"),
+    ]
+    rows = [
+        _row(db, org, action, actor="github-reconcile", target=target, payload={"reason": "reconcile"})
+        for action, target, _ in cases
+    ]
+
+    changes = _sweep(db).call_args.args[3]
+
+    assert [c["subject"] for c in changes] == [subject for _, _, subject in cases]
+    db.expire_all()
+    assert [row.target for row in rows] == [target for _, target, _ in cases]
+
+
 def test_a_grant_advances_the_cursor_without_an_alert_and_a_fresh_row_waits_for_the_next_tick(db, org):
     _sweep(db)
     _row(db, org, "membership.github_granted", payload={"role": "admin"})
