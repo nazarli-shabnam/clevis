@@ -95,6 +95,18 @@ describe("DependabotTriageCard", () => {
     )
   })
 
+  it("treats a changed merge method or minor-bump option as unsaved", async () => {
+    mockGetRepo.mockResolvedValue({ enabled: true, mode: "approve_and_merge", merge_method: "squash" })
+    renderCard()
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve & merge eligible PRs" })).toBeEnabled())
+
+    fireEvent.change(screen.getByLabelText("Merge"), { target: { value: "rebase" } })
+    expect(screen.getByRole("button", { name: "Save settings first" })).toBeDisabled()
+    fireEvent.change(screen.getByLabelText("Merge"), { target: { value: "squash" } })
+    fireEvent.click(screen.getByLabelText(/minor bumps of development/))
+    expect(screen.getByRole("button", { name: "Save settings first" })).toBeDisabled()
+  })
+
   it("refreshes the automation-schedules card's repo count after saving (#1159)", async () => {
     mockSetRepo.mockResolvedValueOnce({ enabled: true, mode: "approve_only", merge_method: "squash" })
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
