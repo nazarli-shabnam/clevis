@@ -168,3 +168,34 @@ def test_one_standing_item_while_the_score_stays_under_and_a_fresh_one_after_a_r
     org.target_score = 50
     db.commit()
     assert member.post(f"/orgs/acme-ts/notifications/below_target:{dip}/dismiss").status_code == 404
+
+
+@pytest.mark.parametrize("previous", [None, 40, 70])
+def test_target_change_after_mark_read_alerts_once_for_an_existing_low_score(db, world, previous):
+    org = world["org"]
+    first = _scan(db, org, 50, age_hours=240)
+    _scan(db, org, 50, age_hours=24)
+    if previous is not None:
+        admin = _client(db, world["users"]["admin"])
+        assert admin.put("/orgs/acme-ts/target-score", json={"target": previous}).status_code == 200
+
+    member = _client(db, world["users"]["member"])
+    # The fixture shares one transaction timestamp across requests. Put the read
+    # marker between the historical scans and the new target audit entry.
+    marker = (NOW - timedelta(hours=2)).isoformat()
+    assert member.post("/orgs/acme-ts/notifications/read", json={"up_to": marker}).status_code == 204
+    admin = _client(db, world["users"]["admin"])
+    assert admin.put("/orgs/acme-ts/target-score", json={"target": 90}).status_code == 200
+
+    member = _client(db, world["users"]["member"])
+    feed = member.get("/orgs/acme-ts/notifications").json()
+    (item,) = [i for i in feed["items"] if i["kind"] == "below_target"]
+    assert item["id"] == f"below_target:{first}"
+    assert item["read"] is False
+    assert feed["unread_count"] == 1
+
+    assert member.post("/orgs/acme-ts/notifications/read").status_code == 204
+    _scan(db, org, 55, age_hours=0)
+    (again,) = _below(member)
+    assert again["id"] == item["id"] and again["at"] == item["at"]
+    assert again["read"] is True

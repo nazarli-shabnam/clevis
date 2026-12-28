@@ -365,10 +365,8 @@ def _below_target_run(db: Session, org_login: str, tenant_id: int, target: int):
 
 
 def _below_target_items(db: Session, org_login: str, org, tenant_id: int) -> list[dict]:
-    """A standing item while the org's newest scored scan is under its target score. Dated and keyed by the first
-    scan of the current stretch under the target, so dismissing it holds for as long as the score stays under;
-    it is gone the moment a scan reaches the target (or the target is cleared or lowered), and a later dip is a
-    fresh, unread item."""
+    """Key the item by the start of the current below-target stretch so dismissals survive later low scans.
+    A newly configured target can make an old scan actionable after the member marked the feed read."""
     target = org.target_score
     if target is None:
         return []
@@ -376,12 +374,20 @@ def _below_target_items(db: Session, org_login: str, org, tenant_id: int) -> lis
     if run is None:
         return []
     latest, start = run
+    target_changed = (
+        db.query(func.max(AuditLog.created_at))
+        .filter(AuditLog.tenant_id == tenant_id, AuditLog.action == "target_score.updated")
+        .scalar()
+    )
+    at = _aware(start.created_at)
+    if target_changed is not None:
+        at = max(at, _aware(target_changed))
     gap = target - latest.score
     return [
         {
             "id": f"below_target:{start.id}",
             "kind": "below_target",
-            "at": _aware(start.created_at),
+            "at": at,
             "title": f"Security score {latest.score} is below the target of {target}",
             "detail": f"{gap} point{'s' if gap != 1 else ''} to go.",
             "href": "/security",
