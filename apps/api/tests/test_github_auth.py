@@ -837,25 +837,58 @@ def test_a_link_is_refused_if_the_account_is_no_longer_verified_at_the_callback(
     sync.assert_not_called()
 
 
+def _installation_of(account_id):
+    return patch("src.services.github_app.get_installation", return_value={"account": {"id": account_id}})
+
+
+def _personal_installation(db, user, login="oldname"):
+    from src.repositories import installation_repo
+
+    installation_repo.create(
+        db, account_login=login, account_type="User", auth_mode="app", installation_id=91, owner_user_id=user.id
+    )
+
+
+def _installation_logins(db, user):
+    from src.repositories import installation_repo
+
+    return [r.account_login for r in installation_repo.list_for_user(db, user.id)]
+
+
 def test_signing_in_under_a_new_login_moves_the_personal_installation(db):
-    from src.repositories import installation_repo, tenant_repo
     from src.services.token_resolution import resolve_personal_token
 
     user = find_or_create_user(db, _identity(login="oldname"))
-    installation_repo.create(
-        db, account_login="oldname", account_type="User", auth_mode="app", installation_id=91, owner_user_id=user.id
-    )
+    _personal_installation(db, user)
 
-    find_or_create_user(db, _identity(login="newname"))
+    with _installation_of(1001):
+        find_or_create_user(db, _identity(login="newname"))
 
-    assert [r.account_login for r in installation_repo.list_for_user(db, user.id)] == ["newname"]
+    assert _installation_logins(db, user) == ["newname"]
     with patch("src.services.token_resolution._github_app_configured", return_value=True), patch(
         "src.services.token_resolution._from_installation", side_effect=lambda row, *a: "tok" if row else None
     ):
         assert resolve_personal_token(db, owner_user_id=user.id, account_login="newname", client_token=None) == "tok"
 
 
-def test_a_failed_rename_does_not_block_the_sign_in(db):
+def test_a_failed_move_is_retried_at_the_next_sign_in(db):
     user = find_or_create_user(db, _identity(login="oldname"))
-    with patch("src.repositories.installation_repo.rename_personal_account", side_effect=RuntimeError):
+    _personal_installation(db, user)
+
+    with patch("src.services.github_app.get_installation", side_effect=RuntimeError):
         assert find_or_create_user(db, _identity(login="newname")).id == user.id
+    assert _installation_logins(db, user) == ["oldname"]
+
+    with _installation_of(1001):
+        find_or_create_user(db, _identity(login="newname"))
+    assert _installation_logins(db, user) == ["newname"]
+
+
+def test_another_accounts_installation_is_not_renamed_at_sign_in(db):
+    user = find_or_create_user(db, _identity(login="newname"))
+    _personal_installation(db, user, login="earlier-account")
+
+    with _installation_of(555):
+        find_or_create_user(db, _identity(login="newname"))
+
+    assert _installation_logins(db, user) == ["earlier-account"]

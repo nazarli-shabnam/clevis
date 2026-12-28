@@ -42,7 +42,7 @@ from src.core.config import settings
 from src.core.db import RevokedToken, User, get_db, set_session_user
 from src.core.rate_limit import rate_limit
 from src.repositories import installation_repo, invitation_repo, tenant_repo
-from src.services import account_deletion, auth_audit, github_oauth, org_provisioning, security_notice
+from src.services import account_deletion, auth_audit, github_app, github_oauth, org_provisioning, security_notice
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -81,25 +81,31 @@ def _refresh_profile(user: User, identity: github_oauth.GitHubIdentity) -> None:
         user.name = identity.name
 
 
-def _follow_rename(db: Session, user_id: int, old_login: str | None, new_login: str) -> None:
-    """The same GitHub identity signed in under a new login: move its personal connection too. Best effort, so a
-    failure never blocks the sign-in."""
-    if not old_login or old_login == new_login:
-        return
+def _follow_rename(db: Session, user_id: int, identity: github_oauth.GitHubIdentity) -> None:
+    """Move a personal connection left under an old login of this same GitHub account. Decided from the rows, not
+    from a change of ``users.github_login``, so a move that failed or predates this code is repaired on a later
+    sign-in; GitHub confirms whose installation it is, so another account's (after a relink) is left alone. Best
+    effort: a failure never blocks the sign-in."""
     try:
-        installation_repo.rename_personal_account(db, user_id, new_login, old_login=old_login)
+        for row in installation_repo.list_for_user(db, user_id):
+            if row.account_type != "User" or row.installation_id is None or row.account_login == identity.login:
+                continue
+            account = github_app.get_installation(row.installation_id).get("account") or {}
+            if account.get("id") == identity.github_user_id:
+                installation_repo.rename_personal_account(
+                    db, user_id, identity.login, installation_id=row.installation_id
+                )
     except Exception:
         db.rollback()
-        logger.exception("could not move the personal installation from %r to %r", old_login, new_login)
+        logger.exception("could not check the personal installation of user %d for a rename", user_id)
 
 
 def find_or_create_user(db: Session, identity: github_oauth.GitHubIdentity) -> User:
     user = db.query(User).filter(User.github_user_id == identity.github_user_id).first()
     if user is not None:
-        old_login = user.github_login
         _refresh_profile(user, identity)
         db.commit()
-        _follow_rename(db, user.id, old_login, identity.login)
+        _follow_rename(db, user.id, identity)
         db.refresh(user)
         return user
 

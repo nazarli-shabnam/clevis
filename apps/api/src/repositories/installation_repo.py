@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from sqlalchemy import func, or_, text
+from sqlalchemy import func, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -110,25 +110,18 @@ def upsert(
         return row
 
 
-def rename_personal_account(
-    db: Session, user_id: int, new_login: str, *, installation_id: int | None = None, old_login: str | None = None
-) -> None:
-    """Follow a renamed personal GitHub account: its installation row (found by installation_id and/or the old
-    login), the backfill cursor and the personal scan history, all of which are matched by login. Commits."""
-    matches = []
-    if installation_id is not None:
-        matches.append(GitHubInstallation.installation_id == installation_id)
-    if old_login:
-        matches.append(func.lower(GitHubInstallation.account_login) == old_login.lower())
-    if not matches:
-        return
+def rename_personal_account(db: Session, user_id: int, new_login: str, *, installation_id: int) -> None:
+    """Follow a renamed personal GitHub account: the user's installation row(s) for ``installation_id``, the backfill
+    cursor and the personal scan history, all of which are matched by login. The caller vouches that this
+    installation belongs to the account now called ``new_login``. Commits."""
     tenant_id = tenant_repo.ensure_personal_tenant(db, user_id).id
     with tenant_write(db, tenant_id):
         _lock_tenant_installs(db, tenant_id)
         mine = db.query(GitHubInstallation).filter(
             GitHubInstallation.owner_user_id == user_id, GitHubInstallation.account_type == "User"
         )
-        stale = [row for row in mine.filter(or_(*matches)).all() if row.account_login != new_login]
+        rows = mine.filter(GitHubInstallation.installation_id == installation_id).all()
+        stale = [row for row in rows if row.account_login != new_login]
         if not stale:
             return
         old_logins = {row.account_login.lower() for row in stale}
