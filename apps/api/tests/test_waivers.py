@@ -720,8 +720,31 @@ def test_simultaneous_waivers_share_one_score_drop_in_feed_and_alert(db, world):
     assert "100 points" not in message
     assert message.count("50 points") == 1
     assert {item["waiver_id"] for item in data["waivers"]} == {first.id, second.id}
-    assert all(item["score_drop"] == 50 and item["score_drop_shared"] for item in data["waivers"])
+    assert "Shared expiries count once" in message
+    assert all(item["score_drop"] == 50 for item in data["waivers"])
     assert len(titles) == 2 and all("shared score impact -50" in title for title in titles)
+
+
+def test_shared_expiry_batch_can_still_be_resent(db, world):
+    from types import SimpleNamespace
+
+    from src.services import notifications
+
+    org = world["org"]
+    _waiver(db, org, BP, days=3)
+    scan = _result({"id": BP, "status": "fail"}, {"id": MFA, "status": "pass"})
+    scan_service.persist_scan(db, scan, tenant_id=org.tenant_id)
+    for _ in range(16):
+        _waiver(db, org, BP, days=3)
+
+    with patch("src.services.notifications._notify_event") as notify:
+        run_waiver_expiry_sweep(db)
+    message, data = notify.call_args.args[4:6]
+    assert len(data["waivers"]) == 17
+    assert message.count("50 points") == 1
+    dest = SimpleNamespace(id=1, kind="webhook")
+    payload = notifications.sent_payload(dest, "waiver_expiring", False, "timeout", message, data)
+    assert payload["message"] == {"text": message, "data": data}
 
 
 def test_unrelated_waiver_warnings_keep_the_existing_group_estimate(db, world):

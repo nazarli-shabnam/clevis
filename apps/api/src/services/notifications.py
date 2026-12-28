@@ -580,8 +580,11 @@ def notify_waiver_expiring(
     cost = f" Together they add about {drop} point{'s' if drop != 1 else ''} to the score." if drop and many else (
         f" It adds {drop} point{'s' if drop != 1 else ''} to the score." if drop else ""
     )
-    if any(e.get("score_drop_shared") for e in expiring) and len(drops) == 1:
-        cost = f" The shared expiry accounts for {drop} point{'s' if drop != 1 else ''}."
+    if any(e.get("score_drop_shared") for e in expiring):
+        # Explain shared impact once. Repeating the audit marker on each delivery
+        # row can push a replayable batch over sent_payload's storage limit.
+        cost = f" Shared expiries count once toward an estimated {drop} point{'s' if drop != 1 else ''}."
+        expiring = [{k: v for k, v in e.items() if k != "score_drop_shared"} for e in expiring]
     text = (
         f"Clevis: {len(expiring)} check waiver{'s' if many else ''} for {org_login} "
         f"{'expire soon, the earliest ' + deadline if many else 'expires ' + deadline} ({names}). "
