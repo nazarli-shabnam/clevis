@@ -4,16 +4,20 @@ scheduled runs themselves are services/automation_sweep.py."""
 
 from typing import Literal
 
-from fastapi import APIRouter, Depends
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from src.core.auth import UserOut, require_auth
 from src.core.db import get_db
 from src.core.path_params import Owner, Repo
+from src.core.rate_limit import rate_limit
 from src.core.rbac import OrgContext, assert_owner_matches_org, require_org_role
-from src.repositories import audit_repo, automation_settings_repo
-from src.services import automation_sweep, stale_cache_clear
+from src.repositories import audit_repo, automation_settings_repo, installation_repo
+from src.services import app_permissions, automation_sweep, stale_cache_clear
+from src.services.github_client import GitHubClient, github_error
+from src.services.token_resolution import SAVED_TOKEN_HINT, NoGitHubTokenAvailable, resolve_org_token
 
 router = APIRouter()
 
@@ -56,6 +60,15 @@ class PrNudgeRepoSetting(BaseModel):
 class StaleCacheRepoSetting(BaseModel):
     enabled: bool
     idle_days: int = Field(default=stale_cache_clear.DEFAULT_IDLE_DAYS, ge=1, le=stale_cache_clear.MAX_IDLE_DAYS)
+
+
+class StaleCachePreview(BaseModel):
+    count: int
+    bytes: int
+    # One run stops at this many; the rest goes on later runs.
+    capped: bool
+    # False when the installation is known to lack actions:write, so the scheduled run could list but not delete.
+    can_delete: bool
 
 
 _BY_FIELD = {
@@ -164,3 +177,41 @@ def set_stale_cache_repo(
         payload={"enabled": body.enabled, "idle_days": body.idle_days}, tenant_id=ctx.org.tenant_id,
     )
     return body
+
+
+@router.get(
+    "/orgs/{org_login}/repos/{owner}/{repo}/automation/stale-cache-clear/preview",
+    response_model=StaleCachePreview,
+    dependencies=[Depends(rate_limit())],
+)
+def preview_stale_cache_clear(
+    owner: Owner,
+    repo: Repo,
+    idle_days: int = Query(default=stale_cache_clear.DEFAULT_IDLE_DAYS, ge=1, le=stale_cache_clear.MAX_IDLE_DAYS),
+    ctx: OrgContext = Depends(require_org_role(min_role="admin")),
+    db: Session = Depends(get_db),
+):
+    """What the scheduled clear would delete from this repository now. Writes nothing."""
+    assert_owner_matches_org(owner, ctx)
+    try:
+        # Installation only, like the scheduled run, so the preview cannot show what that run could not reach.
+        token = resolve_org_token(
+            db, org_id=ctx.org.id, account_login=owner, client_token=None, allow_client_token=False, read_only=True
+        )
+        stale = stale_cache_clear.find_stale(GitHubClient(token), owner, repo, idle_days)
+    except NoGitHubTokenAvailable as exc:
+        # A saved token is never used here, so don't suggest adding one.
+        raise HTTPException(status_code=400, detail=str(exc).replace(SAVED_TOKEN_HINT, ""))
+    except (httpx.HTTPStatusError, httpx.RequestError) as exc:
+        raise github_error(exc) from exc
+    installation = installation_repo.get_for_org(db, ctx.org.id, owner)
+    # Never synced permissions are unknown, not missing.
+    missing = installation is not None and installation.permissions_synced_at is not None and app_permissions.missing_permissions(
+        installation.granted_permissions, app_permissions.FEATURE_PERMISSIONS["actions_cache_clear"].permissions
+    )
+    return StaleCachePreview(
+        can_delete=not missing,
+        count=len(stale),
+        bytes=sum(e.get("size_in_bytes") or 0 for e in stale),
+        capped=len(stale) >= stale_cache_clear.MAX_DELETES_PER_REPO,
+    )

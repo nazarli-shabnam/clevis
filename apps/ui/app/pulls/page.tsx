@@ -443,7 +443,7 @@ function PullRequestsView() {
       <div className="card">
         <div className="px-4 py-3 border-b border-border flex items-center justify-between gap-3 flex-wrap">
           <span className="section-title">Open Pull Requests</span>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             {pulls.length > 0 && <span className="stat-chip">{pulls.length} total</span>}
             {canNudge && <Button
               size="sm"

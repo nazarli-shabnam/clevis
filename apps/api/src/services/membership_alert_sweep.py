@@ -24,7 +24,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from src.core.db import AuditLog, User, set_session_tenant
-from src.repositories import audit_repo
+from src.repositories import audit_repo, repo_move_repo
 from src.services import notifications
 from src.services.sweep_lock import REPOSITORY_ALERTS, try_acquire_sweep_slot
 
@@ -138,7 +138,11 @@ def _publicized_repositories(db: Session, tenant_id: int, org_login: str, cutoff
             return
         db.commit()
         try:
-            notifications.notify_repo_made_public(db, tenant_id, org_login, row.target, row.actor)
+            repo = repo_move_repo.current_name(db, tenant_id, row.target, row.created_at)
+            if repo == row.target.lower():
+                repo = row.target  # not moved: keep GitHub's casing
+            # Filters and snoozes followed any rename, the org's own included, so match them by today's name.
+            notifications.notify_repo_made_public(db, tenant_id, org_login, f"{org_login}/{repo.split('/')[-1]}", row.actor)
         except Exception:
             db.rollback()
             logger.exception("Repository visibility notification failed for audit row %d", row.id)
