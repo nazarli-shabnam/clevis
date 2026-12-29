@@ -276,8 +276,7 @@ def test_each_accepted_invitation_is_announced_once_and_old_ones_are_not_replaye
     notify = _sweep(db)
 
     assert [[(c["subject"], c["role"]) for c in call.args[3]] for call in notify.call_args_list] == [
-        [("a@m.com", "member")],
-        [("b@m.com", "admin")],
+        [("a@m.com", "member"), ("b@m.com", "admin")],
     ]
     assert not _sweep(db).called
 
@@ -303,6 +302,14 @@ def test_a_burst_of_accepted_invitations_is_sent_a_few_per_tick_under_the_member
         _row(db, org, "invitation.accept", actor=f"m{i}@m.com", target="the-old-name", payload={"role": "member"})
 
     first = _sweep(db)
-    assert [call.args[3][0]["subject"] for call in first.call_args_list] == [f"m{i}@m.com" for i in range(5)]
-    assert _sweep(db).call_count == 2
+    assert [[c["subject"] for c in call.args[3]] for call in first.call_args_list] == [[f"m{i}@m.com" for i in range(5)]]
+    assert [c["subject"] for c in _sweep(db).call_args.args[3]] == ["m5@m.com", "m6@m.com"]
 
+
+def test_a_failed_read_while_describing_leaves_the_change_for_the_next_tick(db, org):
+    assert not _sweep(db).called
+    _row(db, org, "invitation.accept", actor="a@m.com", payload={"role": "member"})
+
+    with patch("src.services.membership_alert_sweep._describe", side_effect=RuntimeError("db")):
+        assert not _sweep(db).called
+    assert [c["subject"] for c in _sweep(db).call_args.args[3]] == ["a@m.com"]

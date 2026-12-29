@@ -164,8 +164,9 @@ def run_repository_alert_sweep(db: Session, *, stop: Event | None = None) -> Non
 
 def _unannounced(
     db: Session, tenant_id: int, org_login: str, cutoff: datetime, cursor_action: str, matches, limit: int = _MAX_PER_TICK
-) -> list[AuditLog]:
-    """This stream's new settled rows, with its cursor already moved past them (and the advisory slot released)."""
+) -> list[dict]:
+    """This stream's new settled rows, described, with its cursor already moved past them (and the advisory slot
+    released). They are described before the cursor commits, so a failed read leaves them for the next tick."""
     if not try_acquire_sweep_slot(db, _SWEEP_KEY, tenant_id):
         return []
     last = _cursor(db, tenant_id, cursor_action)
@@ -193,13 +194,14 @@ def _unannounced(
     if not settled:
         db.commit()  # release the advisory slot
         return []
+    described = [c for c in (_describe(db, r, org_login) for r in settled) if c is not None]
     # The cursor moves first, in its own commit: a delivery problem must not re-announce on the next tick.
     audit_repo.write(
         db, actor=ACTOR, action=cursor_action, target=org_login,
         payload={"through_id": settled[-1].id, "announced": sum(r.action in _PHRASES for r in settled)},
         tenant_id=tenant_id,
     )
-    return settled
+    return described
 
 
 def _send(db: Session, tenant_id: int, org_login: str, changes: list[dict]) -> None:
@@ -219,21 +221,18 @@ def run_membership_alert_sweep(db: Session) -> None:
     for tenant_id, org_login in tenants:
         try:
             set_session_tenant(db, tenant_id)
-            rows = _unannounced(db, tenant_id, org_login, cutoff, CURSOR_ACTION, AuditLog.action.like("membership.%"))
-            changes = [c for c in (_describe(db, r, org_login) for r in rows) if c is not None]
+            changes = _unannounced(db, tenant_id, org_login, cutoff, CURSOR_ACTION, AuditLog.action.like("membership.%"))
             if changes:
                 _send(db, tenant_id, org_login, changes)
             # Accepted invitations (access gained) keep their own cursor, so a tenant that already has a membership
-            # cursor does not have its old invitations replayed. One message each, claimed one at a time so a
-            # restart between sends leaves the rest pending. A few per tick: a burst would trip the chat service's rate
-            # limit, and enough failures in a row pause the destination.
-            for _ in range(_MAX_INVITES_PER_TICK):
-                rows = _unannounced(
-                    db, tenant_id, org_login, cutoff, INVITE_CURSOR_ACTION, AuditLog.action == "invitation.accept", limit=1
-                )
-                if not rows:
-                    break
-                _send(db, tenant_id, org_login, [_describe(db, rows[0], org_login)])
+            # cursor does not have its old invitations replayed. One message for the tick's batch: a send per person
+            # could reach the consecutive-failure limit and pause the destination during a short chat outage.
+            accepted = _unannounced(
+                db, tenant_id, org_login, cutoff, INVITE_CURSOR_ACTION, AuditLog.action == "invitation.accept",
+                limit=_MAX_INVITES_PER_TICK,
+            )
+            if accepted:
+                _send(db, tenant_id, org_login, accepted)
         except Exception:
             db.rollback()
             logger.exception("membership alert sweep: iteration failed for tenant %d", tenant_id)
