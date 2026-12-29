@@ -327,8 +327,23 @@ def update_permissions(
     return count, changed
 
 
-def set_suspended(db: Session, installation_id: int, suspended_at: datetime | None, *, actor: str) -> int | None:
-    """Record that GitHub suspended (a time) or unsuspended (None) an installation, and audit it. Returns the tenant id
+def lock_installation(db: Session, installation_id: int) -> None:
+    """Lock the installation's rows until commit, so two observations of its state are read and written in turn."""
+    tenant_id = db.execute(
+        text("SELECT resolve_installation_tenant_id(:installation_id)"), {"installation_id": installation_id}
+    ).scalar()
+    if tenant_id is None:
+        return
+    set_session_tenant(db, tenant_id)
+    db.query(GitHubInstallation).filter(GitHubInstallation.installation_id == installation_id).with_for_update().all()
+
+
+def set_suspended(
+    db: Session, installation_id: int, suspended_at: datetime | None, *, actor: str, exact: bool = True
+) -> int | None:
+    """`exact` says `suspended_at` is GitHub's own timestamp, so a different one is a new suspension.
+
+    Record that GitHub suspended (a time) or unsuspended (None) an installation, and audit it. Returns the tenant id
     when the state changed, else None (not connected, or a redelivery). Tenant resolved as in update_permissions."""
     tenant_id = db.execute(
         text("SELECT resolve_installation_tenant_id(:installation_id)"), {"installation_id": installation_id}
@@ -340,9 +355,15 @@ def set_suspended(db: Session, installation_id: int, suspended_at: datetime | No
         db.query(GitHubInstallation)
         .filter(GitHubInstallation.installation_id == installation_id)
         .with_for_update()
+        .populate_existing()  # a caller may hold a copy loaded before another transaction changed it
         .all()
     )
-    changed = [r for r in rows if (r.suspended_at is None) != (suspended_at is None)]
+    changed = [
+        r
+        for r in rows
+        if (r.suspended_at is None) != (suspended_at is None)
+        or (exact and suspended_at is not None and r.suspended_at != suspended_at)
+    ]
     if not changed:
         db.commit()  # release the row locks
         return None

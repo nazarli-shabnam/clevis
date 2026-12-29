@@ -485,30 +485,37 @@ def _sender(payload: dict) -> str:
     return _as_login((payload.get("sender") or {}).get("login")) or "someone on GitHub"
 
 
-def _current_suspension(installation_id: int, action_says_suspended: bool) -> datetime | None:
-    """What GitHub says now, so a late or redelivered suspend/unsuspend cannot leave the wrong state; the event's own
-    action when GitHub cannot be asked."""
+def _current_suspension(installation_id: int, payload: dict) -> tuple[datetime | None, bool, bool]:
+    """(suspended since, is that GitHub's own timestamp, was GitHub asked). GitHub's current answer is used so a late
+    or redelivered suspend/unsuspend cannot leave the wrong state; the signed event when GitHub cannot be asked."""
     try:
         since = github_app.get_installation(installation_id)["suspended_at"]
+        return (datetime.fromisoformat(since) if since else None), True, True
     except Exception:
         logger.warning("could not read installation %s; trusting the event", installation_id, exc_info=True)
-        return datetime.now(timezone.utc) if action_says_suspended else None
-    return datetime.fromisoformat(since) if since else None
+    if payload.get("action") != "suspend":
+        return None, True, False
+    since = (payload.get("installation") or {}).get("suspended_at")
+    if isinstance(since, str):
+        return datetime.fromisoformat(since), True, False
+    return datetime.now(timezone.utc), False, False
 
 
-def _handle_installation_suspension(db: Session, payload: dict, announce: list[tuple]) -> None:
+def _handle_installation_suspension(db: Session, payload: dict, announce: list[tuple]) -> bool:
+    """Returns False when GitHub could not be asked, so a redelivery checks again instead of being ignored."""
     installation_id = _resolve_event_installation_id(payload)
     if installation_id is None:
         logger.warning("installation.%s webhook has a missing/non-integer installation.id", payload.get("action"))
-        return
-    since = _current_suspension(installation_id, payload.get("action") == "suspend")
-    suspended = since is not None
-    tenant_id = installation_repo.set_suspended(db, installation_id, since, actor="github-webhook")
+        return True
+    installation_repo.lock_installation(db, installation_id)
+    since, exact, confirmed = _current_suspension(installation_id, payload)
+    tenant_id = installation_repo.set_suspended(db, installation_id, since, actor="github-webhook", exact=exact)
     if tenant_id is None:
-        return
+        return confirmed
     github_app.forget_installation_tokens(installation_id)
-    if suspended:
+    if since is not None:
         announce.append((tenant_id, "suspended", _sender(payload)))
+    return confirmed
 
 
 def _announce_access(tenant_id: int, what: str, sender: str) -> None:
@@ -521,6 +528,19 @@ def _announce_access(tenant_id: int, what: str, sender: str) -> None:
                 notifications.notify_app_access_lost(db, tenant_id, org_login, what, sender)
     except Exception:
         logger.exception("could not announce that tenant %s's installation was %s", tenant_id, what)
+
+
+def disconnecting_key(installation_id: int) -> str:
+    """Set while an admin's Disconnect in Clevis is uninstalling the App: not news to announce."""
+    return f"installation:disconnecting:{installation_id}"
+
+
+def _disconnecting_from_clevis(installation_id: int) -> bool:
+    try:
+        return bool(get_redis_client().exists(disconnecting_key(installation_id)))
+    except Exception:
+        logger.warning("could not check for a disconnect in progress", exc_info=True)
+        return False
 
 
 def _handle_installation_deleted(db: Session, payload: dict, announce: list[tuple]) -> None:
@@ -539,4 +559,5 @@ def _handle_installation_deleted(db: Session, payload: dict, announce: list[tupl
             payload={"installation_id": installation_id, "rows_removed": removed},
             tenant_id=tenant_id,
         )
-        announce.append((tenant_id, "uninstalled", _sender(payload)))
+        if not _disconnecting_from_clevis(installation_id):
+            announce.append((tenant_id, "uninstalled", _sender(payload)))

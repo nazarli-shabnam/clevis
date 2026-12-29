@@ -5,6 +5,7 @@ from unittest.mock import patch
 import hashlib
 import hmac
 import json
+from datetime import datetime, timezone
 import random
 import threading
 
@@ -15,7 +16,7 @@ from pydantic import SecretStr
 from sqlalchemy import text
 
 from src.routers.org_notifications import router as notifications_router
-from src.repositories import notification_repo, org_membership_repo
+from src.repositories import audit_repo, notification_repo, org_membership_repo
 from src.core.db import User
 from src.core.auth import UserOut, require_auth
 from src.core.config import settings
@@ -1417,3 +1418,29 @@ def test_a_permissions_sync_corrects_the_recorded_suspension(db):
     assert installation_repo.list_for_org(db, org_id=org.id)[0].suspended_at is not None
     _sync_suspension(db, 42, {"suspended_at": None}, "system:test")
     assert installation_repo.list_for_org(db, org_id=org.id)[0].suspended_at is None
+
+
+def test_a_newer_suspension_timestamp_is_a_new_episode_and_an_exact_repeat_is_not(db):
+    org = org_repo.get_or_create(db, github_login="episodes")
+    installation_repo.create(
+        db, account_login="episodes", account_type="Organization", auth_mode="app", installation_id=77, org_id=org.id
+    )
+    first, second = datetime(2026, 12, 1, tzinfo=timezone.utc), datetime(2026, 12, 2, tzinfo=timezone.utc)
+    assert installation_repo.set_suspended(db, 77, first, actor="t") == org.tenant_id
+    assert installation_repo.set_suspended(db, 77, first, actor="t") is None
+    assert installation_repo.set_suspended(db, 77, second, actor="t", exact=False) is None
+    assert installation_repo.set_suspended(db, 77, second, actor="t") == org.tenant_id
+
+
+def test_disconnecting_from_clevis_sends_no_uninstall_message_and_leaves_no_item(db, webhook_client):
+    org, titles = _connected_admin_feed(db, 4242)
+    with patch("src.routers.webhooks._disconnecting_from_clevis", return_value=True), patch(
+        "src.routers.webhooks.SessionLocal", lambda: nullcontext(db)
+    ), patch("src.services.notifications.send", return_value=(True, "ok")) as send:
+        _post(webhook_client, "installation", _delivery("deleted", "1"))
+    audit_repo.write(
+        db, actor="a@b.c", action="installation.disconnected", target=org.github_login, payload={},
+        tenant_id=org.tenant_id,
+    )
+    assert send.call_count == 0
+    assert titles() == []

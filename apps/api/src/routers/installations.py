@@ -27,6 +27,8 @@ from src.repositories import (
     pending_installation_repo,
     tenant_repo,
 )
+from src.core.redis_client import get_redis_client
+from src.routers.webhooks import _announce_access, disconnecting_key
 from src.schemas.installation import (
     AutomationPermissionOut,
     BlockedFeatureOut,
@@ -92,9 +94,13 @@ def _sync_suspension(db: Session, installation_id: int, installation: dict, acto
     """Correct the recorded suspension from GitHub's own answer, so a missed webhook does not leave it wrong."""
     if "suspended_at" in installation:
         since = installation["suspended_at"]
-        installation_repo.set_suspended(
+        tenant_id = installation_repo.set_suspended(
             db, installation_id, datetime.fromisoformat(since) if since else None, actor=actor
         )
+        # The webhook that follows will see no change, so announce it here or nobody does.
+        if tenant_id is not None and since:
+            by = (installation.get("suspended_by") or {}).get("login") or "someone on GitHub"
+            _announce_access(tenant_id, "suspended", by)
 
 
 def _capture_permissions_best_effort(db: Session, installation_id: int | None, installation: dict | None) -> None:
@@ -284,6 +290,7 @@ def delete_org_installation(
     if installation is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Installation not found for this organization")
 
+    _mark_disconnecting(installation_id)
     _uninstall_on_github(installation_id)
 
     # require_org_role already set tenant session context above -- delete_by_installation_id's
@@ -295,8 +302,15 @@ def delete_org_installation(
         action="installation.disconnected",
         target=ctx.org.github_login,
         payload={"installation_id": installation_id, "rows_deleted": count},
-        tenant_id=tenant_id,
+        tenant_id=tenant_id or ctx.org.tenant_id,  # None when the uninstall webhook removed the row first
     )
+
+
+def _mark_disconnecting(installation_id: int) -> None:
+    try:
+        get_redis_client().set(disconnecting_key(installation_id), "1", ex=60)
+    except Exception:
+        logger.warning("could not mark the disconnect; the uninstall may be announced", exc_info=True)
 
 
 def _live_org_role(org_login: str, installation_id: int, db_user: User) -> str | None:

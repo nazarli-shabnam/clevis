@@ -301,6 +301,14 @@ def _app_access_items(db: Session, ctx: OrgContext, org_login: str, since: datet
     else:
         if installs or _aware(row.created_at) < since:
             return []
+        # Reconnected, or deliberately disconnected, since that uninstall: nothing left to tell.
+        later = db.query(AuditLog.id).filter(
+            AuditLog.tenant_id == ctx.org.tenant_id,
+            AuditLog.action.in_(("installation.connected", "installation.disconnected")),
+            AuditLog.id > row.id,
+        )
+        if later.first() is not None:
+            return []
         title = "The GitHub App was uninstalled"
     return [
         {

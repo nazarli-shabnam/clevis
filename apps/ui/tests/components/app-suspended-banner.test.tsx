@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { AppSuspendedBanner } from "@/components/app-suspended-banner"
@@ -7,9 +7,9 @@ const { mine, listForOrg } = vi.hoisted(() => ({ mine: vi.fn(), listForOrg: vi.f
 vi.mock("@/lib/api/client", () => ({ api: { orgs: { mine }, installations: { listForOrg } } }))
 vi.mock("@/lib/active-scope", () => ({ useActiveScope: () => ({ scope: { kind: "org", login: "acme" } }) }))
 
-const renderBanner = () =>
+const renderBanner = (client = new QueryClient()) =>
   render(
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={client}>
       <AppSuspendedBanner />
     </QueryClientProvider>
   )
@@ -35,8 +35,10 @@ describe("AppSuspendedBanner (#2088)", () => {
 
   it("does not ask for a member who is not an admin", async () => {
     mine.mockResolvedValue([{ org_login: "acme", role: "member" }])
-    renderBanner()
-    await waitFor(() => expect(mine).toHaveBeenCalled())
+    const client = new QueryClient()
+    renderBanner(client)
+    await waitFor(() => expect(client.getQueryCache().findAll({ predicate: (q) => q.state.status === "success" })).toHaveLength(1))
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0))) // let the role reach the component
     expect(listForOrg).not.toHaveBeenCalled()
   })
 })
