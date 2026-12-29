@@ -8,7 +8,7 @@ import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import text
+from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 
 from src.core.db import ScanResult, SecurityAlert
@@ -46,6 +46,9 @@ class DigestContent:
     sla_breaches: list[str] = field(default_factory=list)
 
     comparison_label: str | None = "the previous scan"
+    fixed_count: int = 0
+    fixed_critical: int = 0
+    mttr_days: float = 0.0
 
     @property
     def score_delta(self) -> int | None:
@@ -140,6 +143,26 @@ def build_digest(
     ).one()
 
     now = datetime.now(timezone.utc)
+    fixed_count = fixed_critical = 0
+    mttr_days = 0.0
+    if last_sent is not None:
+        # As in the burn-down, updated_at stands in for the fix time. Average individual
+        # lifetimes in SQL so a large backlog does not have to be loaded into the digest.
+        lifetime = func.extract("epoch", SecurityAlert.updated_at - SecurityAlert.created_at)
+        fixed_count, fixed_critical, mean_seconds = db.query(
+            func.count(),
+            func.count().filter(SecurityAlert.severity == "critical"),
+            func.avg(func.greatest(lifetime, 0)),
+        ).filter(
+            SecurityAlert.tenant_id == tenant_id,
+            SecurityAlert.kind.in_(dependabot_burndown.KINDS),
+            SecurityAlert.state == "fixed",
+            SecurityAlert.details["closed_by_sync"].as_boolean().isnot(True),
+            SecurityAlert.updated_at > last_sent,
+            SecurityAlert.updated_at <= now,
+        ).one()
+        mttr_days = float(mean_seconds or 0) / 86400
+
     breach_filter = (
         SecurityAlert.tenant_id == tenant_id,
         SecurityAlert.state == "open",
@@ -164,6 +187,9 @@ def build_digest(
         recovered=recovered,
         push_events_7d=int(push_count or 0),
         push_events_7d_bots=int(bot_push_count or 0),
+        fixed_count=fixed_count,
+        fixed_critical=fixed_critical,
+        mttr_days=mttr_days,
         sla_breach_total=breach_total,
         sla_breaches=[
             f"{r.repo} #{r.number} ({r.severity}, "
@@ -239,6 +265,14 @@ def render_text(content: DigestContent) -> str:
         lines += ["", f"Changed since {content.comparison_label}:"]
         lines.extend(f"  - newly failing: {title}" for title in content.newly_failing)
         lines.extend(f"  - recovered: {title}" for title in content.recovered)
+
+    if content.fixed_count:
+        noun = "alert" if content.fixed_count == 1 else "alerts"
+        lines += [
+            "",
+            f"Fixed since the last digest: {content.fixed_count} {noun} ({content.fixed_critical} critical), "
+            f"mean time to remediate {content.mttr_days:.1f} days.",
+        ]
 
     if content.sla_breach_total:
         lines += ["", f"Security alerts past their SLA ({content.sla_breach_total}):"]
