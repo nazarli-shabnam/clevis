@@ -654,6 +654,8 @@ class ScanResult(Base):
     total_checks: Mapped[int] = mapped_column(Integer, nullable=False)
     failed_checks: Mapped[int] = mapped_column(Integer, nullable=False)
     checks_json: Mapped[str] = mapped_column(Text, nullable=False)
+    # Repositories the org's scoring exclusions left out of this scan; NULL = unknown (stored before 0127).
+    excluded_repos: Mapped[list[str] | None] = mapped_column(ARRAY(Text), nullable=True)
     # Set for personal-endpoint scans only, to gate GET /me/analytics/history; org scans leave it null.
     scanned_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -758,6 +760,9 @@ class CheckWaiver(Base):
     # current expiry; 0 = none. Create and renew set it to the windows the expiry is already inside, so the
     # admin who just chose a date is not warned about it, and a renewal re-arms the later warnings.
     expiry_warning_stage: Mapped[int] = mapped_column(SmallInteger, nullable=False, server_default="0")
+    # A revoked waiver stays in the register but no longer applies, holds no cap slot and cannot be changed.
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_by: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class WaiverRequest(Base):
@@ -781,7 +786,7 @@ class WaiverRequest(Base):
     decided_by: Mapped[str | None] = mapped_column(Text, nullable=True)
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     decision_note: Mapped[str | None] = mapped_column(Text, nullable=True)
-    # The waiver an approval created; cleared if that waiver is later revoked.
+    # The waiver an approval created. A revoked waiver is kept, so this stays set.
     waiver_id: Mapped[int | None] = mapped_column(ForeignKey("check_waivers.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 

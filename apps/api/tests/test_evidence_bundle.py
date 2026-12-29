@@ -129,6 +129,11 @@ def test_waiver_register_lists_every_waiver_even_ones_masking_nothing_or_expired
     waiver(acme, "repository_license_present", repos=None, expires=NOW + timedelta(days=10))  # masks no failing check
     waiver(acme, "repository_secret_scanning_enabled", repos=["api", "web"], expires=NOW - timedelta(days=2), reason="=cmd|' /C calc'!A0")
     waiver(other, "repository_license_present", repos=None, expires=NOW + timedelta(days=5))  # another org's
+    set_session_tenant(db, acme.tenant_id)
+    db.add(CheckWaiver(tenant_id=acme.tenant_id, check_id="organization_members_mfa_required", reason="r", owner="o",
+                       expires_at=NOW + timedelta(days=5), created_by="ev-admin@e.com", revoked_at=NOW,
+                       revoked_by="other-admin@e.com"))
+    db.flush()
     db.commit()
 
     # A range that excludes everything must not hide the register: it is the state as of the export.
@@ -136,13 +141,16 @@ def test_waiver_register_lists_every_waiver_even_ones_masking_nothing_or_expired
     z, manifest = _bundle(resp)
 
     rows = {r["check_id"]: r for r in _rows(z, "waivers.csv")}
-    assert set(rows) == {"repository_license_present", "repository_secret_scanning_enabled"}
+    assert set(rows) == {"repository_license_present", "repository_secret_scanning_enabled",
+                         "organization_members_mfa_required"}
+    revoked = rows["organization_members_mfa_required"]
+    assert (revoked["status"], revoked["revoked_by"]) == ("revoked", "other-admin@e.com") and revoked["revoked_at"]
     assert rows["repository_license_present"]["status"] == "active"
     assert rows["repository_license_present"]["repos"] == "whole organization"
     assert rows["repository_secret_scanning_enabled"]["status"] == "expired"
     assert rows["repository_secret_scanning_enabled"]["repos"] == "api; web"
     assert rows["repository_secret_scanning_enabled"]["reason"].startswith("'=")  # formula defence applies here too
-    assert manifest["files"]["waivers.csv"] == {"rows": 2, "truncated": False}
+    assert manifest["files"]["waivers.csv"] == {"rows": 3, "truncated": False}
 
 
 def test_range_limits_scans_and_audit_rows(db, world):

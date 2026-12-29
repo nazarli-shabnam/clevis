@@ -37,7 +37,7 @@ def _aware(value: datetime) -> datetime:
 
 def _out(w: CheckWaiver, now: datetime) -> WaiverOut:
     out = WaiverOut.model_validate(w)
-    out.active = _aware(w.expires_at) > now
+    out.active = w.revoked_at is None and _aware(w.expires_at) > now
     return out
 
 
@@ -133,6 +133,16 @@ def _get_or_404(db: Session, ctx: OrgContext, waiver_id: int) -> CheckWaiver:
     return waiver
 
 
+def _lock_live(db: Session, waiver: CheckWaiver) -> None:
+    """Re-read under a row lock; 404 if it was revoked (or its organization deleted) since it was loaded."""
+    try:
+        db.refresh(waiver, with_for_update=True)
+    except InvalidRequestError:
+        raise HTTPException(status_code=404, detail="Waiver not found")
+    if waiver.revoked_at is not None:
+        raise HTTPException(status_code=404, detail="Waiver not found")
+
+
 @router.put("/orgs/{org_login}/waivers/{waiver_id}", response_model=WaiverOut)
 def update_waiver(
     waiver_id: RowId,
@@ -145,11 +155,7 @@ def update_waiver(
     waiver = _get_or_404(db, ctx, waiver_id)
     # Re-read under lock: the expiry sweep may have advanced the stage since the load, and an assignment equal to
     # the stale loaded value would be left out of the UPDATE, so the renewal would keep the sweep's stage.
-    try:
-        db.refresh(waiver, with_for_update=True)
-    except InvalidRequestError:
-        # Revoked (hard-deleted) between the load and the lock: the same answer as when it was already gone.
-        raise HTTPException(status_code=404, detail="Waiver not found")
+    _lock_live(db, waiver)
     _validate(body, now)  # after the refresh, so a concurrently revoked waiver answers 404 whatever the body
     before = _payload(waiver)
     old_expiry = _aware(waiver.expires_at)
@@ -178,8 +184,9 @@ def revoke_waiver(
     db: Session = Depends(get_db),
 ):
     waiver = _get_or_404(db, ctx, waiver_id)
+    _lock_live(db, waiver)
     payload = _payload(waiver)
-    waiver_repo.delete(db, waiver)
+    waiver_repo.revoke(db, waiver, user.email, datetime.now(timezone.utc))
     audit_repo.write(
         db, actor=user.email, action="waiver.revoke", target=ctx.org.github_login,
         payload=payload, tenant_id=ctx.org.tenant_id, commit=False,
