@@ -8,6 +8,7 @@ const REMIND_DAYS = 7;
 const RELEASE_DAYS = 10;
 const KEEP_LABEL = "keep-claim";
 const STALE_PR_DAYS = 14;
+const STALE_GRACE_DAYS = 7;
 const HELP_LABEL = "help wanted";
 const SUGGEST = 3;
 const EXEMPT = ["OWNER", "MEMBER", "COLLABORATOR"];
@@ -98,7 +99,7 @@ function wording(reason, { login, assignees, otherPR, maintainer, suggestions },
     rules.required.push(`#${otherPR.number}`, "haven't assigned");
   }
   if (reason === "expired") {
-    text = `@${login}, this one was released from you after ${RELEASE_DAYS} days without a PR, so I haven't assigned it again. The maintainer can still assign it to you.`;
+    text = `@${login}, this one was already released from you, so I haven't assigned it again. The maintainer can still assign it to you.`;
     rules.required.push("haven't assigned");
   }
   if (reason === "needs-approval") {
@@ -161,7 +162,7 @@ async function linkedPRs(github, repo, number) {
         closedByPullRequestsReferences(first: 50, includeClosedPrs: true) { nodes { ...pr } }
       } }
     }
-    fragment pr on PullRequest { number state closedAt updatedAt author { login } repository { nameWithOwner } }`;
+    fragment pr on PullRequest { number state closedAt updatedAt reviewRequests { totalCount } author { login } repository { nameWithOwner } }`;
   const referenced = [];
   let before = null;
   let issue;
@@ -176,8 +177,11 @@ async function linkedPRs(github, repo, number) {
   return [...referenced, ...closing].filter((p) => p && p.number && p.repository.nameWithOwner.toLowerCase() === full);
 }
 
+// Idle, and not because a review is pending.
+const isStale = (p, now = Date.now()) => !p.reviewRequests?.totalCount && now - Date.parse(p.updatedAt) >= STALE_PR_DAYS * 864e5;
+const isLive = (p) => p.state === "OPEN" && !isStale(p);
 // An open PR that would close the issue and is still moving.
-const blocks = (p) => p.closes && p.state === "OPEN" && Date.now() - Date.parse(p.updatedAt) < STALE_PR_DAYS * 864e5;
+const blocks = (p) => p.closes && isLive(p);
 
 // A few open `help wanted` issues that nobody holds and no PR is about to close.
 async function suggest(github, repo, current) {
@@ -238,7 +242,8 @@ async function onComment({ github, context, core, apiKey }) {
 
   const comments = await github.paginate(github.rest.issues.listComments, { ...repo, issue_number, per_page: 100 });
   const said = (marker) => comments.some((c) => c.user.login === BOT && c.body.includes(marker));
-  facts.expired = said(`<!-- claim-expired:${login} -->`) && !byAuthor(prs, login).some((p) => p.state === "OPEN");
+  // Dropped or expired once: only a PR that is moving, or the maintainer, brings it back.
+  facts.expired = said(`<!-- claim-released:${login} -->`) && !byAuthor(prs, login).some(isLive);
   if (decide("claim", facts).reason === "needs-approval") facts.suggestions = await suggest(github, repo, issue_number);
 
   // Commands need no model, and neither does a comment that cannot lead anywhere.
@@ -275,6 +280,7 @@ async function onComment({ github, context, core, apiKey }) {
     return;
   } else if (action === "unassign") {
     await github.rest.issues.removeAssignees({ ...repo, issue_number, assignees: [login] });
+    reply += `\n\n<!-- claim-released:${login} -->`;
   } else {
     // A refusal is said once per person and reason.
     const marker = `<!-- claim-reply:${login}:${reason} -->`;
@@ -284,9 +290,13 @@ async function onComment({ github, context, core, apiKey }) {
   await github.rest.issues.createComment({ ...repo, issue_number, body: reply });
 }
 
-// What to do with a claim the workflow made: "keep", "remind" or "release".
-function expiry({ claimedAt, prs, reminded, now }) {
-  if (prs.some((p) => p.state !== "CLOSED")) return "keep";
+// What to do with a claim the workflow made: "keep", "remind", "remind-stale" or "release".
+function expiry({ claimedAt, prs, reminded, staleRemindedAt, now }) {
+  if (prs.some((p) => p.state === "MERGED" || (p.state === "OPEN" && !isStale(p, now)))) return "keep";
+  if (prs.some((p) => p.state === "OPEN")) {
+    if (!staleRemindedAt) return "remind-stale";
+    return now - Date.parse(staleRemindedAt) >= STALE_GRACE_DAYS * 864e5 ? "release" : "keep";
+  }
   const start = Math.max(Date.parse(claimedAt), ...prs.map((p) => Date.parse(p.closedAt) || 0));
   const days = (now - start) / 864e5;
   if (days >= RELEASE_DAYS) return "release";
@@ -310,15 +320,22 @@ async function sweepIssue({ github, context, core, dryRun }, issue) {
     const own = byAuthor(prs, login);
     const start = Math.max(Date.parse(claimed.created_at), ...own.map((p) => Date.parse(p.closedAt) || 0));
     const reminded = botComments(`<!-- claim-remind:${login} -->`).some((c) => Date.parse(c.created_at) > start);
-    const action = expiry({ claimedAt: claimed.created_at, prs: own, reminded, now: Date.now() });
+    // A stale-PR reminder counts only if nothing happened on the claim or a PR since.
+    const active = Math.max(Date.parse(claimed.created_at), ...own.map((p) => Date.parse(p.updatedAt) || 0));
+    const staleRemindedAt = botComments(`<!-- claim-stale:${login} -->`).filter((c) => Date.parse(c.created_at) > active).pop()?.created_at;
+    const action = expiry({ claimedAt: claimed.created_at, prs: own, reminded, staleRemindedAt, now: Date.now() });
     if (action === "keep") continue;
     core.info(`${dryRun ? "[dry run] would " : ""}${action} #${issue_number} (${login})`);
     if (dryRun) continue;
 
     let body = `@${login}, is this still yours? Without a PR it is released ${RELEASE_DAYS} days after the claim. Comment /drop to release it now.\n\n<!-- claim-remind:${login} -->`;
+    if (action === "remind-stale") {
+      body = `@${login}, your PR for this has had no activity for ${STALE_PR_DAYS} days. Push or comment on it within ${STALE_GRACE_DAYS} days, or the issue is released.\n\n<!-- claim-stale:${login} -->`;
+    }
     if (action === "release") {
       await github.rest.issues.removeAssignees({ ...repo, issue_number, assignees: [login] });
-      body = `@${login} has been unassigned after ${RELEASE_DAYS} days without a PR. This issue is free again.\n\n<!-- claim-expired:${login} -->`;
+      const why = own.some((p) => p.state === "OPEN") ? "because the PR had no activity" : `after ${RELEASE_DAYS} days without a PR`;
+      body = `@${login} has been unassigned ${why}. This issue is free again.\n\n<!-- claim-released:${login} -->`;
     }
     await github.rest.issues.createComment({ ...repo, issue_number, body });
   }

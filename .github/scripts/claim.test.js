@@ -249,8 +249,8 @@ test("design and tracker issues are not assigned, and others are suggested", asy
   assert.match(f.calls[0][1].body, /#4, #6\./);
 });
 
-test("an expired claim cannot be taken again by the same person", async () => {
-  const comments = [{ user: { login: "github-actions[bot]" }, body: "<!-- claim-expired:new -->" }];
+test("a released claim cannot be taken again by the same person", async () => {
+  const comments = [{ user: { login: "github-actions[bot]" }, body: "<!-- claim-released:new -->" }];
   const f = fake({ comments });
   await claim.onComment({ ...f, apiKey: "" });
   assert.deepEqual(f.names(), ["comment"]);
@@ -267,4 +267,40 @@ test("a new issue is claimed only by a first-person offer", async () => {
   Object.assign(f.context.payload.issue, { body: "I can fix this.", user: { login: "new" }, author_association: "NONE" });
   await claim.onComment({ ...f, apiKey: "" });
   assert.deepEqual(f.names(), ["assign", "comment", "react-issue"]);
+});
+
+test("/drop is remembered", async () => {
+  const f = fake({ assignees: ["new"] });
+  f.context.payload.comment.body = "/drop";
+  await claim.onComment({ ...f, apiKey: "" });
+  assert.deepEqual(f.names(), ["unassign", "comment"]);
+  assert.match(f.calls[1][1].body, /<!-- claim-released:new -->/);
+});
+
+const daysAgo = (days) => new Date(Date.now() - days * 864e5).toISOString();
+const ownPR = (over) => ({ number: 7, state: "OPEN", author: { login: "new" }, updatedAt: daysAgo(15), ...over });
+const staleNote = (days) => ({ user: { login: "github-actions[bot]" }, body: "<!-- claim-stale:new -->", created_at: daysAgo(days) });
+
+test("an idle PR is reminded first and released a week later", async () => {
+  for (const [comments, expected] of [
+    [[marker(30)], ["comment"]],
+    [[marker(30), staleNote(3)], []],
+    [[marker(30), staleNote(8)], ["unassign", "comment"]],
+    [[marker(30), staleNote(20)], ["comment"]], // older than the PR's last activity
+  ]) {
+    const f = fake({ assignees: ["new"], prs: [ownPR()], comments });
+    await claim.sweep({ ...f, dryRun: false });
+    assert.deepEqual(f.names(), expected);
+  }
+});
+
+test("a PR waiting for review is never stale", async () => {
+  const prs = [ownPR({ updatedAt: daysAgo(60), reviewRequests: { totalCount: 1 } })];
+  const mine = fake({ assignees: ["new"], prs, comments: [marker(90)] });
+  await claim.sweep({ ...mine, dryRun: false });
+  assert.deepEqual(mine.names(), []);
+  const other = fake({ prs: [{ ...prs[0], author: { login: "other" } }] });
+  await claim.onComment({ ...other, apiKey: "" });
+  assert.deepEqual(other.names(), ["comment"]);
+  assert.match(other.calls[0][1].body, /#7/);
 });
