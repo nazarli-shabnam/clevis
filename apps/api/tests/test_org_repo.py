@@ -334,3 +334,11 @@ def test_releasing_a_long_login_stays_routable_and_closes_invitations(db):
     assert (org.pr_nudge_schedule, org.dependabot_triage_schedule, org.stale_cache_clear_schedule) == (False,) * 3
     set_session_tenant(db, org.tenant_id)
     assert [i.status for i in db.query(Invitation).filter(Invitation.org_id == org.id)] == ["revoked"]
+
+
+def test_a_rename_during_the_confirmation_prompt_stops_the_release(db):
+    org = org_repo.get_or_create(db, github_login="moving-org", github_org_id=901)
+    db.execute(text("UPDATE orgs SET github_login = 'moved-org' WHERE id = :i"), {"i": org.id})
+
+    assert org_repo.release_login(db, org) is None
+

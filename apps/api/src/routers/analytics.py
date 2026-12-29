@@ -239,18 +239,23 @@ def _scope_filters(scope: HistoryScope, owner: str, user: UserOut) -> dict:
     return {"owner": owner, "scanned_by_user_id": user.id, "personal_tenant_id": scope.personal_tenant_id}
 
 
-def _persist_personal_scan(db: Session, user: UserOut, result: dict) -> None:
+def _persist_personal_scan(db: Session, user: UserOut, result: dict, member_tenant_id: int | None = None) -> None:
     """Store a scan run through the personal endpoint.
 
     A member of the Clevis org for the scanned owner stores it under the org's tenant (canonical
     login), so it shows up in the org's history, export, digest and score API. Anyone else scanning
     an arbitrary login with their own token (BYO-token) stays in their personal tenant and can never
     write into an org's tenant.
+
+    ``member_tenant_id`` is the org tenant the scan started for. If the login belongs to another one by now
+    (released and recreated meanwhile), the scan is dropped: the new organization must see none of the old data.
     """
     org = org_repo.get_by_login_ci(db, result["owner"])
     if org is not None:
         org = org_repo.ensure_tenant_linked(db, org)
         if tenant_repo.get_membership(db, org.tenant_id, user.id) is not None:
+            if member_tenant_id is not None and org.tenant_id != member_tenant_id:
+                return
             # The alert reads the org's notification destinations (RLS), which needs the tenant context.
             set_tenant_session_context(db, org.tenant_id, user.id)
             # The same persist-and-alert step the org route, the API-token route and the scheduled sweep use,
@@ -571,7 +576,7 @@ async def personal_analytics_overview(
                 stored_identity=stored_identity, exclude_repos=exclude_repos,
                 on_progress=api_job_runner.report_check_progress,
             )
-            _persist_personal_scan(session, user, result)
+            _persist_personal_scan(session, user, result, member_tenant_id)
             return result
 
         def start() -> int:
@@ -592,7 +597,7 @@ async def personal_analytics_overview(
     set_session_user(db, user.id)
     # owner can be any account the user has a token for (BYO-token); where the scan is stored depends
     # on whether they belong to that org (see _persist_personal_scan).
-    await anyio.to_thread.run_sync(lambda: _persist_personal_scan(db, user, result))
+    await anyio.to_thread.run_sync(lambda: _persist_personal_scan(db, user, result, member_tenant_id))
     return result
 
 

@@ -243,7 +243,7 @@ If an organization was deleted and recreated on GitHub (or renamed away and its 
 docker compose exec api python -m src.cli.release_org_login acme
 ```
 
-The old row is renamed to `acme_released_<id>` and keeps its scan history, members, tokens and audit log; its badge, digest, scheduled scans and automations and alert destinations are switched off, and pending invitations to it are revoked. Its former members still see it under the new name. Then connect the organization as usual: it starts empty.
+The old row is renamed to `acme_released_<id>` and keeps its scan history, members, tokens and audit log; its badge, digest, scheduled scans and automations and alert destinations are switched off, and pending invitations to it are revoked. Former members still see it under the new name as far as they keep their membership: the usual reconciliation still applies, so a GitHub-derived membership of a deleted organization is removed at that member's next GitHub sign-in (never the last admin). Then connect the organization as usual: it starts empty.
 
 ## Security notes
 

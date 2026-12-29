@@ -35,6 +35,9 @@ def main(argv: list[str]) -> int:
             print("Nothing was changed.", file=sys.stderr)
             return 1
         released = org_repo.release_login(db, org)
+        if released is None:
+            print(f"{login} was renamed meanwhile; nothing was changed. Run the command again.", file=sys.stderr)
+            return 1
     print(f"Released {login}; the old data is kept under {released}. The new organization can now be connected.")
     return 0
 

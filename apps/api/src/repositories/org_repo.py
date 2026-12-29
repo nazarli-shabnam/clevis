@@ -98,12 +98,19 @@ def _apply_rename(db: Session, org: Org, new_login: str) -> None:
     db.refresh(org)
 
 
-def release_login(db: Session, org: Org) -> str:
+def release_login(db: Session, org: Org) -> str | None:
     """Rename a stale org row so its login can be connected by the GitHub organization that now has it, and switch
     off what would keep publishing or sending from it. Everything keyed by the login moves with the row; nothing is
-    deleted. Returns the placeholder login ("_" cannot occur in a GitHub login, so it never collides)."""
+    deleted. Returns the placeholder login ("_" cannot occur in a GitHub login, so it never collides), or None,
+    having changed nothing, when the row was renamed after `org` was loaded (the operator confirmed that login)."""
+    confirmed = org.github_login
     org = ensure_tenant_linked(db, org)
+    # Locked and re-read: a rename or a settings change may have committed while the operator was typing.
+    db.refresh(org, with_for_update=True)
     old_login = org.github_login
+    if old_login != confirmed:
+        db.rollback()
+        return None
     suffix = f"_released_{org.id}"
     released = old_login[: 39 - len(suffix)] + suffix  # 39: the longest owner the API and UI routes accept
     set_session_tenant(db, org.tenant_id)
