@@ -153,7 +153,7 @@ export function ClevisMembersCard({ orgLogin }: { orgLogin: string }) {
                   {m.name ?? m.email}
                   {m.github_login && <span className="ml-2 font-mono font-normal text-muted-foreground">@{m.github_login}</span>}
                 </p>
-                <p className="text-muted-foreground truncate">{m.name ? `${m.email} · ` : ""}{m.editable ? "Invited" : "Managed by GitHub"}</p>
+                <p className="text-muted-foreground truncate">{m.name ? `${m.email} · ` : ""}{m.source === "invite" ? "Invited" : m.editable ? "Connected with a token" : "Managed by GitHub"}</p>
               </div>
               {m.editable ? (
                 <div className="flex shrink-0 items-center gap-2">

@@ -3,7 +3,8 @@
 GitHub-sourced memberships mirror the person's GitHub org status and are rewritten by every GitHub
 reconciliation, so a manual change would not last: they are listed but read-only. Invite-sourced ones
 (an accepted email invitation, e.g. a contractor) are Clevis's own grant, so an org admin may change their
-role or remove them. The last admin can never be removed or demoted. Every change is audited."""
+role or remove them. So may they a token-sourced one (``pat``) while the org has no App installation, since
+nothing else is then sure to revoke it. The last admin can never be removed or demoted. Every change is audited."""
 
 import re
 from datetime import datetime, timezone
@@ -19,7 +20,7 @@ from src.core.db import Membership, OrgMember, User, UserSession, get_db
 from src.core.path_params import RowId
 from src.core.rate_limit import check_account_rate_limit
 from src.core.rbac import OrgContext, require_org_role
-from src.repositories import audit_repo, tenant_repo
+from src.repositories import audit_repo, installation_repo, tenant_repo
 from src.services.evidence_bundle import ROSTER_LIMIT, to_csv
 
 router = APIRouter()
@@ -32,6 +33,7 @@ class OrgMembershipOut(BaseModel):
     github_login: str | None
     role: Literal["member", "admin"]
     # "github": mirrors GitHub org status, read-only here. "invite": granted by an accepted invitation.
+    # "pat": granted by connecting the org with a token; editable while there is no App installation.
     source: str
     editable: bool
 
@@ -40,7 +42,12 @@ class OrgMembershipRoleIn(BaseModel):
     role: Literal["member", "admin"]
 
 
-def _out(membership: Membership, user: User) -> OrgMembershipOut:
+def _editable_sources(db: Session, ctx: OrgContext) -> tuple[str, ...]:
+    installed = installation_repo.get_for_org(db, ctx.org.id, ctx.org.github_login)
+    return ("invite",) if installed else ("invite", "pat")
+
+
+def _out(membership: Membership, user: User, editable: tuple[str, ...]) -> OrgMembershipOut:
     return OrgMembershipOut(
         user_id=user.id,
         email=user.email,
@@ -48,12 +55,14 @@ def _out(membership: Membership, user: User) -> OrgMembershipOut:
         github_login=user.github_login,
         role=membership.role,
         source=membership.source,
-        editable=membership.source == "invite",
+        editable=membership.source in editable,
     )
 
 
-def _lock_invite_membership(db: Session, ctx: OrgContext, user_id: int) -> Membership:
-    """The invite-sourced membership to change, row-locked (404 if none; 409 if GitHub-managed).
+def _lock_editable_membership(
+    db: Session, ctx: OrgContext, user_id: int, editable: tuple[str, ...]
+) -> Membership:
+    """The membership (of an ``editable`` source) to change, row-locked (404 if none; 409 if GitHub-managed).
 
     The admin set is locked first (id order), then the target. Locking the target first and the admins after
     let two admins demoting or removing each other each hold one row and wait for the other: a deadlock that
@@ -62,7 +71,7 @@ def _lock_invite_membership(db: Session, ctx: OrgContext, user_id: int) -> Membe
     membership = tenant_repo.get_membership(db, ctx.org.tenant_id, user_id, for_update=True)
     if membership is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Member not found")
-    if membership.source != "invite":
+    if membership.source not in editable:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="This member is managed by GitHub: change their role or membership in the GitHub organization",
@@ -91,7 +100,8 @@ def list_org_memberships(
         .order_by(Membership.created_at, Membership.id)
         .all()
     )
-    return [_out(m, u) for m, u in rows]
+    editable = _editable_sources(db, ctx)
+    return [_out(m, u, editable) for m, u in rows]
 
 
 _EXPORTS_PER_WINDOW = 5
@@ -167,7 +177,8 @@ def update_org_membership(
     user: UserOut = Depends(require_auth),
     db: Session = Depends(get_db),
 ):
-    membership = _lock_invite_membership(db, ctx, user_id)
+    editable = _editable_sources(db, ctx)
+    membership = _lock_editable_membership(db, ctx, user_id, editable)
     previous = membership.role
     if previous != body.role:
         if body.role == "member":
@@ -175,12 +186,12 @@ def update_org_membership(
         tenant_repo.update_membership_role(db, ctx.org.tenant_id, user_id, body.role, commit=False)
         audit_repo.write(
             db, actor=user.email, action="membership.update", target=ctx.org.github_login,
-            payload={"user_id": user_id, "previous_role": previous, "role": body.role, "source": "invite"},
+            payload={"user_id": user_id, "previous_role": previous, "role": body.role, "source": membership.source},
             tenant_id=ctx.org.tenant_id, commit=False,
         )
     db.commit()
     target = db.get(User, user_id)
-    return _out(membership, target)
+    return _out(membership, target, editable)
 
 
 # Declared before /members/{user_id} so "me" is never read as a (non-integer) user id.
@@ -193,7 +204,7 @@ def leave_org(
     """Leave an organization (any member, e.g. a contractor whose engagement ended). Only a membership granted by
     an accepted invitation can be left: a GitHub-sourced one mirrors GitHub and would be re-granted at the next
     sign-in, so it follows the GitHub org. The org's last admin cannot leave."""
-    membership = _lock_invite_membership(db, ctx, user.id)
+    membership = _lock_editable_membership(db, ctx, user.id, ("invite",))
     _refuse_if_last_admin(db, ctx, membership)
     role = membership.role
     tenant_repo.delete_membership(db, ctx.org.tenant_id, user.id, commit=False)
@@ -212,13 +223,14 @@ def remove_org_membership(
     user: UserOut = Depends(require_auth),
     db: Session = Depends(get_db),
 ):
-    membership = _lock_invite_membership(db, ctx, user_id)
+    membership = _lock_editable_membership(db, ctx, user_id, _editable_sources(db, ctx))
     _refuse_if_last_admin(db, ctx, membership)
     role = membership.role
+    source = membership.source
     tenant_repo.delete_membership(db, ctx.org.tenant_id, user_id, commit=False)
     audit_repo.write(
         db, actor=user.email, action="membership.remove", target=ctx.org.github_login,
-        payload={"user_id": user_id, "previous_role": role, "source": "invite"},
+        payload={"user_id": user_id, "previous_role": role, "source": source},
         tenant_id=ctx.org.tenant_id, commit=False,
     )
     db.commit()

@@ -1709,10 +1709,11 @@ describe("waivers, notification preferences and evidence endpoints", () => {
     expect(profile.github_login).toBe("octo");
 
     const link = stub({ url: "https://github.com/login/oauth/authorize?state=s" });
-    const started = await api.auth.linkGithub();
+    const started = await api.auth.linkGithub("pw", "123456");
     const [url, init] = link();
     expect(url).toMatch(/\/auth\/github\/link$/);
     expect(init.method).toBe("POST");
+    expect(JSON.parse(init.body as string)).toEqual({ password: "pw", code: "123456" });
     expect(started.url).toContain("github.com");
   });
 

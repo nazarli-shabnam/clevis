@@ -1,5 +1,6 @@
 """Org admins manage invite-sourced Clevis members; GitHub-sourced ones are read-only; the last admin stays."""
 from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
 
 import pytest
 from fastapi import FastAPI
@@ -94,6 +95,21 @@ def test_an_admin_removes_an_invite_member_and_it_is_audited(db, org, admin, con
     assert resp.status_code == 204
     assert _role(db, org, contractor) is None
     assert len(_audit(db, "membership.remove")) == 1
+
+
+def test_token_connected_members_can_be_managed_only_without_an_app_installation(db, org, admin):
+    other = _user(db, "pat@example.com")
+    org_membership_repo.get_or_create(db, org_id=org.id, user_id=other.id, role="admin", source="pat")
+    http = _client(db, admin)
+    path = f"/orgs/acme/members/{other.id}"
+
+    with patch("src.routers.org_memberships.installation_repo.get_for_org", return_value=object()):
+        assert http.put(path, json={"role": "member"}).status_code == 409
+        assert http.delete(path).status_code == 409
+    assert {m["email"]: m["editable"] for m in http.get("/orgs/acme/members").json()}["pat@example.com"] is True
+    assert http.put(path, json={"role": "member"}).status_code == 200
+    assert http.delete(path).status_code == 204
+    assert _role(db, org, other) is None
 
 
 def test_github_sourced_members_cannot_be_changed_or_removed(db, org, admin):
