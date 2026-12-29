@@ -199,3 +199,25 @@ def test_target_change_after_mark_read_alerts_once_for_an_existing_low_score(db,
     (again,) = _below(member)
     assert again["id"] == item["id"] and again["at"] == item["at"]
     assert again["read"] is True
+
+
+def test_lowering_target_keeps_an_existing_low_score_dismissed(db, world):
+    from src.core.db import NotificationDismissal
+
+    org = world["org"]
+    org.target_score = 90
+    db.commit()
+    first = _scan(db, org, 50, age_hours=24)
+    member = _client(db, world["users"]["member"])
+    (before,) = _below(member)
+    assert member.post(f"/orgs/acme-ts/notifications/below_target:{first}/dismiss").status_code == 204
+    # Place the dismissal between the scan and the fixture's shared transaction timestamp.
+    db.query(NotificationDismissal).one().dismissed_at = NOW - timedelta(hours=2)
+    db.commit()
+
+    admin = _client(db, world["users"]["admin"])
+    assert admin.put("/orgs/acme-ts/target-score", json={"target": 80}).status_code == 200
+    member = _client(db, world["users"]["member"])
+    (after,) = _below(member)
+    assert after["read"] is True
+    assert (after["id"], after["at"]) == (before["id"], before["at"])

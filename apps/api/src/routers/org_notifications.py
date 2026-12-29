@@ -18,6 +18,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
+from sqlalchemy.dialects.postgresql import JSONB
 
 from src.core._sanitize import sanitize_error
 from src.core.auth import UserOut, require_auth
@@ -374,9 +375,19 @@ def _below_target_items(db: Session, org_login: str, org, tenant_id: int) -> lis
     if run is None:
         return []
     latest, start = run
+    # Lowering the target must not make a dismissed warning new again. Keep the
+    # last set/raise even if one or more reductions followed it.
+    payload = AuditLog.payload.cast(JSONB)
+    new_target = payload["target"].as_integer()
+    previous = payload["previous"].as_integer()
     target_changed = (
         db.query(func.max(AuditLog.created_at))
-        .filter(AuditLog.tenant_id == tenant_id, AuditLog.action == "target_score.updated")
+        .filter(
+            AuditLog.tenant_id == tenant_id,
+            AuditLog.action == "target_score.updated",
+            new_target.isnot(None),
+            or_(previous.is_(None), new_target > previous),
+        )
         .scalar()
     )
     at = _aware(start.created_at)
