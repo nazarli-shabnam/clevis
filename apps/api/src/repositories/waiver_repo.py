@@ -36,6 +36,7 @@ def due_for_expiry_notice(db: Session, tenant_id: int, now: datetime) -> list[Ch
             select(CheckWaiver)
             .where(CheckWaiver.tenant_id == tenant_id, CheckWaiver.expires_at <= now, CheckWaiver.expiry_noted_at.is_(None), _live)
             .order_by(CheckWaiver.expires_at)
+            .with_for_update()  # a revoke waits for the sweep, or has committed and is left out here
         ).scalars()
     )
 

@@ -358,6 +358,8 @@ export default function SecurityPage() {
       if (forOwner !== currentOwner.current) return
       setSelectedRepo(linked ? linkedRepo : (data.repos[0]?.repo ?? ""))
       setLastMatrix(data)
+      // A linked repo's alerts may have been asked for before the token was typed: ask again with this one.
+      void queryClient.invalidateQueries({ queryKey: ["security.secret-scanning"] })
     },
   })
   const bulkMatrix = matrixMutation.data ?? lastMatrix

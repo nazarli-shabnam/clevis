@@ -1356,6 +1356,16 @@ def test_uninstall_sends_one_final_message_and_leaves_a_feed_item(db, webhook_cl
     assert titles() == ["The GitHub App was uninstalled"]
 
 
+def test_a_disconnect_recorded_before_the_uninstall_webhook_leaves_no_item(db, webhook_client):
+    org, titles = _connected_admin_feed(db, 4242)
+    audit_repo.write(
+        db, actor="admin@suspended.test", action="installation.disconnected", target="suspended-org",
+        payload={"installation_id": 4242, "rows_deleted": 0}, tenant_id=org.tenant_id,
+    )
+    _post(webhook_client, "installation", _delivery("deleted", "1"))
+    assert titles() == []
+
+
 def test_a_late_suspend_delivery_does_not_override_what_github_says_now(db, webhook_client):
     org, titles = _connected_admin_feed(db, 4242)
     with patch("src.services.github_app.get_installation", return_value={"suspended_at": None}):

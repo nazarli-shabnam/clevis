@@ -291,7 +291,12 @@ def delete_org_installation(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Installation not found for this organization")
 
     _mark_disconnecting(installation_id)
-    _uninstall_on_github(installation_id)
+    try:
+        _uninstall_on_github(installation_id)
+    except HTTPException as exc:
+        if exc.status_code != 502:  # GitHub said no: the App stays, so a later uninstall is news again
+            _unmark_disconnecting(installation_id)
+        raise
 
     # require_org_role already set tenant session context above -- delete_by_installation_id's
     # own resolve-then-set is for its other caller (the unauthenticated webhook receiver).
@@ -304,6 +309,13 @@ def delete_org_installation(
         payload={"installation_id": installation_id, "rows_deleted": count},
         tenant_id=tenant_id or ctx.org.tenant_id,  # None when the uninstall webhook removed the row first
     )
+
+
+def _unmark_disconnecting(installation_id: int) -> None:
+    try:
+        get_redis_client().delete(disconnecting_key(installation_id))
+    except Exception:
+        logger.warning("could not clear the disconnect mark; it expires on its own", exc_info=True)
 
 
 def _mark_disconnecting(installation_id: int) -> None:

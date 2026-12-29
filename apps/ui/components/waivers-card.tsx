@@ -150,7 +150,7 @@ export function WaiversCard({ orgLogin }: { orgLogin: string }) {
           </label>
           <span className="text-muted-foreground">{visible.length} of {query.data.length}</span>
           <label className="flex items-center gap-1.5 text-muted-foreground">
-            <input type="checkbox" aria-label="Select all shown waivers" checked={selection.allSelected} disabled={visible.length === 0} onChange={selection.toggleAll} />
+            <input type="checkbox" aria-label="Select all shown waivers" checked={selection.allSelected} disabled={visible.every((w) => w.revoked_at)} onChange={selection.toggleAll} />
             Select all
           </label>
           <BulkActionBar

@@ -84,14 +84,14 @@ def _no_code_scanning_analysis(resp: httpx.Response) -> bool:
 
 
 def fetch_open_alerts(
-    client: httpx.Client, base: str, headers: dict, full_name: str, kind: str, state: str = "open"
+    client: httpx.Client, base: str, headers: dict, full_name: str, kind: str
 ) -> list[dict]:
     """Every open alert of one kind for a repo. A code scanning 404 "no analysis found" (code scanning never ran)
     is a real "no alerts"; any other 404 is raised like other failures, so the stored alerts are not closed from it.
 
     Raises httpx.HTTPStatusError for any other failure (see is_unreadable) and IncompleteListing past the page cap."""
     url = f"{base}/repos/{full_name}/{_ALERT_PATHS[kind]}"
-    params: dict | None = {"state": state, "per_page": _PER_PAGE}
+    params: dict | None = {"state": "open", "per_page": _PER_PAGE}
     if kind == "secret_scanning":
         params["hide_secret"] = "true"  # the list otherwise carries the literal secrets
     alerts: list[dict] = []
@@ -109,6 +109,15 @@ def fetch_open_alerts(
             return alerts
         url, params = next_link["url"], None
     raise IncompleteListing(f"{full_name} {kind}: more than {_MAX_PAGES} pages")
+
+
+def fetch_secret_alert(client: httpx.Client, base: str, headers: dict, full_name: str, number: int) -> dict:
+    """One secret scanning alert, without the literal secret. Raises like fetch_open_alerts."""
+    url = f"{base}/repos/{full_name}/{_ALERT_PATHS['secret_scanning']}/{int(number)}"
+    resp = _get_with_retry(client, url, headers, {"hide_secret": "true"})
+    resp.raise_for_status()
+    body = resp.json()
+    return body if isinstance(body, dict) else {}
 
 
 def normalize(kind: str, full_name: str, alert: dict, received_at: datetime) -> dict | None:

@@ -617,10 +617,10 @@ def test_open_secret_alerts_are_stored_announced_and_never_carry_the_secret(pg_c
     class _Resolved(_Recording):
         def get(self, url, headers=None, params=None):
             resp = super().get(url, headers, params)
-            return _Resp([resolved]) if (params or {}).get("state") == "resolved" else resp
+            return _Resp(resolved) if url.endswith("/secret-scanning/alerts/3") else resp
 
     _run(pg_conn, _Resolved(_routes(**{"secret-scanning/alerts": _Resp([])})), tenant_id)
-    assert seen[f"{BASE}/repos/acme/api/secret-scanning/alerts"] == {"state": "resolved", "hide_secret": "true", "per_page": 100}
+    assert seen[f"{BASE}/repos/acme/api/secret-scanning/alerts/3"] == {"hide_secret": "true"}
     assert row()[0] == "resolved"
     _run(pg_conn, _Client(_routes(**{"secret-scanning/alerts": _Resp([{**secret, "updated_at": "2026-01-04T00:00:00Z"}])})), tenant_id)
 

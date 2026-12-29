@@ -485,20 +485,22 @@ def _sender(payload: dict) -> str:
     return _as_login((payload.get("sender") or {}).get("login")) or "someone on GitHub"
 
 
-def _current_suspension(installation_id: int, payload: dict) -> tuple[datetime | None, bool, bool]:
-    """(suspended since, is that GitHub's own timestamp, was GitHub asked). GitHub's current answer is used so a late
+def _current_suspension(installation_id: int, payload: dict) -> tuple[datetime | None, bool, bool, str]:
+    """(suspended since, is that GitHub's own timestamp, was GitHub asked, who suspended it). GitHub's current answer is used so a late
     or redelivered suspend/unsuspend cannot leave the wrong state; the signed event when GitHub cannot be asked."""
     try:
-        since = github_app.get_installation(installation_id)["suspended_at"]
-        return (datetime.fromisoformat(since) if since else None), True, True
+        installation = github_app.get_installation(installation_id)
+        since = installation["suspended_at"]
+        by = (installation.get("suspended_by") or {}).get("login") or "someone on GitHub"
+        return (datetime.fromisoformat(since) if since else None), True, True, by
     except Exception:
         logger.warning("could not read installation %s; trusting the event", installation_id, exc_info=True)
     if payload.get("action") != "suspend":
-        return None, True, False
+        return None, True, False, _sender(payload)
     since = (payload.get("installation") or {}).get("suspended_at")
     if isinstance(since, str):
-        return datetime.fromisoformat(since), True, False
-    return datetime.now(timezone.utc), False, False
+        return datetime.fromisoformat(since), True, False, _sender(payload)
+    return datetime.now(timezone.utc), False, False, _sender(payload)
 
 
 def _handle_installation_suspension(db: Session, payload: dict, announce: list[tuple]) -> bool:
@@ -508,13 +510,13 @@ def _handle_installation_suspension(db: Session, payload: dict, announce: list[t
         logger.warning("installation.%s webhook has a missing/non-integer installation.id", payload.get("action"))
         return True
     installation_repo.lock_installation(db, installation_id)
-    since, exact, confirmed = _current_suspension(installation_id, payload)
+    since, exact, confirmed, suspended_by = _current_suspension(installation_id, payload)
     tenant_id = installation_repo.set_suspended(db, installation_id, since, actor="github-webhook", exact=exact)
     if tenant_id is None:
         return confirmed
     github_app.forget_installation_tokens(installation_id)
     if since is not None:
-        announce.append((tenant_id, "suspended", _sender(payload)))
+        announce.append((tenant_id, "suspended", suspended_by))
     return confirmed
 
 

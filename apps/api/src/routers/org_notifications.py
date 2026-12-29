@@ -323,10 +323,17 @@ def _app_access_items(db: Session, ctx: OrgContext, org_login: str, since: datet
         if installs or _aware(row.created_at) < since:
             return []
         # Reconnected, or deliberately disconnected, since that uninstall: nothing left to tell.
+        # The disconnect route and the uninstall webhook write their rows in either order, so a deliberate
+        # disconnect is matched by installation id, not by which row came later.
         later = db.query(AuditLog.id).filter(
             AuditLog.tenant_id == ctx.org.tenant_id,
-            AuditLog.action.in_(("installation.connected", "installation.disconnected")),
-            AuditLog.id > row.id,
+            or_(
+                and_(AuditLog.action == "installation.connected", AuditLog.id > row.id),
+                and_(
+                    AuditLog.action == "installation.disconnected",
+                    or_(AuditLog.id > row.id, AuditLog.payload.like(f'%"installation_id": {int(row.target)},%')),
+                ),
+            ),
         )
         if later.first() is not None:
             return []
