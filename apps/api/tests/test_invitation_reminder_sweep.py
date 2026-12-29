@@ -27,6 +27,7 @@ def invitation(db):
     db.add(inviter)
     db.commit()
     org = org_repo.get_or_create(db, github_login="acme")
+    org_membership_repo.get_or_create(db, org_id=org.id, user_id=inviter.id, role="admin")
     return _invite(db, org.id, "new@example.com", inviter.id)
 
 
@@ -56,6 +57,14 @@ def test_an_invitation_in_its_last_day_is_reminded_exactly_once(db, invitation):
     second.assert_not_called()
     db.refresh(invitation)
     assert invitation.reminder_sent_at is not None
+
+
+def test_no_reminder_for_an_invitation_whose_sender_is_disabled(db, invitation):
+    _expires_in(db, invitation, timedelta(hours=12))
+    db.query(User).filter(User.id == invitation.invited_by_user_id).one().disabled_at = datetime.now(timezone.utc)
+    db.commit()
+
+    _run(db).assert_not_called()
 
 
 def test_an_invitation_with_more_than_a_day_left_or_already_lapsed_is_left_alone(db, invitation):

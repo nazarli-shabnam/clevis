@@ -12,14 +12,22 @@ import { downloadBlob } from "@/lib/download"
 import { useAuth } from "@/lib/auth-context"
 import {
   filterMembers,
+  memberAccessKind,
   NO_MEMBER_ACCESS_FILTERS,
   type MemberAccessFilters,
+  type MemberAccessKind,
   type MemberRoleFilter,
   type MemberSourceFilter,
 } from "@/lib/member-access-filter"
 import type { OrgMembership } from "@/lib/api/types"
 
 type Role = "member" | "admin"
+
+const ACCESS_KIND_LABELS: Record<MemberAccessKind, string> = {
+  invite: "Invited",
+  pat: "Connected with a token",
+  github: "Managed by GitHub",
+}
 
 /** Who has Clevis access to the org. Members that mirror GitHub are read-only (the next GitHub sync would
  * undo a manual change); invite-sourced ones, e.g. contractors, can be re-roled or removed by an org admin. */
@@ -98,7 +106,7 @@ export function ClevisMembersCard({ orgLogin }: { orgLogin: string }) {
       )}
       <p className="px-4 pt-3 text-xs text-muted-foreground">
         Everyone with access to {orgLogin} in Clevis. Members managed by GitHub follow their GitHub organization role;
-        invited members can be changed or removed here. An organization always keeps at least one admin.
+        invited members (and, without an App installation, token-connected ones) can be changed or removed here. An organization always keeps at least one admin.
       </p>
       {query.isLoading ? (
         <div className="px-4 py-4 flex items-center gap-2 text-sm text-muted-foreground">
@@ -137,8 +145,9 @@ export function ClevisMembersCard({ orgLogin }: { orgLogin: string }) {
             className="text-xs card text-muted-foreground px-2 py-1 focus:outline-none focus:ring-1 focus:ring-ring"
           >
             <option value="all">All sources</option>
-            <option value="invite">Invited</option>
-            <option value="github">Managed by GitHub</option>
+            {Object.entries(ACCESS_KIND_LABELS).map(([value, label]) => (
+              <option key={value} value={value}>{label}</option>
+            ))}
           </select>
           <span className="text-xs text-muted-foreground">{visible.length} of {query.data.length}</span>
         </div>
@@ -153,7 +162,7 @@ export function ClevisMembersCard({ orgLogin }: { orgLogin: string }) {
                   {m.name ?? m.email}
                   {m.github_login && <span className="ml-2 font-mono font-normal text-muted-foreground">@{m.github_login}</span>}
                 </p>
-                <p className="text-muted-foreground truncate">{m.name ? `${m.email} · ` : ""}{m.editable ? "Invited" : "Managed by GitHub"}</p>
+                <p className="text-muted-foreground truncate">{m.name ? `${m.email} · ` : ""}{ACCESS_KIND_LABELS[memberAccessKind(m)]}</p>
               </div>
               {m.editable ? (
                 <div className="flex shrink-0 items-center gap-2">

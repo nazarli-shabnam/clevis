@@ -8,7 +8,9 @@ needed.
 
 import json
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
+from typing import NamedTuple
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -30,6 +32,34 @@ FAILURE_BACKOFF = timedelta(hours=6)
 _CADENCE_DAYS = {"weekly": 7, "monthly": 30}
 # An org that opts in while the instance cadence is off gets the gentlest setting, as with scheduled scans.
 _OPT_IN_DEFAULT = "weekly"
+
+WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+
+
+class Schedule(NamedTuple):
+    """When on a due day the digest goes out (``digest_weekday`` / ``digest_hour`` / ``digest_timezone``). The default
+    is midnight UTC of the due day, any weekday."""
+
+    weekday: int | None = None
+    hour: int | None = None
+    tz: ZoneInfo = ZoneInfo("UTC")
+
+
+def read_schedule() -> Schedule:
+    """The instance schedule; a value that is unset or unreadable means "no restriction" (the config route validates)."""
+    day = get_config("digest_weekday", "any")
+    hour = get_config("digest_hour", "any")
+    name = get_config("digest_timezone", "UTC") or "UTC"
+    try:
+        tz = ZoneInfo(name)
+    except (KeyError, ValueError, OSError):
+        logger.warning("digest_timezone %r is not a time zone; using UTC", name)
+        tz = ZoneInfo("UTC")
+    return Schedule(
+        WEEKDAYS.index(day) if day in WEEKDAYS else None,
+        int(hour) if hour.isdigit() and int(hour) < 24 else None,
+        tz,
+    )
 
 
 def _read_cadence() -> str | None:
@@ -109,27 +139,112 @@ def last_sent_info(db: Session, tenant_id: int) -> tuple[datetime | None, int | 
     return row[0], count if isinstance(count, int) else None
 
 
-def next_due_at(last_sent: datetime | None, interval_days: int, now: datetime) -> datetime | None:
-    """UTC midnight of the day the next digest becomes due (see ``_is_due``, which compares calendar days), or None
-    when it is due already (never sent, or that day has begun)."""
-    if last_sent is None:
+def last_slot(db: Session, tenant_id: int) -> date | None:
+    """The scheduled day the newest ``digest.sent`` row was for (rows written before it was recorded have none)."""
+    row = db.execute(
+        text(
+            "SELECT payload FROM audit_logs WHERE tenant_id = :t AND action = 'digest.sent' ORDER BY id DESC LIMIT 1"
+        ),
+        {"t": tenant_id},
+    ).fetchone()
+    try:
+        return date.fromisoformat(json.loads(row[0])["slot"])
+    except (TypeError, ValueError, KeyError):
         return None
-    if last_sent.tzinfo is None:
-        last_sent = last_sent.replace(tzinfo=timezone.utc)
-    due_day = last_sent.astimezone(timezone.utc).date() + timedelta(days=interval_days)
-    due = datetime(due_day.year, due_day.month, due_day.day, tzinfo=timezone.utc)
-    return due if due > now else None
 
 
-def _is_due(last_sent: datetime | None, now: datetime, interval_days: int) -> bool:
-    if last_sent is None:
-        return True
-    if last_sent.tzinfo is None:
-        last_sent = last_sent.replace(tzinfo=timezone.utc)
-    # Compare UTC calendar days, not elapsed time. The send lands on a poll tick after the due moment, so an
-    # elapsed-time rule with a grace subtracts the grace again every cycle and the digest slides earlier
-    # (weekly -> ~6.5 days). A day count settles on the first poll of the due day and stays there.
-    return (now.astimezone(timezone.utc).date() - last_sent.astimezone(timezone.utc).date()).days >= interval_days
+def _slot_on_or_before(day, schedule: Schedule):
+    """The latest day up to ``day`` that the schedule sends on."""
+    return day if schedule.weekday is None else day - timedelta(days=(day.weekday() - schedule.weekday) % 7)
+
+
+def _due_at(
+    last_sent: datetime | None, interval_days: int, now: datetime, schedule: Schedule, slot: date | None = None
+) -> datetime:
+    """The moment the next digest becomes due: the first chosen weekday and hour, in the chosen time zone, on or after
+    ``interval_days`` after the slot the last one belonged to.
+
+    Calendar days from the slot, not elapsed time from the send: the send lands on a poll tick after the due moment (or
+    days late after an outage), and counting from it would slide the digest earlier, or skip the next chosen weekday."""
+
+    def at(day) -> datetime:
+        return datetime(day.year, day.month, day.day, schedule.hour or 0, tzinfo=schedule.tz)
+
+    if last_sent is not None:
+        if last_sent.tzinfo is None:
+            last_sent = last_sent.replace(tzinfo=timezone.utc)
+        day = slot
+        if day is None:  # no recorded slot: work it out from the send itself
+            local = last_sent.astimezone(schedule.tz)
+            day = local.date()
+            # A late-evening slot can be sent just after midnight: that send still belongs to the day before.
+            if at(day) > local and local - at(day - timedelta(days=1)) < timedelta(hours=6):
+                day -= timedelta(days=1)
+            day = _slot_on_or_before(day, schedule)
+        day += timedelta(days=interval_days)
+        if schedule.weekday is not None:
+            ahead = (schedule.weekday - day.weekday()) % 7
+            # Monthly takes the nearest chosen weekday; always rounding forward would make it every five weeks.
+            if interval_days > 7 and ahead > 3:
+                ahead -= 7
+            day += timedelta(days=ahead)
+        return at(day)
+
+    # Never sent: there is no last slot to count from, so the latest slot counts as due for a while. With no hour
+    # chosen that is its whole day; with one, long enough for a poll (or two, after a restart) to land in it.
+    step = timedelta(days=1 if schedule.weekday is None else 7)
+    day = _slot_on_or_before(now.astimezone(schedule.tz).date(), schedule)
+    if at(day) > now:
+        day -= step
+    window = timedelta(hours=24)
+    if schedule.hour is not None:
+        poll = get_config("digest_poll_seconds", "3600")
+        seconds = min(max(int(poll), 300), 86400) if poll.isdigit() else 3600  # the loop's own clamp
+        window = max(timedelta(hours=6), timedelta(seconds=seconds, hours=1))
+    return at(day) if now - at(day) < window else at(day + step)
+
+
+def next_due_at(
+    last_sent: datetime | None, interval_days: int, now: datetime, schedule: Schedule = Schedule(),
+    slot: date | None = None,
+) -> datetime | None:
+    """When the next digest becomes due, in UTC, or None when it is due already."""
+    due = _due_at(last_sent, interval_days, now, schedule, slot)
+    return due.astimezone(timezone.utc) if due > now else None
+
+
+def _is_due(
+    last_sent: datetime | None, now: datetime, interval_days: int, schedule: Schedule = Schedule(),
+    slot: date | None = None,
+) -> bool:
+    return _due_at(last_sent, interval_days, now, schedule, slot) <= now
+
+
+def _sending_slot(
+    last_sent: datetime | None, interval_days: int, now: datetime, schedule: Schedule, slot: date | None
+) -> date:
+    """The scheduled day a digest going out ``now`` is for: the one that fell due, moved on by whole intervals
+    after a long outage (and back one when a first digest's retries outlast its own day)."""
+    due = _due_at(last_sent, interval_days, now, schedule, slot)
+    return (due + timedelta(days=interval_days * ((now - due) // timedelta(days=interval_days)))).date()
+
+
+def _started(db: Session, tenant_id: int) -> bool:
+    """Whether a first digest is already part-way out: its retries must not wait for the chosen day to come round."""
+    return db.execute(
+        text(
+            "SELECT 1 FROM audit_logs WHERE tenant_id = :t "
+            "AND action IN ('digest.recipient_sent', 'digest.recipient_failed') "
+            # An attempt abandoned long ago (digest switched off since) no longer overrides the chosen day.
+            "AND created_at > now() - interval '7 days' LIMIT 1"
+        ),
+        {"t": tenant_id},
+    ).first() is not None
+
+
+def _due_now(db: Session, tenant_id: int, last_sent: datetime | None, now: datetime, interval_days: int, schedule: Schedule) -> bool:
+    slot = last_slot(db, tenant_id) if last_sent is not None else None
+    return _is_due(last_sent, now, interval_days, schedule, slot) or (last_sent is None and _started(db, tenant_id))
 
 
 def _delivery_state(
@@ -160,7 +275,7 @@ def _delivery_state(
     return done, failures
 
 
-def _deliver(db, tenant_id, org_login, cadence, interval_days, recipients, content, now) -> None:
+def _deliver(db, tenant_id, org_login, cadence, interval_days, recipients, content, now, schedule) -> None:
     """Email each recipient not yet served this period, recording every attempt as its own audit row so a
     partial SMTP failure retries only the failed addresses (up to MAX_ATTEMPTS_PER_RECIPIENT) and an audit
     failure can only repeat one address. ``digest.sent`` closes the period -- and the cadence -- once no
@@ -176,7 +291,7 @@ def _deliver(db, tenant_id, org_login, cadence, interval_days, recipients, conte
     attempted: set[str] = set()  # one try per address per tick; a failed one waits for the next tick
     while True:
         last_sent = _last_sent_at(db, tenant_id)
-        if not _is_due(last_sent, now, interval_days):
+        if not _due_now(db, tenant_id, last_sent, now, interval_days, schedule):
             db.commit()  # a peer closed the period
             return
         last_failed = last_failed_at(db, tenant_id, last_sent)
@@ -208,6 +323,7 @@ def _deliver(db, tenant_id, org_login, cadence, interval_days, recipients, conte
                 payload={
                     "cadence": cadence, "recipients": len(done), "score": content.latest_score,
                     "fixes_through": cutoff,
+                    "slot": _sending_slot(last_sent, interval_days, now, schedule, last_slot(db, tenant_id)).isoformat(),
                 },
                 tenant_id=tenant_id,
             )
@@ -246,6 +362,7 @@ def run_digest_sweep(db: Session) -> None:
         return
 
     now = datetime.now(timezone.utc)
+    schedule = read_schedule()
 
     # tenants has no RLS (identity table) -- read freely, then scope per tenant below.
     tenants = db.execute(
@@ -270,7 +387,7 @@ def run_digest_sweep(db: Session) -> None:
             # Read the last-sent marker *after* taking the slot -- another replica may have
             # sent and committed between this tick's tenant query and now.
             last_sent = _last_sent_at(db, tenant_id)
-            if not _is_due(last_sent, now, interval_days):
+            if not _due_now(db, tenant_id, last_sent, now, interval_days, schedule):
                 db.commit()  # release the advisory slot; not due yet
                 continue
 
@@ -287,7 +404,7 @@ def run_digest_sweep(db: Session) -> None:
                 db.commit()
                 continue
 
-            _deliver(db, tenant_id, org_login, cadence, interval_days, recipients, content, now)
+            _deliver(db, tenant_id, org_login, cadence, interval_days, recipients, content, now, schedule)
         except Exception:
             db.rollback()
             logger.exception("digest sweep: iteration failed for tenant %d", tenant_id)

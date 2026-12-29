@@ -141,6 +141,8 @@ export interface CheckWaivedStamp {
 }
 
 export interface CheckWaiver {
+  revoked_at?: string | null
+  revoked_by?: string | null
   id: number
   check_id: string
   /** null = the whole org. */
@@ -183,12 +185,14 @@ export type AlertEvent =
   | "score_drop"
   | "waiver_expired"
   | "waiver_expiring"
+  | "waiver_requested"
   | "new_critical_alert"
   | "stale_pr_summary"
   | "automation_failed"
   | "sla_breach"
   | "membership_changed"
   | "repo_made_public"
+  | "app_access_lost"
 
 /** A pending invitation addressed to the signed-in, verified user; `token` is the accept link's token. */
 export interface MyInvitation {
@@ -346,6 +350,8 @@ export interface LatestScanResponse {
   failed_checks: number
   scanned_at: string
   checks: CheckResult[]
+  /** Repositories this scan left out of scoring; null = stored before they were recorded. */
+  excluded_repos?: string[] | null
   /** Days after which the newest scan counts as stale (the instance's `stale_scan_days`). */
   stale_after_days?: number
 }
@@ -440,6 +446,7 @@ export interface ScanExportEntry extends ScanHistoryEntry {
   // Permissive on purpose: replays historical audit data that older runner
   // revisions may have stored with a slightly different shape.
   checks: Partial<ScanExportCheck>[]
+  excluded_repos?: string[] | null
 }
 
 export interface ScanExportResponse {
@@ -744,6 +751,7 @@ export interface InstallationMeta {
   // `permissions_synced_at` is null when permissions were never observed (`blocked_features` is empty then too).
   // Optional so fixtures that omit them still typecheck; the API always includes them.
   permissions_synced_at?: string | null
+  suspended_at?: string | null
   blocked_features?: BlockedFeature[]
   automations?: AutomationPermission[]
 }
@@ -1307,6 +1315,7 @@ export type NotificationKind =
   | "saved_token_health"
   | "automation_failed"
   | "destination_paused"
+  | "app_access"
   | "repo_made_public"
 
 export interface InstanceStatusRow {
@@ -1372,6 +1381,8 @@ export interface AutomationScheduleSetting {
   instance_cadence: "off" | "daily" | "weekly"
 }
 
+export type AutomationName = "pr_nudges" | "dependabot_triage" | "stale_cache_clear"
+
 export interface AutomationSchedules {
   pr_nudges: AutomationScheduleSetting
   dependabot_triage: AutomationScheduleSetting
@@ -1380,6 +1391,10 @@ export interface AutomationSchedules {
   triage_repos: string[]
   /** Repositories whose idle Actions caches are cleared on the schedule, with each one's idle-days threshold. */
   stale_cache_repos: Record<string, number>
+  /** `owner/glob` patterns that opt matching repositories in, and the per-repo opt-outs that win over them. */
+  patterns: Record<AutomationName, string[]>
+  excluded_repos: Record<AutomationName, string[]>
+  stale_cache_patterns: Record<string, number>
 }
 
 export interface CacheSizePoint {

@@ -10,6 +10,7 @@ import { CommandPalette } from "@/components/command-palette"
 import { KeyboardShortcuts } from "@/components/keyboard-shortcuts"
 import { EmailVerificationBanner } from "@/components/email-verification-banner"
 import { RunningJobsBanner } from "@/components/running-jobs-banner"
+import { AppSuspendedBanner } from "@/components/app-suspended-banner"
 import { NonMemberNotice } from "@/components/non-member-notice"
 import { ScopeDeepLink } from "@/components/scope-deep-link"
 import { isPublicRoute } from "@/lib/public-routes"
@@ -45,6 +46,7 @@ export function ShellRouter({ children }: { children: React.ReactNode }) {
             <ScopeDeepLink />
           </Suspense>
           <NonMemberNotice />
+          <AppSuspendedBanner />
           {children}
         </div>
       </SidebarInset>
