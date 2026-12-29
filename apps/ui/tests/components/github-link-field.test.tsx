@@ -134,6 +134,16 @@ describe("GithubLinkField", () => {
     await waitFor(() => expect(linkMock).toHaveBeenCalledWith("hunter2hunter2", "123456"))
   })
 
+  it("closes the link form and forgets the password when cancelled", async () => {
+    meMock.mockResolvedValue({ id: 1, github_login: null })
+    renderField()
+    fireEvent.click(await screen.findByRole("button", { name: /Link GitHub account/ }))
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "hunter2hunter2" } })
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+    fireEvent.click(screen.getByRole("button", { name: /Link GitHub account/ }))
+    expect(screen.getByLabelText("Password")).toHaveValue("")
+  })
+
   it("asks a password-less account to set a password first", async () => {
     meMock.mockResolvedValue({ id: 1, github_login: null, has_password: false })
     renderField()
