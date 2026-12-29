@@ -168,8 +168,8 @@ def _score_drop_items(
         rows += ordered.filter(ScanResult.created_at < since).limit(_BASELINE_LOOKBACK).all()
     # rows are newest first. Like the alert (scan_service.persist_scan_and_alert), a scan is compared with the
     # scan before it, errored checks filled from the last _BASELINE_LOOKBACK (scan_service.alert_scores).
-    # A drop needs a score at least as high somewhere in that lookback, or an errored check in the scan before
-    # (which depresses its stored score), so checks_json is only read for those scans.
+    # A drop needs a higher score somewhere in that lookback, or an errored check in this scan or the one before
+    # (which makes the stored scores incomparable), so checks_json is only read for those scans.
     suspects = [
         (i, newer)
         for i, newer in enumerate(rows)
@@ -178,7 +178,8 @@ def _score_drop_items(
         and newer.score is not None
         and (cursor is None or (_aware(newer.created_at), "score_drop", newer.id) < cursor)
         and (
-            any(o.score is not None and o.score >= newer.score for o in rows[i + 1 : i + 1 + _BASELINE_LOOKBACK])
+            any(o.score is not None and o.score > newer.score for o in rows[i + 1 : i + 1 + _BASELINE_LOOKBACK])
+            or newer.errored
             or any(o.errored for o in rows[i + 1 : i + 2])
         )
     ]
@@ -205,6 +206,17 @@ def _score_drop_items(
         scores = alert_scores([stored(r) for r in older], newer_stored)
         if not scores or None in scores or scores[1] >= scores[0]:
             continue
+        # Compare with the newest earlier scan that actually evaluated what fails now: against one where it
+        # errored, the Security page would show nothing newly failing.
+        failing = {c.get("id") for c in newer_stored["checks"] if c.get("status") == "fail"}
+        baseline = next(
+            (
+                o for o in older
+                if stored(o)["checks_parseable"]
+                and not any(c.get("id") in failing and c.get("status") == "error" for c in stored(o)["checks"] if isinstance(c, dict))
+            ),
+            older[0],
+        )
         items.append(
             {
                 "id": f"score_drop:{newer.id}",
@@ -213,7 +225,7 @@ def _score_drop_items(
                 "title": f"Security score dropped from {scores[0]} to {scores[1]}",
                 "detail": f"{newer.failed_checks} of {newer.total_checks} checks failing",
                 # The Security page opens a stored scan from ?scan, compared with ?compare; ?owner names the org.
-                "href": f"/security?scan={newer.id}&owner={quote(org_login, safe='')}&compare={older[0].id}",
+                "href": f"/security?scan={newer.id}&owner={quote(org_login, safe='')}&compare={baseline.id}",
             }
         )
         if len(items) == per_source:

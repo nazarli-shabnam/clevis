@@ -755,12 +755,12 @@ def test_score_drop_after_an_errored_scan_is_compared_with_the_last_clean_scan(d
     _scan(db, t, 90, age_days=3, checks=two("pass"))
     _scan(db, t, 80, age_days=2, checks=two("error"))
     _scan(db, t, 70, age_days=1, checks=two("fail"))
-    _, _s2, s3 = [r.id for r in db.query(ScanResult).order_by(ScanResult.created_at).all()]
+    s1, _, s3 = [r.id for r in db.query(ScanResult).order_by(ScanResult.created_at).all()]
 
     drops = [i for i in _client(db, world["users"]["admin"]).get("/orgs/acme/notifications").json()["items"] if i["kind"] == "score_drop"]
 
     assert [(d["id"], d["title"]) for d in drops] == [(f"score_drop:{s3}", "Security score dropped from 100 to 50")]
-    assert drops[0]["href"].endswith(f"compare={_s2}")
+    assert drops[0]["href"].endswith(f"compare={s1}")
 
 
 def test_a_drop_hidden_by_the_stored_scores_of_an_errored_scan_is_still_listed(db, world):
