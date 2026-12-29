@@ -238,16 +238,18 @@ def shared_expiry(waiver: CheckWaiver, active: list[CheckWaiver]) -> bool:
 
 
 def expiry_score_drop(
-    scan: dict, waiver: CheckWaiver, active: list[CheckWaiver], *, score_hygiene: bool
+    scan: dict, waiver: CheckWaiver, active: list[CheckWaiver], *, score_hygiene: bool,
+    expiring_checks: set[str] | None = None,
 ) -> int | None:
-    """Compare coverage just before and after this check's expiry, including post-scan replacements."""
+    """Compare coverage at one expiry, for a single feed item or all checks warned about together."""
     if scan.get("score") is None:
         return None
     checks = scan.get("checks") or []
     expires_at = _aware(waiver.expires_at)
     before = [w for w in active if _aware(w.expires_at) >= expires_at]
-    # Keep other checks fixed even when an unrelated waiver lapses at the same instant.
-    after = [w for w in before if w.check_id != waiver.check_id or _aware(w.expires_at) > expires_at]
+    # Each restored failure changes the denominator, so independent drops are not additive.
+    losing = expiring_checks or {waiver.check_id}
+    after = [w for w in before if w.check_id not in losing or _aware(w.expires_at) > expires_at]
     # Like refresh_lapsed, only revisit checks waived by the stored scan. A later
     # waiver can replace that coverage but cannot change an unstamped check.
     stamped, unchanged = [], []

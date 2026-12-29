@@ -761,3 +761,21 @@ def test_unrelated_waiver_warnings_keep_the_existing_group_estimate(db, world):
     message, data = notify.call_args.args[4:6]
     assert "Together they add about 10 points" in message
     assert data["waivers"] == alerts
+
+
+def test_different_checks_expiring_together_use_one_rescored_total(db, world):
+    org = world["org"]
+    first = _waiver(db, org, BP, days=3)
+    second = _waiver(db, org, SECRETS, days=3)
+    scan = _result({"id": BP, "status": "fail"}, {"id": SECRETS, "status": "fail"}, {"id": MFA, "status": "pass"})
+    scan_service.persist_scan(db, scan, tenant_id=org.tenant_id)
+    assert scan["score"] == 100
+
+    with patch("src.services.notifications._notify_event") as notify:
+        run_waiver_expiry_sweep(db)
+    message, data = notify.call_args.args[4:6]
+    expired = waiver_service.refresh_lapsed(db, org.tenant_id, scan, score_hygiene=False, now=first.expires_at)
+    assert expired["score"] == 33
+    assert {w["waiver_id"] for w in data["waivers"]} == {first.id, second.id}
+    assert sum(w["score_drop"] for w in data["waivers"]) == 67
+    assert "67 points" in message

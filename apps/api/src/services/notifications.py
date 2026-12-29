@@ -583,7 +583,7 @@ def notify_waiver_expiring(
         for entry in expiring:
             if not entry.get("score_drop_shared"):
                 continue
-            key = (entry["check_id"], entry["expires_at"])
+            key = entry["expires_at"]
             if key in seen:
                 entry["score_drop"] = 0
                 del entry["score_drop_shared"]
