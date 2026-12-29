@@ -1252,11 +1252,14 @@ export const api = {
         github_login?: string | null
         /** False for a GitHub-only account: it can't unlink GitHub until it has set a password. */
         has_password?: boolean
+        /** Two-factor is on, so sensitive actions also ask for a code. */
+        mfa_enabled?: boolean
         /** Whether a sign-in from a device this account has not used before is emailed to it. */
         notify_new_device?: boolean
       }>("/auth/me"),
     /** Start linking a GitHub account to the signed-in user; resolves with the GitHub authorize URL to open. */
-    linkGithub: () => post<{ url: string }>("/auth/github/link", {}),
+    linkGithub: (password: string, code?: string) =>
+      post<{ url: string }>("/auth/github/link", { password, ...(code && { code }) }),
     /** Remove the linked GitHub identity (needs the password). Other sessions end; the response carries a fresh token. */
     unlinkGithub: (password: string) =>
       post<{
