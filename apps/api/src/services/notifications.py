@@ -680,7 +680,7 @@ def notify_membership_changes(
     db: Session, tenant_id: int, org_login: str, changes: list[dict], *, actor: str = "system"
 ) -> None:
     """``changes`` is a list of ``{"subject", "by", "detail", "action", ...}`` dicts, one per removed, demoted,
-    GitHub-revoked or refused-last-admin membership change since the last sweep tick."""
+    GitHub-revoked or refused-last-admin membership change since the last sweep tick, or one accepted invitation."""
     if not changes:
         return
 
@@ -696,7 +696,12 @@ def notify_membership_changes(
         return f" [{', '.join(bits)}]" if bits else ""
 
     def render(safe) -> str:
-        shown = "; ".join(f"{safe(c['subject'])} {c['detail']} (by {safe(c['by'])}){context(c, safe)}" for c in changes[:5])
+        def line(c: dict) -> str:
+            if c.get("action") == "invitation.accept":  # the member is the actor, and the role is the news
+                return f"{safe(c['subject'])} {c['detail']} and joined as {safe(str(c.get('role', 'member')))}"
+            return f"{safe(c['subject'])} {c['detail']} (by {safe(c['by'])}){context(c, safe)}"
+
+        shown = "; ".join(line(c) for c in changes[:5])
         more = f" and {len(changes) - 5} more" if len(changes) > 5 else ""
         return f"Clevis: {len(changes)} membership change{'s' if len(changes) != 1 else ''} in {org_login}: {shown}{more}."
 
