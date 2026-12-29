@@ -473,6 +473,7 @@ describe("AutomationPage", () => {
       workflows: [
         { id: 1, name: "CI", path: "p", state: "active", last_run_status: null, last_run_conclusion: null, last_run_at: null },
         { id: 2, name: "Release", path: "p", state: "active", last_run_status: null, last_run_conclusion: null, last_run_at: null },
+        { id: 3, name: "Deploy", path: "p", state: "active", last_run_status: null, last_run_conclusion: null, last_run_at: null },
       ],
     });
     runsMock.mockResolvedValue({ repository: "acme/demo", runs: [] });
@@ -481,9 +482,10 @@ describe("AutomationPage", () => {
       results: [
         { workflow_id: 1, name: "CI", status: "dispatched", message: null },
         { workflow_id: 2, name: "Release", status: "failed", message: "Resource not accessible by integration" },
+        { workflow_id: 3, name: "Deploy", status: "skipped", message: "Needs inputs: environment" },
       ],
       dispatched_count: 1,
-      skipped_count: 0,
+      skipped_count: 1,
       failed_count: 1,
     });
 
@@ -499,6 +501,7 @@ describe("AutomationPage", () => {
     await waitFor(() => expect(dispatchAllMock).toHaveBeenCalledWith("acme", "demo", { token: "", ref: "main" }));
     await waitFor(() => expect(screen.getByText("1 dispatched")).toBeInTheDocument());
     expect(screen.getByText("Release: Resource not accessible by integration")).toBeInTheDocument();
+    expect(screen.getByText("Deploy: Needs inputs: environment")).toBeInTheDocument();
 
     // Reloading workflows clears the previous bulk-dispatch summary.
     fireEvent.click(screen.getByText("Load workflows"));
@@ -511,6 +514,7 @@ describe("AutomationPage", () => {
       workflows: [
         { id: 1, name: "CI", path: "p", state: "active", last_run_status: null, last_run_conclusion: null, last_run_at: null },
         { id: 2, name: "Release", path: "p", state: "active", last_run_status: null, last_run_conclusion: null, last_run_at: null },
+        { id: 3, name: "Deploy", path: "p", state: "active", last_run_status: null, last_run_conclusion: null, last_run_at: null },
       ],
     });
     runsMock.mockResolvedValue({ repository: "acme/demo", runs: [] });
@@ -520,10 +524,11 @@ describe("AutomationPage", () => {
       results: [
         { workflow_id: 1, name: "CI", status: "would_dispatch", message: null },
         { workflow_id: 2, name: "Release", status: "skipped", message: "No workflow_dispatch trigger" },
+        { workflow_id: 3, name: "Deploy", status: "skipped", message: "Needs inputs: environment" },
       ],
       dispatched_count: 0,
       would_dispatch_count: 1,
-      skipped_count: 1,
+      skipped_count: 2,
       failed_count: 0,
     });
 
@@ -536,6 +541,8 @@ describe("AutomationPage", () => {
 
     await waitFor(() => expect(dispatchAllMock).toHaveBeenCalledWith("acme", "demo", { token: "", ref: "main", dry_run: true }));
     expect(await screen.findByText("1 would run")).toBeInTheDocument();
+    expect(screen.getByText(/2 skipped/)).toBeInTheDocument();
+    expect(screen.getByText("Deploy: Needs inputs: environment")).toBeInTheDocument();
     expect(screen.getByText("Release: No workflow_dispatch trigger")).toBeInTheDocument();
   });
 

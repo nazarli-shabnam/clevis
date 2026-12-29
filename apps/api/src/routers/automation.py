@@ -5,7 +5,6 @@ the token in the body and requires org-admin (no dry-run mode exists for dispatc
 """
 
 import base64
-import binascii
 import logging
 from datetime import datetime
 
@@ -218,7 +217,9 @@ def _dispatch_skip_reason(client: GitHubClient, owner: str, repo: str, path: str
         raise ValueError("workflow file could not be read")
     try:
         doc = yaml.load(base64.b64decode(content).decode("utf-8"), Loader=_WorkflowLoader)
-    except (binascii.Error, UnicodeDecodeError, yaml.YAMLError) as exc:
+    except Exception as exc:
+        # PyYAML constructors can raise non-YAMLError exceptions (e.g. KeyError for !!bool foo).
+        # Keep unreadable files local to this workflow, even after other dispatches have started.
         raise ValueError("workflow file could not be read") from exc
     triggers = doc.get("on") if isinstance(doc, dict) else None
     if triggers == "workflow_dispatch" or isinstance(triggers, list) and "workflow_dispatch" in triggers:

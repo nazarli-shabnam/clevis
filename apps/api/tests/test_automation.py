@@ -805,7 +805,7 @@ def test_bulk_dispatch_still_attempts_actions_when_contents_read_is_denied(db, a
 @pytest.mark.parametrize("dry_run", [True, False])
 @pytest.mark.parametrize(
     "unavailable",
-    [{"encoding": "none", "content": ""}, {"size": 42}, {"size": 42, "content": ""}, _file("on: [")],
+    [{"encoding": "none", "content": ""}, {"size": 42}, {"size": 42, "content": ""}, _file("on: ["), _file("on: !!bool foo")],
 )
 def test_bulk_dispatch_distinguishes_unavailable_contents_from_an_empty_file(db, acme_org, dry_run, unavailable):
     client = _org_client(db, acme_org["admin"].id, email=acme_org["admin"].email)
