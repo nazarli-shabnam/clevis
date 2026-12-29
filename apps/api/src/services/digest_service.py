@@ -49,6 +49,7 @@ class DigestContent:
     fixed_count: int = 0
     fixed_critical: int = 0
     mttr_days: float = 0.0
+    fixes_through: datetime | None = None
 
     @property
     def score_delta(self) -> int | None:
@@ -60,6 +61,18 @@ class DigestContent:
     def is_empty(self) -> bool:
         """No scan has ever run for this org -- nothing worth emailing."""
         return self.latest_score is None
+
+
+def _fixes_through(payload: str | None, fallback: datetime) -> datetime:
+    """Older audit rows have no generation cutoff. Keep their original delivery boundary."""
+    if payload:
+        try:
+            cutoff = datetime.fromisoformat(json.loads(payload)["fixes_through"])
+            if cutoff.tzinfo is not None:
+                return cutoff
+        except (KeyError, TypeError, ValueError):
+            pass
+    return fallback
 
 
 def build_digest(
@@ -143,9 +156,27 @@ def build_digest(
     ).one()
 
     now = datetime.now(timezone.utc)
+    # Once a recipient has received this period's digest, retries must not advance
+    # its cutoff. Otherwise fixes during delivery disappear for earlier recipients.
+    first = db.execute(
+        text(
+            "SELECT payload FROM audit_logs WHERE tenant_id = :t AND action = 'digest.recipient_sent' "
+            "AND (CAST(:sent AS timestamptz) IS NULL OR created_at > :sent) ORDER BY created_at, id LIMIT 1"
+        ),
+        {"t": tenant_id, "sent": last_sent},
+    ).scalar()
+    fixes_through = _fixes_through(first, now)
     fixed_count = fixed_critical = 0
     mttr_days = 0.0
     if last_sent is not None:
+        previous_payload = db.execute(
+            text(
+                "SELECT payload FROM audit_logs WHERE tenant_id = :t AND action = 'digest.sent' "
+                "AND created_at = :sent ORDER BY id DESC LIMIT 1"
+            ),
+            {"t": tenant_id, "sent": last_sent},
+        ).scalar()
+        fixes_since = _fixes_through(previous_payload, last_sent)
         # As in the burn-down, updated_at stands in for the fix time. Average individual
         # lifetimes in SQL so a large backlog does not have to be loaded into the digest.
         lifetime = func.extract("epoch", SecurityAlert.updated_at - SecurityAlert.created_at)
@@ -158,8 +189,8 @@ def build_digest(
             SecurityAlert.kind.in_(dependabot_burndown.KINDS),
             SecurityAlert.state == "fixed",
             SecurityAlert.details["closed_by_sync"].as_boolean().isnot(True),
-            SecurityAlert.updated_at > last_sent,
-            SecurityAlert.updated_at <= now,
+            SecurityAlert.updated_at > fixes_since,
+            SecurityAlert.updated_at <= fixes_through,
         ).one()
         mttr_days = float(mean_seconds or 0) / 86400
 
@@ -187,6 +218,7 @@ def build_digest(
         recovered=recovered,
         push_events_7d=int(push_count or 0),
         push_events_7d_bots=int(bot_push_count or 0),
+        fixes_through=fixes_through,
         fixed_count=fixed_count,
         fixed_critical=fixed_critical,
         mttr_days=mttr_days,

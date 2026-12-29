@@ -172,6 +172,7 @@ def _deliver(db, tenant_id, org_login, cadence, interval_days, recipients, conte
     re-read each round so nothing a peer sent is sent again."""
     subject = digest_service.render_subject(content)
     body = digest_service.render_text(content)
+    cutoff = content.fixes_through.isoformat() if content.fixes_through else None
     attempted: set[str] = set()  # one try per address per tick; a failed one waits for the next tick
     while True:
         last_sent = _last_sent_at(db, tenant_id)
@@ -204,7 +205,10 @@ def _deliver(db, tenant_id, org_login, cadence, interval_days, recipients, conte
                 actor="system:digest",
                 action="digest.sent",
                 target=org_login,
-                payload={"cadence": cadence, "recipients": len(done), "score": content.latest_score},
+                payload={
+                    "cadence": cadence, "recipients": len(done), "score": content.latest_score,
+                    "fixes_through": cutoff,
+                },
                 tenant_id=tenant_id,
             )
             return
@@ -220,8 +224,11 @@ def _deliver(db, tenant_id, org_login, cadence, interval_days, recipients, conte
         except Exception:
             logger.exception("digest sweep: failed to email %s for tenant %d", address, tenant_id)
             action = "digest.recipient_failed"
+        payload = {"to": address}
+        if action == "digest.recipient_sent":
+            payload["fixes_through"] = cutoff
         audit_repo.write(
-            db, actor="system:digest", action=action, target=org_login, payload={"to": address}, tenant_id=tenant_id
+            db, actor="system:digest", action=action, target=org_login, payload=payload, tenant_id=tenant_id
         )
         if not try_acquire_sweep_slot(db, _SWEEP_KEY, tenant_id):
             return

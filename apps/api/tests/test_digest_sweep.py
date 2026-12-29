@@ -350,3 +350,60 @@ def test_weekly_digest_includes_midweek_drop_and_skips_incomparable_baseline(db)
     assert "down 30 since the previous digest" in body
     assert "Changed since the previous digest:" in body
     assert "newly failing: Require MFA" in body
+
+
+def test_fixes_during_delivery_roll_into_the_next_digest_even_after_a_retry(db):
+    from src.core.db import AuditLog, SecurityAlert
+    from src.services import digest_service
+
+    org = _seed_org_with_scan(db, "digest-in-flight")
+    tenant = org.tenant_id
+    _admin(db, tenant, "first@e.com")
+    _admin(db, tenant, "retry@e.com")
+    db.execute(text(f"SET app.tenant_id = {int(tenant)}"))
+    sent = datetime.now(timezone.utc) - timedelta(days=8)
+    cutoff = sent - timedelta(minutes=10)
+    db.add(AuditLog(
+        tenant_id=tenant, actor="system:digest", action="digest.sent", target=org.github_login,
+        created_at=sent, payload=json.dumps({"fixes_through": cutoff.isoformat()}),
+    ))
+
+    def fix(number, when):
+        db.add(SecurityAlert(
+            tenant_id=tenant, repo="digest-in-flight/api", kind="dependabot", severity="critical",
+            number=number, state="fixed", created_at=when - timedelta(days=2), updated_at=when,
+        ))
+
+    fix(1, cutoff)  # Included in the previous digest.
+    fix(2, cutoff + timedelta(seconds=1))  # Fixed before delivery finished.
+    db.commit()
+
+    def fail_once(address, subject, body):
+        if address == "retry@e.com":
+            raise RuntimeError("SMTP unavailable")
+
+    first = _run_with_sender(db, fail_once)
+    line = "Fixed since the last digest: 1 alert (1 critical)"
+    assert first.call_count == 2 and all(line in call.args[2] for call in first.call_args_list)
+    first_cutoff = json.loads(db.query(AuditLog).filter_by(
+        tenant_id=tenant, action="digest.recipient_sent",
+    ).one().payload)["fixes_through"]
+    fix(3, datetime.now(timezone.utc))
+    db.commit()
+    retry = _run(db)
+    assert retry.call_count == 1 and line in retry.call_args[0][2]
+
+    closed = db.query(AuditLog).filter_by(tenant_id=tenant, action="digest.sent").order_by(AuditLog.id.desc()).first()
+    assert json.loads(closed.payload)["fixes_through"] == first_cutoff
+    following = digest_service.build_digest(
+        db, tenant_id=tenant, org_login=org.github_login, period_label="weekly", last_sent=closed.created_at,
+    )
+    assert following.fixed_count == 1  # The fix during the retry belongs to the next period.
+
+
+def test_digest_uses_delivery_time_for_legacy_or_unreadable_cutoffs():
+    from src.services.digest_service import _fixes_through
+
+    sent = datetime.now(timezone.utc)
+    for payload in (None, "{}", "invalid", '{"fixes_through":null}', '{"fixes_through":"2026-01-01"}'):
+        assert _fixes_through(payload, sent) == sent
