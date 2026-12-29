@@ -177,7 +177,7 @@ def _is_blocked(name: str, blocked: tuple[str, ...]) -> bool:
 def _is_dev_minor(messages: str, entries: list[dict] | None) -> bool:
     """A bump that is not patch-only but may still be acted on: every update is patch or minor, each minor one is a
     direct development dependency, and every "from ... to ..." line stays within one non-zero major version
-    (a 0.x minor is a breaking change by convention)."""
+    (a 0.x minor is a breaking change by convention), and each updated package needs such a line naming it."""
     if entries is None:
         return False
     for entry in entries:
@@ -189,13 +189,19 @@ def _is_dev_minor(messages: str, entries: list[dict] | None) -> bool:
     if not lines:
         return False
     for line in lines:
-        bump = _BUMP_RE.search(line)
-        if bump is None:
+        bumps = _BUMP_RE.findall(line)
+        if not bumps:
             return False
-        old, new = bump.group(1).split("."), bump.group(2).split(".")
-        if old[0] != new[0] or (old[0] == "0" and old[1] != new[1]) or [int(n) for n in new] < [int(n) for n in old]:
-            return False
-    return True
+        for old_s, new_s in bumps:
+            old, new = old_s.split("."), new_s.split(".")
+            if old[0] != new[0] or (old[0] == "0" and old[1] != new[1]) or [int(n) for n in new] < [int(n) for n in old]:
+                return False
+    # An entry without its own line has versions nobody checked.
+    return all(
+        any(re.search(rf"(?<![\w./@-]){re.escape(str(e['dependency-name']))}(?![\w/@-])", line, re.IGNORECASE)
+            for line in lines)
+        for e in entries
+    )
 
 
 # GitHub lists at most this many commits of a PR, so a list this long may be cut off.
@@ -296,6 +302,9 @@ def _evaluate(
             name = str(entry["dependency-name"])
             if _is_blocked(name, policy.blocked_packages):
                 return f"blocked package: {name.lower()}", False, body
+    # Dependabot's own metadata outranks the version text: a minor or major entry is not a patch bump.
+    if patch and any(e.get("update-type") not in (None, "version-update:semver-patch") for e in entries or ()):
+        patch = False
     if not patch:
         if not (policy.allow_dev_minor and _is_dev_minor(messages, entries)):
             return "not a patch-level bump", False, body

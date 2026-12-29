@@ -932,3 +932,13 @@ def test_every_commit_needs_its_own_block_and_a_downgrade_is_not_a_minor_bump():
 def test_an_update_line_with_no_starting_version_is_not_taken_for_a_patch():
     body = "Bumps foo from 1.2.3 to 1.2.4.\n\nUpdates `setuptools` to 84.2.1"
     assert _decide(body) == ("skipped", "not a patch-level bump")
+
+
+def test_every_entry_needs_its_own_version_line_and_the_metadata_outranks_it():
+    unlisted = _message().replace("...\n", "- dependency-name: bar\n  dependency-type: direct:development\n"
+                                  "  update-type: version-update:semver-minor\n...\n")
+    assert _decide(unlisted, allow_dev_minor=True)[0] == "skipped"
+    both = _message(new="1.2.1") + "\nUpdates `foo` from 1.2.0 to 1.2.1, and `foo-extra` from 1.0.0 to 2.0.0."
+    assert _decide(both, allow_dev_minor=True)[0] == "skipped"
+    assert _decide(_message(new="1.2.1", level="minor", kind="direct:production")) == ("skipped", "not a patch-level bump")
+
