@@ -375,4 +375,12 @@ describe("InviteAcceptPage decline (#2138)", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Decline invitation" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Invitation is no longer pending");
   });
+
+  it("offers to resend the verification email when declining needs a verified address", async () => {
+    declineMock.mockRejectedValue(Object.assign(new Error("Verify your email first"), { code: "email_unverified" }));
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Decline" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Decline invitation" }));
+    expect(await screen.findByRole("button", { name: "Resend verification email" })).toBeInTheDocument();
+  });
 });

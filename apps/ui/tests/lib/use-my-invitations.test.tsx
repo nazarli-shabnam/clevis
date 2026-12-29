@@ -1,10 +1,10 @@
-import { renderHook, waitFor } from "@testing-library/react"
+import { act, renderHook, waitFor } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 
 const mineMock = vi.fn()
 vi.mock("@/lib/api/client", () => ({ api: { invitations: { mine: () => mineMock() } } }))
 
-import { useMyInvitations } from "@/lib/use-my-invitations"
+import { forgetMyInvitation, useMyInvitations } from "@/lib/use-my-invitations"
 
 const inv = (org: string) => ({ org_login: org, token: `tok-${org}`, expires_at: "2030-01-01T00:00:00Z" })
 
@@ -24,5 +24,13 @@ describe("useMyInvitations", () => {
 
     resolveSecond([inv("other")])
     await waitFor(() => expect(result.current).toEqual([inv("other")]))
+  })
+
+  it("drops a declined org at once and keeps the others", async () => {
+    mineMock.mockResolvedValueOnce([inv("Acme"), inv("other")])
+    const { result } = renderHook(() => useMyInvitations(true, "/", 1))
+    await waitFor(() => expect(result.current).toHaveLength(2))
+    act(() => forgetMyInvitation("acme"))
+    expect(result.current).toEqual([inv("other")])
   })
 })

@@ -12,6 +12,7 @@ import { api } from "@/lib/api/client"
 import { useAuth } from "@/lib/auth-context"
 import { setActiveScope } from "@/lib/active-scope"
 import { matchesMaskedEmail } from "@/lib/masked-email"
+import { forgetMyInvitation } from "@/lib/use-my-invitations"
 import type { InvitationPreview } from "@/lib/api/types"
 
 const INACTIVE_COPY: Record<Exclude<InvitationPreview["status"], "pending">, string> = {
@@ -51,7 +52,14 @@ export default function InviteAcceptPage() {
   const decline = useMutation({
     mutationFn: () => api.invitations.decline(token),
     onSuccess: () => {
-      if (preview) removePendingInvitation(preview.org_login)
+      if (preview) {
+        removePendingInvitation(preview.org_login)
+        forgetMyInvitation(preview.org_login)
+      }
+      // Coming back to this page within the stale time must not offer Accept and Decline again.
+      queryClient.setQueryData<InvitationPreview>(["invitation-preview", token], (old) =>
+        old ? { ...old, status: "revoked" } : old
+      )
     },
     onSettled: () => setConfirmDecline(false),
   })
@@ -62,8 +70,9 @@ export default function InviteAcceptPage() {
   // The backend answers an unverified email with a 403 carrying code "email_unverified", distinct from an
   // account mismatch (also 403), so only this case gets a resend affordance. Never decided from the message
   // text: the mismatch message embeds the signed-in address, which may itself contain "verify".
-  const needsVerification =
-    accept.isError && (accept.error as { code?: string }).code === "email_unverified"
+  const needsVerification = [accept.error, decline.error].some(
+    (e) => (e as { code?: string } | null)?.code === "email_unverified"
+  )
   const [resendState, setResendState] = useState<"idle" | "sending" | "sent" | "error">("idle")
   const [resendError, setResendError] = useState("")
 
@@ -190,9 +199,9 @@ export default function InviteAcceptPage() {
                   </button>
                 </p>
               )}
-              {accept.isError && (
+              {(accept.isError || needsVerification) && (
                 <div className="flex flex-col gap-1.5">
-                  <p className="text-xs text-destructive">{accept.error.message}</p>
+                  {accept.isError && <p className="text-xs text-destructive">{accept.error.message}</p>}
                   {needsVerification && (
                     resendState === "sent" ? (
                       <p className="text-xs text-primary">Verification email sent — check your inbox, then try again.</p>
