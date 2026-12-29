@@ -319,3 +319,33 @@ def deny_waiver_request(
     db.commit()
     db.refresh(request)
     return request
+
+
+@router.delete("/orgs/{org_login}/waiver-requests/{request_id}", status_code=status.HTTP_204_NO_CONTENT)
+def withdraw_waiver_request(
+    request_id: RowId,
+    ctx: OrgContext = Depends(require_org_role(min_role="member")),
+    user: UserOut = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
+    """Let the requester withdraw their own pending waiver request."""
+    request = waiver_request_repo.get(db, ctx.org.tenant_id, request_id, lock=True)
+    if request is None:
+        raise HTTPException(status_code=404, detail="Waiver request not found")
+    if request.requested_by_user_id != user.id:
+        raise HTTPException(status_code=403, detail="Only the requester can withdraw a waiver request")
+    if request.status != "pending":
+        raise HTTPException(status_code=409, detail="Only a pending waiver request can be withdrawn")
+    payload = _request_payload(request)
+    waiver_request_repo.delete(db, request)
+    audit_repo.write(
+        db,
+        actor=user.email,
+        action="waiver.request_withdraw",
+        target=ctx.org.github_login,
+        payload=payload,
+        tenant_id=ctx.org.tenant_id,
+        commit=False,
+    )
+    db.commit()
+    return None

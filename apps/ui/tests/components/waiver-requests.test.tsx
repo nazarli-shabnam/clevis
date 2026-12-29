@@ -8,12 +8,17 @@ const approveMock = vi.fn()
 const denyMock = vi.fn()
 const checksMock = vi.fn()
 const waiversCreateMock = vi.fn()
+const withdrawMock = vi.fn()
 const catalog = [
   { id: "repository_default_branch_protection_enabled", title: "Default branch has protection rules", org_wide_only: false },
 ]
 
 let searchParams = new URLSearchParams()
 vi.mock("next/navigation", () => ({ useSearchParams: () => searchParams }))
+
+vi.mock("@/hooks/use-me", () => ({
+  useMe: () => ({ data: { email: "member@acme.com" } }),
+}))
 
 vi.mock("@/lib/api/client", () => ({
   api: {
@@ -23,6 +28,7 @@ vi.mock("@/lib/api/client", () => ({
       create: (...a: unknown[]) => createMock(...a),
       approve: (...a: unknown[]) => approveMock(...a),
       deny: (...a: unknown[]) => denyMock(...a),
+      withdraw: (...a: unknown[]) => withdrawMock(...a),
     },
   },
 }))
@@ -179,5 +185,25 @@ describe("WaiverForm as a waiver", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add waiver" }))
 
     expect(await screen.findByRole("button", { name: "Adding…" })).toBeDisabled()
+  })
+})
+
+describe("WaiverRequestsCard withdraw", () => {
+  it("shows Withdraw only for the requester's own pending request and calls withdraw", async () => {
+    const mine = request({ id: 10, status: "pending", requested_by: "member@acme.com" })
+    const someoneElses = request({ id: 11, status: "pending", requested_by: "other@acme.com" })
+    const decided = request({ id: 12, status: "denied", requested_by: "member@acme.com" })
+
+    listMock.mockResolvedValue([mine, someoneElses, decided])
+    withdrawMock.mockResolvedValue(undefined)
+
+    wrap(<WaiverRequestsCard orgLogin="acme" />)
+
+    const withdrawButtons = await screen.findAllByRole("button", { name: /Withdraw/i })
+    expect(withdrawButtons).toHaveLength(1)
+
+    fireEvent.click(withdrawButtons[0])
+
+    await waitFor(() => expect(withdrawMock).toHaveBeenCalledWith("acme", 10))
   })
 })
