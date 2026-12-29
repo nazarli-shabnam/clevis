@@ -611,6 +611,19 @@ def test_open_secret_alerts_are_stored_announced_and_never_carry_the_secret(pg_c
     _run(pg_conn, _Client(_routes(**{"secret-scanning/alerts": _Resp([])})), tenant_id)
     assert row()[0] == "open"
 
+    # GitHub listing it as resolved is proof (the webhook for that was missed).
+    resolved = {**secret, "state": "resolved", "resolution": "revoked", "updated_at": "2026-01-03T00:00:00Z"}
+
+    class _Resolved(_Recording):
+        def get(self, url, headers=None, params=None):
+            resp = super().get(url, headers, params)
+            return _Resp([resolved]) if (params or {}).get("state") == "resolved" else resp
+
+    _run(pg_conn, _Resolved(_routes(**{"secret-scanning/alerts": _Resp([])})), tenant_id)
+    assert seen[f"{BASE}/repos/acme/api/secret-scanning/alerts"] == {"state": "resolved", "hide_secret": "true", "per_page": 100}
+    assert row()[0] == "resolved"
+    _run(pg_conn, _Client(_routes(**{"secret-scanning/alerts": _Resp([{**secret, "updated_at": "2026-01-04T00:00:00Z"}])})), tenant_id)
+
     # A repo that left the listing altogether does close it.
     _run(pg_conn, _Client(_routes(**{"/orgs/acme/repos": _Resp([{"full_name": "acme/locked"}])})), tenant_id)
     assert row()[0] == "resolved"

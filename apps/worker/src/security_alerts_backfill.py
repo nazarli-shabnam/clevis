@@ -83,13 +83,15 @@ def _no_code_scanning_analysis(resp: httpx.Response) -> bool:
     return isinstance(body, dict) and "no analysis found" in str(body.get("message", "")).lower()
 
 
-def fetch_open_alerts(client: httpx.Client, base: str, headers: dict, full_name: str, kind: str) -> list[dict]:
+def fetch_open_alerts(
+    client: httpx.Client, base: str, headers: dict, full_name: str, kind: str, state: str = "open"
+) -> list[dict]:
     """Every open alert of one kind for a repo. A code scanning 404 "no analysis found" (code scanning never ran)
     is a real "no alerts"; any other 404 is raised like other failures, so the stored alerts are not closed from it.
 
     Raises httpx.HTTPStatusError for any other failure (see is_unreadable) and IncompleteListing past the page cap."""
     url = f"{base}/repos/{full_name}/{_ALERT_PATHS[kind]}"
-    params: dict | None = {"state": "open", "per_page": _PER_PAGE}
+    params: dict | None = {"state": state, "per_page": _PER_PAGE}
     if kind == "secret_scanning":
         params["hide_secret"] = "true"  # the list otherwise carries the literal secrets
     alerts: list[dict] = []
@@ -208,6 +210,18 @@ def close_unlisted_repos(
         "AND updated_at < %s",
         (fetched_before, _CLOSED_BY_SYNC, tenant_id, list(_ALERT_PATHS), account_login, listed_repos, fetched_before, fetched_before),
     )
+
+
+def stored_open_numbers(conn, *, tenant_id: int, repo: str, kind: str) -> set[int]:
+    with conn.cursor() as cur:
+        cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
+        cur.execute(
+            "SELECT number FROM security_alerts WHERE tenant_id = %s AND repo = %s AND kind = %s AND state = 'open'",
+            (tenant_id, repo, kind),
+        )
+        numbers = {number for (number,) in cur.fetchall()}
+    conn.commit()
+    return numbers
 
 
 def mark_synced(cur, *, tenant_id: int, repo: str, kind: str) -> None:
