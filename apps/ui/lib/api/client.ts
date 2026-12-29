@@ -1050,6 +1050,10 @@ export const api = {
       body: { pr_nudges?: boolean | null; dependabot_triage?: boolean | null; stale_cache_clear?: boolean | null },
     ) =>
       put<AutomationSchedules>(`/orgs/${encodeURIComponent(orgLogin)}/automation-schedules`, body),
+    previewStaleCache: (orgLogin: string, owner: string, repo: string, idleDays: number) =>
+      get<{ count: number; bytes: number; capped: boolean; can_delete: boolean }>(
+        `/orgs/${encodeURIComponent(orgLogin)}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/automation/stale-cache-clear/preview?idle_days=${idleDays}`,
+      ),
     setStaleCacheRepo: (orgLogin: string, owner: string, repo: string, enabled: boolean, idleDays: number) =>
       put<{ enabled: boolean; idle_days: number }>(
         `/orgs/${encodeURIComponent(orgLogin)}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/automation/stale-cache-clear`,

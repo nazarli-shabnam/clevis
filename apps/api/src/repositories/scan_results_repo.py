@@ -159,13 +159,6 @@ def has_errored_check(checks: list[dict]) -> bool:
     return any(c.get("status") == "error" for c in checks)
 
 
-def is_clean_baseline(scan: dict) -> bool:
-    """A ``_with_checks`` scan whose stored blob parsed to a list (history has no shape guarantee: invalid or
-    non-list JSON is no baseline), of dicts only, with nothing errored."""
-    checks = scan["checks"]
-    return scan["checks_parseable"] and all(isinstance(c, dict) for c in checks) and not has_errored_check(checks)
-
-
 def _newest_with_checks(db: Session, *criteria) -> dict | None:
     row = db.query(ScanResult).filter(*criteria).order_by(ScanResult.created_at.desc(), ScanResult.id.desc()).first()
     return _with_checks(row) if row is not None else None
@@ -176,19 +169,16 @@ def latest_with_checks(db: Session, owner: str, tenant_id: int) -> dict | None:
     return _newest_with_checks(db, func.lower(ScanResult.owner) == owner.lower(), ScanResult.tenant_id == tenant_id)
 
 
-def latest_without_errors(db: Session, owner: str, tenant_id: int, scan_limit: int = 10) -> dict | None:
-    """Newest of the last ``scan_limit`` scans for ``owner`` within ``tenant_id`` that has no errored check.
-
-    An errored scan's score is depressed by a GitHub hiccup, not by the org getting worse, so it is no
-    baseline for a score-drop comparison. ``checks_json`` is plain text, so this filters in Python.
-    # ponytail: bounded lookback, widen scan_limit if orgs routinely see >10 errored scans in a row"""
+def recent_with_checks(db: Session, owner: str, tenant_id: int, limit: int = 10) -> list[dict]:
+    """The last ``limit`` scans for ``owner`` within ``tenant_id``, newest first, with per-check results.
+    # ponytail: bounded lookback, widen limit if a check can be errored for more scans in a row and then recover"""
     rows = (
         db.query(ScanResult)
         .filter(func.lower(ScanResult.owner) == owner.lower(), ScanResult.tenant_id == tenant_id)
         .order_by(ScanResult.created_at.desc(), ScanResult.id.desc())
-        .limit(scan_limit)
+        .limit(limit)
     )
-    return next((scan for scan in map(_with_checks, rows) if is_clean_baseline(scan)), None)
+    return [_with_checks(row) for row in rows]
 
 
 def latest_for_org(db: Session, owner: str, org_tenant_id: int) -> dict | None:

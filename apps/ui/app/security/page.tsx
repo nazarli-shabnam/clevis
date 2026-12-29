@@ -12,6 +12,7 @@ import { scoreWithoutWaivers } from "@/lib/score-waivers"
 import { ScanExplorer } from "@/components/scan-explorer"
 import { EmptyStateNoAccount } from "@/components/empty-state"
 import { CheckCard } from "@/components/check-card"
+import { MemberWaiversCard } from "@/components/member-waivers-card"
 import { BulkFixPanel } from "@/components/bulk-fix-panel"
 import { ComplianceMatrix } from "@/components/compliance-matrix"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -212,6 +213,11 @@ export default function SecurityPage() {
   // The owner box drives token resolution, the installation lookup and the history query; follow it
   // only once typing pauses, so each keystroke doesn't fire a request per query.
   const lookupOwner = useLookupOwner(owner)
+  // A member of the org who is not an admin sees their waiver requests and the active waivers here: the cards that
+  // show them on the org settings page are admin-only.
+  const memberWaiverOrg = memberships.find(
+    (m) => m.role !== "admin" && m.org_login.toLowerCase() === lookupOwner.trim().toLowerCase(),
+  )?.org_login
 
   const { data: installs = [] } = useQuery<InstallationMeta[]>({
     queryKey: ["installations"],
@@ -797,6 +803,8 @@ export default function SecurityPage() {
           </div>
         )}
       </div>
+
+      {memberWaiverOrg && <MemberWaiversCard orgLogin={memberWaiverOrg} />}
 
       {matrixIsForOwner && (matrixMutation.data || matrixMutation.isPending || matrixMutation.error) && (
         <div className="grid gap-4 lg:grid-cols-2 mt-6">

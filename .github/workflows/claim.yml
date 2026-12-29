@@ -4,6 +4,8 @@ on:
   # Safe: only default-branch code runs, and the comment is read from the payload as data.
   issue_comment: # zizmor: ignore[dangerous-triggers]
     types: [created]
+  issues:
+    types: [opened]
   schedule:
     - cron: "17 6 * * *"
   workflow_dispatch:
@@ -17,9 +19,12 @@ permissions: {}
 
 jobs:
   claim:
+    # New issues by maintainers are skipped: they can assign themselves, and bulk filing would fill the queue.
     if: >-
-      github.event_name == 'issue_comment' && !github.event.issue.pull_request &&
-      github.event.issue.state == 'open' && github.event.comment.user.type != 'Bot'
+      (github.event_name == 'issue_comment' && !github.event.issue.pull_request &&
+      github.event.issue.state == 'open' && github.event.comment.user.type != 'Bot') ||
+      (github.event_name == 'issues' && github.event.issue.user.type != 'Bot' &&
+      !contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.issue.author_association))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -46,7 +51,7 @@ jobs:
 
   expire:
     # A manual run from another branch would run that branch's script.
-    if: github.event_name != 'issue_comment' && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
