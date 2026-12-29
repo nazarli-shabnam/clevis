@@ -592,3 +592,18 @@ def test_evidence_repo_truncation_validates_retained_names_and_counters(
 def test_evidence_repo_truncation_for_checks_that_only_count_misses(missing, expected):
     value = {"checked": 5, "missing": missing}
     assert evidence_bundle._repos_truncated("repository_default_branch_ruleset_required", value) == expected
+
+
+def test_csv_cell_defangs_formula_prefixes_and_leaves_plain_numbers():
+    for written in ("=cmd", "+1+1", "@cmd", "\tcmd", "\rcmd"):
+        assert evidence_bundle.csv_cell(written) == "'" + written
+    # A leading minus is only dangerous when what follows is not a plain number.
+    assert evidence_bundle.csv_cell("-12.5") == "-12.5"
+    assert evidence_bundle.csv_cell("-3") == "-3"
+    assert evidence_bundle.csv_cell("-1+1") == "'-1+1"
+
+
+def test_to_csv_defangs_the_header_row_too():
+    written = evidence_bundle.to_csv(["=check", "+target"], [["=value", "ok"]])
+
+    assert written.splitlines() == ["'=check,'+target", "'=value,ok"]
