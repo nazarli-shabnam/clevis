@@ -13,7 +13,7 @@ from src.core.auth import UserOut, require_auth
 from src.core.db import User, get_db
 from src.repositories import automation_settings_repo, org_membership_repo, org_repo
 from src.routers.automation_schedules import router as schedules_router
-from src.services import stale_cache_clear
+from src.services import automation_sweep, stale_cache_clear
 from src.services.automation_sweep import run_automation_sweep
 
 NOW = datetime(2026, 11, 23, tzinfo=timezone.utc)
@@ -210,3 +210,44 @@ def test_the_preview_reports_a_missing_installation_and_a_github_error(db):
         patch("src.routers.automation_schedules.GitHubClient", return_value=github),
     ):
         assert client.get(url).status_code == 503
+
+
+def test_a_name_pattern_covers_matching_repositories_and_an_explicit_opt_out_wins(db):
+    org = org_repo.get_or_create(db, github_login="acme")
+    admin = _user(db, "pattern-admin@e.com")
+    org_membership_repo.get_or_create(db, org_id=org.id, user_id=admin.id, role="admin")
+    app = FastAPI()
+    app.include_router(schedules_router)
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[require_auth] = lambda: admin
+    db.execute(text(f"SET app.user_id = {admin.id}"))
+    client = TestClient(app)
+    body = {"automation": "stale_cache_clear", "pattern": "svc-*", "enabled": True, "idle_days": 30}
+
+    assert client.put("/orgs/acme/automation-patterns", json=body).status_code == 200
+    assert client.put("/orgs/acme/automation-patterns", json={**body, "pattern": "svc"}).status_code == 422
+    assert client.put("/orgs/acme/automation-patterns", json={**body, "pattern": "other/*"}).status_code == 422
+    listed = client.put(
+        "/orgs/acme/repos/acme/svc-legacy/automation/stale-cache-clear", json={"enabled": False}
+    ) and client.get("/orgs/acme/automation-schedules").json()
+    assert listed["patterns"]["stale_cache_clear"] == ["acme/svc-*"]
+    assert listed["excluded_repos"]["stale_cache_clear"] == ["acme/svc-legacy"]
+    assert listed["stale_cache_patterns"] == {"acme/svc-*": 30}
+    assert listed["stale_cache_repos"] == {}
+
+    github = MagicMock()
+    github.request_paginated.return_value = [
+        {"full_name": "Acme/svc-new"}, {"full_name": "acme/svc-legacy"}, {"full_name": "acme/web"},
+        {"full_name": "acme/svc-old", "archived": True}, {"full_name": "elsewhere/svc-x"},
+    ]
+    rows = automation_sweep._enabled_rows(db, org.tenant_id, "stale_cache_clear")
+    targets = automation_sweep._targets(rows, github, "Acme")
+    assert [(t.repo, t.extra["idle_days"]) for t in targets] == [("acme/svc-new", 30)]
+
+    restored = client.delete("/orgs/acme/repos/acme/svc-legacy/automation/stale_cache_clear/exclusion")
+    assert restored.status_code == 200 and restored.json()["excluded_repos"]["stale_cache_clear"] == []
+    rows = automation_sweep._enabled_rows(db, org.tenant_id, "stale_cache_clear")
+    assert "acme/svc-legacy" in [t.repo for t in automation_sweep._targets(rows, github, "Acme")]
+
+    client.put("/orgs/acme/automation-patterns", json={**body, "enabled": False})
+    assert automation_sweep._enabled_rows(db, org.tenant_id, "stale_cache_clear") == []
