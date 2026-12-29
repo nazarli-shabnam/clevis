@@ -282,23 +282,31 @@ def _enabled_rows(db: Session, tenant_id: int, feature: str) -> list:
     return rows if any(s.enabled for s in rows) else []
 
 
-def _targets(rows: list, client: GitHubClient, org_login: str, run_index: int = 0) -> list:
+def _targets(
+    rows: list, client: GitHubClient, org_login: str, run_index: int = 0, errors: list | None = None
+) -> list:
     """The repos for one run: the explicitly enabled ones plus the installation's repositories matching an enabled
     name pattern that have no row of their own. All of them, or, past MAX_REPOS_PER_RUN, the window ``run_index``
-    selects."""
+    selects. With ``errors`` given, a failed repository listing is added to it and the named repos still run."""
     patterns = [r for r in rows if r.enabled and automation_settings_repo.is_pattern(r.repo)]
     explicit = {r.repo: r for r in rows if not automation_settings_repo.is_pattern(r.repo)}
     matched: dict = {}
     if patterns:
-        for repo in client.request_paginated("/installation/repositories", items_key="repositories"):
-            name = str(repo.get("full_name", "")).lower()
-            if repo.get("archived") or name in explicit or not name.startswith(f"{org_login.lower()}/"):
-                continue
-            matching = [p for p in patterns if fnmatchcase(name, p.repo)]
-            if matching:
-                # Several patterns: the longest idle threshold, so overlapping ones delete the least.
-                chosen = max(matching, key=lambda p: int((p.extra or {}).get("idle_days", 0)))
-                matched[name] = SimpleNamespace(repo=name, mode=chosen.mode, extra=chosen.extra)
+        try:
+            for repo in client.request_paginated("/installation/repositories", items_key="repositories"):
+                name = str(repo.get("full_name", "")).lower()
+                if repo.get("archived") or name in explicit or not name.startswith(f"{org_login.lower()}/"):
+                    continue
+                matching = [p for p in patterns if fnmatchcase(name, p.repo)]
+                if matching:
+                    # Several patterns: the longest idle threshold, so overlapping ones delete the least.
+                    chosen = max(matching, key=lambda p: int((p.extra or {}).get("idle_days", 0)))
+                    matched[name] = SimpleNamespace(repo=name, mode=chosen.mode, extra=chosen.extra)
+        except Exception as exc:
+            if errors is None or not any(r.enabled for r in explicit.values()):
+                raise
+            logger.warning("could not list repositories for %s's name patterns", org_login, exc_info=True)
+            errors.append(exc)
 
     def window(repos: list, size: int) -> list:
         if len(repos) > size > 0:
@@ -306,8 +314,10 @@ def _targets(rows: list, client: GitHubClient, org_login: str, run_index: int = 
             repos = repos[start:] + repos[:start]
         return repos[:size]
 
-    # Repos an admin named go first, so a broad pattern cannot push them out of most runs.
-    named = window([explicit[n] for n in sorted(explicit) if explicit[n].enabled], MAX_REPOS_PER_RUN)
+    # Repos an admin named go first, so a broad pattern cannot push them out of most runs; a quarter of the run is
+    # still kept for pattern matches, or enough named repos would mean no match is ever processed.
+    reserved = min(len(matched), MAX_REPOS_PER_RUN // 4)
+    named = window([explicit[n] for n in sorted(explicit) if explicit[n].enabled], MAX_REPOS_PER_RUN - reserved)
     return named + window([matched[n] for n in sorted(matched)], MAX_REPOS_PER_RUN - len(named))
 
 
@@ -419,8 +429,14 @@ def _run_one(db: Session, auto: Automation, org_id: int, tenant_id: int, org_log
     try:
         with _RunHeartbeat(auto, tenant_id, org_login):
             client = GitHubClient(token)
-            repos = _targets(rows, client, org_login, run_index)
+            listing_errors: list = []
+            repos = _targets(rows, client, org_login, run_index, listing_errors)
             summary = auto.run(db, client, tenant_id, org_login, repos, auto.actor)
+        if listing_errors:  # recorded as a failed run, so it is retried and admins are told
+            raise AutomationRunFailed(
+                f"could not list repositories for name patterns ({type(listing_errors[0]).__name__}); "
+                "repositories enabled by name were processed"
+            )
         audit_repo.write(
             db, actor=auto.actor, action=f"{auto.name}.scheduled", target=org_login,
             payload={"cadence": cadence, **summary}, tenant_id=tenant_id,

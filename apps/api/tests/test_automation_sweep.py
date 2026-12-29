@@ -505,3 +505,24 @@ def test_named_repos_are_not_crowded_out_by_a_broad_pattern():
     for run_index in (0, 1):
         names = [t.repo for t in automation_sweep._targets([row("acme/zzz"), row("acme/*")], client, "acme", run_index)]
         assert names[0] == "acme/zzz" and len(names) == automation_sweep.MAX_REPOS_PER_RUN
+
+
+def test_pattern_matches_keep_slots_when_many_repos_are_named():
+    row = lambda repo: SimpleNamespace(repo=repo, enabled=True, mode=None, extra={})  # noqa: E731
+    client = MagicMock()
+    client.request_paginated.return_value = [{"full_name": "acme/svc-1"}]
+    rows = [row(f"acme/r{i:02}") for i in range(25)] + [row("acme/svc-*")]
+    names = [t.repo for t in automation_sweep._targets(rows, client, "acme", 0)]
+    assert "acme/svc-1" in names and len(names) == automation_sweep.MAX_REPOS_PER_RUN
+
+
+def test_a_failed_listing_still_runs_the_named_repos():
+    row = lambda repo: SimpleNamespace(repo=repo, enabled=True, mode=None, extra={})  # noqa: E731
+    client = MagicMock()
+    client.request_paginated.side_effect = RuntimeError("down")
+    errors: list = []
+    names = [t.repo for t in automation_sweep._targets([row("acme/web"), row("acme/*")], client, "acme", 0, errors)]
+    assert names == ["acme/web"] and len(errors) == 1
+    with pytest.raises(RuntimeError):
+        automation_sweep._targets([row("acme/*")], client, "acme", 0, [])
+
