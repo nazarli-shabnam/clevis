@@ -493,8 +493,9 @@ def test_a_window_narrows_the_live_github_events_too(events_client, acme_org):
         )
 
     assert [e["id"] for e in resp.json()["events"]] == ["99"]
-    # The window is applied after the call, so GitHub is asked exactly as for an unwindowed read.
-    mock_client.return_value.request.assert_called_once_with("GET", "/orgs/acme/events", params={"per_page": 30})
+    # The window is applied after the call; one sentinel past the page is asked for so
+    # a capped week is confirmed by an extra in-window event, not a merely full page.
+    mock_client.return_value.request.assert_called_once_with("GET", "/orgs/acme/events", params={"per_page": 31})
 
 
 @pytest.mark.parametrize(
@@ -508,3 +509,261 @@ def test_a_window_narrows_the_live_github_events_too(events_client, acme_org):
 def test_an_invalid_window_is_rejected(events_client, acme_org, body):
     assert events_client.post("/github/orgs/acme/events", json=body).status_code == 422
 
+
+
+def _week_window(days_ago=14):
+    start = (datetime.now(timezone.utc) - timedelta(days=days_ago)).date()
+    return start, {"since": start.isoformat(), "until": (start + timedelta(days=6)).isoformat()}
+
+
+def test_a_bot_only_window_says_so_instead_of_no_events(events_client, db, acme_org_with_installation):
+    start, window = _week_window()
+    _insert_repo_event(
+        db, acme_org_with_installation.tenant_id, delivery_id="bot1", event_type="push",
+        actor="dependabot[bot]", repo="acme/api", summary="pushed", occurred_at=datetime(start.year, start.month, start.day, 12, tzinfo=timezone.utc),
+    )
+
+    resp = events_client.post("/github/orgs/acme/events", json=window)
+
+    assert resp.json()["events"] == [] and resp.json()["window_note"] == "bots_only"
+
+
+def test_a_window_before_the_retention_cutoff_says_so(events_client, acme_org_with_installation):
+    resp = events_client.post("/github/orgs/acme/events", json={"since": "2020-01-01", "until": "2020-01-07"})
+
+    assert resp.json()["events"] == [] and resp.json()["window_note"] == "before_retention"
+
+
+def test_a_window_with_more_events_than_the_page_is_marked_capped(events_client, db, acme_org_with_installation):
+    start, window = _week_window()
+    for i in range(3):
+        _insert_repo_event(
+            db, acme_org_with_installation.tenant_id, delivery_id=f"c{i}", event_type="push",
+            actor="alice", repo="acme/api", summary=f"push {i}",
+            occurred_at=datetime(start.year, start.month, start.day, 12, i, tzinfo=timezone.utc),
+        )
+
+    resp = events_client.post("/github/orgs/acme/events", json={**window, "per_page": 2})
+
+    assert len(resp.json()["events"]) == 2 and resp.json()["window_note"] == "capped"
+
+
+def test_a_live_window_older_than_the_fetched_page_says_so(events_client, acme_org):
+    with patch("src.routers.github.GitHubClient") as mock_client:
+        mock_client.return_value.request.return_value = [_PUSH_EVENT]
+        resp = events_client.post(
+            "/github/orgs/acme/events",
+            json={"token": "ghp_test", "since": "2020-01-01", "until": "2020-01-07"},
+        )
+
+    assert resp.json()["events"] == [] and resp.json()["window_note"] == "beyond_live_history"
+
+
+def _live_window(events_client, raw_events, window, per_page=None):
+    body = {"token": "ghp_test", **window}
+    if per_page is not None:
+        body["per_page"] = per_page
+    with patch("src.routers.github.GitHubClient") as mock_client:
+        mock_client.return_value.request.return_value = raw_events
+        return events_client.post("/github/orgs/acme/events", json=body)
+
+
+def test_a_live_week_only_partly_covered_by_a_full_page_says_so(events_client, acme_org):
+    # No App: one full live page, its oldest event mid-week -- the week's start was
+    # never searched, so the one event shown must not look like the whole week.
+    newer = {**_PUSH_EVENT, "id": "20", "created_at": "2026-07-20T10:00:00Z"}
+    sentinel = {**_PUSH_EVENT, "id": "22", "created_at": "2026-07-16T10:00:00Z"}
+    resp = _live_window(
+        events_client, [newer, _PUSH_EVENT, sentinel], {"since": "2026-07-13", "until": "2026-07-19"}, per_page=2
+    )
+
+    assert [e["id"] for e in resp.json()["events"]] == ["1", "22"]
+    assert resp.json()["window_note"] == "partial_live_history"
+
+
+def test_a_live_week_partly_covered_says_so_even_when_only_bots_were_found(events_client, acme_org):
+    newer = {**_PUSH_EVENT, "id": "20", "created_at": "2026-07-20T10:00:00Z"}
+    bot = {**_BOT_EVENT, "created_at": "2026-07-17T10:00:00Z"}
+    older_bot = {**_BOT_EVENT, "id": "23", "created_at": "2026-07-16T10:00:00Z"}
+    resp = _live_window(
+        events_client, [newer, bot, older_bot], {"since": "2026-07-13", "until": "2026-07-19"}, per_page=2
+    )
+
+    assert resp.json()["events"] == [] and resp.json()["window_note"] == "partial_live_history"
+
+
+def test_a_live_week_filling_the_page_is_marked_capped(events_client, acme_org):
+    # The sentinel (third event, also in the week) confirms the overflow.
+    sentinel = {**_PUSH_EVENT, "id": "24", "created_at": "2026-07-16T10:00:00Z"}
+    resp = _live_window(
+        events_client,
+        [_PUSH_EVENT, _PR_OPENED_EVENT, sentinel],
+        {"since": "2026-07-13", "until": "2026-07-19"},
+        per_page=2,
+    )
+
+    assert len(resp.json()["events"]) == 2 and resp.json()["window_note"] == "capped"
+
+
+def test_a_merely_full_live_page_is_not_capped(events_client, acme_org):
+    # Exactly per_page in the week and the sentinel slot came back empty: the week
+    # may hold exactly that many, so no capped note.
+    resp = _live_window(
+        events_client,
+        [_PUSH_EVENT, _PR_OPENED_EVENT],
+        {"since": "2026-07-13", "until": "2026-07-19"},
+        per_page=2,
+    )
+
+    assert len(resp.json()["events"]) == 2 and resp.json()["window_note"] is None
+
+
+def test_a_live_bot_only_week_says_so(events_client, acme_org):
+    resp = _live_window(events_client, [_BOT_EVENT], {"since": "2026-07-12", "until": "2026-07-18"})
+
+    assert resp.json()["events"] == [] and resp.json()["window_note"] == "bots_only"
+
+
+def test_a_live_week_is_not_partial_when_the_page_was_not_full(events_client, acme_org):
+    # GitHub returned everything it has (page not full): a quiet start to the week is
+    # a real answer, not a partial list.
+    resp = _live_window(events_client, [_PUSH_EVENT], {"since": "2026-07-13", "until": "2026-07-19"})
+
+    assert len(resp.json()["events"]) == 1 and resp.json()["window_note"] is None
+
+
+def test_a_live_week_is_not_partial_when_the_page_reaches_before_it(events_client, acme_org):
+    older = {**_PUSH_EVENT, "id": "21", "created_at": "2026-07-10T10:00:00Z"}
+    resp = _live_window(
+        events_client, [_PUSH_EVENT, older], {"since": "2026-07-13", "until": "2026-07-19"}, per_page=2
+    )
+
+    assert [e["id"] for e in resp.json()["events"]] == ["1"]
+    assert resp.json()["window_note"] is None
+
+
+def test_a_live_page_reaching_exactly_the_window_start_is_partial(events_client, acme_org):
+    # Boundary: the oldest fetched event sits exactly at since 00:00 UTC, so the
+    # window start was reached, but more events may share that timestamp.
+    at_start = {**_PUSH_EVENT, "id": "25", "created_at": "2026-07-13T00:00:00Z"}
+    newer = {**_PUSH_EVENT, "id": "26", "created_at": "2026-07-20T10:00:00Z"}
+    mid = {**_PUSH_EVENT, "id": "27", "created_at": "2026-07-17T10:00:00Z"}
+    resp = _live_window(
+        events_client, [newer, mid, at_start], {"since": "2026-07-13", "until": "2026-07-19"}, per_page=2
+    )
+
+    assert [e["id"] for e in resp.json()["events"]] == ["27", "25"]
+    # A full page ending exactly at the start may hide more events at that
+    # same timestamp, so the week cannot be called complete.
+    assert resp.json()["window_note"] == "partial_live_history"
+
+
+def test_a_short_live_page_straddling_the_age_limit_is_partial(events_client, acme_org):
+    # The documented 30-day age limit falls inside this week: the one surviving
+    # event makes the page short, but the week's first days were never searched.
+    today = datetime.now(timezone.utc).date()
+    since = today - timedelta(days=33)
+    until = today - timedelta(days=27)
+    survivor = {**_PUSH_EVENT, "created_at": f"{(today - timedelta(days=28)).isoformat()}T10:00:00Z"}
+    resp = _live_window(
+        events_client, [survivor], {"since": since.isoformat(), "until": until.isoformat()}
+    )
+
+    assert len(resp.json()["events"]) == 1
+    assert resp.json()["window_note"] == "partial_live_history"
+
+
+def test_an_empty_live_page_for_an_old_window_is_beyond_live_history(events_client, acme_org):
+    # No oldest event to compare against, but the live feed's age limit alone says
+    # a 2020 week was never searched, however empty the page is.
+    resp = _live_window(events_client, [], {"since": "2020-01-01", "until": "2020-01-07"})
+
+    assert resp.json()["events"] == [] and resp.json()["window_note"] == "beyond_live_history"
+
+
+def test_an_empty_live_page_for_a_recent_window_is_just_quiet(events_client, acme_org):
+    start, window = _week_window(days_ago=7)
+    resp = _live_window(events_client, [], window)
+
+    assert resp.json()["events"] == [] and resp.json()["window_note"] is None
+
+
+def test_a_short_live_page_does_not_hide_the_age_limit(events_client, acme_org):
+    # One recent event, page far from full: a week ending past the live feed's age
+    # limit was still never searched.
+    resp = _live_window(events_client, [_PUSH_EVENT], {"since": "2020-01-01", "until": "2020-01-07"})
+
+    assert resp.json()["events"] == [] and resp.json()["window_note"] == "beyond_live_history"
+
+
+def test_a_retained_event_from_the_era_clears_the_retention_note(
+    events_client, db, acme_org_with_installation
+):
+    # A stored event older than the empty 2020 week proves retention never purged
+    # that era, so the empty week is quiet, not a retention gap.
+    _insert_repo_event(
+        db, acme_org_with_installation.tenant_id, delivery_id="old1", event_type="push",
+        actor="alice", repo="acme/api", summary="pushed",
+        occurred_at=datetime(2019, 12, 31, 12, tzinfo=timezone.utc),
+    )
+
+    resp = events_client.post("/github/orgs/acme/events", json={"since": "2020-01-01", "until": "2020-01-07"})
+
+    assert resp.json()["events"] == [] and resp.json()["window_note"] is None
+
+
+def test_a_window_straddling_the_retention_cutoff_is_before_retention(
+    events_client, acme_org_with_installation
+):
+    from src.services.retention_sweep import REPO_EVENTS, retention_days
+
+    days = retention_days(REPO_EVENTS)
+    until = datetime.now(timezone.utc).date() - timedelta(days=days) + timedelta(days=2)
+    since = until - timedelta(days=6)
+    resp = events_client.post(
+        "/github/orgs/acme/events", json={"since": since.isoformat(), "until": until.isoformat()}
+    )
+
+    assert resp.json()["events"] == [] and resp.json()["window_note"] == "before_retention"
+
+
+def test_a_survivor_after_the_retention_cutoff_still_flags_the_week(
+    events_client, db, acme_org_with_installation
+):
+    # A human event surviving after the cutoff does not make the week complete:
+    # its earlier days may have aged out of the stored history.
+    from src.services.retention_sweep import REPO_EVENTS, retention_days
+
+    days = retention_days(REPO_EVENTS)
+    until = datetime.now(timezone.utc).date() - timedelta(days=days) + timedelta(days=2)
+    since = until - timedelta(days=6)
+    _insert_repo_event(
+        db, acme_org_with_installation.tenant_id, delivery_id="survivor1", event_type="push",
+        actor="alice", repo="acme/api", summary="pushed",
+        occurred_at=datetime(until.year, until.month, until.day, 12, tzinfo=timezone.utc),
+    )
+    resp = events_client.post(
+        "/github/orgs/acme/events", json={"since": since.isoformat(), "until": until.isoformat()}
+    )
+
+    assert len(resp.json()["events"]) == 1
+    assert resp.json()["window_note"] == "before_retention"
+
+
+def test_a_row_that_aged_past_the_cutoff_between_sweeps_does_not_clear_a_purged_week(
+    events_client, db, acme_org_with_installation
+):
+    from src.services.retention_sweep import REPO_EVENTS, retention_days
+
+    cutoff = datetime.now(timezone.utc) - timedelta(days=retention_days(REPO_EVENTS))
+    _insert_repo_event(
+        db, acme_org_with_installation.tenant_id, delivery_id="aged", event_type="push",
+        actor="alice", repo="acme/api", summary="pushed", occurred_at=cutoff - timedelta(hours=3),
+    )
+    until = cutoff.date() - timedelta(days=3)
+
+    resp = events_client.post(
+        "/github/orgs/acme/events", json={"since": (until - timedelta(days=6)).isoformat(), "until": until.isoformat()}
+    )
+
+    assert resp.json()["events"] == [] and resp.json()["window_note"] == "before_retention"

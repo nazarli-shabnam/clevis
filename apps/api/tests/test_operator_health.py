@@ -165,3 +165,22 @@ def test_per_org_scan_age_and_failing_destinations(http, token, db):
     assert 'clevis_last_scan_age_seconds{org="never-org"}' not in body  # never scanned: absent, so an alert can use absent()
     assert _value(body, 'clevis_destination_failures{org="scanned-org"}') == 2
     assert _value(body, 'clevis_destination_failures{org="never-org"}') == 0
+
+
+def test_loop_query_failure_preserves_other_metrics(http, token, db):
+    from sqlalchemy import text
+
+    org_repo.get_or_create(db, github_login="still-visible")
+
+    def failed_read(session):
+        # A real statement error leaves PostgreSQL unable to run the next query until rollback.
+        session.execute(text("SELECT 1 / 0"))
+
+    with patch.object(operator_health, "loop_health", side_effect=failed_read):
+        response = _metrics(http, token, _fake_redis(fail=True))
+
+    assert response.status_code == 200
+    assert "clevis_background_loop_" not in response.text
+    assert "# TYPE clevis_jobs gauge" in response.text
+    assert _value(response.text, 'clevis_destination_failures{org="still-visible"}') == 0
+    assert _value(response.text, "clevis_redis_up ") == 0

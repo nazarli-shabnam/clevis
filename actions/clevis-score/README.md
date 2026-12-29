@@ -53,7 +53,7 @@ toward `score`, `total_checks` and `failed_checks`; `false` for waived and infor
 |------|---------|
 | 0 | Gate passed |
 | 1 | Score below the threshold, or a named check is failing/errored/missing, or the scan is older than `max-scan-age` (or has no age while it is set) |
-| 2 | Could not obtain a score (bad config, HTTP error, unreachable API, connection/TLS error, unreadable response, or no scored checks yet: the API returns a `null` score when nothing was assessed, for example an org with no repositories) |
+| 2 | Could not obtain a score (bad config such as a `threshold` outside 0-100 or a `refresh` that is not `true` or `false`, HTTP error, unreachable API, connection/TLS error, unreadable response, or no scored checks yet: the API returns a `null` score when nothing was assessed, for example an org with no repositories) |
 
 The script uses only the Python standard library, so it also works as a plain CLI:
 `CLEVIS_API_URL=... CLEVIS_ORG=acme CLEVIS_TOKEN=... CLEVIS_THRESHOLD=80 python3 check.py`.
@@ -61,5 +61,5 @@ The script uses only the Python standard library, so it also works as a plain CL
 ## Score badge
 
 Opt in per org with `PUT /orgs/{org}/badge` (`{"enabled": true}`), then embed
-`https://<your-clevis>/badges/<org>/score.svg`. The badge shows only the bare score; disabled, unknown and
-never-scanned orgs all return the same 404.
+`https://<your-clevis>/badges/<org>/score.svg`. The badge shows only the bare score. An enabled but never-scanned org
+shows a grey "unknown" badge; disabled and unknown orgs return 404.

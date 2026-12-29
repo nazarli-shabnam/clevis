@@ -54,6 +54,15 @@ describe("EventFeed", () => {
     expect(screen.getByText(/no events yet/)).toBeInTheDocument();
   });
 
+  it("shows a filter-empty state, not the empty message, when a filter matches nothing", () => {
+    render(<EventFeed events={[events[0]]} isLoading={false} emptyMessage="— no events in that week" />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Pull Requests" }));
+
+    expect(screen.getByText("— no events match this filter")).toBeInTheDocument();
+    expect(screen.queryByText("— no events in that week")).not.toBeInTheDocument();
+  });
+
   it("filters to only pushes when the Pushes chip is clicked", () => {
     render(<EventFeed events={events} isLoading={false} />);
 

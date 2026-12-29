@@ -1239,3 +1239,47 @@ def test_a_redis_failure_after_the_rename_does_not_fail_the_delivery(db, webhook
     assert resp.status_code == 200
     db.refresh(org)
     assert org.github_login == "new-name"
+
+
+@pytest.mark.parametrize("repository", [{"full_name": "acme/api"}, {"name": "api", "owner": {"login": "acme"}}])
+def test_publicized_is_once_per_signed_body_and_installation(db, webhook_client, repository):
+    org = org_repo.get_or_create(db, github_login="acme")
+    installation_repo.create(
+        db, account_login="acme", account_type="Organization", auth_mode="app", installation_id=42, org_id=org.id
+    )
+    payload = {
+        "action": "publicized", "installation": {"id": 42}, "sender": {"login": "alice"},
+        "repository": repository,
+    }
+    assert _post(webhook_client, "repository", payload, secret="wrong").status_code >= 400
+    for override in ({"installation": {"id": 99}}, {"action": "privatized"}, {"repository": {}}):
+        assert _post(webhook_client, "repository", {**payload, **override}).status_code == 200
+    set_session_tenant(db, org.tenant_id)
+    rows = db.query(AuditLog).filter(AuditLog.action == "repository.made_public")
+    assert rows.count() == 0
+    for delivery in ("first", "retry"):
+        assert _post(webhook_client, "repository", payload, headers_extra={"X-GitHub-Delivery": delivery}).status_code == 200
+    set_session_tenant(db, org.tenant_id)
+    row = rows.one()
+    assert (row.tenant_id, row.target, row.actor) == (org.tenant_id, "acme/api", "alice")
+
+
+def test_publicized_writer_holds_sweep_slot_before_allocating_audit_id(db, webhook_client, monkeypatch):
+    from src.services.sweep_lock import try_acquire_sweep_slot
+
+    org = org_repo.get_or_create(db, github_login="acme")
+    installation_repo.create(
+        db, account_login="acme", account_type="Organization", auth_mode="app", installation_id=42, org_id=org.id
+    )
+    write = webhooks_module.audit_repo.write
+    slots = []
+
+    def observed_write(session, **kwargs):
+        with SessionLocal() as other:
+            slots.append(try_acquire_sweep_slot(other, "repository_alerts", kwargs["tenant_id"]))
+        return write(session, **kwargs)
+
+    monkeypatch.setattr(webhooks_module.audit_repo, "write", observed_write)
+    payload = {"action": "publicized", "installation": {"id": 42}, "repository": {"full_name": "acme/api"}}
+    assert _post(webhook_client, "repository", payload).status_code == 200
+    assert slots == [False]

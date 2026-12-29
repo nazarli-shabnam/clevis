@@ -375,6 +375,27 @@ def test_an_enabled_badge_with_no_scan_is_a_valid_unknown_image(db, acme):
     assert "unknown" in resp.text and "#9f9f9f" in resp.text
 
 
+@pytest.mark.parametrize(
+    ("score", "label", "color"),
+    [
+        (100, "100", "#4c1"),
+        (90, "90", "#4c1"),
+        (89, "89", "#dfb317"),
+        (70, "70", "#dfb317"),
+        (69, "69", "#e05d44"),
+        (0, "0", "#e05d44"),
+        (None, "unknown", "#9f9f9f"),
+    ],
+)
+def test_badge_colour_thresholds(score, label, color):
+    from src.routers import api_tokens
+
+    svg = api_tokens._badge_svg(score)
+
+    assert f">{label}</text>" in svg
+    assert f'fill="{color}"' in svg
+
+
 def test_badge_can_show_how_old_the_score_is(db, acme):
     _scan(db, acme["org"], score=88)
     db.execute(text("UPDATE scan_results SET created_at = now() - interval '12 days'"))
@@ -454,6 +475,27 @@ def test_action_max_scan_age(capsys):
             assert check.main(env) == 0
             assert check.main({**env, "CLEVIS_MAX_SCAN_AGE": "3600"}) == 1  # fails closed
             assert "has no scan age" in capsys.readouterr().out
+
+
+def test_action_rejects_mistyped_refresh_and_impossible_threshold(capsys):
+    check = _load_check()
+    env = {"CLEVIS_API_URL": "https://c.example", "CLEVIS_ORG": "acme", "CLEVIS_TOKEN": "clv_x"}
+
+    with patch.object(check, "fetch_score", return_value={"score": 100, "checks": []}) as fetch:
+        for refresh in ("yes", "1", "ture", "true false"):
+            assert check.main({**env, "CLEVIS_REFRESH": refresh}) == 2, refresh
+            assert capsys.readouterr().err == 'refresh must be "true" or "false"\n'
+        for threshold in ("150", "101", "-5"):
+            assert check.main({**env, "CLEVIS_THRESHOLD": threshold}) == 2, threshold
+            assert capsys.readouterr().err == "threshold must be from 0 to 100\n"
+        fetch.assert_not_called()
+
+        for refresh, fresh in (("", False), ("false", False), ("False", False), ("true", True), ("TRUE", True), ("True ", True)):
+            fetch.reset_mock()
+            assert check.main({**env, "CLEVIS_REFRESH": refresh}) == 0, refresh
+            fetch.assert_called_once_with("https://c.example", "acme", "clv_x", fresh)
+        for threshold in ("", "0", "100"):
+            assert check.main({**env, "CLEVIS_THRESHOLD": threshold}) == 0, threshold
 
 
 def test_action_main_exit_codes(tmp_path):

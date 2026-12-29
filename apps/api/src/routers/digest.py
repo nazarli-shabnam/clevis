@@ -105,7 +105,10 @@ def set_digest_settings(
 def _build(db: Session, org) -> digest_service.DigestContent:
     settings = _settings(db, org)
     label = settings.cadence or ("weekly" if settings.instance_cadence == "off" else settings.instance_cadence)
-    return digest_service.build_digest(db, tenant_id=org.tenant_id, org_login=org.github_login, period_label=label)
+    return digest_service.build_digest(
+        db, tenant_id=org.tenant_id, org_login=org.github_login, period_label=label,
+        last_sent=settings.last_sent_at, interval_days=digest_sweep._CADENCE_DAYS[label],
+    )
 
 
 @router.get("/orgs/{org_login}/digest/preview", response_model=DigestPreview)

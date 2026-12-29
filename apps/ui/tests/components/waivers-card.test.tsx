@@ -257,7 +257,10 @@ describe("WaiversCard", () => {
     renderCard()
     fireEvent.click(await screen.findByRole("button", { name: /Revoke waiver for Default branch has protection rules/ }))
     expect(revokeMock).not.toHaveBeenCalled() // nothing happens until confirmed
-    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Revoke" }))
+    const dialog = await screen.findByRole("alertdialog")
+    expect(within(dialog).getByText(/right away in the badge and score API/)).toBeInTheDocument()
+    expect(within(dialog).getByText(/Pages in this app pick it up from the next scan/)).toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole("button", { name: "Revoke" }))
     await waitFor(() => expect(revokeMock).toHaveBeenCalledWith("acme", 1))
   })
 

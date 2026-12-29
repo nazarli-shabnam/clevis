@@ -16,7 +16,8 @@ const checksOf = (scan: ScanExportEntry) =>
   )
 
 const SHOWN_SCANS = 30
-const WINDOW_DAYS = 180
+// Cover the full one-year score trend, including scans opened from shared links.
+const WINDOW_DAYS = 366
 
 const when = (iso: string) =>
   new Date(iso).toLocaleString(undefined, { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })

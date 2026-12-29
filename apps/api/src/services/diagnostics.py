@@ -26,6 +26,7 @@ from src.core.redis_client import get_redis_client
 from src.routers.operator_health import GROUP_NAME, HEARTBEAT_KEY, STREAM_KEY
 from src.routers.webhooks import SUBSCRIBED_EVENT_TYPES
 from src.services import app_permissions, github_app, github_app_credentials
+from src.services.background_loop_health import loop_health
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +107,28 @@ def _jobs(db: Session) -> Check:
         why = "A processing job has stopped reporting progress." if stale_age >= _JOB_HEARTBEAT_WARN_SECONDS else "A job has been queued for several minutes."
         return Check("worker", "Background worker", WARN, why, hint, details)
     return Check("worker", "Background worker", OK, "Jobs are being picked up and their heartbeats are fresh.", details=details)
+
+
+def _background_loops(db: Session) -> Check:
+    title = "API background loops"
+    loops = loop_health(db)
+    if not loops:
+        return Check("background_loops", title, UNKNOWN, "No background loop has recorded a tick yet.")
+    details = []
+    for row, stale in loops:
+        problems = []
+        if stale:
+            problems.append("stale")
+        if row.last_error is not None:
+            problems.append("last tick failed")
+        if problems:
+            details.append(f"{row.label}: {', '.join(problems)}")
+    if details:
+        return Check(
+            "background_loops", title, WARN, "Some background loops are overdue or failed on their last tick.",
+            "Check Ingestion health for the last tick and error, then inspect the API logs.", details,
+        )
+    return Check("background_loops", title, OK, "All recorded loops are current and their latest ticks succeeded.")
 
 
 def _stream(db: Session) -> list[Check]:
@@ -218,7 +241,7 @@ def _github_app() -> Check:
 def run(db: Session) -> list[dict]:
     """Every check, in the order an operator would work through them."""
     checks: list[Check] = []
-    for build in (_rls, lambda: _migrations(db), lambda: _jobs(db), lambda: _stream(db), _secrets, _github_app):
+    for build in (_rls, lambda: _migrations(db), lambda: _jobs(db), lambda: _background_loops(db), lambda: _stream(db), _secrets, _github_app):
         try:
             result = build()
         except Exception:

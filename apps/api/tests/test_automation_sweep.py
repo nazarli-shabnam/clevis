@@ -478,7 +478,7 @@ def test_the_alert_says_no_github_token_is_available(db, org):
     m["token"].side_effect = token_resolution._no_token_error("acme", False, personal=False)
     assert _reason_of_the_alert(db, stack) == (
         "No GitHub App installation found for 'acme' and no token was provided. "
-        "Install the GitHub App for this organization, or add a personal access token in Settings"
+        "Install the GitHub App for this organization"
     )
 
 
