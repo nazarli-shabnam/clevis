@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import pytest
+from sqlalchemy import event
 
 from src.core.db import AuditLog, User
 from src.repositories import notification_repo, org_repo
@@ -89,6 +90,7 @@ def test_reconcile_alerts_resolve_github_ids_without_changing_the_audit_target(d
         ("membership.github_demoted", "github_user:222", "member@m.com"),
         ("membership.github_revoke_refused", "github_user:111", "oldowner"),
         ("membership.github_demote_refused", "github_user:222", "member@m.com"),
+        ("membership.github_revoked", "github_user:0111", "oldowner"),
         ("membership.github_revoked", "github_user:333", "github_user:333"),
         ("membership.github_revoked", "github_user:bad", "github_user:bad"),
         ("membership.github_revoked", "github_user:9223372036854775808", "github_user:9223372036854775808"),
@@ -98,9 +100,22 @@ def test_reconcile_alerts_resolve_github_ids_without_changing_the_audit_target(d
         for action, target, _ in cases
     ]
 
-    changes = _sweep(db).call_args.args[3]
+    _row(db, org, "membership.github_revoked", actor="another-actor", target="github_user:111")
+    lookups = []
 
-    assert [c["subject"] for c in changes] == [subject for _, _, subject in cases]
+    def record(conn, cursor, statement, *args):
+        if "users.github_user_id" in statement:
+            lookups.append(statement)
+
+    bind = db.get_bind()
+    event.listen(bind, "before_cursor_execute", record)
+    try:
+        changes = _sweep(db).call_args.args[3]
+    finally:
+        event.remove(bind, "before_cursor_execute", record)
+
+    assert len(lookups) == 1
+    assert [c["subject"] for c in changes] == [subject for _, _, subject in cases] + ["github_user:111"]
     db.expire_all()
     assert [row.target for row in rows] == [target for _, target, _ in cases]
 

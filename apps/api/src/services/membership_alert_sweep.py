@@ -55,7 +55,28 @@ def _payload(row: AuditLog) -> dict:
     return value if isinstance(value, dict) else {}
 
 
-def _subject(db: Session, row: AuditLog, org_login: str, payload: dict) -> str:
+def _reconciled_members(db: Session, rows: list[AuditLog]) -> dict[str, str]:
+    """Resolve a settled batch in one lookup, including members who already lost access."""
+    targets = {}
+    for row in rows:
+        if row.actor != "github-reconcile" or row.action not in _PHRASES:
+            continue
+        if not row.target or not row.target.startswith("github_user:"):
+            continue
+        raw_id = row.target.removeprefix("github_user:")
+        # Keep malformed targets out of the signed BIGINT lookup so the sweep can continue.
+        if len(raw_id) <= 19 and raw_id.isascii() and raw_id.isdecimal() and int(raw_id) < 2**63:
+            targets[row.target] = int(raw_id)
+    if not targets:
+        return {}
+    users = db.query(User.github_user_id, User.github_login, User.email).filter(
+        User.github_user_id.in_(set(targets.values()))
+    )
+    names = {github_id: login or email for github_id, login, email in users}
+    return {target: names[github_id] for target, github_id in targets.items() if github_id in names}
+
+
+def _subject(db: Session, row: AuditLog, org_login: str, payload: dict, reconciled: dict[str, str]) -> str:
     """Who the change is about. The API routes name the member by ``user_id`` and the actor is the admin; the
     OAuth reconcile acts as the member itself; the worker targets a login or a GitHub ID during reconciliation."""
     user_id = payload.get("user_id")
@@ -63,25 +84,20 @@ def _subject(db: Session, row: AuditLog, org_login: str, payload: dict) -> str:
         member = db.get(User, user_id)
         return member.email if member is not None else f"user #{user_id}"
     if row.target and row.target != org_login:
-        if row.actor == "github-reconcile" and row.target.startswith("github_user:"):
-            raw_id = row.target.removeprefix("github_user:")
-            # Keep malformed targets out of the signed BIGINT lookup so the sweep can continue.
-            if len(raw_id) <= 19 and raw_id.isascii() and raw_id.isdecimal() and int(raw_id) < 2**63:
-                identity = db.query(User.github_login, User.email).filter(User.github_user_id == int(raw_id)).one_or_none()
-                if identity is not None:
-                    return identity.github_login or identity.email
+        if row.actor == "github-reconcile":
+            return reconciled.get(row.target, row.target)
         return row.target
     return row.actor
 
 
-def _describe(db: Session, row: AuditLog, org_login: str) -> dict | None:
+def _describe(db: Session, row: AuditLog, org_login: str, reconciled: dict[str, str]) -> dict | None:
     phrase = _PHRASES.get(row.action)
     if phrase is None:
         return None
     payload = _payload(row)
     out: dict = {
         "action": row.action,
-        "subject": _subject(db, row, org_login, payload),
+        "subject": _subject(db, row, org_login, payload, reconciled),
         "by": row.actor,
         "detail": phrase,
         "at": row.created_at.isoformat() if row.created_at else None,
@@ -209,7 +225,8 @@ def run_membership_alert_sweep(db: Session) -> None:
             if not rows:
                 db.commit()  # release the advisory slot
                 continue
-            changes = [c for c in (_describe(db, r, org_login) for r in rows) if c is not None]
+            reconciled = _reconciled_members(db, rows)
+            changes = [c for c in (_describe(db, r, org_login, reconciled) for r in rows) if c is not None]
             # The cursor moves first, in its own commit: a delivery problem must not re-announce on the next tick.
             audit_repo.write(
                 db, actor=ACTOR, action=CURSOR_ACTION, target=org_login,
