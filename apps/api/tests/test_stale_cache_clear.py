@@ -175,5 +175,10 @@ def test_a_name_pattern_covers_matching_repositories_and_an_explicit_opt_out_win
     targets = automation_sweep._targets(rows, github, "Acme")
     assert [(t.repo, t.extra["idle_days"]) for t in targets] == [("acme/svc-new", 30)]
 
+    restored = client.delete("/orgs/acme/repos/acme/svc-legacy/automation/stale_cache_clear/exclusion")
+    assert restored.status_code == 200 and restored.json()["excluded_repos"]["stale_cache_clear"] == []
+    rows = automation_sweep._enabled_rows(db, org.tenant_id, "stale_cache_clear")
+    assert "acme/svc-legacy" in [t.repo for t in automation_sweep._targets(rows, github, "Acme")]
+
     client.put("/orgs/acme/automation-patterns", json={**body, "enabled": False})
     assert automation_sweep._enabled_rows(db, org.tenant_id, "stale_cache_clear") == []

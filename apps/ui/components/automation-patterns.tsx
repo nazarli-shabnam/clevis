@@ -54,6 +54,14 @@ export function AutomationPatterns({
     onSuccess: done,
   })
 
+  const restore = useMutation({
+    mutationFn: ({ automation, repo }: { automation: AutomationName; repo: string }) => {
+      const [owner, short] = repo.split("/")
+      return api.orgs.removeAutomationExclusion(orgLogin, owner, short, automation)
+    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey }),
+  })
+
   return (
     <div className="flex flex-col gap-1.5">
       <span className="text-xs font-medium text-foreground">Name patterns</span>
@@ -90,7 +98,16 @@ export function AutomationPatterns({
           )),
           ...data.excluded_repos[key].map((repo) => (
             <li key={`${key}:!${repo}`} className="text-xs text-muted-foreground">
-              {LABELS[key]}: <span className="font-mono">{repo}</span> excluded
+              {LABELS[key]}: <span className="font-mono">{repo}</span> excluded{" "}
+              <button
+                type="button"
+                className="hover:text-foreground"
+                disabled={restore.isPending}
+                onClick={() => restore.mutate({ automation: key, repo })}
+                aria-label={`Stop excluding ${repo} from ${LABELS[key]}`}
+              >
+                Stop excluding
+              </button>
             </li>
           )),
         ])}
@@ -139,7 +156,7 @@ export function AutomationPatterns({
           {isPattern || !value ? "Add pattern" : "Exclude"}
         </Button>
       </form>
-      {[pattern, exclude].map(
+      {[pattern, exclude, restore].map(
         (mutation, i) =>
           mutation.isError && (
             <p key={i} role="alert" className="text-xs text-destructive">

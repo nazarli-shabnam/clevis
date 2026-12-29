@@ -84,6 +84,16 @@ def upsert(
     return row
 
 
+def delete_exclusion(db: Session, tenant_id: int, repo: str, feature: str) -> bool:
+    """Drop a repository's opt-out row, so name patterns apply to it again. Opt-in rows are left alone."""
+    row = get(db, tenant_id, repo, feature)
+    if row is None or row.enabled:
+        return False
+    db.delete(row)
+    db.flush()
+    return True
+
+
 def rename_repo(db: Session, tenant_id: int, old_repo: str, new_repo: str) -> int:
     """Move a renamed/transferred repository's opt-ins to its new ``owner/name`` key. A feature that already
     has a row under the new key keeps it (the old row stays, stale). Returns rows moved. Does not commit."""

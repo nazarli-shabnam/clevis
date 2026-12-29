@@ -171,6 +171,28 @@ def set_automation_pattern(
     return _snapshot(db, org)
 
 
+@router.delete(
+    "/orgs/{org_login}/repos/{owner}/{repo}/automation/{automation}/exclusion", response_model=AutomationSchedules
+)
+def delete_automation_exclusion(
+    owner: Owner,
+    repo: Repo,
+    automation: Literal["pr_nudges", "dependabot_triage", "stale_cache_clear"],
+    ctx: OrgContext = Depends(require_org_role(min_role="admin")),
+    user: UserOut = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
+    """Stop excluding a repository: without its own row it follows the name patterns again."""
+    assert_owner_matches_org(owner, ctx)
+    name = _BY_FIELD[automation][0]
+    key = f"{owner}/{repo}".lower()
+    if automation_settings_repo.delete_exclusion(db, ctx.org.tenant_id, key, name):
+        audit_repo.write(
+            db, actor=user.email, action=f"{name}.exclusion_removed", target=key, payload={}, tenant_id=ctx.org.tenant_id,
+        )
+    return _snapshot(db, ctx.org)
+
+
 @router.put("/orgs/{org_login}/repos/{owner}/{repo}/automation/pr-nudge", response_model=PrNudgeRepoSetting)
 def set_pr_nudge_repo(
     owner: Owner,

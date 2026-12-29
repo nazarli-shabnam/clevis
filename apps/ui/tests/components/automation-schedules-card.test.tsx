@@ -8,6 +8,7 @@ const repoMock = vi.fn();
 const triageSetMock = vi.fn();
 const cacheRepoMock = vi.fn();
 const patternMock = vi.fn();
+const restoreMock = vi.fn();
 
 vi.mock("@/lib/api/client", () => ({
   api: {
@@ -17,6 +18,7 @@ vi.mock("@/lib/api/client", () => ({
       setPrNudgeRepo: (...a: unknown[]) => repoMock(...a),
       setStaleCacheRepo: (...a: unknown[]) => cacheRepoMock(...a),
       setAutomationPattern: (...a: unknown[]) => patternMock(...a),
+      removeAutomationExclusion: (...a: unknown[]) => restoreMock(...a),
     },
     dependabotTriage: {
       setRepo: (...a: unknown[]) => triageSetMock(...a),
@@ -208,6 +210,13 @@ describe("name patterns (#2097)", () => {
         idle_days: 30,
       }),
     );
+  });
+
+  it("stops excluding a repository", async () => {
+    restoreMock.mockResolvedValue(undefined);
+    renderCard();
+    fireEvent.click(await screen.findByLabelText("Stop excluding acme/svc-old from Stale-PR nudges"));
+    await waitFor(() => expect(restoreMock).toHaveBeenCalledWith("acme", "acme", "svc-old", "pr_nudges"));
   });
 
   it("adds a pattern, with idle days only for cache clearing", async () => {
