@@ -135,8 +135,8 @@ def record_delivery(
 
 def rewrite_repo_globs(db: Session, tenant_id: int, renamed: Callable[[str], str | None]) -> None:
     """Rewrite the entries of the tenant's destination repo filters after a rename: ``renamed`` gets each
-    lower-cased entry (without its "!") and returns its new name, or None to keep it. A wildcard pattern never
-    equals a repository name, so it stays as typed. Rows are locked against a concurrent edit; does not commit."""
+    lower-cased entry (without its "!") and returns its new name, or None to keep it. A repository rename leaves a
+    wildcard pattern as typed (it never equals a name); an org rename moves the owner of an "old/*" pattern too. Rows are locked against a concurrent edit; does not commit."""
     query = db.query(NotificationDestination).filter(
         NotificationDestination.tenant_id == tenant_id, NotificationDestination.repo_glob.isnot(None)
     )

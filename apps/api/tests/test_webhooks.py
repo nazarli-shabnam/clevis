@@ -3,6 +3,7 @@
 import hashlib
 import hmac
 import json
+from datetime import datetime, timezone
 import random
 import threading
 
@@ -841,6 +842,7 @@ def test_repository_renamed_moves_destination_filters_and_snoozes(db, webhook_cl
 
 def test_a_snooze_follows_a_case_only_rename_and_matches_alerts_in_any_case(db, webhook_client):
     from src.core.db import NotificationSnooze
+    from src.core.db import SecurityAlert
     from src.routers.org_notifications import _repo_not_snoozed
 
     org, _ = _tenant_with_repo_rows(db)
@@ -853,7 +855,12 @@ def test_a_snooze_follows_a_case_only_rename_and_matches_alerts_in_any_case(db, 
     db.expire_all()
     db.execute(text(f"SET LOCAL app.tenant_id = {int(tenant_id)}"))
     assert db.query(NotificationSnooze).filter(NotificationSnooze.target == "acme/API").count() == 2
-    assert "lower" in str(_repo_not_snoozed(["acme/API"])[0].compile()).lower()
+    now = datetime.now(timezone.utc)
+    db.add(SecurityAlert(
+        tenant_id=tenant_id, repo="acme/api", kind="dependabot", number=1, state="open", created_at=now, updated_at=now
+    ))
+    db.flush()
+    assert db.query(SecurityAlert).filter(*_repo_not_snoozed(["acme/API"])).count() == 0
 
 
 def test_org_renamed_moves_snoozes_and_full_name_filters(db):
@@ -1366,3 +1373,38 @@ def test_publicized_writer_holds_sweep_slot_before_allocating_audit_id(db, webho
     payload = {"action": "publicized", "installation": {"id": 42}, "repository": {"full_name": "acme/api"}}
     assert _post(webhook_client, "repository", payload).status_code == 200
     assert slots == [False]
+
+
+@pytest.mark.parametrize("role", [None, "clevis_api"])
+def test_stored_alerts_follow_a_repository_and_an_org_rename(db, webhook_client, role):
+    from src.core.db import SecurityAlert
+
+    if role and not db.execute(text("SELECT 1 FROM pg_roles WHERE rolname = :r"), {"r": role}).scalar():
+        pytest.skip("the clevis_api role is not provisioned in this database")
+    org, _ = _tenant_with_repo_rows(db)
+    tenant_id = org.tenant_id
+    db.execute(text(f"SET LOCAL app.tenant_id = {int(tenant_id)}"))
+    for repo, number in (("acme/api", 1), ("acme/api", 2), ("acme/service", 2)):
+        now = datetime.now(timezone.utc)
+        db.add(SecurityAlert(
+            tenant_id=tenant_id, repo=repo, kind="dependabot", number=number, state="open", created_at=now,
+            updated_at=now,
+        ))
+    db.commit()
+
+    def stored():
+        db.execute(text(f"SET LOCAL app.tenant_id = {int(tenant_id)}"))
+        return sorted((a.repo, a.number) for a in db.query(SecurityAlert).populate_existing())
+
+    if role:
+        db.execute(text(f"SET ROLE {role}"))
+    try:
+        assert _post(webhook_client, "repository", _repo_event("renamed", name="service", old_name="api")).status_code == 200
+    finally:
+        db.execute(text("RESET ROLE"))
+    # Alert 2 already exists under the new name, so its old row is left alone.
+    assert stored() == [("acme/api", 2), ("acme/service", 1), ("acme/service", 2)]
+
+    org_repo.get_or_create(db, github_login="newco", github_org_id=5)
+    assert stored() == [("newco/api", 2), ("newco/service", 1), ("newco/service", 2)]
+

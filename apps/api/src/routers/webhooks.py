@@ -28,6 +28,7 @@ from src.repositories import (
     org_repo,
     pending_installation_repo,
     repo_move_repo,
+    security_alert_repo,
     waiver_repo,
 )
 from src.services import github_app, github_app_credentials, webhook_rejections
@@ -475,6 +476,7 @@ def _handle_repository_moved(db: Session, payload: dict) -> None:
     old_full = f"{old_owner}/{old_name}"
     opt_ins = automation_settings_repo.rename_repo(db, tenant_id, old_full, final_full)
     notification_snooze_repo.rename_repo(db, tenant_id, old_full, final_full)
+    security_alert_repo.rename_repo(db, tenant_id, old_full, final_full)
     # A filter entry is a bare name or "owner/name"; follow whichever of the two changed.
     lowered = {
         old.lower(): new for old, new in ((old_name, final_name), (old_full, final_full)) if old.lower() != new.lower()
