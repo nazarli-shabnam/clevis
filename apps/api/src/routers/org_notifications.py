@@ -8,8 +8,10 @@ to" time (``notification_reads``) and the individual items they dismissed (``not
 read status follows them across devices.
 """
 
+import json
 import re
 from urllib.parse import quote
+from collections import deque
 from collections.abc import Sequence
 from typing import Literal, get_args
 from datetime import datetime, timedelta, timezone
@@ -18,7 +20,6 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
-from sqlalchemy.dialects.postgresql import JSONB
 
 from src.core._sanitize import sanitize_error
 from src.core.auth import UserOut, require_auth
@@ -345,9 +346,7 @@ def _waiver_request_items(db: Session, org_login: str, tenant_id: int) -> list[d
 
 
 def _below_target_run(db: Session, org_login: str, tenant_id: int, target: int):
-    """``(latest, start)`` of the current stretch of scored scans under ``target``, or None when the newest scored
-    scan has reached it (or there is none). ``start`` is the oldest scan of that stretch: it dates and keys the
-    item, so daily scans that stay under the target are one standing item, not a new unread one each day."""
+    """Return the latest scan, first scan and notification date of the current below-target stretch."""
     rows = (
         db.query(ScanResult.id, ScanResult.score, ScanResult.created_at)
         .filter(func.lower(ScanResult.owner) == org_login.lower(), ScanResult.tenant_id == tenant_id, ScanResult.score.isnot(None))
@@ -357,12 +356,40 @@ def _below_target_run(db: Session, org_login: str, tenant_id: int, target: int):
     )
     if not rows or rows[0].score >= target:
         return None
+
+    # The most recent set/raise dates the warning. At most 99 consecutive
+    # reductions can follow it (targets range from 1 to 100).
+    changes = (
+        db.query(AuditLog.created_at, AuditLog.payload)
+        .filter(AuditLog.tenant_id == tenant_id, AuditLog.action == "target_score.updated")
+        .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
+        .limit(100)
+        .all()
+    )
+    raised_at = None
+    reductions = deque()
+    for changed_at, payload in changes:
+        change = json.loads(payload)
+        if change.get("target") is None:
+            break  # A clear ends the prior target history.
+        previous = change.get("previous")
+        if previous is None or change["target"] > previous:
+            raised_at = _aware(changed_at)
+            break
+        reductions.append((_aware(changed_at), previous))
+
     start = rows[0]
     for row in rows:
+        # A reduction ends the stretch if the score current at that point met
+        # the lower target. Otherwise keep the original ID by testing older
+        # scans against the target in effect before the reduction.
         if row.score >= target:
             break
         start = row
-    return rows[0], start
+        while reductions and reductions[0][0] >= _aware(row.created_at):
+            _, target = reductions.popleft()
+    at = _aware(start.created_at)
+    return rows[0], start, max(at, raised_at) if raised_at else at
 
 
 def _below_target_items(db: Session, org_login: str, org, tenant_id: int) -> list[dict]:
@@ -374,25 +401,7 @@ def _below_target_items(db: Session, org_login: str, org, tenant_id: int) -> lis
     run = _below_target_run(db, org_login, tenant_id, target)
     if run is None:
         return []
-    latest, start = run
-    # Lowering the target must not make a dismissed warning new again. Keep the
-    # last set/raise even if one or more reductions followed it.
-    payload = AuditLog.payload.cast(JSONB)
-    new_target = payload["target"].as_integer()
-    previous = payload["previous"].as_integer()
-    target_changed = (
-        db.query(func.max(AuditLog.created_at))
-        .filter(
-            AuditLog.tenant_id == tenant_id,
-            AuditLog.action == "target_score.updated",
-            new_target.isnot(None),
-            or_(previous.is_(None), new_target > previous),
-        )
-        .scalar()
-    )
-    at = _aware(start.created_at)
-    if target_changed is not None:
-        at = max(at, _aware(target_changed))
+    latest, start, at = run
     gap = target - latest.score
     return [
         {
@@ -838,7 +847,7 @@ def _item_exists(db: Session, ctx: OrgContext, org_login: str, kind: str, row_id
             SecurityAlert.tenant_id == tenant_id,
             SecurityAlert.kind.in_(dependabot_burndown.KINDS),
         ).first() is not None
-    elif kind == "below_target":  # shown to every member; the item is keyed by the newest scored scan
+    elif kind == "below_target":  # shown to every member; the item is keyed by the first scan of the current stretch
         target = ctx.org.target_score
         run = None if target is None else _below_target_run(db, org_login, tenant_id, target)
         return run is not None and run[1].id == row_id

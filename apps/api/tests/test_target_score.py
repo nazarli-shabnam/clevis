@@ -170,20 +170,30 @@ def test_one_standing_item_while_the_score_stays_under_and_a_fresh_one_after_a_r
     assert member.post(f"/orgs/acme-ts/notifications/below_target:{dip}/dismiss").status_code == 404
 
 
+def _historical_target(db, org, target, age_hours=4):
+    # The fixture shares a transaction timestamp across requests and the audit log is append-only.
+    db.add(AuditLog(
+        tenant_id=org.tenant_id, actor="admin@ts.com", action="target_score.updated", target=org.github_login,
+        payload=json.dumps({"target": target, "previous": org.target_score}), created_at=NOW - timedelta(hours=age_hours),
+    ))
+    org.target_score = target
+    db.commit()
+
+
 @pytest.mark.parametrize("previous", [None, 40, 70])
 def test_target_change_after_mark_read_alerts_once_for_an_existing_low_score(db, world, previous):
     org = world["org"]
     first = _scan(db, org, 50, age_hours=240)
     _scan(db, org, 50, age_hours=24)
     if previous is not None:
-        admin = _client(db, world["users"]["admin"])
-        assert admin.put("/orgs/acme-ts/target-score", json={"target": previous}).status_code == 200
+        _historical_target(db, org, previous)
 
     member = _client(db, world["users"]["member"])
-    # The fixture shares one transaction timestamp across requests. Put the read
-    # marker between the historical scans and the new target audit entry.
+    # Only the raise (or first set) should be newer than this read.
     marker = (NOW - timedelta(hours=2)).isoformat()
     assert member.post("/orgs/acme-ts/notifications/read", json={"up_to": marker}).status_code == 204
+    if previous == 70:
+        assert _below(member)[0]["read"] is True
     admin = _client(db, world["users"]["admin"])
     assert admin.put("/orgs/acme-ts/target-score", json={"target": 90}).status_code == 200
 
@@ -201,13 +211,15 @@ def test_target_change_after_mark_read_alerts_once_for_an_existing_low_score(db,
     assert again["read"] is True
 
 
-def test_lowering_target_keeps_an_existing_low_score_dismissed(db, world):
+@pytest.mark.parametrize("first_score", [50, 80])
+def test_lowering_target_keeps_an_existing_low_score_dismissed(db, world, first_score):
     from src.core.db import NotificationDismissal
 
     org = world["org"]
     org.target_score = 90
     db.commit()
-    first = _scan(db, org, 50, age_hours=24)
+    first = _scan(db, org, first_score, age_hours=24)
+    _scan(db, org, 50, age_hours=12)
     member = _client(db, world["users"]["member"])
     (before,) = _below(member)
     assert member.post(f"/orgs/acme-ts/notifications/below_target:{first}/dismiss").status_code == 204
@@ -221,3 +233,37 @@ def test_lowering_target_keeps_an_existing_low_score_dismissed(db, world):
     (after,) = _below(member)
     assert after["read"] is True
     assert (after["id"], after["at"]) == (before["id"], before["at"])
+    assert member.post(f"/orgs/acme-ts/notifications/below_target:{first}/dismiss").status_code == 204
+
+
+def test_reaching_a_lowered_target_ends_the_dismissed_stretch(db, world):
+    org = world["org"]
+    org.target_score = 90
+    db.commit()
+    first = _scan(db, org, 75, age_hours=24)
+    member = _client(db, world["users"]["member"])
+    assert member.post(f"/orgs/acme-ts/notifications/below_target:{first}/dismiss").status_code == 204
+    _historical_target(db, org, 75)
+    assert _below(member) == []
+    dip = _scan(db, org, 50, age_hours=1)
+    (item,) = _below(member)
+    assert item["id"] == f"below_target:{dip}"
+    assert item["read"] is False
+
+
+def test_successive_reductions_preserve_the_original_warning_until_recovery(db, world):
+    org = world["org"]
+    first = _scan(db, org, 85, age_hours=24)
+    _historical_target(db, org, 90, age_hours=20)
+    _scan(db, org, 75, age_hours=16)
+    _historical_target(db, org, 80, age_hours=12)
+    _scan(db, org, 65, age_hours=8)
+    _historical_target(db, org, 70, age_hours=4)
+    member = _client(db, world["users"]["member"])
+    (item,) = _below(member)
+    assert item["id"] == f"below_target:{first}"
+    assert datetime.fromisoformat(item["at"]) == NOW - timedelta(hours=20)
+
+    _scan(db, org, 72, age_hours=2)
+    dip = _scan(db, org, 60, age_hours=1)
+    assert _below(member)[0]["id"] == f"below_target:{dip}"
