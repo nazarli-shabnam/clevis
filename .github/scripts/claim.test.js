@@ -169,7 +169,7 @@ test("onComment assigns, reacts and replies without a key", async () => {
   await claim.onComment({ ...f, apiKey: "" });
   assert.deepEqual(f.names(), ["assign", "comment", "react"]);
   assert.match(f.calls[1][1].body, /<!-- claim:new -->/);
-  assert.match(f.calls[1][1].body, /10 days/);
+  assert.match(f.calls[1][1].body, /10 days, or comment \/drop to release it\. Good luck! \u{1F680}\n\n<!--/u);
 });
 
 test("onComment links another person's PR and assigns nobody", async () => {

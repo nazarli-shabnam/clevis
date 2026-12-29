@@ -267,7 +267,9 @@ async function onComment({ github, context, core, apiKey }) {
       core.warning(`could not assign ${login}`);
       return;
     }
-    if (!exempt) reply += ` Please open a PR within ${RELEASE_DAYS} days, or comment /drop to release it.\n\n<!-- claim:${login} -->`;
+    if (!exempt) reply += ` Please open a PR within ${RELEASE_DAYS} days, or comment /drop to release it.`;
+    if (!/good luck/i.test(reply)) reply += " Good luck! \u{1F680}";
+    if (!exempt) reply += `\n\n<!-- claim:${login} -->`;
     try {
       await github.rest.issues.createComment({ ...repo, issue_number, body: reply });
     } catch (e) {
