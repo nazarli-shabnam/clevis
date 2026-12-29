@@ -1,6 +1,6 @@
 # Clevis score gate
 
-Fail a workflow when your organization's Clevis security score drops below a threshold, when specific checks are failing, or when the scan is too old.
+Fail a workflow when your organization's Clevis security score drops below a threshold, when specific checks are failing, when the scan is too old, or when an open alert is past its remediation deadline.
 
 ```yaml
 jobs:
@@ -14,6 +14,7 @@ jobs:
           token: ${{ secrets.CLEVIS_API_TOKEN }}
           threshold: 80
           fail-on-checks: repository_default_branch_protection_enabled,repository_secret_scanning_enabled
+          fail-on-sla-breach: "true"   # optional, off by default
           max-scan-age: 604800   # optional, in seconds (7 days here); fails on an older stored scan
           refresh: "false"   # "true" runs a fresh scan first (uses the org's GitHub App/token)
 ```
@@ -41,6 +42,23 @@ A new org has no stored score yet: the first run needs `refresh: "true"` (or an 
 `HTTP 401: Invalid or revoked API token` (an expired token reads the same), `HTTP 404: Organization not found`,
 or `HTTP 400` with the no-installation message for `refresh: "true"`.
 
+## Alert deadlines
+
+Set `fail-on-sla-breach: "true"` to check open Dependabot and code scanning alerts, even when the
+score passes. The action uses the same token to read `GET /api/v1/orgs/{org}/alerts/summary` with
+the `read` scope. When the input is off, the action makes no extra request.
+
+For each kind, the API returns counts by severity. For example, `kinds.dependabot.severities.critical`
+might contain `{"open": 3, "breaches": 1, "sla_days": 7}`. One of the three open alerts is older
+than seven days, so the action exits with code 1. Each kind uses its own burn-down settings.
+A severity with no deadline has `sla_days: null` and no breaches.
+
+A kind has `synced: true` only when every repository known from alert sync records or open alerts
+has a complete listing for that kind within the last 30 days. This covers stored inventory only.
+Clevis cannot infer repositories it has never seen. A missing or expired listing, including a stale
+record for a removed repository, makes the kind's `severities` null and the action exits with code 2.
+Check the alert backfill and GitHub App permissions. Setting `refresh` runs a score scan only.
+
 ## Waived checks
 
 Each entry in the score response's `checks` array carries `waived` (the check has an active waiver) and `scored` (it counted
@@ -52,8 +70,8 @@ toward `score`, `total_checks` and `failed_checks`; `false` for waived and infor
 | Code | Meaning |
 |------|---------|
 | 0 | Gate passed |
-| 1 | Score below the threshold, or a named check is failing/errored/missing, or the scan is older than `max-scan-age` (or has no age while it is set) |
-| 2 | Could not obtain a score (bad config such as a `threshold` outside 0-100 or a `refresh` that is not `true` or `false`, HTTP error, unreachable API, connection/TLS error, unreadable response, or no scored checks yet: the API returns a `null` score when nothing was assessed, for example an org with no repositories) |
+| 1 | An enabled alert deadline check found a breach, score below the threshold, or a named check is failing/errored/missing, or the scan is older than `max-scan-age` (or has no age while it is set) |
+| 2 | Alert coverage or counts unavailable, invalid SLA input, or could not obtain a score (bad config such as a `threshold` outside 0-100 or a `refresh` that is not `true` or `false`, HTTP error, unreachable API, connection/TLS error, unreadable response, or no scored checks yet: the API returns a `null` score when nothing was assessed, for example an org with no repositories) |
 
 The script uses only the Python standard library, so it also works as a plain CLI:
 `CLEVIS_API_URL=... CLEVIS_ORG=acme CLEVIS_TOKEN=... CLEVIS_THRESHOLD=80 python3 check.py`.

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Fail a CI job when an org's Clevis score is below a threshold, a named check fails or the scan is too old.
+"""Fail a CI job when an org's Clevis score is below a threshold, a named check fails, the scan is too old or an alert is overdue.
 
 Standard library only, so the action needs no install step. Configuration comes from the
 environment (set by action.yml); the API token is read from CLEVIS_TOKEN and is never printed.
 
-Exit codes: 0 = gate passed, 1 = gate failed (score/check/scan age), 2 = could not get a score.
+Exit codes: 0 = gate passed, 1 = gate failed, 2 = invalid configuration or unavailable data.
 """
 
 from __future__ import annotations
@@ -95,9 +95,37 @@ def _request(method: str, url: str, token: str) -> dict:
     return data
 
 
+def _org_url(api_url: str, org: str) -> str:
+    return f"{api_url.rstrip('/')}/api/v1/orgs/{urllib.parse.quote(org, safe='')}"
+
+
 def fetch_score(api_url: str, org: str, token: str, refresh: bool) -> dict:
-    base = f"{api_url.rstrip('/')}/api/v1/orgs/{urllib.parse.quote(org, safe='')}"
+    base = _org_url(api_url, org)
     return _request("POST", f"{base}/scan", token) if refresh else _request("GET", f"{base}/score", token)
+
+
+def _sla_failures(summary: dict, org: str) -> list[str]:
+    """Unknown coverage is an unavailable gate (exit 2), never a clean bill of health."""
+    kinds = summary.get("kinds")
+    owner = summary.get("org")
+    if not isinstance(kinds, dict) or not isinstance(owner, str) or owner.lower() != org.lower():
+        raise ValueError("missing or mismatched organization in the alert summary")
+    failures = []
+    for kind in ("dependabot", "code_scanning"):
+        entry = kinds.get(kind)
+        if not isinstance(entry, dict) or entry.get("synced") is not True:
+            raise ValueError(f"{kind} alerts are not fully synced. Check the latest alert backfill.")
+        counts = entry.get("severities")
+        for severity in ("critical", "high", "medium", "low"):
+            row = counts.get(severity) if isinstance(counts, dict) else None
+            if not isinstance(row, dict):
+                raise ValueError(f"missing {kind} {severity} alert counts")
+            total, breaches = row.get("open"), row.get("breaches")
+            if type(total) is not int or type(breaches) is not int or not 0 <= breaches <= total:
+                raise ValueError(f"invalid {kind} {severity} alert counts")
+            if breaches:
+                failures.append(f"{kind} ({severity}): {breaches} of {total} open alerts past SLA")
+    return failures
 
 
 def main(env: dict[str, str] | None = None) -> int:
@@ -113,6 +141,10 @@ def main(env: dict[str, str] | None = None) -> int:
         return 2
     if not 0 <= threshold <= 100:
         print("threshold must be from 0 to 100", file=sys.stderr)
+        return 2
+    sla = (env.get("CLEVIS_FAIL_ON_SLA_BREACH") or "").strip().lower()
+    if sla not in ("", "true", "false"):
+        print('fail-on-sla-breach must be "true" or "false"', file=sys.stderr)
         return 2
     refresh = (env.get("CLEVIS_REFRESH") or "").strip().lower()
     if refresh not in ("", "true", "false"):
@@ -133,6 +165,8 @@ def main(env: dict[str, str] | None = None) -> int:
 
     try:
         data = fetch_score(api_url, org, token, refresh == "true")
+        if sla == "true":
+            summary = _request("GET", f"{_org_url(api_url, org)}/alerts/summary", token)
     except urllib.error.HTTPError as exc:
         print(f"Clevis API returned HTTP {exc.code}{_error_detail(exc)}", file=sys.stderr)
         return 2
@@ -152,6 +186,12 @@ def main(env: dict[str, str] | None = None) -> int:
         return 2
 
     problems = evaluate(data, threshold, required, max_scan_age)
+    if sla == "true":
+        try:
+            problems.extend(_sla_failures(summary, org))
+        except ValueError as exc:
+            print(f"Cannot evaluate alert SLA: {exc}", file=sys.stderr)
+            return 2
     print(f"Clevis score for {_workflow_command_text(org)}: {_workflow_command_text(data.get('score'))} (threshold {threshold})")
     out = env.get("GITHUB_OUTPUT")
     if out and isinstance(data.get("score"), int):

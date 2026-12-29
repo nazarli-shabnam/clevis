@@ -70,3 +70,21 @@ class ScoreOut(BaseModel):
     score_without_waivers: int | None = None
     waivers_add: int | None = None
     checks: list[ScoreCheck]
+
+
+class AlertCounts(BaseModel):
+    open: int
+    breaches: int
+    sla_days: int | None
+
+
+class AlertKindSummary(BaseModel):
+    synced: bool
+    severities: dict[str, AlertCounts] | None = Field(
+        description="Open and overdue counts by severity, or null when listing coverage is incomplete."
+    )
+
+
+class AlertSummaryOut(BaseModel):
+    org: str
+    kinds: dict[str, AlertKindSummary]
