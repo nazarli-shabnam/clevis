@@ -467,3 +467,55 @@ def test_a_late_send_is_recorded_against_the_slot_it_was_for():
 def test_monthly_on_a_weekday_is_four_weeks_not_five():
     monday, mondays = datetime(2026, 11, 2, tzinfo=timezone.utc), digest_sweep.Schedule(weekday=0)
     assert digest_sweep.next_due_at(monday, 30, monday, mondays, monday.date()) == datetime(2026, 11, 30, tzinfo=timezone.utc)
+
+
+def test_peer_first_success_sets_cutoff_after_failed_delivery(db):
+    from src.core.db import AuditLog, SecurityAlert
+
+    org = _seed_org_with_scan(db, "digest-peer")
+    tenant = org.tenant_id
+    _admin(db, tenant, "a@e.com")
+    _admin(db, tenant, "b@e.com")
+    db.execute(text(f"SET app.tenant_id = {int(tenant)}"))
+    db.add(AuditLog(
+        tenant_id=tenant, actor="system:digest", action="digest.sent", target=org.github_login,
+        created_at=datetime.now(timezone.utc) - timedelta(days=8), payload="{}",
+    ))
+    db.commit()
+    acquire = digest_sweep.try_acquire_sweep_slot
+    failed = None
+    peer_cutoff = None
+
+    def send(address, subject, body):
+        nonlocal failed
+        if failed is None:
+            failed = address
+            raise RuntimeError("first delivery failed")
+
+    def reacquire(*args, **kwargs):
+        nonlocal peer_cutoff
+        if failed and peer_cutoff is None:
+            # A peer succeeds for the failed address after another alert was fixed.
+            fixed = datetime.now(timezone.utc)
+            peer_cutoff = fixed.isoformat()
+            db.add(SecurityAlert(
+                tenant_id=tenant, repo="digest-peer/api", kind="dependabot", severity="critical",
+                number=1, state="fixed", created_at=fixed - timedelta(days=2), updated_at=fixed,
+            ))
+            db.add(AuditLog(
+                tenant_id=tenant, actor="system:digest", action="digest.recipient_sent", target=org.github_login,
+                payload=json.dumps({"to": failed, "fixes_through": peer_cutoff}),
+            ))
+            db.commit()
+        return acquire(*args, **kwargs)
+
+    with patch("src.services.digest_sweep.try_acquire_sweep_slot", side_effect=reacquire):
+        emails = _run_with_sender(db, send)
+    assert emails.call_count == 2
+    assert emails.call_args.args[0] != failed
+    assert "Fixed since the last digest: 1 alert (1 critical)" in emails.call_args.args[2]
+    rows = db.query(AuditLog).filter(
+        AuditLog.tenant_id == tenant, AuditLog.action.in_(["digest.recipient_sent", "digest.sent"]),
+    ).order_by(AuditLog.id).all()
+    assert [row.action for row in rows[1:]] == ["digest.recipient_sent", "digest.recipient_sent", "digest.sent"]
+    assert all(json.loads(row.payload)["fixes_through"] == peer_cutoff for row in rows[1:])
