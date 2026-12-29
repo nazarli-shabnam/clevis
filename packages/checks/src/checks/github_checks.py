@@ -220,16 +220,18 @@ def _plan_unavailable(exc: httpx.HTTPStatusError) -> bool:
         message = str(exc.response.json().get("message", ""))
     except (ValueError, AttributeError):
         return False
-    return message.startswith("Upgrade to GitHub Pro")
+    # A user's repo names GitHub Pro, an organization's GitHub Team.
+    return message.startswith(("Upgrade to GitHub Pro", "Upgrade to GitHub Team"))
 
 
-def _branch_rules(base_url: str, repo_path: str, branch: str, token: str) -> list:
-    """The active ruleset rules on ``branch``, every page; none where the plan has no rulesets. Other errors raise."""
+def _branch_rules(base_url: str, repo_path: str, branch: str, token: str) -> list | None:
+    """The active ruleset rules on ``branch``, every page; None where the plan has no rulesets (that answer does not
+    say the branch exists). Other errors raise."""
     try:
         return _get_all_pages(base_url, f"/repos/{repo_path}/rules/branches/{_q(branch)}", token)
     except httpx.HTTPStatusError as exc:
         if _plan_unavailable(exc):
-            return []
+            return None
         raise
 
 
@@ -238,7 +240,7 @@ def _has_non_fast_forward_rule(base_url: str, owner: str, repo: str, branch: str
     in the classic /protection endpoint). Every page is read. A failed lookup raises -- the
     caller must treat it as unknown, not as "no rule"."""
     rules = _branch_rules(base_url, f"{owner}/{repo}", branch, token)
-    return any(isinstance(r, dict) and r.get("type") == "non_fast_forward" for r in rules)
+    return any(isinstance(r, dict) and r.get("type") == "non_fast_forward" for r in rules or [])
 
 
 def _branch_exists(base_url: str, owner: str, repo: str, branch: str, token: str) -> bool:

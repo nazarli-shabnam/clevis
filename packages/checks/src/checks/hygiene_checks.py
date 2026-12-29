@@ -304,11 +304,13 @@ class DefaultBranchRulesetRequired(_PerRepoCheck):
             return True, 0  # empty repository: no branch to protect
         try:
             rules = _gh._branch_rules(base_url, _gh._repo_api_path(owner, repo), branch, token)
+            if rules is None:  # an empty repository has nothing to protect, whatever the plan
+                _gh._get(f"{base_url}/repos/{_gh._repo_api_path(owner, repo)}/branches/{_gh._q(branch)}", token)
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code == 404:
                 return True, 0  # the branch does not exist yet (empty repository)
             raise
-        return any(_gates_changes(r) for r in rules), 0
+        return any(_gates_changes(r) for r in rules or []), 0
 
 
 class DefaultBranchRequiresReview(_PerRepoCheck):
@@ -339,7 +341,7 @@ class DefaultBranchRequiresReview(_PerRepoCheck):
             if exc.response.status_code == 404:
                 return True, 0  # the branch does not exist yet (empty repository)
             raise
-        if any(_requires_approval(r) for r in rules):
+        if any(_requires_approval(r) for r in rules or []):
             return True, 0
         try:
             protection = _gh._get(f"{base_url}{path}/branches/{_gh._q(branch)}/protection", token)
