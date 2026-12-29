@@ -295,3 +295,14 @@ def test_the_accepted_invitation_message_names_the_email_and_role(db, org):
         run_membership_alert_sweep(db)
     assert send.call_count == 1
     assert "new@m.com accepted an invitation and joined as admin." in send.call_args.args[2]
+
+
+def test_a_burst_of_accepted_invitations_is_sent_a_few_per_tick_under_the_members_own_name(db, org):
+    assert not _sweep(db).called
+    for i in range(7):
+        _row(db, org, "invitation.accept", actor=f"m{i}@m.com", target="the-old-name", payload={"role": "member"})
+
+    first = _sweep(db)
+    assert [call.args[3][0]["subject"] for call in first.call_args_list] == [f"m{i}@m.com" for i in range(5)]
+    assert _sweep(db).call_count == 2
+

@@ -36,6 +36,7 @@ CURSOR_ACTION = "membership_alerts.cursor"  # deliberately outside the membershi
 INVITE_CURSOR_ACTION = "membership_alerts.invitation_cursor"
 _SETTLE_SECONDS = 60
 _MAX_PER_TICK = 200
+_MAX_INVITES_PER_TICK = 5
 
 # What each announced action means, as a sentence fragment after the subject.
 _PHRASES = {
@@ -61,6 +62,8 @@ def _payload(row: AuditLog) -> dict:
 def _subject(db: Session, row: AuditLog, org_login: str, payload: dict) -> str:
     """Who the change is about. The API routes name the member by ``user_id`` and the actor is the admin; the
     OAuth reconcile acts as the member itself; the worker targets the member's GitHub login."""
+    if row.action == "invitation.accept":  # the member is the actor; the target is the org as it was then named
+        return row.actor
     user_id = payload.get("user_id")
     if isinstance(user_id, int):
         member = db.get(User, user_id)
@@ -222,8 +225,9 @@ def run_membership_alert_sweep(db: Session) -> None:
                 _send(db, tenant_id, org_login, changes)
             # Accepted invitations (access gained) keep their own cursor, so a tenant that already has a membership
             # cursor does not have its old invitations replayed. One message each, claimed one at a time so a
-            # restart between sends leaves the rest pending.
-            for _ in range(_MAX_PER_TICK):
+            # restart between sends leaves the rest pending. A few per tick: a burst would trip the chat service's rate
+            # limit, and enough failures in a row pause the destination.
+            for _ in range(_MAX_INVITES_PER_TICK):
                 rows = _unannounced(
                     db, tenant_id, org_login, cutoff, INVITE_CURSOR_ACTION, AuditLog.action == "invitation.accept", limit=1
                 )
