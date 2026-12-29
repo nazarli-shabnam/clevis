@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import and_, func, or_
+from sqlalchemy import and_, func, or_, tuple_
 from sqlalchemy.orm import Session
 
 from src.core._sanitize import sanitize_error
@@ -347,21 +347,26 @@ def _below_target_run(db: Session, org_login: str, tenant_id: int, target: int):
     """``(latest, start)`` of the current stretch of scored scans under ``target``, or None when the newest scored
     scan has reached it (or there is none). ``start`` is the oldest scan of that stretch: it dates and keys the
     item, so daily scans that stay under the target are one standing item, not a new unread one each day."""
-    rows = (
-        db.query(ScanResult.id, ScanResult.score, ScanResult.created_at)
-        .filter(func.lower(ScanResult.owner) == org_login.lower(), ScanResult.tenant_id == tenant_id, ScanResult.score.isnot(None))
-        .order_by(ScanResult.created_at.desc(), ScanResult.id.desc())
-        .limit(_MAX_SCANS_IN_WINDOW)
-        .all()
+    scans = db.query(ScanResult.id, ScanResult.score, ScanResult.created_at).filter(
+        func.lower(ScanResult.owner) == org_login.lower(),
+        ScanResult.tenant_id == tenant_id,
+        ScanResult.score.isnot(None),
     )
-    if not rows or rows[0].score >= target:
+    newest = scans.order_by(ScanResult.created_at.desc(), ScanResult.id.desc())
+    latest = newest.first()
+    if latest is None or latest.score >= target:
         return None
-    start = rows[0]
-    for row in rows:
-        if row.score >= target:
-            break
-        start = row
-    return rows[0], start
+
+    # A capped history would move the notification id on every scan once the run fills the window.
+    # Keep both boundary lookups within the history seen by the first query, including timestamp ties.
+    key = tuple_(ScanResult.created_at, ScanResult.id)
+    through_latest = key <= (latest.created_at, latest.id)
+    last_met = newest.filter(through_latest, ScanResult.score >= target).first()
+    run = scans.filter(through_latest)
+    if last_met is not None:
+        run = run.filter(key > (last_met.created_at, last_met.id))
+    start = run.order_by(ScanResult.created_at, ScanResult.id).first()
+    return (latest, start) if start is not None else None
 
 
 def _below_target_items(db: Session, org_login: str, org, tenant_id: int) -> list[dict]:
