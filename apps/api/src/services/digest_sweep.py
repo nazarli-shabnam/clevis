@@ -8,7 +8,7 @@ needed.
 
 import json
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
@@ -139,12 +139,28 @@ def last_sent_info(db: Session, tenant_id: int) -> tuple[datetime | None, int | 
     return row[0], count if isinstance(count, int) else None
 
 
+def last_slot(db: Session, tenant_id: int) -> date | None:
+    """The scheduled day the newest ``digest.sent`` row was for (rows written before it was recorded have none)."""
+    row = db.execute(
+        text(
+            "SELECT payload FROM audit_logs WHERE tenant_id = :t AND action = 'digest.sent' ORDER BY id DESC LIMIT 1"
+        ),
+        {"t": tenant_id},
+    ).fetchone()
+    try:
+        return date.fromisoformat(json.loads(row[0])["slot"])
+    except (TypeError, ValueError, KeyError):
+        return None
+
+
 def _slot_on_or_before(day, schedule: Schedule):
     """The latest day up to ``day`` that the schedule sends on."""
     return day if schedule.weekday is None else day - timedelta(days=(day.weekday() - schedule.weekday) % 7)
 
 
-def _due_at(last_sent: datetime | None, interval_days: int, now: datetime, schedule: Schedule) -> datetime:
+def _due_at(
+    last_sent: datetime | None, interval_days: int, now: datetime, schedule: Schedule, slot: date | None = None
+) -> datetime:
     """The moment the next digest becomes due: the first chosen weekday and hour, in the chosen time zone, on or after
     ``interval_days`` after the slot the last one belonged to.
 
@@ -157,14 +173,21 @@ def _due_at(last_sent: datetime | None, interval_days: int, now: datetime, sched
     if last_sent is not None:
         if last_sent.tzinfo is None:
             last_sent = last_sent.replace(tzinfo=timezone.utc)
-        local = last_sent.astimezone(schedule.tz)
-        day = local.date()
-        # A late-evening slot can be sent just after midnight: that send still belongs to the day before.
-        if at(day) > local and local - at(day - timedelta(days=1)) < timedelta(hours=6):
-            day -= timedelta(days=1)
-        day = _slot_on_or_before(day, schedule) + timedelta(days=interval_days)
+        day = slot
+        if day is None:  # no recorded slot: work it out from the send itself
+            local = last_sent.astimezone(schedule.tz)
+            day = local.date()
+            # A late-evening slot can be sent just after midnight: that send still belongs to the day before.
+            if at(day) > local and local - at(day - timedelta(days=1)) < timedelta(hours=6):
+                day -= timedelta(days=1)
+            day = _slot_on_or_before(day, schedule)
+        day += timedelta(days=interval_days)
         if schedule.weekday is not None:
-            day += timedelta(days=(schedule.weekday - day.weekday()) % 7)
+            ahead = (schedule.weekday - day.weekday()) % 7
+            # Monthly takes the nearest chosen weekday; always rounding forward would make it every five weeks.
+            if interval_days > 7 and ahead > 3:
+                ahead -= 7
+            day += timedelta(days=ahead)
         return at(day)
 
     # Never sent: there is no last slot to count from, so the latest slot counts as due for a while. With no hour
@@ -176,20 +199,34 @@ def _due_at(last_sent: datetime | None, interval_days: int, now: datetime, sched
     window = timedelta(hours=24)
     if schedule.hour is not None:
         poll = get_config("digest_poll_seconds", "3600")
-        window = max(timedelta(hours=6), timedelta(seconds=int(poll) if poll.isdigit() else 3600) + timedelta(hours=1))
+        seconds = min(max(int(poll), 300), 86400) if poll.isdigit() else 3600  # the loop's own clamp
+        window = max(timedelta(hours=6), timedelta(seconds=seconds, hours=1))
     return at(day) if now - at(day) < window else at(day + step)
 
 
 def next_due_at(
-    last_sent: datetime | None, interval_days: int, now: datetime, schedule: Schedule = Schedule()
+    last_sent: datetime | None, interval_days: int, now: datetime, schedule: Schedule = Schedule(),
+    slot: date | None = None,
 ) -> datetime | None:
     """When the next digest becomes due, in UTC, or None when it is due already."""
-    due = _due_at(last_sent, interval_days, now, schedule)
+    due = _due_at(last_sent, interval_days, now, schedule, slot)
     return due.astimezone(timezone.utc) if due > now else None
 
 
-def _is_due(last_sent: datetime | None, now: datetime, interval_days: int, schedule: Schedule = Schedule()) -> bool:
-    return _due_at(last_sent, interval_days, now, schedule) <= now
+def _is_due(
+    last_sent: datetime | None, now: datetime, interval_days: int, schedule: Schedule = Schedule(),
+    slot: date | None = None,
+) -> bool:
+    return _due_at(last_sent, interval_days, now, schedule, slot) <= now
+
+
+def _sending_slot(
+    last_sent: datetime | None, interval_days: int, now: datetime, schedule: Schedule, slot: date | None
+) -> date:
+    """The scheduled day a digest going out ``now`` is for: the one that fell due, moved on by whole intervals
+    after a long outage (and back one when a first digest's retries outlast its own day)."""
+    due = _due_at(last_sent, interval_days, now, schedule, slot)
+    return (due + timedelta(days=interval_days * ((now - due) // timedelta(days=interval_days)))).date()
 
 
 def _started(db: Session, tenant_id: int) -> bool:
@@ -206,7 +243,8 @@ def _started(db: Session, tenant_id: int) -> bool:
 
 
 def _due_now(db: Session, tenant_id: int, last_sent: datetime | None, now: datetime, interval_days: int, schedule: Schedule) -> bool:
-    return _is_due(last_sent, now, interval_days, schedule) or (last_sent is None and _started(db, tenant_id))
+    slot = last_slot(db, tenant_id) if last_sent is not None else None
+    return _is_due(last_sent, now, interval_days, schedule, slot) or (last_sent is None and _started(db, tenant_id))
 
 
 def _delivery_state(
@@ -281,7 +319,10 @@ def _deliver(db, tenant_id, org_login, cadence, interval_days, recipients, conte
                 actor="system:digest",
                 action="digest.sent",
                 target=org_login,
-                payload={"cadence": cadence, "recipients": len(done), "score": content.latest_score},
+                payload={
+                    "cadence": cadence, "recipients": len(done), "score": content.latest_score,
+                    "slot": _sending_slot(last_sent, interval_days, now, schedule, last_slot(db, tenant_id)).isoformat(),
+                },
                 tenant_id=tenant_id,
             )
             return

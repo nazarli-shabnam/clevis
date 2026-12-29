@@ -392,3 +392,21 @@ def test_a_send_just_after_midnight_does_not_shift_a_late_evening_cycle():
     sent = datetime(2026, 3, 3, 0, 10, tzinfo=timezone.utc)  # the slot of the 2nd, landed on the 3rd
     assert digest_sweep.next_due_at(sent, 7, sent, late) == datetime(2026, 3, 9, 23, tzinfo=timezone.utc)
 
+
+def test_a_recorded_slot_keeps_a_schedule_change_from_sending_early():
+    sunday, mondays = datetime(2026, 11, 1, 0, 5, tzinfo=timezone.utc), digest_sweep.Schedule(weekday=0)
+    assert digest_sweep.next_due_at(sunday, 7, sunday, mondays, sunday.date()) == datetime(2026, 11, 9, tzinfo=timezone.utc)
+
+
+def test_a_late_send_is_recorded_against_the_slot_it_was_for():
+    late_hour = digest_sweep.Schedule(weekday=None, hour=23)
+    now = datetime(2026, 11, 10, 8, tzinfo=timezone.utc)  # Monday's 23:00 slot, picked up 9 h late
+    previous = datetime(2026, 11, 2, 23, tzinfo=timezone.utc)
+    assert digest_sweep._sending_slot(previous, 7, now, late_hour, previous.date()).isoformat() == "2026-11-09"
+    weeks_late = datetime(2026, 11, 25, tzinfo=timezone.utc)
+    assert digest_sweep._sending_slot(previous, 7, weeks_late, late_hour, previous.date()).isoformat() == "2026-11-23"
+
+
+def test_monthly_on_a_weekday_is_four_weeks_not_five():
+    monday, mondays = datetime(2026, 11, 2, tzinfo=timezone.utc), digest_sweep.Schedule(weekday=0)
+    assert digest_sweep.next_due_at(monday, 30, monday, mondays, monday.date()) == datetime(2026, 11, 30, tzinfo=timezone.utc)
