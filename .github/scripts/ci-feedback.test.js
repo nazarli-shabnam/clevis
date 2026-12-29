@@ -51,6 +51,18 @@ test("report", async () => {
   assert.deepEqual((await run({ checks: [check("E2E Tests", "cancelled")] })).names(), []);
 });
 
+test("leftover comments from a failed delete are removed", async () => {
+  const comments = [said("s0"), { ...said("s1"), id: 2 }];
+  const f = await run({ checks: [check("E2E Tests")], comments });
+  assert.deepEqual(f.names(), ["update", "delete"]);
+  assert.equal(f.calls[0][1].comment_id, 2);
+  assert.equal(f.calls[1][1].comment_id, 1);
+});
+
+test("a CodeQL python job gets no pytest hint", () => {
+  assert.doesNotMatch(ci.message("a", [check("Analyze (python)")]), /pytest/);
+});
+
 test("all green updates the comment only once everything finished", async () => {
   const comments = [said("s0")];
   const running = check("E2E Tests", null, { status: "in_progress" });

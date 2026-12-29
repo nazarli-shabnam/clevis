@@ -18,7 +18,8 @@ jobs:
       checks: read
       pull-requests: write # comment on the pull request
     concurrency:
-      group: ci-feedback-${{ github.event.workflow_run.head_sha }}
+      # Per branch, so a report for an older push cannot write after a newer one.
+      group: ci-feedback-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

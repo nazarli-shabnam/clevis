@@ -15,7 +15,7 @@ const LEVELS = [
 const HINTS = [
   [/commit messages/i, "use `type(scope): subject`, e.g. `fix(api): handle an empty scan`. Reword with `git rebase -i`, then `git push --force-with-lease`."],
   [/docker/i, "the images must build: `docker compose build`."],
-  [/python/i, "run `pytest -q`."],
+  [/^python tests/i, "run `pytest -q`."],
   [/^ui /i, "in `apps/ui`, run `bun run check` and `bun run test`."],
   [/e2e/i, "read the log. If the database failed to start, ask for a re-run."],
   [/workflow scripts/i, "run `node --test .github/scripts/*.test.js`."],
@@ -53,15 +53,24 @@ async function report({ github, context }) {
     const ours = checks.filter((c) => APPS.includes(c.app?.slug));
     const failed = ours.filter((c) => FAILED.includes(c.conclusion));
     const comments = await github.paginate(github.rest.issues.listComments, { ...repo, issue_number: pr.number, per_page: 100 });
-    const said = comments.find((c) => c.user.login === BOT && c.body.includes(MARKER));
+    const ourComments = comments.filter((c) => c.user.login === BOT && c.body.includes(MARKER));
     const marker = `${MARKER}:${run.head_sha} -->`;
+
+    // The one to keep: this commit's, else the latest. Extras are left by a delete that failed.
+    const said = ourComments.find((c) => c.body.includes(marker)) || ourComments.at(-1);
+    const drop = async (keep) => {
+      for (const c of ourComments) if (c !== keep) await github.rest.issues.deleteComment({ ...repo, comment_id: c.id });
+    };
 
     if (!failed.length) {
       // Only once everything has finished, and nothing was cancelled part way.
       const done = ours.every((c) => c.status === "completed" && c.conclusion !== "cancelled");
       const fixed = `${MARKER}:fixed -->`;
-      if (done && said && !said.body.includes(fixed)) {
-        await github.rest.issues.updateComment({ ...repo, comment_id: said.id, body: `@${pr.user.login}, all checks pass now. Thank you!\n\n${fixed}` });
+      if (done && said) {
+        if (!said.body.includes(fixed)) {
+          await github.rest.issues.updateComment({ ...repo, comment_id: said.id, body: `@${pr.user.login}, all checks pass now. Thank you!\n\n${fixed}` });
+        }
+        await drop(said);
       }
       continue;
     }
@@ -69,11 +78,12 @@ async function report({ github, context }) {
     const body = `${message(pr.user.login, failed)}\n\n${marker}`;
     if (said?.body.includes(marker)) {
       if (said.body !== body) await github.rest.issues.updateComment({ ...repo, comment_id: said.id, body });
+      await drop(said);
       continue;
     }
     // A new push that still fails gets a new comment, so the author is notified, and the old one goes.
     await github.rest.issues.createComment({ ...repo, issue_number: pr.number, body });
-    if (said) await github.rest.issues.deleteComment({ ...repo, comment_id: said.id });
+    await drop();
   }
 }
 
