@@ -57,7 +57,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
-      - run: node --test .github/scripts/claim.test.js
+      - run: node --test .github/scripts/*.test.js
 
   ui:
     name: UI Typecheck + Test + Build

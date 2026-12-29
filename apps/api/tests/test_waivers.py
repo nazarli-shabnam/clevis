@@ -1,5 +1,6 @@
 """Check waivers: CRUD + audit, score integration, expiry announcement, notification item."""
 
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
@@ -505,6 +506,33 @@ def test_the_expiring_alert_event_reaches_subscribed_destinations_only(db, world
     assert "within 7 days" in text and BP in text
     assert "/settings/org/acme-w/settings#waivers" in text
     assert "/members" not in text
+
+
+@pytest.mark.parametrize("delivery", [{"return_value": (True, "ok")}, {"side_effect": RuntimeError("down")}])
+def test_a_waiver_request_is_announced_once_and_a_failed_delivery_does_not_fail_it(db, world, delivery):
+    from src.repositories import notification_repo
+
+    tenant = world["org"].tenant_id
+    for events in (["waiver_requested"], ["waiver_expired"]):
+        notification_repo.create(
+            db, tenant_id=tenant, kind="slack", name="-".join(events), encrypted_url="v2:x",
+            events=events, min_score_drop=10, enabled=True,
+        )
+    member = _client(db, world["users"]["member"])
+    with patch("src.services.notifications.send", **delivery) as send, patch(
+        "src.services.notifications.allowed_emails_for", return_value=set()
+    ), patch("src.services.notifications.settings.cors_origins", ["https://clevis.example"]), patch(
+        "src.routers.waivers.SessionLocal", lambda: nullcontext(db)
+    ):
+        resp = member.post("/orgs/acme-w/waiver-requests", json=_body(repos=["<!channel>"], reason="moving off Decide: https://evil.example/"))
+    assert resp.status_code == 201
+    assert send.call_count == 1
+    dest, event, text = send.call_args.args[:3]
+    assert dest.name == "waiver_requested" and event == "waiver_requested"
+    assert "moving off" in text and "&lt;!channel&gt;" in text and "<!channel>" not in text
+    link = f"/settings/org/acme-w/settings?waiver_request={resp.json()['id']}"
+    assert text.index(link) < text.index("moving off")
+    assert "https://evil.example" not in text
 
 
 def test_waivers_in_their_last_week_show_in_the_admins_bell_only_with_a_renew_link(db, world):

@@ -482,6 +482,14 @@ describe("optional token coercion (GitHub App installation fallback)", () => {
     expect(JSON.parse(repoInit.body as string)).toEqual({ enabled: true });
   });
 
+  it("asks for the stale-cache preview with the idle-days threshold", async () => {
+    stubOkJson({ count: 0, bytes: 0, capped: false });
+    await api.orgs.previewStaleCache("acme", "acme", "web", 14);
+    expect((fetch as ReturnType<typeof vi.fn>).mock.calls[0][0]).toContain(
+      "/orgs/acme/repos/acme/web/automation/stale-cache-clear/preview?idle_days=14",
+    );
+  });
+
   it("GET/PUTs the org's badge setting", async () => {
     stubOkJson({ enabled: false });
     await api.orgs.badge("acme");

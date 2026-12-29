@@ -27,6 +27,7 @@ export const EVENT_LABELS: Record<AlertEvent, string> = {
   automation_failed: "Automation failed",
   waiver_expired: "Waiver expired",
   waiver_expiring: "Waiver about to expire",
+  waiver_requested: "Waiver requested",
   sla_breach: "Dependabot SLA breached",
   repo_made_public: "Repository made public",
   app_access_lost: "GitHub App suspended or uninstalled",

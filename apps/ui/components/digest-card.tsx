@@ -107,7 +107,7 @@ export function DigestCard({ orgLogin }: { orgLogin: string }) {
                   Next due:{" "}
                   {data.due_now || !data.next_due_at
                     ? "due now"
-                    : new Date(data.next_due_at).toLocaleDateString(undefined, { timeZone: "UTC" })}
+                    : new Date(data.next_due_at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}
                 </li>
               </ul>
             )}

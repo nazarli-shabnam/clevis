@@ -24,9 +24,12 @@ from src.repositories import (
     audit_repo,
     automation_settings_repo,
     installation_repo,
+    notification_repo,
+    notification_snooze_repo,
     org_repo,
     pending_installation_repo,
     repo_move_repo,
+    security_alert_repo,
     waiver_repo,
 )
 from src.services import github_app, github_app_credentials, notifications, webhook_rejections
@@ -472,7 +475,15 @@ def _handle_repository_moved(db: Session, payload: dict) -> None:
             final_full = recorded
     final_name = final_full.split("/", 1)[1]
     waivers = waiver_repo.rename_repo(db, tenant_id, old_name, final_name) if old_name.lower() != final_name.lower() else 0
-    opt_ins = automation_settings_repo.rename_repo(db, tenant_id, f"{old_owner}/{old_name}", final_full)
+    old_full = f"{old_owner}/{old_name}"
+    opt_ins = automation_settings_repo.rename_repo(db, tenant_id, old_full, final_full)
+    notification_snooze_repo.rename_repo(db, tenant_id, old_full, final_full)
+    security_alert_repo.rename_repo(db, tenant_id, old_full, final_full)
+    # A filter entry is a bare name or "owner/name"; follow whichever of the two changed.
+    lowered = {
+        old.lower(): new for old, new in ((old_name, final_name), (old_full, final_full)) if old.lower() != new.lower()
+    }
+    notification_repo.rewrite_repo_globs(db, tenant_id, lowered.get)
     db.commit()
     if waivers or opt_ins:
         logger.info(
