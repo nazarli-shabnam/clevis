@@ -5,12 +5,19 @@ from datetime import datetime, timedelta
 from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
-from src.core.db import SecurityAlert, SecurityAlertSync
+from src.core.db import GitHubInstallation, SecurityAlert, SecurityAlertSync
 from src.services import dependabot_burndown as burndown
 from src.services.backfill_service import ALERT_SYNC_TTL
 
 
 def by_kind(db: Session, tenant_id: int, now: datetime) -> dict:
+    # While delivery is suspended, even a recent listing can be frozen.
+    suspended = db.query(GitHubInstallation.id).filter(
+        GitHubInstallation.tenant_id == tenant_id, GitHubInstallation.suspended_at.isnot(None),
+    ).first()
+    if suspended is not None:
+        return {kind: {"synced": False, "severities": None} for kind in burndown.KINDS}
+
     # A completed listing for one repo or kind says nothing about the rest. Include
     # webhook-only repos in the expected set, even if their listing never succeeded.
     repos = set()

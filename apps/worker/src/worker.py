@@ -756,10 +756,32 @@ def _handle_backfill_security_alerts(conn: psycopg.Connection, job_id: int, payl
                             raise
                     except security_alerts_backfill.IncompleteListing as error:
                         log.warning("job %d: %s; not recording it as complete", job_id, error)
+                # A secret alert missing from the open list is not closed for that (generic patterns are left out),
+                # so ask which of the stored open ones GitHub reports as resolved (a missed webhook).
+                resolved: list[dict] = []
+                if "secret_scanning" in complete:
+                    missing = security_alerts_backfill.stored_open_numbers(
+                        conn, tenant_id=payload.tenant_id, repo=full_name, kind="secret_scanning"
+                    ) - {a.get("number") for a in complete["secret_scanning"]}
+                    # One lookup each: the resolved list is capped, and leaves out the same generic patterns.
+                    for number in sorted(missing):
+                        try:
+                            alert = security_alerts_backfill.fetch_secret_alert(client, base, headers, full_name, number)
+                        except httpx.HTTPStatusError as error:
+                            if not security_alerts_backfill.is_unreadable(error):
+                                raise
+                            log.warning("job %d: could not read %s secret alert %d; leaving it open", job_id, full_name, number)
+                            continue
+                        if alert.get("state") == "resolved":
+                            resolved.append(alert)
                 # One transaction per repo: its rows and its "complete" records land together, and survive a
                 # later failure of the job.
                 with conn.cursor() as cur:
                     cur.execute(f"SET app.tenant_id = {int(payload.tenant_id)}")
+                    for alert in resolved:
+                        normalized = security_alerts_backfill.normalize("secret_scanning", full_name, alert, received_at)
+                        if normalized is not None:
+                            security_alerts_store.upsert_security_alert(cur, tenant_id=payload.tenant_id, **normalized)
                     for kind, alerts in complete.items():
                         for alert in alerts:
                             normalized = security_alerts_backfill.normalize(kind, full_name, alert, received_at)
@@ -771,7 +793,7 @@ def _handle_backfill_security_alerts(conn: psycopg.Connection, job_id: int, payl
                                     security_alerts_backfill.mark_announced(
                                         cur, tenant_id=payload.tenant_id, repo=full_name, kind=kind,
                                         number=normalized["number"],
-                                        sla_days=sla_windows[kind].get(normalized["severity"]),
+                                        sla_days=sla_windows.get(kind, {}).get(normalized["severity"]),
                                     )
                                 stored += 1
                         # A complete listing is the whole truth for open alerts: close the stored ones it lacks.

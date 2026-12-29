@@ -8,7 +8,7 @@ Contents (all scoped to one org's tenant, over an optional date range):
 - ``members.csv`` and ``outside_collaborators.csv``: the org roster with role and 2FA status, and the
   repository access held by outside collaborators;
 - ``waivers.csv``: the waiver (accepted-risk) register as it stands, whether or not a waiver currently masks a
-  failing check; a revoked waiver is deleted, so its revocation is in ``audit_log.csv`` instead;
+  failing check, revoked waivers included, with who revoked each and when;
 - ``audit_log.csv``: the org's audit slice, read server-side with the same tenant filter as
   ``GET /orgs/{org}/audit`` (not whatever rows a browser happened to load);
 - ``manifest.json``: when, for whom, what range, which Clevis version, row counts, truncation flags and the
@@ -173,7 +173,8 @@ def _scan_files(scans: list[dict]) -> tuple[str, str, int, bool, int]:
         for check_id in control_mapping.CHECK_CONTROLS
     }
     for s in scans:
-        history.append([s["id"], s["created_at"], s["owner"], s["score"], s["total_checks"], s["failed_checks"]])
+        history.append([s["id"], s["created_at"], s["owner"], s["score"], s["total_checks"], s["failed_checks"],
+                        "; ".join(s["excluded_repos"] or [])])
         for c in s["checks"]:
             if c.get("status") not in ("fail", "error"):
                 continue
@@ -201,7 +202,7 @@ def _scan_files(scans: list[dict]) -> tuple[str, str, int, bool, int]:
                 repos_truncated,
             ])
     return (
-        to_csv(["scan_id", "scanned_at", "owner", "score", "total_checks", "failed_checks"], history),
+        to_csv(["scan_id", "scanned_at", "owner", "score", "total_checks", "failed_checks", "excluded_repos"], history),
         to_csv(
             ["scan_id", "scanned_at", "check_id", "title", "severity", "status", "scored", "repos",
              "waived_until", "waived_owner", "waived_reason", "controls", "repos_truncated"],
@@ -280,15 +281,17 @@ def build_bundle(
     )
     files["outside_collaborators.csv"] = {"rows": len(outside), "truncated": outside_truncated}
 
-    # The register is the current state, so the date range does not apply. A tenant is capped at a handful of
-    # waivers, so it is never truncated.
+    # The register is the current state, revoked waivers included, so the date range does not apply and nothing
+    # is truncated.
     waivers = waiver_repo.list_for_tenant(db, tenant_id)
     contents["waivers.csv"] = to_csv(
-        ["check_id", "repos", "reason", "owner", "created_by", "created_at", "expires_at", "status"],
+        ["check_id", "repos", "reason", "owner", "created_by", "created_at", "expires_at", "status", "revoked_by", "revoked_at"],
         [
             [
                 w.check_id, "; ".join(w.repos) if w.repos else "whole organization", w.reason, w.owner,
-                w.created_by, _iso(w.created_at), _iso(w.expires_at), "active" if w.expires_at > now else "expired",
+                w.created_by, _iso(w.created_at), _iso(w.expires_at),
+                "revoked" if w.revoked_at else "active" if w.expires_at > now else "expired",
+                w.revoked_by or "", _iso(w.revoked_at) if w.revoked_at else "",
             ]
             for w in waivers
         ],
@@ -320,9 +323,9 @@ def build_bundle(
         "members.csv and outside_collaborators.csv are Clevis's ingested copy (GitHub webhooks plus the "
         "membership reconciliation poll), not a live GitHub read; see roster_last_synced_at.",
         "two_factor_enabled is empty when the reconciliation poll has not read it yet (unknown, not off).",
-        "waivers.csv is the register as of generated_at, regardless of the date range; a revoked waiver is "
-        "deleted from it. Its waiver.revoke audit row is recorded in the audit log and appears in audit_log.csv only "
-        "when the date range and row limit include it.",
+        "waivers.csv is the register as of generated_at, regardless of the date range, revoked waivers included "
+        "(status, revoked_by, revoked_at). Waivers revoked before Clevis kept them were deleted and appear only as "
+        "waiver.revoke rows in the audit log.",
         "audit_log.csv lists the rows that existed when this export was generated; the export itself is "
         "recorded as an evidence.export row afterwards.",
         "To check that the bundle was not edited after export, first compare the SHA-256 of manifest.json with "

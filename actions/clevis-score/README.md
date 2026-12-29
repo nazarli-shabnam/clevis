@@ -57,6 +57,7 @@ A kind has `synced: true` only when every repository known from alert sync recor
 has a complete listing for that kind within the last 30 days. This covers stored inventory only.
 Clevis cannot infer repositories it has never seen. A missing or expired listing, including a stale
 record for a removed repository, makes the kind's `severities` null and the action exits with code 2.
+A suspended GitHub App makes both kinds unavailable even if the last listings are recent.
 Check the alert backfill and GitHub App permissions. Setting `refresh` runs a score scan only.
 
 ## Waived checks

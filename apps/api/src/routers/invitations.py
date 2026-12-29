@@ -502,8 +502,7 @@ def accept_invitation(
     # The invitation carries its sender's authority: an admin who has since been removed or demoted must not be
     # able to let anyone (their own second address included) back in with a link they made earlier.
     org = db.query(Org).filter(Org.id == invitation.org_id).first()
-    inviter = tenant_repo.get_membership(db, org.tenant_id, invitation.invited_by_user_id)
-    if inviter is None or inviter.role != "admin":
+    if not invitation_repo.sender_still_valid(db, org.tenant_id, invitation.invited_by_user_id):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Whoever sent this invitation is no longer an admin of the organization. Ask an admin to resend it or regenerate its link.",

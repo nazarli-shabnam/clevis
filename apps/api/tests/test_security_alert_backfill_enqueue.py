@@ -74,6 +74,30 @@ def test_fresh_sync_does_not_mask_a_webhook_only_repository(db, repo, state, exp
         assert len(_alert_jobs(db)) == 1  # preserve the cooldown for incomplete runs
 
 
+@pytest.mark.parametrize(("status", "job_days", "age_days", "expected"), [
+    ("done", 3, 4, 1), ("done", 3, 1, 2), ("failed", 3, 4, 2), ("done", 32, 33, 2),
+])
+def test_unreadable_webhook_repo_does_not_force_daily_tenant_backfills(db, status, job_days, age_days, expected):
+    org = org_repo.get_or_create(db, github_login="acme")
+    _enqueue(db, org)
+    db.execute(text(
+        "UPDATE jobs SET status = :status, created_at = now() - make_interval(days => :days), "
+        "updated_at = now() - make_interval(days => :days) + interval '1 hour' WHERE job_type = :job"
+    ), {"status": status, "days": job_days, "job": JOB})
+    db.execute(text(f"SET app.tenant_id = {int(org.tenant_id)}"))
+    db.execute(text(
+        "INSERT INTO security_alert_syncs (tenant_id, repo, kind) VALUES (:t, 'acme/api', 'dependabot')"
+    ), {"t": org.tenant_id})
+    db.execute(text(
+        "INSERT INTO security_alerts (tenant_id, repo, kind, number, state, created_at, updated_at, ingested_at) "
+        "VALUES (:t, 'acme/unreadable', 'dependabot', 1, 'open', now(), now(), now() - make_interval(days => :days))"
+    ), {"t": org.tenant_id, "days": age_days})
+    db.commit()
+
+    _enqueue(db, org)
+    assert len(_alert_jobs(db)) == expected
+
+
 def test_enqueued_again_once_the_sync_record_has_aged_out(db):
     org = org_repo.get_or_create(db, github_login="acme")
     db.execute(text(f"SET app.tenant_id = {int(org.tenant_id)}"))

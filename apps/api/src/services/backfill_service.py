@@ -51,8 +51,15 @@ def _enqueue_security_alerts_if_needed(
     """Refresh expired coverage and new webhook-only inventory, respecting active jobs and the retry cooldown."""
     # security_alert_syncs is tenant-isolated: set the context for this read (SET LOCAL, ends with the commit).
     db.execute(text(f"SET LOCAL app.tenant_id = {int(tenant_id)}"))
+    # A job enqueued before the current installation was connected says nothing about it: the uninstall purged the
+    # alerts and sync records that job wrote. The row was deleted with it, so created_at is the reinstall time.
+    installed_at = db.execute(
+        text("SELECT max(created_at) FROM github_installations WHERE tenant_id = :t"), {"t": tenant_id}
+    ).scalar()
+    # A webhook-only repo needs a listing even while other repos are fresh.
+    # Count a completed run queued after the earliest still-open alert as an attempt.
+    # Suppress repeated tenant-wide work for that gap, without claiming coverage.
     already = db.execute(
-        # An open alert from a newly seen repo needs a listing even while the rest of the tenant is fresh.
         text("""
             WITH fresh AS (
                 SELECT lower(repo) AS repo, kind FROM security_alert_syncs
@@ -61,18 +68,21 @@ def _enqueue_security_alerts_if_needed(
             SELECT 1 WHERE EXISTS (SELECT 1 FROM fresh) AND NOT EXISTS (
                 SELECT lower(repo), kind FROM security_alerts
                 WHERE tenant_id = :t AND state = 'open' AND kind IN ('dependabot', 'code_scanning')
+                GROUP BY lower(repo), kind
+                HAVING min(ingested_at) > COALESCE((
+                    SELECT max(created_at) FROM jobs
+                    WHERE tenant_id = :t AND job_type = :job_type AND status = 'done'
+                    AND created_at >= :fresh
+                    AND created_at >= COALESCE(CAST(:installed_at AS timestamptz), '-infinity')
+                ), '-infinity')
                 EXCEPT SELECT repo, kind FROM fresh
             )
         """),
-        {"t": tenant_id, "fresh": datetime.now(timezone.utc) - ALERT_SYNC_TTL},
+        {"t": tenant_id, "fresh": datetime.now(timezone.utc) - ALERT_SYNC_TTL,
+         "job_type": ALERTS_JOB_TYPE, "installed_at": installed_at},
     ).fetchone()
     if already is not None:
         return
-    # A job enqueued before the current installation was connected says nothing about it: the uninstall purged the
-    # alerts and sync records that job wrote. The row was deleted with it, so created_at is the reinstall time.
-    installed_at = db.execute(
-        text("SELECT max(created_at) FROM github_installations WHERE tenant_id = :t"), {"t": tenant_id}
-    ).scalar()
     cutoff = datetime.now(timezone.utc) - _ALERTS_RETRY_AFTER
     if has_blocking_job(db, ALERTS_JOB_TYPE, tenant_id, cutoff, created_since=installed_at):
         return

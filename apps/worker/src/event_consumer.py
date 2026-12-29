@@ -217,6 +217,7 @@ def _normalize_security_alert(event_type: str, payload: dict, received_at: datet
         return None
 
     kind = _ALERT_KIND_BY_EVENT_TYPE[event_type]
+    state = alert.get("state", "")
     if kind == "dependabot":
         severity = (alert.get("security_advisory") or {}).get("severity")
         details = {
@@ -236,6 +237,8 @@ def _normalize_security_alert(event_type: str, payload: dict, received_at: datet
         }
     else:  # secret_scanning -- no severity in GitHub's payload for this alert type
         severity = None
+        # GitHub's webhook alert carries no `state`, only a `resolution` once it is closed.
+        state = "resolved" if alert.get("resolution") else "open"
         details = {
             "action": payload.get("action"),
             "secret_type": alert.get("secret_type"),
@@ -248,7 +251,7 @@ def _normalize_security_alert(event_type: str, payload: dict, received_at: datet
         "repo": repo_full_name,
         "kind": kind,
         "number": number,
-        "state": alert.get("state", ""),
+        "state": state,
         "severity": severity,
         "details": details,
         "created_at": _parse_alert_timestamp(alert.get("created_at"), received_at),

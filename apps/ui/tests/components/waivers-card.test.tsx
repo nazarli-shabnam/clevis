@@ -122,11 +122,11 @@ describe("WaiversCard", () => {
     expect(filename).toMatch(/^clevis-waivers-acme-\d{4}-\d{2}-\d{2}\.csv$/)
     expect(type).toBe("text/csv")
     const lines = String(csv).split("\r\n")
-    expect(lines[0]).toBe("Check,Repositories,Reason,Owner,Created by,Created,Expires,Status")
+    expect(lines[0]).toBe("Check,Repositories,Reason,Owner,Created by,Created,Expires,Status,Revoked by,Revoked")
     expect(lines).toHaveLength(2)
     expect(lines[1]).toContain("api; web")
     expect(lines[1]).toContain("lapsed")
-    expect(lines[1].endsWith(",expired")).toBe(true)
+    expect(lines[1].endsWith(",expired,,")).toBe(true)
   })
 
   it("explains an empty register and the button takes you to the add form (#993)", async () => {
@@ -516,5 +516,26 @@ describe("CheckCard waived badge", () => {
       </QueryClientProvider>,
     )
     expect(screen.queryByRole("button", { name: "Waive…" })).not.toBeInTheDocument()
+  })
+})
+
+describe("revoked waivers (#2111)", () => {
+  it("stay in the register with who revoked them, with no actions, and can be filtered and exported", async () => {
+    listMock.mockResolvedValue([
+      waiver({ id: 7, active: false, revoked_at: new Date().toISOString(), revoked_by: "boss@e.com" }),
+      waiver({ id: 8, reason: "still applies" }),
+    ])
+    renderCard()
+    expect(await screen.findByText(/by boss@e.com/)).toBeInTheDocument()
+    expect(screen.getAllByRole("button", { name: /^Revoke waiver for/ })).toHaveLength(1)
+    expect(screen.queryByRole("button", { name: /Revoke all expired/ })).not.toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText("Filter waivers"), { target: { value: "expired" } })
+    expect(screen.getByText("No waivers match this filter.")).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText("Filter waivers"), { target: { value: "revoked" } })
+    expect(screen.queryByText(/still applies/)).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole("button", { name: /Export CSV/ }))
+    expect(downloadMock.mock.calls[0][1]).toContain("revoked,boss@e.com")
   })
 })

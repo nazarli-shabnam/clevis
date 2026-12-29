@@ -221,6 +221,8 @@ class LatestScanOut(BaseModel):
     failed_checks: int
     scanned_at: datetime
     checks: list[dict]
+    # Repositories this scan left out of scoring; None = unknown (stored before they were recorded).
+    excluded_repos: list[str] | None = None
     # The instance's ``stale_scan_days``: past this many days the UI warns the score may be out of date.
     stale_after_days: int = 7
 
@@ -232,6 +234,7 @@ class ScanExportEntry(ScanHistoryEntry):
     validation and 500 the whole export."""
 
     checks: list[dict] = []
+    excluded_repos: list[str] | None = None
 
 
 class ScanExportResponse(BaseModel):

@@ -1063,6 +1063,25 @@ def test_an_invitation_dies_with_its_senders_admin_role(db, acme_org, left):
     assert org_membership_repo.get(db, org_id, acme_org["invitee"].id) is None
 
 
+def test_an_invitation_is_unusable_while_its_sender_is_disabled(db, acme_org):
+    created = _client(db, acme_org["admin"]).post("/orgs/acme/invitations", json={"email": "new@acme.com"}).json()
+    sender = db.query(User).filter(User.id == acme_org["admin"].id).one()
+    assert [i.email for i in invitation_repo.list_usable_for_email(db, "new@acme.com")] == ["new@acme.com"]
+
+    sender.disabled_at = datetime.now(timezone.utc)
+    db.commit()
+    invitee = _make_user(db, "new@acme.com")
+    path = f"/invitations/{_token(created)}/accept"
+
+    assert invitation_repo.list_usable_for_email(db, "new@acme.com") == []  # nor does it open registration
+    assert _client(db, invitee).post(path).status_code == 409
+    assert org_membership_repo.get(db, acme_org["org"].id, invitee.id) is None
+
+    sender.disabled_at = None
+    db.commit()
+    assert _client(db, invitee).post(path).status_code == 200
+
+
 def test_a_reissued_link_belongs_to_the_admin_who_reissued_it(db, acme_org):
     created = _client(db, acme_org["admin"]).post("/orgs/acme/invitations", json={"email": "bob@acme.com"}).json()
     other = User(email="second-admin@acme.com", name=None, password_hash=None, is_workspace_admin=False)

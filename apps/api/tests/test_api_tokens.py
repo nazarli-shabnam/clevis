@@ -1151,6 +1151,35 @@ def test_alert_summary_treats_a_webhook_only_repo_as_incomplete(db, acme):
     assert all(not kind["synced"] and kind["severities"] is None for kind in response.json()["kinds"].values())
 
 
+def test_alert_summary_fails_closed_while_the_org_installation_is_suspended(db, acme):
+    from datetime import datetime, timezone
+
+    from src.repositories import installation_repo
+
+    org = acme["org"]
+    token = _new_token(db, acme)
+    for kind in ("dependabot", "code_scanning"):
+        _alert_sync(db, org.tenant_id, kind)
+    for account, installation_id in [(org, 123), (org_repo.get_or_create(db, github_login="other"), 456)]:
+        installation_repo.upsert(
+            db, account_login=account.github_login, account_type="Organization", auth_mode="app",
+            installation_id=installation_id, org_id=account.id,
+        )
+    client = _client(db)
+    url = "/api/v1/orgs/acme/alerts/summary"
+
+    def summary():
+        return client.get(url, headers=_bearer(token)).json()["kinds"]
+
+    now = datetime.now(timezone.utc)
+    installation_repo.set_suspended(db, 456, now, actor="github")
+    assert all(item["synced"] for item in summary().values())
+    installation_repo.set_suspended(db, 123, now, actor="github")
+    assert summary() == dict.fromkeys(("dependabot", "code_scanning"), {"synced": False, "severities": None})
+    installation_repo.set_suspended(db, 123, None, actor="github")
+    assert all(item["synced"] for item in summary().values())
+
+
 def test_alert_summary_matches_burndown_and_drives_the_action(db, acme, capsys):
     from datetime import datetime, timezone
 

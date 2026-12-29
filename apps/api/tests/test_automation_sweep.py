@@ -11,6 +11,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 from src.core.auth import UserOut, require_auth
 from src.core.db import User, get_db, set_session_tenant
 from src.repositories import automation_settings_repo, org_membership_repo, org_repo
@@ -246,8 +248,8 @@ def test_more_enabled_repos_than_the_cap_are_covered_over_successive_runs(db):
     org = org_repo.get_or_create(db, github_login="acme")
     for i in range(25):
         automation_settings_repo.upsert(db, org.tenant_id, f"acme/r{i:02d}", "pr_nudge", enabled=True)
-    first = [s.repo for s in automation_sweep._enabled_repos(db, org.tenant_id, "pr_nudge", 0)]
-    second = [s.repo for s in automation_sweep._enabled_repos(db, org.tenant_id, "pr_nudge", 1)]
+    first = [s.repo for s in automation_sweep._targets(automation_sweep._enabled_rows(db, org.tenant_id, "pr_nudge"), None, "acme", 0)]
+    second = [s.repo for s in automation_sweep._targets(automation_sweep._enabled_rows(db, org.tenant_id, "pr_nudge"), None, "acme", 1)]
     assert len(first) == len(second) == automation_sweep.MAX_REPOS_PER_RUN
     assert {"acme/r24"} <= set(second) and "acme/r24" not in first
 
@@ -494,3 +496,33 @@ def test_a_failing_alert_destination_does_not_break_the_sweep(db, org):
     with stack, patch("src.services.automation_sweep.notifications.notify_scheduled_automation_failed", side_effect=RuntimeError("down")):
         run_automation_sweep(db)
     assert ("pr_nudge.scheduled_failed", "system:pr_nudge") in _actions(db, org)
+
+
+def test_named_repos_are_not_crowded_out_by_a_broad_pattern():
+    row = lambda repo, enabled=True: SimpleNamespace(repo=repo, enabled=enabled, mode=None, extra={})  # noqa: E731
+    client = MagicMock()
+    client.request_paginated.return_value = [{"full_name": f"acme/r{i:03}"} for i in range(100)]
+    for run_index in (0, 1):
+        names = [t.repo for t in automation_sweep._targets([row("acme/zzz"), row("acme/*")], client, "acme", run_index)]
+        assert names[0] == "acme/zzz" and len(names) == automation_sweep.MAX_REPOS_PER_RUN
+
+
+def test_pattern_matches_keep_slots_when_many_repos_are_named():
+    row = lambda repo: SimpleNamespace(repo=repo, enabled=True, mode=None, extra={})  # noqa: E731
+    client = MagicMock()
+    client.request_paginated.return_value = [{"full_name": "acme/svc-1"}]
+    rows = [row(f"acme/r{i:02}") for i in range(25)] + [row("acme/svc-*")]
+    names = [t.repo for t in automation_sweep._targets(rows, client, "acme", 0)]
+    assert "acme/svc-1" in names and len(names) == automation_sweep.MAX_REPOS_PER_RUN
+
+
+def test_a_failed_listing_still_runs_the_named_repos():
+    row = lambda repo: SimpleNamespace(repo=repo, enabled=True, mode=None, extra={})  # noqa: E731
+    client = MagicMock()
+    client.request_paginated.side_effect = RuntimeError("down")
+    errors: list = []
+    names = [t.repo for t in automation_sweep._targets([row("acme/web"), row("acme/*")], client, "acme", 0, errors)]
+    assert names == ["acme/web"] and len(errors) == 1
+    with pytest.raises(RuntimeError):
+        automation_sweep._targets([row("acme/*")], client, "acme", 0, [])
+
