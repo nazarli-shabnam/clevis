@@ -45,6 +45,7 @@ def persist_scan(
         checks=result["checks"],
         tenant_id=tenant_id,
         scanned_by_user_id=scanned_by_user_id,
+        excluded_repos=result.get("excluded_repos"),
     )
 
 
