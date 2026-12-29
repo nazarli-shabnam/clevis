@@ -196,7 +196,7 @@ def test_transient_429_retries_once_without_pausing_or_recording_a_failed_delive
     assert json.loads(log.payload)["ok"] is True
 
 
-@pytest.mark.parametrize("first", [httpx.Response(503), httpx.ReadTimeout("slow")])
+@pytest.mark.parametrize("first", [httpx.Response(503), httpx.ConnectTimeout("connect"), httpx.PoolTimeout("pool")])
 def test_transient_post_attempts_are_bounded(first):
     cm = _client_cm(503)
     stream = cm.__aenter__.return_value.stream
@@ -206,15 +206,43 @@ def test_transient_post_attempts_are_bounded(first):
     assert stream.call_count == 2
 
 
+@pytest.mark.parametrize("error", [httpx.ReadTimeout, httpx.WriteTimeout, httpx.TimeoutException])
+def test_post_does_not_replay_a_possible_delivery(error):
+    cm = _client_cm(200)
+    stream = cm.__aenter__.return_value.stream
+    stream.return_value.__aenter__.side_effect = [error("slow"), httpx.Response(200)]
+    with patch("src.services.notifications.httpx.AsyncClient", return_value=cm), pytest.raises(error):
+        notifications._post(HOOK, "8.8.8.8", b"{}", {})
+    stream.assert_called_once()
+
+
+@pytest.mark.parametrize("code", [500, 502, 504])
+def test_post_does_not_retry_an_ambiguous_server_failure(code):
+    cm = _client_cm(code)
+    with patch("src.services.notifications.httpx.AsyncClient", return_value=cm):
+        assert notifications._post(HOOK, "8.8.8.8", b"{}", {}) == (code, False)
+    cm.__aenter__.return_value.stream.assert_called_once()
+
+
+@pytest.mark.parametrize("error", [httpx.ReadTimeout, httpx.ConnectError])
+def test_post_keeps_the_known_status_if_the_retry_has_no_response(error):
+    cm = _client_cm(503)
+    stream = cm.__aenter__.return_value.stream
+    stream.return_value.__aenter__.side_effect = [httpx.Response(503, headers={"Retry-After": "0"}), error("failed")]
+    with patch("src.services.notifications.httpx.AsyncClient", return_value=cm):
+        assert notifications._post(HOOK, "8.8.8.8", b"{}", {}) == (503, False)
+    assert stream.call_count == 2
+
+
 @pytest.mark.parametrize(("budget", "attempts"), [(10, 2), (1, 1), (0.1, 1)])
 def test_post_repeated_timeout_respects_remaining_delivery_budget(budget, attempts):
     cm = _client_cm(200)
     stream = cm.__aenter__.return_value.stream
-    stream.return_value.__aenter__.side_effect = httpx.ReadTimeout("slow")
+    stream.return_value.__aenter__.side_effect = httpx.ConnectTimeout("slow")
     with (
         patch("src.services.notifications.httpx.AsyncClient", return_value=cm),
         patch("src.services.notifications.anyio.sleep", new_callable=AsyncMock) as sleep,
-        pytest.raises(httpx.ReadTimeout),
+        pytest.raises(httpx.ConnectTimeout),
     ):
         notifications._post(HOOK, "8.8.8.8", b"{}", {}, deadline=budget)
     assert stream.call_count == attempts

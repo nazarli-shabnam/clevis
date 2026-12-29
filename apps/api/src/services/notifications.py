@@ -218,6 +218,7 @@ async def _post_async(url: str, ip: str, body: bytes, headers: dict) -> tuple[in
     async with httpx.AsyncClient(timeout=_TIMEOUT_SECONDS, follow_redirects=False) as client:
         # Keep the same validated address and signed bytes. Close the response
         # before sleeping and account for both attempts as one delivery.
+        first_status = None
         retried = False
         while True:
             try:
@@ -229,15 +230,23 @@ async def _post_async(url: str, ip: str, body: bytes, headers: dict) -> tuple[in
                     extensions={"sni_hostname": hostname},
                 ) as resp:
                     status = resp.status_code
-                    if retried or not (status == 429 or 500 <= status < 600):
+                    # A gateway failure or a server error can follow successful processing.
+                    # Only retry an explicit rate limit or service-unavailable response.
+                    if retried or status not in (429, 503):
                         return status, resp.is_success
                     delay = _retry_delay(resp.headers.get("Retry-After"))
-            except httpx.TimeoutException:
-                if retried or not await _wait_for_retry(_retry_delay(None)):
+            except httpx.HTTPError as exc:
+                if first_status is not None:
+                    return first_status, False
+                # A read or write timeout can mean the POST already reached the receiver.
+                if retried or not isinstance(exc, (httpx.ConnectTimeout, httpx.PoolTimeout)):
+                    raise
+                if not await _wait_for_retry(_retry_delay(None)):
                     raise
             else:
                 if not await _wait_for_retry(delay):
                     return status, False
+                first_status = status
             retried = True
 
 
