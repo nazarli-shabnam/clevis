@@ -1036,8 +1036,8 @@ def test_only_org_admins_can_read_or_change_the_policy(db, acme):
 
 # --- a waiver that has lapsed since the scan stops lifting the published score (#1385) ---
 
-def _waived_scan(db, org):
-    """A stored scan whose failing check is waived (score 100), as persist_scan stores it, plus that waiver."""
+def _waived_scan(db, org, *, extra_failure=False):
+    """Persist a scan with secret scanning waived and optionally another, unwaived failure."""
     from datetime import datetime, timedelta, timezone
 
     from src.core.db import CheckWaiver
@@ -1052,13 +1052,68 @@ def _waived_scan(db, org):
     result = {
         "owner": "acme", "score": None, "total_checks": 0, "failed_checks": 0,
         "checks": [
-            {"id": "repository_secret_scanning_enabled", "title": "Secret scanning", "status": "fail", "value": {}, "scored": True},
+            {"id": "repository_secret_scanning_enabled", "title": "Secret scanning", "status": "fail",
+             "value": {"repos": ["legacy", "payments"]}, "scored": True},
             {"id": "organization_members_mfa_required", "title": "MFA", "status": "pass", "value": True, "scored": True},
         ],
     }
+    if extra_failure:
+        result["checks"].append(
+            {"id": "repository_default_branch_protection_enabled", "title": "Branch protection",
+             "status": "fail", "value": {}, "scored": True}
+        )
     scan_service.persist_scan(db, result, tenant_id=org.tenant_id)
-    assert result["score"] == 100
+    assert result["score"] == (50 if extra_failure else 100)
     return w
+
+
+@pytest.mark.parametrize("edit", ["narrow", "move", "metadata"])
+def test_score_and_badge_recheck_coverage_after_waiver_edits(db, acme, edit):
+    token = _new_token(db, acme)
+    waiver = _waived_scan(db, acme["org"])
+    _client(db, acme["admin"]).put("/orgs/acme/badge", json={"enabled": True})
+    if edit == "narrow":
+        waiver.repos = ["legacy"]  # payments still fails
+    elif edit == "move":
+        waiver.check_id = "repository_default_branch_protection_enabled"
+    else:
+        waiver.reason, waiver.owner = "updated reason", "new owner"
+    db.commit()
+
+    body = _client(db).get("/api/v1/orgs/acme/score", headers=_bearer(token)).json()
+    expected = (100, 0, 1) if edit == "metadata" else (50, 1, 2)
+    assert (body["score"], body["failed_checks"], body["total_checks"]) == expected
+    secret = next(c for c in body["checks"] if c["id"] == "repository_secret_scanning_enabled")
+    assert secret["waived"] == (edit == "metadata")
+    assert secret["scored"] == (edit != "metadata")
+    assert f'aria-label="security score: {expected[0]}"' in _client(db).get("/badges/acme/score.svg").text
+
+
+def test_moving_a_waiver_does_not_waive_another_failure_until_rescan(db, acme):
+    token = _new_token(db, acme)
+    waiver = _waived_scan(db, acme["org"], extra_failure=True)
+    waiver.check_id = "repository_default_branch_protection_enabled"
+    db.commit()
+
+    body = _client(db).get("/api/v1/orgs/acme/score", headers=_bearer(token)).json()
+    assert (body["score"], body["failed_checks"], body["total_checks"]) == (33, 2, 3)
+    assert all(c["scored"] and not c["waived"] for c in body["checks"])
+
+
+def test_new_waiver_does_not_apply_to_an_unwaived_failure_until_rescan(db, acme):
+    from src.core.db import CheckWaiver
+
+    token = _new_token(db, acme)
+    waiver = _waived_scan(db, acme["org"], extra_failure=True)
+    db.add(CheckWaiver(
+        tenant_id=waiver.tenant_id, check_id="repository_default_branch_protection_enabled", repos=None,
+        reason="new", owner="o", created_by="t@e.com", expires_at=waiver.expires_at,
+    ))
+    db.commit()
+
+    body = _client(db).get("/api/v1/orgs/acme/score", headers=_bearer(token)).json()
+    assert (body["score"], body["failed_checks"], body["total_checks"]) == (50, 1, 2)
+    assert [c["id"] for c in body["checks"] if c["waived"]] == ["repository_secret_scanning_enabled"]
 
 
 def test_score_api_stops_counting_a_waiver_that_expired_after_the_scan(db, acme):
