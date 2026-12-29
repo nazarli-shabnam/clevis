@@ -253,9 +253,12 @@ In the PR description, give a detailed explanation of what changed and why, for 
 
 ## Claiming an issue
 
-Comment `taking this` (or say in your own words that you want the issue) and `github-actions[bot]` assigns it to you (`.github/workflows/claim.yml`). It does not assign an issue that someone else holds or has an open PR for, and you can hold at most 5 issues without a PR.
+Comment `taking this` (or say in your own words that you want the issue) and `github-actions[bot]` assigns it to you (`.github/workflows/claim.yml`). It also reads a newly opened issue that says you want to do it. It does not assign an issue that someone else holds, or that has an open PR which would close it and was updated in the last 14 days or is waiting for review, and you can hold at most 5 issues without a PR.
 
-- Open a PR that references the issue within 10 days. You get a reminder on day 7, and on day 10 without a PR you are unassigned. If your PR is closed without merging, the 10 days start again.
+Design and tracker issues (titled `design:`, `tracker:` or `question:`, or labeled `question`) need the maintainer's approval first. The bot does not assign them and suggests open `help wanted` issues instead.
+
+- Open a PR that references the issue within 10 days. You get a reminder on day 7, and on day 10 without a PR you are unassigned. If your PR is closed without merging, the 10 days start again. If your open PR has no activity for 14 days and no review is pending, you get a reminder and are unassigned 7 days later. After the maintainer reviews, re-request a review once you have addressed it.
+- Once an issue has been released from you, by `/drop` or for inactivity, the bot does not give it to you again; ask the maintainer.
 - Comment `/drop` or `unassign me` to release the issue.
 - The owner and collaborators are not limited or expired. Maintainers can add the `keep-claim` label to work that is legitimately slow.
 - Comments that contain a claim or release word are sent to Google's Gemini API (free tier, where Google may use them to improve its products) to judge them and word the reply. The repository secret `GEMINI_API_KEY` enables this; without it, fixed patterns and replies are used.
