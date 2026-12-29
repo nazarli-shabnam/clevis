@@ -24,6 +24,8 @@ export function MemberWaiversCard({ orgLogin }: { orgLogin: string }) {
     queryKey: ["waiver-requests", orgLogin, "mine"],
     queryFn: () => api.waiverRequests.list(orgLogin),
     retry: false,
+    // An admin decides or revokes while this page stays open.
+    refetchInterval: 60_000,
   })
   const waivers = useQuery<CheckWaiver[]>({ queryKey: ["waivers", orgLogin], queryFn: () => api.waivers.list(orgLogin),
     retry: false,
@@ -33,12 +35,13 @@ export function MemberWaiversCard({ orgLogin }: { orgLogin: string }) {
 
   const mine = requests.data ?? []
   const active = (waivers.data ?? []).filter((w) => w.active)
-  const error = (!requests.data && requests.error) || (!waivers.data && waivers.error)
+  // Also when a refresh fails: the rows kept from the last good load may be out of date.
+  const error = requests.error || waivers.error
   if (!error && mine.length === 0 && active.length === 0) return null
 
   /** When the waiver an approval created ends. The admin may have changed the requested date, or revoked it since. */
   function outcome(r: WaiverRequest) {
-    if (r.status === "pending") return <>asked until <Time iso={r.requested_expires_at} due /></>
+    if (r.status === "pending") return <>· requested expiry <Time iso={r.requested_expires_at} due /></>
     const by = <>by {r.decided_by ?? "an admin"}</>
     if (r.status === "denied") return <>{by}{r.decision_note ? `: ${r.decision_note}` : ""}</>
     const waiver = waivers.data?.find((w) => w.id === r.waiver_id)

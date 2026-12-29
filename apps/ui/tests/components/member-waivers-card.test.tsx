@@ -70,7 +70,7 @@ describe("MemberWaiversCard", () => {
     mount()
 
     const rows = within(await screen.findByRole("list", { name: "Your waiver requests" })).getAllByRole("listitem")
-    expect(rows[0].textContent).toContain("pending asked until")
+    expect(rows[0].textContent).toContain("pending · requested expiry")
     expect(rows[1].textContent).toContain("denied by boss@e.com: fix it")
     expect(rows[2].textContent).toContain("approved by boss@e.com · expires")
     expect(rows[2].querySelector("time")?.getAttribute("datetime")).toBe(expires)
@@ -98,5 +98,16 @@ describe("MemberWaiversCard", () => {
     waiversMock.mockResolvedValue([])
     mount()
     expect((await screen.findByRole("alert")).textContent).toContain("boom")
+  })
+
+  it("keeps the rows and says so when a refresh fails", async () => {
+    listMock.mockResolvedValue([request({ id: 1 })])
+    waiversMock.mockResolvedValue([])
+    const { queryClient } = mount()
+    await screen.findByRole("list", { name: "Your waiver requests" })
+    listMock.mockRejectedValue(new Error("stale"))
+    await queryClient.refetchQueries({ queryKey: ["waiver-requests"] })
+    expect((await screen.findByRole("alert")).textContent).toContain("stale")
+    expect(screen.getByRole("list", { name: "Your waiver requests" })).toBeTruthy()
   })
 })
