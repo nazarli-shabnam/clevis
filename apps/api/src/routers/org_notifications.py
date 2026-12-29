@@ -16,8 +16,8 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import and_, func, or_, tuple_
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, func, or_, true, tuple_
+from sqlalchemy.orm import Bundle, Session
 
 from src.core._sanitize import sanitize_error
 from src.core.auth import UserOut, require_auth
@@ -353,20 +353,32 @@ def _below_target_run(db: Session, org_login: str, tenant_id: int, target: int):
         ScanResult.score.isnot(None),
     )
     newest = scans.order_by(ScanResult.created_at.desc(), ScanResult.id.desc())
-    latest = newest.first()
-    if latest is None or latest.score >= target:
-        return None
-
-    # A capped history would move the notification id on every scan once the run fills the window.
-    # Keep both boundary lookups within the history seen by the first query, including timestamp ties.
-    key = tuple_(ScanResult.created_at, ScanResult.id)
-    through_latest = key <= (latest.created_at, latest.id)
-    last_met = newest.filter(through_latest, ScanResult.score >= target).first()
-    run = scans.filter(through_latest)
-    if last_met is not None:
-        run = run.filter(key > (last_met.created_at, last_met.id))
-    start = run.order_by(ScanResult.created_at, ScanResult.id).first()
-    return (latest, start) if start is not None else None
+    # One statement gives both ends the same snapshot, even if a backdated scan arrives.
+    # The lateral lookup only needs the oldest scored scan after the last recovery
+    # (or the first ever if there was none), and only when the latest score is low.
+    latest = newest.limit(1).subquery()
+    last_met = newest.filter(ScanResult.score >= target).limit(1).subquery()
+    start = (
+        scans.outerjoin(last_met, true())
+        .filter(
+            latest.c.score < target,
+            or_(
+                last_met.c.id.is_(None),
+                tuple_(ScanResult.created_at, ScanResult.id) > tuple_(last_met.c.created_at, last_met.c.id),
+            ),
+        )
+        .order_by(ScanResult.created_at, ScanResult.id)
+        .limit(1)
+        .correlate(latest)
+        .subquery()
+        .lateral()
+    )
+    return (
+        db.query(Bundle("latest", *latest.c), Bundle("start", *start.c))
+        .select_from(latest)
+        .join(start, true())
+        .first()
+    )
 
 
 def _below_target_items(db: Session, org_login: str, org, tenant_id: int) -> list[dict]:

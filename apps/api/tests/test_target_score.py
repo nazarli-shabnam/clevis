@@ -6,13 +6,13 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import text
+from sqlalchemy import event, text
 
 from src.core.auth import UserOut, require_auth
 from src.core.db import AuditLog, ScanResult, User, get_db
 from src.repositories import org_membership_repo, org_repo, scan_results_repo
 from src.routers.analytics import router as analytics_router
-from src.routers.org_notifications import router as notifications_router
+from src.routers.org_notifications import _below_target_run, router as notifications_router
 
 NOW = datetime.now(timezone.utc)
 
@@ -135,6 +135,32 @@ def test_a_muted_kind_is_left_out(db, world):
     member = _client(db, world["users"]["member"])
     assert member.put("/orgs/acme-ts/notifications/preferences", json={"muted_kinds": ["below_target"]}).status_code == 200
     assert _below(member) == []
+
+
+def test_below_target_run_does_not_mix_scan_snapshots(db, world):
+    org = world["org"]
+    first = _scan(db, org, 60, age_hours=3)
+    latest = _scan(db, org, 65, age_hours=1)
+    tenant_id = org.tenant_id
+    conn = db.connection()
+
+    # Simulate two scans becoming visible together just after the first read:
+    # a backdated recovery and a new low. Only the next lookup should see them.
+    def add_scans(connection, cursor, statement, parameters, context, executemany):
+        connection.execute(ScanResult.__table__.insert(), [
+            dict(owner="acme-ts", tenant_id=tenant_id, score=score, total_checks=1, failed_checks=1,
+                 checks_json="[]", created_at=NOW - timedelta(hours=hours))
+            for score, hours in [(90, 2), (55, 0)]
+        ])
+
+    event.listen(conn, "after_cursor_execute", add_scans, once=True)
+    try:
+        end, start = _below_target_run(db, "acme-ts", tenant_id, 85)
+    finally:
+        event.remove(conn, "after_cursor_execute", add_scans)
+    assert (end.id, start.id) == (latest, first)
+    end, start = _below_target_run(db, "acme-ts", tenant_id, 85)
+    assert (end.score, start.id) == (55, latest)
 
 
 @pytest.mark.parametrize("recovered", [False, True])
