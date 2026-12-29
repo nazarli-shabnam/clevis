@@ -63,7 +63,7 @@ describe("ClevisMembersCard", () => {
   it("labels an editable token-sourced membership", async () => {
     listMock.mockResolvedValue([contractor({ source: "pat" })])
     renderCard()
-    expect(await screen.findByText("Connected with a token")).toBeInTheDocument()
+    expect(await screen.findByText("Connected with a token", { ignore: "option" })).toBeInTheDocument()
   })
 
   it("exports the access review CSV and saves it under the server's file name", async () => {

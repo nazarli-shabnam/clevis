@@ -134,6 +134,14 @@ describe("GithubLinkField", () => {
     await waitFor(() => expect(linkMock).toHaveBeenCalledWith("hunter2hunter2", "123456"))
   })
 
+  it("cannot be cancelled while a request that will redirect is pending", async () => {
+    meMock.mockResolvedValue({ id: 1, github_login: null })
+    linkMock.mockReturnValue(new Promise(() => {}))
+    renderField()
+    await startLinking()
+    await waitFor(() => expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled())
+  })
+
   it("closes the link form and forgets the password when cancelled", async () => {
     meMock.mockResolvedValue({ id: 1, github_login: null })
     renderField()

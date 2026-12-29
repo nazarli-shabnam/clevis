@@ -12,14 +12,22 @@ import { downloadBlob } from "@/lib/download"
 import { useAuth } from "@/lib/auth-context"
 import {
   filterMembers,
+  memberAccessKind,
   NO_MEMBER_ACCESS_FILTERS,
   type MemberAccessFilters,
+  type MemberAccessKind,
   type MemberRoleFilter,
   type MemberSourceFilter,
 } from "@/lib/member-access-filter"
 import type { OrgMembership } from "@/lib/api/types"
 
 type Role = "member" | "admin"
+
+const ACCESS_KIND_LABELS: Record<MemberAccessKind, string> = {
+  invite: "Invited",
+  pat: "Connected with a token",
+  github: "Managed by GitHub",
+}
 
 /** Who has Clevis access to the org. Members that mirror GitHub are read-only (the next GitHub sync would
  * undo a manual change); invite-sourced ones, e.g. contractors, can be re-roled or removed by an org admin. */
@@ -137,9 +145,9 @@ export function ClevisMembersCard({ orgLogin }: { orgLogin: string }) {
             className="text-xs card text-muted-foreground px-2 py-1 focus:outline-none focus:ring-1 focus:ring-ring"
           >
             <option value="all">All sources</option>
-            <option value="invite">Invited</option>
-            <option value="pat">Connected with a token</option>
-            <option value="github">Managed by GitHub</option>
+            {Object.entries(ACCESS_KIND_LABELS).map(([value, label]) => (
+              <option key={value} value={value}>{label}</option>
+            ))}
           </select>
           <span className="text-xs text-muted-foreground">{visible.length} of {query.data.length}</span>
         </div>
@@ -154,7 +162,7 @@ export function ClevisMembersCard({ orgLogin }: { orgLogin: string }) {
                   {m.name ?? m.email}
                   {m.github_login && <span className="ml-2 font-mono font-normal text-muted-foreground">@{m.github_login}</span>}
                 </p>
-                <p className="text-muted-foreground truncate">{m.name ? `${m.email} · ` : ""}{m.source === "invite" ? "Invited" : m.editable ? "Connected with a token" : "Managed by GitHub"}</p>
+                <p className="text-muted-foreground truncate">{m.name ? `${m.email} · ` : ""}{ACCESS_KIND_LABELS[memberAccessKind(m)]}</p>
               </div>
               {m.editable ? (
                 <div className="flex shrink-0 items-center gap-2">
