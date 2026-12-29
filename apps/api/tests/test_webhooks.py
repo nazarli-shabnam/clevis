@@ -1408,3 +1408,30 @@ def test_stored_alerts_follow_a_repository_and_an_org_rename(db, webhook_client,
     org_repo.get_or_create(db, github_login="newco", github_org_id=5)
     assert stored() == [("newco/api", 2), ("newco/service", 1), ("newco/service", 2)]
 
+
+def test_a_rename_moves_one_of_two_casings_and_expires_the_sync_record(db, webhook_client):
+    from datetime import datetime, timedelta, timezone
+
+    from src.core.db import SecurityAlert, SecurityAlertSync
+    from src.repositories import repo_move_repo
+
+    org, _ = _tenant_with_repo_rows(db)
+    tenant_id = org.tenant_id
+    db.execute(text(f"SET LOCAL app.tenant_id = {int(tenant_id)}"))
+    now = datetime.now(timezone.utc)
+    for repo in ("acme/api", "acme/API"):
+        db.add(SecurityAlert(
+            tenant_id=tenant_id, repo=repo, kind="dependabot", number=1, state="open", created_at=now, updated_at=now,
+        ))
+    db.add(SecurityAlertSync(tenant_id=tenant_id, repo="acme/api", kind="dependabot"))
+    db.commit()
+
+    assert _post(webhook_client, "repository", _repo_event("renamed", name="service", old_name="api", repo_id=11)).status_code == 200
+
+    db.execute(text(f"SET LOCAL app.tenant_id = {int(tenant_id)}"))
+    repos = sorted(a.repo.lower() for a in db.query(SecurityAlert).populate_existing())
+    assert repos == ["acme/api", "acme/service"]
+    assert db.query(SecurityAlertSync).populate_existing().one().synced_at < now - timedelta(days=30)
+    before = now - timedelta(minutes=1)
+    assert repo_move_repo.current_name(db, tenant_id, "Acme/API", before) == "acme/service"
+    assert [old for old, _ in repo_move_repo.former_names(db, tenant_id, ["acme/Service"])] == ["acme/api"]

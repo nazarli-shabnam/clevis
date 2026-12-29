@@ -24,6 +24,7 @@ from src.core.auth import UserOut, require_auth
 from src.core.db import ApiToken, AuditLog, NotificationDestination, CheckWaiver, Job, SavedToken, ScanResult, SecurityAlert, WaiverRequest, get_db
 from src.core.rbac import OrgContext, require_org_role
 from src.repositories import (
+    repo_move_repo,
     api_token_repo,
     installation_repo,
     notification_dismissal_repo,
@@ -674,7 +675,15 @@ def get_notifications(
         raw += _failed_job_items(db, org_login, tenant_id, since, per_source, cursor)
     public_filters = [AuditLog.tenant_id == tenant_id, AuditLog.action == "repository.made_public", AuditLog.created_at >= since]
     if snoozed_repos:
-        public_filters.append(func.lower(AuditLog.target).notin_([repo.lower() for repo in snoozed_repos]))
+        # The audit row keeps the name of the day: match it by repo name alone (an org rename changes the owner),
+        # and by the names a snoozed repo had before it was renamed.
+        public_filters.append(
+            func.lower(func.split_part(AuditLog.target, "/", 2)).notin_([r.split("/")[-1].lower() for r in snoozed_repos])
+        )
+        public_filters += [
+            or_(func.lower(AuditLog.target) != old, AuditLog.created_at >= moved_at)
+            for old, moved_at in repo_move_repo.former_names(db, tenant_id, snoozed_repos)
+        ]
     if is_admin and "repo_made_public" not in muted:
         raw += _public_repo_items(db, org_login, public_filters, per_source, cursor)
     if is_admin and "permission_drift" not in muted:
