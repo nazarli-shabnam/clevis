@@ -1,7 +1,8 @@
 """In-app notification center for one org: what changed that a person opening Clevis should see.
 
 Nothing is stored per notification. The feed is derived on demand, tenant-scoped, from data Clevis
-already keeps: new critical Dependabot alerts (``security_alerts``), score drops between comparable
+already keeps: new critical Dependabot and code-scanning alerts (``security_alerts``; secret-scanning ones for
+org admins), score drops between comparable
 scans (``scan_results``), and, for org admins only, failed background jobs (``jobs``) and GitHub App
 permission drift (``github_installations``). The one piece of stored state is each user's "read up
 to" time (``notification_reads``) and the individual items they dismissed (``notification_dismissals``), so
@@ -60,7 +61,7 @@ _PER_SOURCE = 40
 _MAX_SCANS_IN_WINDOW = 1000
 # How many scans back the alert looks (scan_results_repo.recent_with_checks).
 _BASELINE_LOOKBACK = 10
-_ITEM_ID = re.compile(r"^(critical_alert|score_drop|job_failed|permission_drift|waiver_expired|waiver_expiring|waiver_request|below_target|sla_breach|api_token_expiring|saved_token_health|automation_failed|destination_paused|repo_made_public):[0-9]{1,18}$")
+_ITEM_ID = re.compile(r"^(critical_alert|score_drop|job_failed|permission_drift|waiver_expired|waiver_expiring|waiver_request|below_target|sla_breach|api_token_expiring|saved_token_health|automation_failed|destination_paused|repo_made_public|app_access):[0-9]{1,18}$")
 
 
 def _aware(value: datetime) -> datetime:
@@ -94,12 +95,15 @@ def _repo_not_snoozed(skip_repos: Sequence[str]) -> list:
     return [func.lower(SecurityAlert.repo).notin_([r.lower() for r in skip_repos])] if skip_repos else []
 
 
-def _critical_alert_filters(tenant_id: int, since: datetime, skip_repos: Sequence[str] = ()) -> list:
+def _critical_alert_filters(
+    tenant_id: int, since: datetime, skip_repos: Sequence[str] = (), secrets: bool = False
+) -> list:
+    """``secrets`` adds secret-scanning alerts, which carry no severity and are an org-admin read."""
+    critical = and_(SecurityAlert.kind.in_(dependabot_burndown.KINDS), SecurityAlert.severity == "critical")
     return [
         *_repo_not_snoozed(skip_repos),
         SecurityAlert.tenant_id == tenant_id,
-        SecurityAlert.kind.in_(dependabot_burndown.KINDS),
-        SecurityAlert.severity == "critical",
+        or_(critical, SecurityAlert.kind == "secret_scanning") if secrets else critical,
         SecurityAlert.state == "open",
         SecurityAlert.ingested_at >= since,
     ]
@@ -113,6 +117,8 @@ def _alert_detail(row) -> str:
     """One line on what the alert is. The worker stores GitHub's advisory under ``security_advisory`` for
     Dependabot and the rule under ``rule`` for code scanning (event_consumer._normalize_security_alert)."""
     details = row.details or {}
+    if row.kind == "secret_scanning":
+        return str(details.get("secret_type_display_name") or details.get("secret_type") or "")
     if row.kind == "code_scanning":
         return str((details.get("rule") or {}).get("description") or "")
     return str((details.get("security_advisory") or {}).get("summary") or "")
@@ -125,11 +131,17 @@ def _burndown_href(repo: str, kind: str) -> str:
 
 
 def _critical_alert_items(
-    db: Session, tenant_id: int, since: datetime, per_source: int, cursor: Cursor | None = None, skip_repos: Sequence[str] = ()
+    db: Session,
+    tenant_id: int,
+    since: datetime,
+    per_source: int,
+    cursor: Cursor | None = None,
+    skip_repos: Sequence[str] = (),
+    secrets: bool = False,
 ) -> list[dict]:
-    """New critical Dependabot and code-scanning alerts after the cursor, newest first."""
+    """New critical Dependabot and code-scanning (and, with ``secrets``, secret-scanning) alerts, newest first."""
     q = db.query(SecurityAlert).filter(
-        *_critical_alert_filters(tenant_id, since, skip_repos),
+        *_critical_alert_filters(tenant_id, since, skip_repos, secrets),
         *_after_cursor(SecurityAlert.ingested_at, SecurityAlert.id, "critical_alert", cursor),
     )
     rows = q.order_by(SecurityAlert.ingested_at.desc(), SecurityAlert.id.desc()).limit(per_source).all()
@@ -138,9 +150,18 @@ def _critical_alert_items(
             "id": f"critical_alert:{r.id}",
             "kind": "critical_alert",
             "at": r.ingested_at,
-            "title": f"New critical {dependabot_burndown.KIND_LABELS[r.kind]} alert in {r.repo}",
+            **(
+                {
+                    "title": f"New secret-scanning alert in {r.repo}",
+                    "href": f"/security?secrets={quote(r.repo, safe='')}",
+                }
+                if r.kind == "secret_scanning"
+                else {
+                    "title": f"New critical {dependabot_burndown.KIND_LABELS[r.kind]} alert in {r.repo}",
+                    "href": _burndown_href(r.repo, r.kind),
+                }
+            ),
             "detail": _alert_detail(r),
-            "href": _burndown_href(r.repo, r.kind),
         }
         for r in rows
     ]
@@ -300,6 +321,56 @@ def _permission_drift_items(db: Session, ctx: OrgContext, org_login: str, since:
     ]
 
 
+_APP_ACCESS_ACTIONS = ("installation.suspended", "installation.unsuspended", "installation.deleted")
+
+
+def _app_access_items(db: Session, ctx: OrgContext, org_login: str, since: datetime) -> list[dict]:
+    """The App is suspended (stands until unsuspended), or was uninstalled within the window and nothing has been
+    connected since. Keyed by the audit row of that change."""
+    row = (
+        db.query(AuditLog)
+        .filter(AuditLog.tenant_id == ctx.org.tenant_id, AuditLog.action.in_(_APP_ACCESS_ACTIONS))
+        .order_by(AuditLog.id.desc())
+        .first()
+    )
+    if row is None or row.action == "installation.unsuspended":
+        return []
+    installs = installation_repo.list_for_org(db, org_id=ctx.org.id)
+    if row.action == "installation.suspended":
+        if not any(i.suspended_at for i in installs):
+            return []
+        title = "The GitHub App is suspended"
+    else:
+        if installs or _aware(row.created_at) < since:
+            return []
+        # Reconnected, or deliberately disconnected, since that uninstall: nothing left to tell.
+        # The disconnect route and the uninstall webhook write their rows in either order, so a deliberate
+        # disconnect is matched by installation id, not by which row came later.
+        later = db.query(AuditLog.id).filter(
+            AuditLog.tenant_id == ctx.org.tenant_id,
+            or_(
+                and_(AuditLog.action == "installation.connected", AuditLog.id > row.id),
+                and_(
+                    AuditLog.action == "installation.disconnected",
+                    or_(AuditLog.id > row.id, AuditLog.payload.like(f'%"installation_id": {int(row.target)},%')),
+                ),
+            ),
+        )
+        if later.first() is not None:
+            return []
+        title = "The GitHub App was uninstalled"
+    return [
+        {
+            "id": f"app_access:{row.id}",
+            "kind": "app_access",
+            "at": _aware(row.created_at),
+            "title": title,
+            "detail": "Scans, automations and backfills that need it have stopped.",
+            "href": "/settings",
+        }
+    ]
+
+
 def _waiver_expired_items(db: Session, org_login: str, tenant_id: int, since: datetime) -> list[dict]:
     """Waivers that lapsed inside the window: the check counts toward the score again from the next scan."""
     now = datetime.now(timezone.utc)
@@ -314,7 +385,7 @@ def _waiver_expired_items(db: Session, org_login: str, tenant_id: int, since: da
             "href": f"/settings/org/{quote(org_login, safe='')}/members?waiver={w.id}",
         }
         for w in waiver_repo.list_for_tenant(db, tenant_id)
-        if since <= _aware(w.expires_at) <= now
+        if w.revoked_at is None and since <= _aware(w.expires_at) <= now
     ]
 
 
@@ -687,7 +758,7 @@ def get_notifications(
 
     raw: list[dict] = []
     if "critical_alert" not in muted:
-        raw += _critical_alert_items(db, tenant_id, since, per_source, cursor, snoozed_repos)
+        raw += _critical_alert_items(db, tenant_id, since, per_source, cursor, snoozed_repos, secrets=is_admin)
     if "score_drop" not in muted:
         raw += _score_drop_items(db, org_login, tenant_id, since, per_source, cursor)
     if is_admin and "job_failed" not in muted:
@@ -707,6 +778,8 @@ def get_notifications(
         raw += _public_repo_items(db, org_login, public_filters, per_source, cursor)
     if is_admin and "permission_drift" not in muted:
         raw += _permission_drift_items(db, ctx, org_login, since)
+    if is_admin and "app_access" not in muted:
+        raw += _app_access_items(db, ctx, org_login, since)
     if is_admin and "waiver_expired" not in muted:
         raw += _waiver_expired_items(db, org_login, tenant_id, since)
     if is_admin and "waiver_expiring" not in muted:
@@ -748,7 +821,7 @@ def get_notifications(
         # A later page lists older items only; the unread badge is the first page's job.
         return NotificationFeed(org=org_login, unread_count=0, items=items[:limit], last_read_at=last_read)
     if "critical_alert" not in muted:
-        unread_count += _unread_beyond_limit(db, _critical_alert_filters(tenant_id, since, snoozed_repos), SecurityAlert.ingested_at, last_read, items, "critical_alert", dismissed)
+        unread_count += _unread_beyond_limit(db, _critical_alert_filters(tenant_id, since, snoozed_repos, is_admin), SecurityAlert.ingested_at, last_read, items, "critical_alert", dismissed)
     if is_admin and "job_failed" not in muted:
         unread_count += _unread_beyond_limit(db, _failed_job_filters(tenant_id, since), Job.updated_at, last_read, items, "job_failed", dismissed)
     if is_admin and "repo_made_public" not in muted:
@@ -840,8 +913,11 @@ def _item_exists(db: Session, ctx: OrgContext, org_login: str, kind: str, row_id
         return False
     tenant_id = ctx.org.tenant_id
     is_admin = ctx.membership.role == "admin"
-    if kind == "critical_alert":
-        model = SecurityAlert
+    if kind == "critical_alert":  # shown to members, except the secret-scanning ones (an admin read)
+        readable = [] if is_admin else [SecurityAlert.kind != "secret_scanning"]
+        return db.query(SecurityAlert.id).filter(
+            SecurityAlert.id == row_id, SecurityAlert.tenant_id == tenant_id, *readable
+        ).first() is not None
     elif kind == "score_drop":
         model = ScanResult
     elif kind == "sla_breach":  # shown to every member; the feed only builds these from SLA-tracked alert kinds
@@ -861,6 +937,10 @@ def _item_exists(db: Session, ctx: OrgContext, org_login: str, kind: str, row_id
     elif kind == "repo_made_public":
         return db.query(AuditLog.id).filter(
             AuditLog.id == row_id, AuditLog.tenant_id == tenant_id, AuditLog.action == "repository.made_public",
+        ).first() is not None
+    elif kind == "app_access":
+        return db.query(AuditLog.id).filter(
+            AuditLog.id == row_id, AuditLog.tenant_id == tenant_id, AuditLog.action.in_(_APP_ACCESS_ACTIONS),
         ).first() is not None
     elif kind == "permission_drift":
         install = installation_repo.get_for_org(db, org_id=ctx.org.id, account_login=org_login)
