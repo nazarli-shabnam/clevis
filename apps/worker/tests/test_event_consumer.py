@@ -586,7 +586,6 @@ _ALERT_PAYLOADS = [
             "sender": {"login": "octocat"},
             "alert": {
                 "number": 1,
-                "state": "open",
                 "secret_type": "github_personal_access_token",
                 "secret_type_display_name": "GitHub Personal Access Token",
                 "created_at": "2026-08-20T12:00:00Z",
@@ -2104,7 +2103,6 @@ def test_normalize_security_alert_secret_scanning_keeps_details_and_no_severity(
         "action": "resolved",
         "alert": {
             "number": 7,
-            "state": "resolved",
             "secret_type": "github_personal_access_token",
             "secret_type_display_name": "GitHub Personal Access Token",
             "resolution": "revoked",
@@ -2133,6 +2131,23 @@ def test_normalize_security_alert_secret_scanning_keeps_details_and_no_severity(
         "created_at": datetime(2026, 8, 19, 10, 0, tzinfo=timezone.utc),
         "updated_at": datetime(2026, 8, 20, 11, 0, tzinfo=timezone.utc),
     }
+
+
+@pytest.mark.parametrize(
+    "action,resolution,state",
+    [("created", None, "open"), ("resolved", "revoked", "resolved"), ("reopened", None, "open")],
+)
+def test_secret_scanning_state_is_derived_from_resolution(action, resolution, state):
+    # GitHub's secret_scanning_alert payload has no `state` field (#2059).
+    payload = {
+        "action": action,
+        "alert": {"number": 7, "resolution": resolution},
+        "repository": {"full_name": "acme/widgets"},
+    }
+
+    normalized = event_consumer._normalize_security_alert("secret_scanning_alert", payload, datetime.now(timezone.utc))
+
+    assert normalized["state"] == state
 
 
 def test_normalize_security_alert_dependabot_null_advisory_has_no_severity():

@@ -10,6 +10,7 @@ import type {
   ApiToken,
   ApiTokenCreated,
   ScanChanges,
+  AutomationName,
   AutomationSchedules,
   DigestPreview,
   DigestSettings,
@@ -1050,6 +1051,14 @@ export const api = {
       body: { pr_nudges?: boolean | null; dependabot_triage?: boolean | null; stale_cache_clear?: boolean | null },
     ) =>
       put<AutomationSchedules>(`/orgs/${encodeURIComponent(orgLogin)}/automation-schedules`, body),
+    setAutomationPattern: (
+      orgLogin: string,
+      body: { automation: AutomationName; pattern: string; enabled: boolean; idle_days?: number },
+    ) => put<AutomationSchedules>(`/orgs/${encodeURIComponent(orgLogin)}/automation-patterns`, body),
+    removeAutomationExclusion: (orgLogin: string, owner: string, repo: string, automation: AutomationName) =>
+      del(
+        `/orgs/${encodeURIComponent(orgLogin)}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/automation/${automation}/exclusion`,
+      ),
     previewStaleCache: (orgLogin: string, owner: string, repo: string, idleDays: number) =>
       get<{ count: number; bytes: number; capped: boolean; can_delete: boolean }>(
         `/orgs/${encodeURIComponent(orgLogin)}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/automation/stale-cache-clear/preview?idle_days=${idleDays}`,

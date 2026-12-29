@@ -16,6 +16,7 @@ def insert(
     checks: list[dict],
     tenant_id: int | None = None,
     scanned_by_user_id: int | None = None,
+    excluded_repos: list[str] | None = None,
 ) -> None:
     # scan_results RLS WITH CHECK is strict equality on app.tenant_id, which personal routes never
     # set. SET LOCAL to the value being written is safe (see audit_repo.write).
@@ -28,6 +29,7 @@ def insert(
             total_checks=total_checks,
             failed_checks=failed_checks,
             checks_json=json.dumps(checks),
+            excluded_repos=excluded_repos,
             tenant_id=tenant_id,
             scanned_by_user_id=scanned_by_user_id,
             # Stamped here, not by the column's now() default: that is the *transaction* start, and a
@@ -152,6 +154,7 @@ def _with_checks(row: ScanResult) -> dict:
         "scanned_at": row.created_at.isoformat() if row.created_at else None,
         "checks": _parse_checks(row.checks_json),
         "checks_parseable": _parse_checks_strict(row.checks_json) is not None,
+        "excluded_repos": row.excluded_repos,
     }
 
 
@@ -246,6 +249,7 @@ def list_for_export(
             "failed_checks": r.failed_checks,
             "created_at": r.created_at.isoformat() if r.created_at else None,
             "checks": _parse_checks(r.checks_json),
+            "excluded_repos": r.excluded_repos,
         }
         for r in rows
     ]

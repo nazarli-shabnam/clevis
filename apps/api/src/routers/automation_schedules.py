@@ -43,6 +43,19 @@ class AutomationSchedules(BaseModel):
     triage_repos: list[str]
     # Repositories whose idle Actions caches are cleared on the schedule, with each one's idle-days threshold.
     stale_cache_repos: dict[str, int]
+    # Name patterns (``owner/glob``) that opt matching repositories in, and the per-repo opt-outs that win over
+    # them, each keyed by automation. ``stale_cache_patterns`` gives the idle threshold of those patterns.
+    patterns: dict[str, list[str]]
+    excluded_repos: dict[str, list[str]]
+    stale_cache_patterns: dict[str, int]
+
+
+class AutomationPattern(BaseModel):
+    automation: Literal["pr_nudges", "dependabot_triage", "stale_cache_clear"]
+    # A repository name glob without the owner, e.g. "svc-*".
+    pattern: str = Field(min_length=1, max_length=100, pattern=r"^[A-Za-z0-9._*?-]*[*?][A-Za-z0-9._*?-]*$")
+    enabled: bool
+    idle_days: int = Field(default=stale_cache_clear.DEFAULT_IDLE_DAYS, ge=1, le=stale_cache_clear.MAX_IDLE_DAYS)
 
 
 class AutomationSchedulesUpdate(BaseModel):
@@ -86,16 +99,20 @@ def _setting(org, name: str) -> ScheduleSetting:
     return ScheduleSetting(enabled=override, effective=cadence is not None, cadence=cadence, instance_cadence=instance)
 
 
+def _rows(db: Session, tenant_id: int, feature: str, *, pattern: bool, enabled: bool) -> list:
+    return [
+        s
+        for s in automation_settings_repo.list_for_feature(db, tenant_id, feature)
+        if s.enabled == enabled and automation_settings_repo.is_pattern(s.repo) == pattern
+    ]
+
+
 def _enabled_repo_names(db: Session, tenant_id: int, feature: str) -> list[str]:
-    return sorted(s.repo for s in automation_settings_repo.list_for_feature(db, tenant_id, feature) if s.enabled)
+    return sorted(s.repo for s in _rows(db, tenant_id, feature, pattern=False, enabled=True))
 
 
-def _stale_cache_repos(db: Session, tenant_id: int) -> dict[str, int]:
-    return {
-        s.repo: int((s.extra or {}).get("idle_days", stale_cache_clear.DEFAULT_IDLE_DAYS))
-        for s in automation_settings_repo.list_for_feature(db, tenant_id, STALE_CACHE_FEATURE)
-        if s.enabled
-    }
+def _idle_days(rows: list) -> dict[str, int]:
+    return {s.repo: int((s.extra or {}).get("idle_days", stale_cache_clear.DEFAULT_IDLE_DAYS)) for s in rows}
 
 
 def _snapshot(db: Session, org) -> AutomationSchedules:
@@ -105,7 +122,16 @@ def _snapshot(db: Session, org) -> AutomationSchedules:
         stale_cache_clear=_setting(org, "stale_cache_clear"),
         pr_nudge_repos=_enabled_repo_names(db, org.tenant_id, PR_NUDGE_FEATURE),
         triage_repos=_enabled_repo_names(db, org.tenant_id, TRIAGE_FEATURE),
-        stale_cache_repos=_stale_cache_repos(db, org.tenant_id),
+        stale_cache_repos=_idle_days(_rows(db, org.tenant_id, STALE_CACHE_FEATURE, pattern=False, enabled=True)),
+        patterns={
+            name: sorted(s.repo for s in _rows(db, org.tenant_id, feature, pattern=True, enabled=True))
+            for name, (feature, _) in _BY_FIELD.items()
+        },
+        excluded_repos={
+            name: sorted(s.repo for s in _rows(db, org.tenant_id, feature, pattern=False, enabled=False))
+            for name, (feature, _) in _BY_FIELD.items()
+        },
+        stale_cache_patterns=_idle_days(_rows(db, org.tenant_id, STALE_CACHE_FEATURE, pattern=True, enabled=True)),
     )
 
 
@@ -136,6 +162,48 @@ def set_automation_schedules(
         )
     db.commit()
     return _snapshot(db, org)
+
+
+@router.put("/orgs/{org_login}/automation-patterns", response_model=AutomationSchedules)
+def set_automation_pattern(
+    body: AutomationPattern,
+    ctx: OrgContext = Depends(require_org_role(min_role="admin")),
+    user: UserOut = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
+    """Add or remove a name pattern that opts matching repositories, current and future, into an automation."""
+    org = ctx.org
+    name = _BY_FIELD[body.automation][0]
+    key = f"{org.github_login}/{body.pattern}".lower()
+    extra = {"idle_days": body.idle_days} if name == STALE_CACHE_FEATURE else None
+    automation_settings_repo.upsert(db, org.tenant_id, key, name, enabled=body.enabled, extra=extra)
+    audit_repo.write(
+        db, actor=user.email, action=f"{name}.pattern_saved", target=key,
+        payload={"enabled": body.enabled, **(extra or {})}, tenant_id=org.tenant_id,
+    )
+    return _snapshot(db, org)
+
+
+@router.delete(
+    "/orgs/{org_login}/repos/{owner}/{repo}/automation/{automation}/exclusion", response_model=AutomationSchedules
+)
+def delete_automation_exclusion(
+    owner: Owner,
+    repo: Repo,
+    automation: Literal["pr_nudges", "dependabot_triage", "stale_cache_clear"],
+    ctx: OrgContext = Depends(require_org_role(min_role="admin")),
+    user: UserOut = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
+    """Stop excluding a repository: without its own row it follows the name patterns again."""
+    assert_owner_matches_org(owner, ctx)
+    name = _BY_FIELD[automation][0]
+    key = f"{owner}/{repo}".lower()
+    if automation_settings_repo.delete_exclusion(db, ctx.org.tenant_id, key, name):
+        audit_repo.write(
+            db, actor=user.email, action=f"{name}.exclusion_removed", target=key, payload={}, tenant_id=ctx.org.tenant_id,
+        )
+    return _snapshot(db, ctx.org)
 
 
 @router.put("/orgs/{org_login}/repos/{owner}/{repo}/automation/pr-nudge", response_model=PrNudgeRepoSetting)

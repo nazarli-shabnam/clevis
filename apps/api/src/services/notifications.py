@@ -46,6 +46,7 @@ EVENT_STALE_PR_SUMMARY = "stale_pr_summary"
 EVENT_AUTOMATION_FAILED = "automation_failed"
 EVENT_SLA_BREACH = "sla_breach"
 EVENT_REPO_MADE_PUBLIC = "repo_made_public"
+EVENT_APP_ACCESS_LOST = "app_access_lost"
 EVENT_MEMBERSHIP_CHANGED = "membership_changed"
 EVENTS = (
     EVENT_SCORE_DROP,
@@ -58,6 +59,7 @@ EVENTS = (
     EVENT_SLA_BREACH,
     EVENT_MEMBERSHIP_CHANGED,
     EVENT_REPO_MADE_PUBLIC,
+    EVENT_APP_ACCESS_LOST,
 )
 _TIMEOUT_SECONDS = 5
 # httpx's timeout bounds each socket operation, not the whole request: an endpoint that drips its response
@@ -257,6 +259,7 @@ _EMAIL_SUBJECTS = {
     "automation_failed": "Clevis: automation failed for {org}",
     "sla_breach": "Clevis: Dependabot SLA breached for {org}",
     "repo_made_public": "Clevis: repository made public in {org}",
+    "app_access_lost": "Clevis: GitHub App access lost for {org}",
     "membership_changed": "Clevis: membership changes in {org}",
     "test": "Clevis: test message for {org}",
 }
@@ -666,6 +669,22 @@ def notify_new_critical_alerts(
     )
 
 
+def notify_app_access_lost(db: Session, tenant_id: int, org_login: str, what: str, sender: str) -> None:
+    """``what`` is "suspended" or "uninstalled"."""
+    after = "until it is unsuspended on GitHub" if what == "suspended" else "until it is installed and connected again"
+
+    def render(safe) -> str:
+        return (
+            f"Clevis: the GitHub App for {safe(org_login)} was {what} by {safe(sender)}. "
+            f"Scans, automations and backfills that need it stop {after}."
+        )
+
+    _notify_event(
+        db, tenant_id, org_login, EVENT_APP_ACCESS_LOST, render(_chat_safe),
+        {"org": org_login, "what": what, "actor": sender}, actor="system:app_access", plain_text=render(_plain_safe),
+    )
+
+
 def notify_repo_made_public(db: Session, tenant_id: int, org_login: str, repo: str, sender: str) -> None:
     _notify_event(
         db, tenant_id, org_login, EVENT_REPO_MADE_PUBLIC,
@@ -680,7 +699,7 @@ def notify_membership_changes(
     db: Session, tenant_id: int, org_login: str, changes: list[dict], *, actor: str = "system"
 ) -> None:
     """``changes`` is a list of ``{"subject", "by", "detail", "action", ...}`` dicts, one per removed, demoted,
-    GitHub-revoked or refused-last-admin membership change since the last sweep tick."""
+    GitHub-revoked or refused-last-admin membership change since the last sweep tick, or one accepted invitation."""
     if not changes:
         return
 
@@ -696,7 +715,12 @@ def notify_membership_changes(
         return f" [{', '.join(bits)}]" if bits else ""
 
     def render(safe) -> str:
-        shown = "; ".join(f"{safe(c['subject'])} {c['detail']} (by {safe(c['by'])}){context(c, safe)}" for c in changes[:5])
+        def line(c: dict) -> str:
+            if c.get("action") == "invitation.accept":  # the member is the actor, and the role is the news
+                return f"{safe(c['subject'])} {c['detail']} and joined as {safe(str(c.get('role', 'member')))}"
+            return f"{safe(c['subject'])} {c['detail']} (by {safe(c['by'])}){context(c, safe)}"
+
+        shown = "; ".join(line(c) for c in changes[:5])
         more = f" and {len(changes) - 5} more" if len(changes) > 5 else ""
         return f"Clevis: {len(changes)} membership change{'s' if len(changes) != 1 else ''} in {org_login}: {shown}{more}."
 

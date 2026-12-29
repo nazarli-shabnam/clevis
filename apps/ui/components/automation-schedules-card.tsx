@@ -3,6 +3,7 @@
 import { useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { CircleNotch } from "@phosphor-icons/react"
+import { AutomationPatterns } from "@/components/automation-patterns"
 import { formatBytes } from "@/lib/format"
 import { api } from "@/lib/api/client"
 import { Button } from "@/components/ui/button"
@@ -156,7 +157,7 @@ export function AutomationSchedulesCard({ orgLogin }: { orgLogin: string }) {
           <div className="flex flex-col gap-1.5">
             <span className="text-xs font-medium text-foreground">Repositories with stale-PR nudges</span>
             {data.pr_nudge_repos.length === 0 ? (
-              <p className="text-xs text-muted-foreground">None yet: a scheduled run does nothing until a repository is added.</p>
+              <p className="text-xs text-muted-foreground">None added by name: a scheduled run does nothing until a repository or a name pattern is added.</p>
             ) : (
               <ul className="flex flex-col gap-1">
                 {data.pr_nudge_repos.map((repo) => (
@@ -204,7 +205,7 @@ export function AutomationSchedulesCard({ orgLogin }: { orgLogin: string }) {
           <div className="flex flex-col gap-1.5">
             <span className="text-xs font-medium text-foreground">Repositories with Dependabot triage</span>
             {data.triage_repos.length === 0 ? (
-              <p className="text-xs text-muted-foreground">None yet: a scheduled run does nothing until a repository is added.</p>
+              <p className="text-xs text-muted-foreground">None added by name: a scheduled run does nothing until a repository or a name pattern is added.</p>
             ) : (
               <ul className="flex flex-col gap-1">
                 {data.triage_repos.map((repo) => (
@@ -255,7 +256,7 @@ export function AutomationSchedulesCard({ orgLogin }: { orgLogin: string }) {
           <div className="flex flex-col gap-1.5">
             <span className="text-xs font-medium text-foreground">Repositories with idle-cache clearing</span>
             {Object.keys(data.stale_cache_repos).length === 0 ? (
-              <p className="text-xs text-muted-foreground">None yet: a scheduled run does nothing until a repository is added.</p>
+              <p className="text-xs text-muted-foreground">None added by name: a scheduled run does nothing until a repository or a name pattern is added.</p>
             ) : (
               <ul className="flex flex-col gap-1">
                 {Object.entries(data.stale_cache_repos).map(([repo, idleDays]) => (
@@ -330,6 +331,7 @@ export function AutomationSchedulesCard({ orgLogin }: { orgLogin: string }) {
               </p>
             )}
           </div>
+          <AutomationPatterns orgLogin={orgLogin} data={data} queryKey={queryKey} />
           {[update, setRepo, setTriageRepo, setCacheRepo].map(
             (mutation, i) =>
               mutation.isError && (
