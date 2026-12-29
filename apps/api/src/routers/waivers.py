@@ -4,16 +4,17 @@ revoke and decide requests.
 Every change is audited. Creating or editing one does not rescan: the new score appears on the next
 scan, and the stored scan keeps the waivers that applied when it ran."""
 
+import logging
 from datetime import datetime, timezone
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 from sqlalchemy import text
 from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.orm import Session
 
 from src.core.auth import UserOut, require_auth
-from src.core.db import CheckWaiver, WaiverRequest, get_db
+from src.core.db import CheckWaiver, WaiverRequest, get_db, SessionLocal, set_session_tenant
 from src.core.path_params import RowId
 from src.core.rbac import OrgContext, require_org_role
 from src.repositories import audit_repo, waiver_repo, waiver_request_repo
@@ -26,9 +27,11 @@ from src.schemas.waiver import (
     WaiverRequestIn,
     WaiverRequestOut,
 )
+from src.services import notifications
 from src.services import waivers as waiver_service
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 def _aware(value: datetime) -> datetime:
@@ -208,6 +211,7 @@ def _request_payload(r: WaiverRequest) -> dict:
 @router.post("/orgs/{org_login}/waiver-requests", response_model=WaiverRequestOut, status_code=status.HTTP_201_CREATED)
 def request_waiver(
     body: WaiverRequestIn,
+    background: BackgroundTasks,
     ctx: OrgContext = Depends(require_org_role(min_role="member")),
     user: UserOut = Depends(require_auth),
     db: Session = Depends(get_db),
@@ -231,13 +235,29 @@ def request_waiver(
         requested_by=user.email,
         requested_by_user_id=user.id,
     )
+    payload = _request_payload(request)
+    org_login = ctx.org.github_login
     audit_repo.write(
-        db, actor=user.email, action="waiver.request", target=ctx.org.github_login,
-        payload=_request_payload(request), tenant_id=tenant_id, commit=False,
+        db, actor=user.email, action="waiver.request", target=org_login, payload=payload, tenant_id=tenant_id, commit=False,
     )
     db.commit()
     db.refresh(request)
+    # Sent after the response: a slow webhook or SMTP host must not make the member think the request failed and
+    # send it again.
+    background.add_task(_announce_request, tenant_id, org_login, payload, user.email)
     return request
+
+
+def _announce_request(tenant_id: int, org_login: str, payload: dict, actor: str) -> None:
+    """Own session: the request's one is not for use after the response."""
+    try:
+        with SessionLocal() as db:
+            set_session_tenant(db, tenant_id)
+            check_id = payload["check_id"]
+            title = next((c["title"] for c in waiver_service.waivable_checks() if c["id"] == check_id), check_id)
+            notifications.notify_waiver_requested(db, tenant_id, org_login, payload, title=title, actor=actor)
+    except Exception:
+        logger.exception("could not announce waiver request %s", payload["request_id"])
 
 
 @router.get("/orgs/{org_login}/waiver-requests", response_model=list[WaiverRequestOut])

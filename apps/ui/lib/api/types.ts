@@ -184,6 +184,7 @@ export type AlertEvent =
   | "score_drop"
   | "waiver_expired"
   | "waiver_expiring"
+  | "waiver_requested"
   | "new_critical_alert"
   | "stale_pr_summary"
   | "automation_failed"
