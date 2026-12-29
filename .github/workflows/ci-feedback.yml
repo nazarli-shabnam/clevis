@@ -1,0 +1,31 @@
+name: CI feedback
+
+on:
+  # Safe: only default-branch code runs; nothing from the pull request is checked out or executed.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
+    workflows: [CI, Security scanners, CodeQL Advanced]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  report:
+    if: github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read # the script, from the default branch
+      checks: read
+      pull-requests: write # comment on the pull request
+    concurrency:
+      group: ci-feedback-${{ github.event.workflow_run.head_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const ci = require("./.github/scripts/ci-feedback.js");
+            await ci.report({ github, context });

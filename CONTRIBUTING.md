@@ -262,6 +262,8 @@ Comment `taking this` (or say in your own words that you want the issue) and `gi
 
 ## Pull requests
 
+If a check fails, `github-actions[bot]` comments on your pull request with the failing checks and how to reproduce them.
+
 - Open a PR against the branch your maintainers use as the integration target (often `main`).
 - Keep changes focused; unrelated drive-by refactors make review harder.
 - Ensure all CI jobs pass (commits, UI, Python, Docker build + smoke-test, E2E).
