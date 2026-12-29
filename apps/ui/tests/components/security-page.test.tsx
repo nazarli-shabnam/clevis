@@ -1674,6 +1674,25 @@ describe("SecurityPage", () => {
     expect(securityMatrixMock).not.toHaveBeenCalled();
   });
 
+  it("keeps the linked repo selected after the matrix is run", async () => {
+    localStorage.setItem("active_scope", JSON.stringify({ kind: "org", login: "acme" }));
+    mockSearchParams = new URLSearchParams("secrets=acme%2Fapi");
+    securityMatrixMock.mockResolvedValue({
+      owner: "acme",
+      repos: [{
+        repo: "other", branch_protection: true, secret_scanning: true, dependabot_enabled: true,
+        dependabot_critical_count: 0, dependabot_high_count: 0, code_scanning: true, force_push_allowed: false,
+        score: 100, unknown_dimensions: [], alerts_source: "github",
+      }],
+      summary: { fully_compliant_count: 1, critical_risk_count: 0, secret_hits_count: 0, vuln_by_severity: { critical: 0, high: 0, medium: 0, low: 0 } },
+    });
+
+    renderPage();
+    fireEvent.click(screen.getByRole("button", { name: /run scan/i }));
+
+    await waitFor(() => expect(screen.getByRole("combobox", { name: "Repository" })).toHaveValue("api"));
+  });
+
   it("ignores a ?secrets= link for another org", async () => {
     localStorage.setItem("active_scope", JSON.stringify({ kind: "org", login: "acme" }));
     mockSearchParams = new URLSearchParams("secrets=globex%2Fapi");

@@ -869,8 +869,11 @@ def _item_exists(db: Session, ctx: OrgContext, org_login: str, kind: str, row_id
         return False
     tenant_id = ctx.org.tenant_id
     is_admin = ctx.membership.role == "admin"
-    if kind == "critical_alert":
-        model = SecurityAlert
+    if kind == "critical_alert":  # shown to members, except the secret-scanning ones (an admin read)
+        readable = [] if is_admin else [SecurityAlert.kind != "secret_scanning"]
+        return db.query(SecurityAlert.id).filter(
+            SecurityAlert.id == row_id, SecurityAlert.tenant_id == tenant_id, *readable
+        ).first() is not None
     elif kind == "score_drop":
         model = ScanResult
     elif kind == "sla_breach":  # shown to every member; the feed only builds these from SLA-tracked alert kinds

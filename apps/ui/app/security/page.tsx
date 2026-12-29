@@ -356,7 +356,7 @@ export default function SecurityPage() {
     mutationFn: (forOwner: string) => api.security.matrix(forOwner, token),
     onSuccess: (data, forOwner) => {
       if (forOwner !== currentOwner.current) return
-      setSelectedRepo(data.repos[0]?.repo ?? "")
+      setSelectedRepo(linked ? linkedRepo : (data.repos[0]?.repo ?? ""))
       setLastMatrix(data)
     },
   })
@@ -394,6 +394,10 @@ export default function SecurityPage() {
   // The selected repo belongs to the owner that was scanned, not whatever is in the input now.
   const scannedOwner = matrixMutation.data?.owner ?? (linked ? linkedOwner : "")
   const secretsRepo = matrixMutation.data ? selectedRepo : linked ? linkedRepo : ""
+  // A link followed while the matrix is already up picks that repo there.
+  useEffect(() => {
+    if (linked) setSelectedRepo(linkedRepo)
+  }, [linked, linkedRepo])
   const secretScanning = useQuery({
     queryKey: ["security.secret-scanning", scannedOwner, secretsRepo],
     queryFn: () => api.security.secretScanning(scannedOwner, secretsRepo, token),
@@ -498,6 +502,10 @@ export default function SecurityPage() {
             onChange={(e) => setSelectedRepo(e.target.value)}
             className="text-xs card text-muted-foreground px-2 py-1 focus:outline-none focus:ring-1 focus:ring-ring"
           >
+            {/* A linked repo past the matrix's cap is still the one shown below. */}
+            {selectedRepo && !matrixMutation.data.repos.some((r) => r.repo === selectedRepo) && (
+              <option value={selectedRepo}>{selectedRepo}</option>
+            )}
             {matrixMutation.data.repos.map((r) => <option key={r.repo} value={r.repo}>{r.repo}</option>)}
           </select>
         )}

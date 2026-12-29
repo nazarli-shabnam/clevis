@@ -162,6 +162,8 @@ def test_open_secret_alert_shows_to_org_admins_only_until_resolved_muted_or_snoo
 
     member = _client(db, world["users"]["member"]).get("/orgs/acme/notifications").json()
     assert (member["items"], member["unread_count"]) == ([], 0)
+    hidden = feed["items"][0]["id"]
+    assert _client(db, world["users"]["member"]).post(f"/orgs/acme/notifications/{hidden}/dismiss").status_code == 404
 
     db.execute(text("UPDATE security_alerts SET state = 'resolved' WHERE tenant_id = :t"), {"t": t})
     db.commit()
