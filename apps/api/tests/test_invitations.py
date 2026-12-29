@@ -930,6 +930,14 @@ def test_mine_is_empty_until_the_email_is_verified(db, acme_org):
     assert _client(db, unverified).get("/invitations/mine").json() == []
 
 
+def test_mine_hides_an_invitation_to_an_org_the_caller_already_belongs_to(db, acme_org):
+    invitation = _invite(db, acme_org, "bob@acme.com")
+    org_id = db.query(Invitation).filter(Invitation.id == invitation["id"]).one().org_id
+    org_membership_repo.get_or_create(db, org_id=org_id, user_id=acme_org["invitee"].id, role="member")
+
+    assert _client(db, acme_org["invitee"]).get("/invitations/mine").json() == []
+
+
 def test_mine_excludes_expired_revoked_and_accepted_invitations(db, acme_org):
     expired = _invite(db, acme_org, "bob@acme.com")
     db.query(Invitation).filter(Invitation.id == expired["id"]).update(
@@ -1053,6 +1061,25 @@ def test_an_invitation_dies_with_its_senders_admin_role(db, acme_org, left):
     resp = _client(db, acme_org["invitee"]).post(f"/invitations/{token}/accept")
     assert resp.status_code == 409 and "no longer an admin" in resp.json()["detail"]
     assert org_membership_repo.get(db, org_id, acme_org["invitee"].id) is None
+
+
+def test_an_invitation_is_unusable_while_its_sender_is_disabled(db, acme_org):
+    created = _client(db, acme_org["admin"]).post("/orgs/acme/invitations", json={"email": "new@acme.com"}).json()
+    sender = db.query(User).filter(User.id == acme_org["admin"].id).one()
+    assert [i.email for i in invitation_repo.list_usable_for_email(db, "new@acme.com")] == ["new@acme.com"]
+
+    sender.disabled_at = datetime.now(timezone.utc)
+    db.commit()
+    invitee = _make_user(db, "new@acme.com")
+    path = f"/invitations/{_token(created)}/accept"
+
+    assert invitation_repo.list_usable_for_email(db, "new@acme.com") == []  # nor does it open registration
+    assert _client(db, invitee).post(path).status_code == 409
+    assert org_membership_repo.get(db, acme_org["org"].id, invitee.id) is None
+
+    sender.disabled_at = None
+    db.commit()
+    assert _client(db, invitee).post(path).status_code == 200
 
 
 def test_a_reissued_link_belongs_to_the_admin_who_reissued_it(db, acme_org):

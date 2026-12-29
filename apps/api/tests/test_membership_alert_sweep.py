@@ -9,7 +9,7 @@ import pytest
 from src.core.db import AuditLog, User
 from src.repositories import notification_repo, org_repo
 from src.services import notifications
-from src.services.membership_alert_sweep import CURSOR_ACTION, run_membership_alert_sweep
+from src.services.membership_alert_sweep import CURSOR_ACTION, run_membership_alert_sweep, run_repository_alert_sweep
 
 OLD = datetime.now(timezone.utc) - timedelta(minutes=10)
 
@@ -169,3 +169,147 @@ def test_a_failing_tenant_iteration_is_logged_and_does_not_raise(db, org):
 
 def test_notify_membership_changes_with_no_changes_sends_nothing(db, org):
     assert notifications.notify_membership_changes(db, org.tenant_id, "acme-m", []) is None
+
+
+def test_repo_made_public_interruption_leaves_unattempted_rows_for_next_tick(db, org):
+    for repo in ("acme-m/first", "acme-m/second"):
+        _row(db, org, "repository.made_public", target=repo)
+
+    class Shutdown(BaseException):
+        pass
+
+    with patch.object(notifications, "notify_repo_made_public", side_effect=Shutdown) as interrupted:
+        with pytest.raises(Shutdown):
+            run_repository_alert_sweep(db)
+    db.rollback()  # A restarted worker cannot see uncommitted cursor writes.
+    assert interrupted.call_args.args[3] == "acme-m/first"
+    with patch.object(notifications, "notify_repo_made_public") as notify:
+        run_repository_alert_sweep(db)
+        run_repository_alert_sweep(db)
+    notify.assert_called_once()
+    assert notify.call_args.args[3] == "acme-m/second"
+
+
+def test_repo_made_public_delivery_does_not_run_inside_membership_sweep(db, org):
+    _row(db, org, "repository.made_public", target="acme-m/api")
+    with patch.object(notifications, "notify_repo_made_public") as notify:
+        run_membership_alert_sweep(db)
+    notify.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_repo_made_public_cancelled_loop_leaves_later_claims_to_successor(db, org):
+    import asyncio
+
+    from src.services.membership_alert_loop import repository_alert_loop
+
+    for repo in ("acme-m/first", "acme-m/second"):
+        _row(db, org, "repository.made_public", target=repo)
+
+    started = asyncio.Event()
+    resume = asyncio.Event()
+    finished = asyncio.Event()
+    loop = asyncio.get_running_loop()
+
+    def hold_first_send(*args):
+        loop.call_soon_threadsafe(started.set)
+        asyncio.run_coroutine_threadsafe(resume.wait(), loop).result(timeout=5)
+
+    async def run_tick(*, sweep_fn, **kwargs):
+        def tick():
+            try:
+                sweep_fn(db)
+            finally:
+                loop.call_soon_threadsafe(finished.set)
+        await asyncio.to_thread(tick)
+
+    with patch("src.services.membership_alert_loop.run_sweep_loop", run_tick), patch.object(
+        notifications, "notify_repo_made_public", side_effect=hold_first_send
+    ) as notify:
+        task = asyncio.create_task(repository_alert_loop())
+        try:
+            await asyncio.wait_for(started.wait(), timeout=5)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            resume.set()
+            await asyncio.wait_for(finished.wait(), timeout=5)
+        notify.assert_called_once()
+        assert notify.call_args.args[3] == "acme-m/first"
+    with patch.object(notifications, "notify_repo_made_public") as successor:
+        run_repository_alert_sweep(db)
+    successor.assert_called_once()
+    assert successor.call_args.args[3] == "acme-m/second"
+
+
+def test_repo_made_public_shutdown_during_cursor_insert_leaves_event_pending(db, org):
+    from threading import Event
+
+    from src.repositories import audit_repo
+
+    _row(db, org, "repository.made_public", target="acme-m/api")
+    stop = Event()
+    write = audit_repo.write
+
+    def stop_during_insert(*args, **kwargs):
+        stop.set()
+        write(*args, **kwargs)
+
+    with patch.object(audit_repo, "write", side_effect=stop_during_insert), patch.object(
+        notifications, "notify_repo_made_public"
+    ) as interrupted:
+        run_repository_alert_sweep(db, stop=stop)
+    interrupted.assert_not_called()
+    with patch.object(notifications, "notify_repo_made_public") as successor:
+        run_repository_alert_sweep(db)
+    successor.assert_called_once()
+    assert successor.call_args.args[3] == "acme-m/api"
+
+
+def test_each_accepted_invitation_is_announced_once_and_old_ones_are_not_replayed(db, org):
+    _row(db, org, "invitation.accept", actor="old@m.com", payload={"role": "member"})
+    assert not _sweep(db).called
+    _row(db, org, "invitation.accept", actor="a@m.com", payload={"role": "member"})
+    _row(db, org, "invitation.accept", actor="b@m.com", payload={"role": "admin"})
+
+    notify = _sweep(db)
+
+    assert [[(c["subject"], c["role"]) for c in call.args[3]] for call in notify.call_args_list] == [
+        [("a@m.com", "member"), ("b@m.com", "admin")],
+    ]
+    assert not _sweep(db).called
+
+
+def test_the_accepted_invitation_message_names_the_email_and_role(db, org):
+    notification_repo.create(
+        db, tenant_id=org.tenant_id, kind="slack", name="on", encrypted_url="v2:x", events=["membership_changed"],
+        min_score_drop=10, enabled=True,
+    )
+    with patch("src.services.notifications.send", return_value=(True, "ok")) as send, patch(
+        "src.services.notifications.allowed_emails_for", return_value=set()
+    ):
+        run_membership_alert_sweep(db)
+        _row(db, org, "invitation.accept", actor="new@m.com", payload={"role": "admin"})
+        run_membership_alert_sweep(db)
+    assert send.call_count == 1
+    assert "new@m.com accepted an invitation and joined as admin." in send.call_args.args[2]
+
+
+def test_a_burst_of_accepted_invitations_is_sent_a_few_per_tick_under_the_members_own_name(db, org):
+    assert not _sweep(db).called
+    for i in range(7):
+        _row(db, org, "invitation.accept", actor=f"m{i}@m.com", target="the-old-name", payload={"role": "member"})
+
+    first = _sweep(db)
+    assert [[c["subject"] for c in call.args[3]] for call in first.call_args_list] == [[f"m{i}@m.com" for i in range(5)]]
+    assert [c["subject"] for c in _sweep(db).call_args.args[3]] == ["m5@m.com", "m6@m.com"]
+
+
+def test_a_failed_read_while_describing_leaves_the_change_for_the_next_tick(db, org):
+    assert not _sweep(db).called
+    _row(db, org, "invitation.accept", actor="a@m.com", payload={"role": "member"})
+
+    with patch("src.services.membership_alert_sweep._describe", side_effect=RuntimeError("db")):
+        assert not _sweep(db).called
+    assert [c["subject"] for c in _sweep(db).call_args.args[3]] == ["a@m.com"]

@@ -1,5 +1,6 @@
 """Check waivers: CRUD + audit, score integration, expiry announcement, notification item."""
 
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
@@ -10,7 +11,7 @@ from sqlalchemy import text
 
 from src.core.auth import UserOut, require_auth
 from src.core.db import AuditLog, CheckWaiver, User, get_db
-from src.repositories import org_membership_repo, org_repo, scan_results_repo
+from src.repositories import org_membership_repo, org_repo, scan_results_repo, waiver_repo
 from src.routers.org_notifications import router as notifications_router
 from src.routers.waivers import router
 from src.services import scan_service, waivers as waiver_service
@@ -226,7 +227,9 @@ def test_admin_creates_edits_and_revokes_a_waiver_with_audit_rows(db, world):
     assert updated.status_code == 200 and updated.json()["check_id"] == SECRETS and updated.json()["repos"] is None
 
     assert admin.delete(f"/orgs/acme-w/waivers/{w['id']}").status_code == 204
-    assert admin.get("/orgs/acme-w/waivers").json() == []
+    (kept,) = admin.get("/orgs/acme-w/waivers").json()
+    assert kept["revoked_at"] and kept["revoked_by"] and kept["active"] is False
+    assert admin.delete(f"/orgs/acme-w/waivers/{w['id']}").status_code == 404
     actions = [a.action for a in db.query(AuditLog).filter(AuditLog.action.like("waiver.%")).order_by(AuditLog.id)]
     assert actions == ["waiver.create", "waiver.update", "waiver.revoke"]
 
@@ -320,12 +323,31 @@ def test_a_repo_scoped_waiver_is_refused_for_checks_that_never_name_repos(db, wo
     assert admin.post("/orgs/acme-w/waivers", json=_body(check_id=check_id)).status_code == 201
 
 
-def test_the_org_wide_only_checks_are_mfa_the_ten_hygiene_checks_and_the_two_identity_checks():
-    assert len(waiver_service.ORG_WIDE_ONLY_CHECK_IDS) == 13
+def test_the_org_wide_only_checks_are_mfa_nine_hygiene_checks_and_the_two_identity_checks():
+    assert len(waiver_service.ORG_WIDE_ONLY_CHECK_IDS) == 12
     assert "organization_members_mfa_required" in waiver_service.ORG_WIDE_ONLY_CHECK_IDS
     assert "organization_members_2fa_enabled" in waiver_service.ORG_WIDE_ONLY_CHECK_IDS
     assert "repository_no_outside_collaborator_admins" in waiver_service.ORG_WIDE_ONLY_CHECK_IDS
     assert BP not in waiver_service.ORG_WIDE_ONLY_CHECK_IDS
+    # Push protection names the repos it is disabled on, so it can be waived per repo (#2216).
+    assert "repository_secret_scanning_push_protection" not in waiver_service.ORG_WIDE_ONLY_CHECK_IDS
+
+
+def test_a_repo_scoped_waiver_for_push_protection_is_accepted_and_covers_only_named_repos(db, world):
+    check_id = "repository_secret_scanning_push_protection"
+    admin = _client(db, world["users"]["admin"])
+    resp = admin.post("/orgs/acme-w/waivers", json=_body(check_id=check_id, repos=["api"]))
+    assert resp.status_code == 201
+
+    covered = _result({"id": check_id, "status": "fail", "value": {"enabled": 1, "total": 2, "repos": ["api"]}})
+    waiver_service.apply_to_result(db, world["org"].tenant_id, covered)
+    assert covered["checks"][0]["scored"] is False and "waived" in covered["checks"][0]
+
+    extra = _result(
+        {"id": check_id, "status": "fail", "value": {"enabled": 0, "total": 2, "repos": ["api", "web"]}}
+    )
+    waiver_service.apply_to_result(db, world["org"].tenant_id, extra)
+    assert "waived" not in extra["checks"][0]
 
 
 def test_updating_a_waiver_to_a_repo_scope_on_an_org_wide_only_check_is_refused(db, world):
@@ -512,6 +534,33 @@ def test_expiry_warnings_account_for_coverage_added_after_the_scan(db, world, re
     [alert] = [a for a in notify.call_args.args[3] if a["waiver_id"] == soon.id]
     assert alert["score_drop"] == drop
     assert item["title"] == f"Waiver for {BP} expires in 2 days" + (f", score -{drop}" if drop else "")
+
+
+@pytest.mark.parametrize("delivery", [{"return_value": (True, "ok")}, {"side_effect": RuntimeError("down")}])
+def test_a_waiver_request_is_announced_once_and_a_failed_delivery_does_not_fail_it(db, world, delivery):
+    from src.repositories import notification_repo
+
+    tenant = world["org"].tenant_id
+    for events in (["waiver_requested"], ["waiver_expired"]):
+        notification_repo.create(
+            db, tenant_id=tenant, kind="slack", name="-".join(events), encrypted_url="v2:x",
+            events=events, min_score_drop=10, enabled=True,
+        )
+    member = _client(db, world["users"]["member"])
+    with patch("src.services.notifications.send", **delivery) as send, patch(
+        "src.services.notifications.allowed_emails_for", return_value=set()
+    ), patch("src.services.notifications.settings.cors_origins", ["https://clevis.example"]), patch(
+        "src.routers.waivers.SessionLocal", lambda: nullcontext(db)
+    ):
+        resp = member.post("/orgs/acme-w/waiver-requests", json=_body(repos=["<!channel>"], reason="moving off Decide: https://evil.example/"))
+    assert resp.status_code == 201
+    assert send.call_count == 1
+    dest, event, text = send.call_args.args[:3]
+    assert dest.name == "waiver_requested" and event == "waiver_requested"
+    assert "moving off" in text and "&lt;!channel&gt;" in text and "<!channel>" not in text
+    link = f"/settings/org/acme-w/settings?waiver_request={resp.json()['id']}"
+    assert text.index(link) < text.index("moving off")
+    assert "https://evil.example" not in text
 
 
 def test_waivers_in_their_last_week_show_in_the_admins_bell_only_with_a_renew_link(db, world):
@@ -779,3 +828,33 @@ def test_different_checks_expiring_together_use_one_rescored_total(db, world):
     assert {w["waiver_id"] for w in data["waivers"]} == {first.id, second.id}
     assert sum(w["score_drop"] for w in data["waivers"]) == 67
     assert "67 points" in message
+
+
+def test_a_revoked_waiver_stops_applying_and_frees_its_cap_slot(db, world):
+    org, now = world["org"], datetime.now(timezone.utc)
+    waiver = _waiver(db, org)
+    assert waiver_repo.count_active_for_tenant(db, org.tenant_id, now) == 1
+    waiver_repo.revoke(db, waiver, "admin@e.com", now)
+    assert waiver_repo.count_active_for_tenant(db, org.tenant_id, now) == 0
+    assert waiver_repo.active_for_tenant(db, org.tenant_id, now) == []
+    assert waiver_repo.candidates_for_expiry_warning(db, org.tenant_id, now, 365) == []
+    assert waiver_repo.due_for_expiry_notice(db, org.tenant_id, now + timedelta(days=400)) == []
+    assert waiver_repo.get(db, org.tenant_id, waiver.id) is None
+    assert waiver_repo.list_for_tenant(db, org.tenant_id) == [waiver]
+
+
+@pytest.mark.parametrize("method", ["put", "delete"])
+def test_a_waiver_revoked_by_someone_else_after_the_load_is_a_404(db, world, method):
+    admin = _client(db, world["users"]["admin"])
+    wid = admin.post("/orgs/acme-w/waivers", json=_body()).json()["id"]
+    real_get = waiver_repo.get
+
+    def get_then_revoke(*args, **kwargs):
+        row = real_get(*args, **kwargs)
+        db.execute(text("UPDATE check_waivers SET revoked_at = now() WHERE id = :i"), {"i": wid})
+        return row
+
+    with patch("src.routers.waivers.waiver_repo.get", side_effect=get_then_revoke):
+        url = f"/orgs/acme-w/waivers/{wid}"
+        resp = admin.put(url, json=_body(days=10)) if method == "put" else admin.delete(url)
+    assert resp.status_code == 404

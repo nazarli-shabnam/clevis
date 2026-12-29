@@ -1,11 +1,12 @@
 "use client"
 
 import { useState } from "react"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { CircleNotch, GithubLogo } from "@phosphor-icons/react"
 import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
+import { ME_QUERY_KEY, useMe } from "@/hooks/use-me"
 import { api } from "@/lib/api/client"
 import { useAuth } from "@/lib/auth-context"
 import { isHttpUrl } from "@/lib/safe-url"
@@ -25,16 +26,18 @@ export function githubLinkErrorMessage(code: string): string {
 }
 
 /**
- * Profile row that shows the GitHub account linked to this Clevis account, or starts linking one. A password
- * account needs a linked GitHub account to connect an organization or a personal installation. The API starts
- * the flow with the caller's own credentials and answers with GitHub's authorize URL, which this opens.
+* Profile row that shows the GitHub account linked to this Clevis account, or starts linking one. A password
+* account needs a linked GitHub account to connect an organization or a personal installation. The API starts
+* the flow with the caller's own credentials and answers with GitHub's authorize URL, which this opens.
  */
 export function GithubLinkField() {
   const { setSession } = useAuth()
   const queryClient = useQueryClient()
   const [confirming, setConfirming] = useState(false)
   const [password, setPassword] = useState("")
-  const me = useQuery({ queryKey: ["me"], queryFn: () => api.auth.me(), retry: false })
+  const [linking, setLinking] = useState(false)
+  const [code, setCode] = useState("")
+  const me = useMe({ retry: false })
   const unlink = useMutation({
     mutationFn: () => api.auth.unlinkGithub(password),
     onSuccess: (data) => {
@@ -42,14 +45,14 @@ export function GithubLinkField() {
       setSession(data.access_token, data.user, data.pending_invitations)
       setConfirming(false)
       setPassword("")
-      queryClient.invalidateQueries({ queryKey: ["me"] })
+      queryClient.invalidateQueries({ queryKey: ME_QUERY_KEY })
       queryClient.invalidateQueries({ queryKey: ["my-orgs"] })
       queryClient.invalidateQueries({ queryKey: ["auth.sessions"] })
     },
   })
   const link = useMutation({
     mutationFn: async () => {
-      const res = await api.auth.linkGithub()
+      const res = await api.auth.linkGithub(password, code.trim() || undefined)
       if (!isHttpUrl(res.url)) throw new Error("The server returned an invalid GitHub address.")
       return res
     },
@@ -114,19 +117,59 @@ export function GithubLinkField() {
         </>
       ) : (
         <>
-          <Button
-            type="button"
-            variant="outline"
-            className="w-fit"
-            disabled={link.isPending || link.isSuccess}
-            onClick={() => link.mutate()}
-          >
-            {link.isPending || link.isSuccess ? (
-              <><CircleNotch className="size-3.5 animate-spin" />Opening GitHub…</>
-            ) : (
-              <><GithubLogo className="size-3.5" />Link GitHub account</>
-            )}
-          </Button>
+          {me.data.has_password === false ? (
+            <FieldDescription>Set a password (see Password and email below) to be able to link GitHub.</FieldDescription>
+          ) : linking ? (
+            <form
+              className="flex flex-col gap-2"
+              onSubmit={(e) => {
+                e.preventDefault()
+                link.mutate()
+              }}
+            >
+              <FieldDescription>A linked GitHub account can sign in to Clevis, so confirm it is you.</FieldDescription>
+              <Input
+                type="password"
+                autoComplete="current-password"
+                aria-label="Password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                required
+              />
+              {me.data.mfa_enabled && (
+                <Input
+                  autoComplete="one-time-code"
+                  aria-label="Two-factor code"
+                  placeholder="Authenticator or recovery code"
+                  value={code}
+                  onChange={(e) => setCode(e.target.value)}
+                  required
+                />
+              )}
+              <div className="flex gap-2">
+                <Button type="submit" disabled={link.isPending || link.isSuccess || !password}>
+                  {link.isPending || link.isSuccess ? (
+                    <><CircleNotch className="size-3.5 animate-spin" />Opening GitHub…</>
+                  ) : (
+                    "Continue to GitHub"
+                  )}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  // Once sent, the redirect still happens, so Cancel could not keep its promise.
+                  disabled={link.isPending || link.isSuccess}
+                  onClick={() => { setLinking(false); setPassword(""); setCode(""); link.reset() }}
+                >
+                  Cancel
+                </Button>
+              </div>
+            </form>
+          ) : (
+            <Button type="button" variant="outline" className="w-fit" onClick={() => setLinking(true)}>
+              <GithubLogo className="size-3.5" />Link GitHub account
+            </Button>
+          )}
           <FieldDescription>
             Needed to connect an organization or a personal GitHub App installation. Your email and password stay
             as they are.

@@ -21,7 +21,7 @@ from checks.github_checks import (
     OrgMFARequired,
     SecretScanningEnabled,
 )
-from checks.hygiene_checks import HYGIENE_CHECKS
+from checks.hygiene_checks import HYGIENE_CHECKS, SecretScanningPushProtection
 from checks.identity_checks import MembersWithout2FA, OutsideCollaboratorsWithAdmin
 
 from src.core.db import CheckWaiver
@@ -41,10 +41,13 @@ def warning_stage(expires_at: datetime, now: datetime) -> int:
     remaining = expires_at - now
     return sum(remaining <= timedelta(days=days) for days in WARNING_DAYS)
 
-# Checks whose result never names the failing repos (org-level MFA; the hygiene checks only report counters),
-# so a repo-scoped waiver for one can never match and would silently do nothing: only org-wide ones are accepted.
+# Checks whose result never names the failing repos (org-level MFA; the hygiene checks only report counters,
+# except push protection, which names the repos it is disabled on), so a repo-scoped waiver for one can never
+# match and would silently do nothing: only org-wide ones are accepted.
 ORG_WIDE_ONLY_CHECK_IDS = frozenset(
-    cls.metadata.check_id for cls in (OrgMFARequired, *HYGIENE_CHECKS, MembersWithout2FA, OutsideCollaboratorsWithAdmin)
+    cls.metadata.check_id
+    for cls in (OrgMFARequired, *HYGIENE_CHECKS, MembersWithout2FA, OutsideCollaboratorsWithAdmin)
+    if cls is not SecretScanningPushProtection
 )
 
 # Every check an admin can waive, in the order the UI offers them.

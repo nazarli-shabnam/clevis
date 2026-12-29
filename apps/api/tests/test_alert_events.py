@@ -207,6 +207,27 @@ def test_announce_open_alerts_sends_the_open_critical_backlog_without_restamping
     assert db.query(AuditLog).filter(AuditLog.action == "notification.open_alerts_announced").count() == 1
 
 
+def test_announce_open_alerts_caps_the_backlog_and_reports_truncation(db, acme, monkeypatch):
+    monkeypatch.setattr("src.routers.notifications._MAX_ANNOUNCED_ALERTS", 2)
+    org = acme["org"]
+    for number in (1, 2, 3):
+        _alert(db, org, number)
+    _dest(db, org, events=("new_critical_alert",))
+
+    with patch("src.services.notifications.send", return_value=(True, "HTTP 200")) as send:
+        resp = _client(db, acme["admin"]).post("/orgs/acme/notification-destinations/announce-open-alerts")
+
+    assert resp.status_code == 200 and resp.json() == {"announced": 2, "truncated": True}
+    message = send.call_args.args[2]
+    assert "#1" in message and "#2" in message and "#3" not in message
+    db.execute(text(f"SET app.tenant_id = {int(org.tenant_id)}"))
+    stamps = db.execute(
+        text("SELECT count(*) FROM security_alerts WHERE tenant_id = :t AND alert_notified_at IS NOT NULL"),
+        {"t": org.tenant_id},
+    ).scalar_one()
+    assert stamps == 0
+
+
 def test_announce_open_alerts_is_admin_only_and_empty_sends_nothing(db, acme):
     assert _client(db, acme["member"]).post("/orgs/acme/notification-destinations/announce-open-alerts").status_code == 403
     _dest(db, acme["org"], events=("new_critical_alert",))
@@ -315,6 +336,57 @@ def test_an_unqualified_glob_matches_the_bare_name_of_an_owner_qualified_repo():
     assert not notifications.passes_filter(NotificationDestination(repo_glob="other/api-*"), item)
 
 
+@pytest.mark.parametrize(
+    ("pattern", "repo", "expected"),
+    [
+        ("! sandbox-*", "acme/sandbox-demo", False),
+        ("svc-*,! acme/svc-legacy", "acme/svc-legacy", False),
+        ("!sandbox-*", "acme/sandbox-demo", False),
+        ("!sandbox-*, !archived-*", "acme/new-service", True),
+        ("svc-*,!svc-legacy", "svc-legacy", False),
+        ("svc-*,!svc-legacy", "acme/svc-new", True),
+        ("svc-*,!svc-legacy", "acme/web", False),
+        (" !ACME/svc-legacy , svc-* ", "acme/SVC-legacy", False),
+        ("!acme/svc-legacy,svc-*", "other/svc-legacy", True),
+        ("svc-[!0-9]*", "svc-blue", True),
+        ("!", "acme/api", False),
+        (", ,", "acme/api", False),
+    ],
+)
+def test_repository_exclusions_take_precedence_in_any_order(pattern, repo, expected):
+    dest = NotificationDestination(repo_glob=pattern)
+    assert notifications.passes_filter(dest, {"repo": repo}) is expected
+
+
+def test_exclusions_rebuild_messages_per_destination_and_skip_empty_batches(db, acme):
+    org = acme["org"]
+    web = _dest(db, org, events=("new_critical_alert",), repo_glob="!api")
+    api = _dest(db, org, events=("new_critical_alert",), repo_glob="*,!web")
+    muted = _dest(db, org, events=("new_critical_alert",), repo_glob="!*")
+    sent = _sent(db, org)
+    assert [a["number"] for a in sent[web.id].args[3]["alerts"]] == [2]
+    assert "api" not in sent[web.id].args[2]
+    assert [a["number"] for a in sent[api.id].args[3]["alerts"]] == [1, 3]
+    assert "web" not in sent[api.id].args[2]
+    assert muted.id not in sent
+
+
+def test_sla_breaches_must_pass_both_the_severity_floor_and_repo_filter(db, acme):
+    org = acme["org"]
+    _dest(db, org, events=("sla_breach",), min_severity="high", repo_glob="!sandbox-*")
+    breaches = [
+        {"repo": "acme/sandbox-api", "number": 1, "severity": "critical", "sla_days": 7},
+        {"repo": "acme/api", "number": 2, "severity": "medium", "sla_days": 60},
+        {"repo": "acme/web", "number": 3, "severity": "high", "sla_days": 30},
+    ]
+    with patch("src.services.notifications.send", return_value=(True, "HTTP 200")) as send:
+        notifications.notify_sla_breaches(db, org.tenant_id, "acme", breaches)
+    assert send.call_args.args[3]["breaches"] == [breaches[2]]
+    message = send.call_args.args[2]
+    assert "acme/web #3" in message
+    assert "sandbox-api" not in message and "acme/api" not in message
+
+
 def test_sla_breaches_are_filtered_too(db, acme):
     org = acme["org"]
     dest = _dest(db, org, events=("sla_breach",), min_severity="critical")
@@ -325,6 +397,8 @@ def test_sla_breaches_are_filtered_too(db, acme):
     with patch("src.services.notifications.send", return_value=(True, "HTTP 200")) as send:
         notifications.notify_sla_breaches(db, org.tenant_id, "acme", breaches)
     assert [b["number"] for b in send.call_args.args[3]["breaches"]] == [1]
+    message = send.call_args.args[2]
+    assert "api #1" in message and "web #2" not in message
     assert dest.id == send.call_args.args[0].id
 
 
@@ -339,3 +413,28 @@ def test_filters_can_be_set_and_cleared_through_the_api(db, acme):
     cleared = client.patch(url, json={"min_severity": None, "repo_glob": "  "}).json()
     assert (cleared["min_severity"], cleared["repo_glob"]) == (None, None)
     assert client.patch(url, json={"min_severity": "urgent"}).status_code == 422
+
+
+def test_repo_made_public_is_selectable_and_filters_by_repo(db, acme):
+    from src.services.membership_alert_sweep import run_repository_alert_sweep
+
+    org = acme["org"]
+    event = "repo_made_public"
+    assert _create(_client(db, acme["admin"]), events=[event], repo_glob="docs").is_success
+    target = _dest(db, org, events=[event], repo_glob="API*", min_severity="critical")
+    _dest(db, org, events=[event], enabled=False)
+    _dest(db, org)
+    db.execute(text(f"SET app.tenant_id = {org.tenant_id}"))
+    db.add(AuditLog(tenant_id=org.tenant_id, action="repository.made_public", target="acme/api", actor="alice", payload="{}"))
+    db.commit()
+    with patch("src.services.notifications.send", return_value=(True, "HTTP 200")) as send:
+        run_repository_alert_sweep(db)
+        send.assert_not_called()
+        with patch("src.services.membership_alert_sweep._SETTLE_SECONDS", 0):
+            run_repository_alert_sweep(db)
+            run_repository_alert_sweep(db)
+    send.assert_called_once()
+    dest, name, message, data = send.call_args.args
+    assert (dest.id, name) == (target.id, event)
+    assert "acme/api" in message and "alice" in message
+    assert data["repo"] == "acme/api" and data["actor"] == "alice"

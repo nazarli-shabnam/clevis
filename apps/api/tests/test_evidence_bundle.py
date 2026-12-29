@@ -1,6 +1,7 @@
 """Compliance evidence bundle: contents, range, tenant scoping, caps, formula defence, audit."""
 
 import csv
+import hashlib
 import io
 import json
 import zipfile
@@ -91,7 +92,7 @@ def test_admin_downloads_a_zip_with_every_section_and_a_manifest(db, world):
     assert "clevis-evidence-acme-ev-" in resp.headers["content-disposition"]
     z, manifest = _bundle(resp)
     assert sorted(z.namelist()) == [
-        "audit_log.csv", "control_mapping.csv", "failed_checks.csv", "manifest.json", "members.csv",
+        "SHA256SUMS", "audit_log.csv", "control_mapping.csv", "failed_checks.csv", "manifest.json", "members.csv",
         "outside_collaborators.csv", "scan_history.csv", "waivers.csv",
     ]
     assert manifest["org"] == "acme-ev" and manifest["generated_by"] == "ev-admin@e.com"
@@ -128,6 +129,11 @@ def test_waiver_register_lists_every_waiver_even_ones_masking_nothing_or_expired
     waiver(acme, "repository_license_present", repos=None, expires=NOW + timedelta(days=10))  # masks no failing check
     waiver(acme, "repository_secret_scanning_enabled", repos=["api", "web"], expires=NOW - timedelta(days=2), reason="=cmd|' /C calc'!A0")
     waiver(other, "repository_license_present", repos=None, expires=NOW + timedelta(days=5))  # another org's
+    set_session_tenant(db, acme.tenant_id)
+    db.add(CheckWaiver(tenant_id=acme.tenant_id, check_id="organization_members_mfa_required", reason="r", owner="o",
+                       expires_at=NOW + timedelta(days=5), created_by="ev-admin@e.com", revoked_at=NOW,
+                       revoked_by="other-admin@e.com"))
+    db.flush()
     db.commit()
 
     # A range that excludes everything must not hide the register: it is the state as of the export.
@@ -135,13 +141,16 @@ def test_waiver_register_lists_every_waiver_even_ones_masking_nothing_or_expired
     z, manifest = _bundle(resp)
 
     rows = {r["check_id"]: r for r in _rows(z, "waivers.csv")}
-    assert set(rows) == {"repository_license_present", "repository_secret_scanning_enabled"}
+    assert set(rows) == {"repository_license_present", "repository_secret_scanning_enabled",
+                         "organization_members_mfa_required"}
+    revoked = rows["organization_members_mfa_required"]
+    assert (revoked["status"], revoked["revoked_by"]) == ("revoked", "other-admin@e.com") and revoked["revoked_at"]
     assert rows["repository_license_present"]["status"] == "active"
     assert rows["repository_license_present"]["repos"] == "whole organization"
     assert rows["repository_secret_scanning_enabled"]["status"] == "expired"
     assert rows["repository_secret_scanning_enabled"]["repos"] == "api; web"
     assert rows["repository_secret_scanning_enabled"]["reason"].startswith("'=")  # formula defence applies here too
-    assert manifest["files"]["waivers.csv"] == {"rows": 2, "truncated": False}
+    assert manifest["files"]["waivers.csv"] == {"rows": 3, "truncated": False}
 
 
 def test_range_limits_scans_and_audit_rows(db, world):
@@ -200,6 +209,44 @@ def test_the_export_is_audited_after_the_slice_is_taken(db, world):
     row = db.query(AuditLog).filter(AuditLog.action == "evidence.export").one()
     assert row.actor == "ev-admin@e.com" and row.tenant_id == world["acme"].tenant_id
     assert json.loads(row.payload)["rows"]["scan_history.csv"] == 0
+
+
+def test_hashes_cover_every_file_and_the_audit_row_pins_the_manifest(db, world):
+    acme = world["acme"]
+    _scan(db, acme, 50)
+    db.add(OrgMember(tenant_id=acme.tenant_id, login="zoë", avatar_url="", role="member", added_at=NOW))
+    db.commit()
+
+    z, manifest = _bundle(_client(db, world["users"]["admin"]).get("/orgs/acme-ev/evidence"))
+    actual = {n: hashlib.sha256(z.read(n)).hexdigest() for n in z.namelist()}
+
+    assert manifest["sha256"] == {n: h for n, h in actual.items() if n.endswith(".csv")}
+    assert set(manifest["sha256"]) == set(manifest["files"])
+    sums = dict(reversed(line.split("  ", 1)) for line in z.read("SHA256SUMS").decode().splitlines())
+    assert sums == {n: h for n, h in actual.items() if n != "SHA256SUMS"}
+
+    row = db.query(AuditLog).filter(AuditLog.action == "evidence.export").one()
+    payload = json.loads(row.payload)
+    assert payload["manifest_sha256"] == actual["manifest.json"]
+    assert row.actor == "ev-admin@e.com" and payload["range"] == manifest["range"]
+
+
+def test_a_csv_edited_together_with_sha256sums_is_caught_by_the_manifest_hashes(db, world):
+    z, manifest = _bundle(_client(db, world["users"]["admin"]).get("/orgs/acme-ev/evidence"))
+    files = {n: z.read(n) for n in z.namelist()}
+    original = hashlib.sha256(files["members.csv"]).hexdigest()
+    files["members.csv"] += b"mallory,admin,true,\r\n"
+    forged = hashlib.sha256(files["members.csv"]).hexdigest()
+    files["SHA256SUMS"] = files["SHA256SUMS"].replace(original.encode(), forged.encode())
+
+    # SHA256SUMS agrees with the edited CSV, and the untouched manifest still matches the audit row...
+    assert f"{forged}  members.csv" in files["SHA256SUMS"].decode().splitlines()
+    row = db.query(AuditLog).filter(AuditLog.action == "evidence.export").one()
+    assert hashlib.sha256(files["manifest.json"]).hexdigest() == json.loads(row.payload)["manifest_sha256"]
+    # ...so only the manifest's own map exposes the edit, and the notes must send auditors there.
+    assert manifest["sha256"]["members.csv"] != forged
+    note = next(n for n in manifest["notes"] if "manifest_sha256" in n)
+    assert "entry under sha256 here" in note and "SHA256SUMS is only a quick check for accidental corruption" in note
 
 
 def test_spreadsheet_formulas_in_cells_are_defanged(db, world):

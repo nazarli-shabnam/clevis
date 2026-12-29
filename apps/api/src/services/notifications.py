@@ -40,20 +40,26 @@ KINDS = ("slack", "teams", "generic", "email")
 EVENT_SCORE_DROP = "score_drop"
 EVENT_WAIVER_EXPIRED = "waiver_expired"
 EVENT_WAIVER_EXPIRING = "waiver_expiring"
+EVENT_WAIVER_REQUESTED = "waiver_requested"
 EVENT_NEW_CRITICAL_ALERT = "new_critical_alert"
 EVENT_STALE_PR_SUMMARY = "stale_pr_summary"
 EVENT_AUTOMATION_FAILED = "automation_failed"
 EVENT_SLA_BREACH = "sla_breach"
+EVENT_REPO_MADE_PUBLIC = "repo_made_public"
+EVENT_APP_ACCESS_LOST = "app_access_lost"
 EVENT_MEMBERSHIP_CHANGED = "membership_changed"
 EVENTS = (
     EVENT_SCORE_DROP,
     EVENT_WAIVER_EXPIRED,
     EVENT_WAIVER_EXPIRING,
+    EVENT_WAIVER_REQUESTED,
     EVENT_NEW_CRITICAL_ALERT,
     EVENT_STALE_PR_SUMMARY,
     EVENT_AUTOMATION_FAILED,
     EVENT_SLA_BREACH,
     EVENT_MEMBERSHIP_CHANGED,
+    EVENT_REPO_MADE_PUBLIC,
+    EVENT_APP_ACCESS_LOST,
 )
 _TIMEOUT_SECONDS = 5
 # httpx's timeout bounds each socket operation, not the whole request: an endpoint that drips its response
@@ -247,10 +253,13 @@ _EMAIL_SUBJECTS = {
     "score_drop": "Clevis: security score dropped for {org}",
     "waiver_expired": "Clevis: check waivers expired for {org}",
     "waiver_expiring": "Clevis: check waivers about to expire for {org}",
+    "waiver_requested": "Clevis: a check waiver was requested for {org}",
     "new_critical_alert": "Clevis: new critical alert for {org}",
     "stale_pr_summary": "Clevis: stale PR summary for {org}",
     "automation_failed": "Clevis: automation failed for {org}",
     "sla_breach": "Clevis: Dependabot SLA breached for {org}",
+    "repo_made_public": "Clevis: repository made public in {org}",
+    "app_access_lost": "Clevis: GitHub App access lost for {org}",
     "membership_changed": "Clevis: membership changes in {org}",
     "test": "Clevis: test message for {org}",
 }
@@ -474,9 +483,22 @@ def passes_filter(dest: NotificationDestination, item: dict) -> bool:
     if dest.repo_glob:
         repo = str(item.get("repo") or "").lower()
         short = repo.rsplit("/", 1)[-1]  # alerts carry "owner/name"; a pattern without "/" matches the bare name
-        globs = [g.strip().lower() for g in dest.repo_glob.split(",") if g.strip()]
-        if not any(fnmatch.fnmatchcase(repo if "/" in g else short, g) for g in globs):
+        includes, excludes = [], []
+        for raw in dest.repo_glob.split(","):
+            pattern = raw.strip().lower()
+            # A bare "!" must not turn a non-matching filter into a subscription to everything.
+            if pattern.startswith("!") and len(pattern) > 1:
+                excludes.append(pattern[1:].strip())
+            elif pattern:
+                includes.append(pattern)
+
+        def matches(pattern: str) -> bool:
+            return fnmatch.fnmatchcase(repo if "/" in pattern else short, pattern)
+
+        if any(matches(pattern) for pattern in excludes):
             return False
+        # Exclusions alone start from all repos. A comma-only filter still matches nothing.
+        return any(matches(pattern) for pattern in includes) if includes else bool(excludes)
     return True
 
 
@@ -490,6 +512,7 @@ def _notify_event(
     *,
     actor: str,
     plain_text: str | None = None,
+    repo: str | None = None,
     items: list[dict] | None = None,
     rebuild: Callable[[list[dict]], tuple[str, str, dict]] | None = None,
 ) -> None:
@@ -500,6 +523,8 @@ def _notify_event(
     ``text`` goes to Slack/Teams; ``plain_text`` (when given) to email and generic webhooks instead, so a
     message built with _chat_safe names doesn't reach them with chat escaping such as ``&amp;``."""
     targets = [d for d in notification_repo.list_for_tenant(db, tenant_id) if d.enabled and event in d.events]
+    if repo is not None:
+        targets = [d for d in targets if passes_filter(d, {"repo": repo})]
     # `items` (with `rebuild`) lets a destination's severity floor and repo glob drop alerts from its own copy of
     # the message: (chat text, plain text, data) is rebuilt for the ones that remain, and a destination left with
     # none is not messaged at all.
@@ -607,6 +632,34 @@ def notify_waiver_expiring(
     )
 
 
+def notify_waiver_requested(db: Session, tenant_id: int, org_login: str, request: dict, *, title: str, actor: str) -> None:
+    """A member asked for a waiver. ``request`` is its audit payload (id, check, repos, reason, requester, expiry)."""
+    url = (
+        f"{settings.cors_origins[0]}/settings/org/{quote(org_login, safe='')}/settings?waiver_request={request['request_id']}"
+        if settings.cors_origins
+        else ""
+    )
+
+    def render(safe) -> str:
+        scope = ", ".join(safe(r) for r in request["repos"][:5]) if request["repos"] else "the whole organization"
+        if request["repos"] and len(request["repos"]) > 5:
+            scope += f" and {len(request['repos']) - 5} more"
+        # The reason is free text from a member: it goes after Clevis's own link, quoted, with URL schemes broken
+        # so chat and mail clients do not turn a planted address into a second "Decide" link.
+        reason = safe(request["reason"], 300).replace("://", ": //")
+        return (
+            f"Clevis: {safe(request['requested_by'])} asked to waive {safe(title)} for {scope} in {safe(org_login)} "
+            f"until {request['requested_expires_at'][:10]}."
+            + (f" Decide: {url}" if url else "")
+            + f' Reason given by the requester: "{reason}"'
+        )
+
+    _notify_event(
+        db, tenant_id, org_login, EVENT_WAIVER_REQUESTED, render(_chat_safe), {"org": org_login, "request": request},
+        actor=actor, plain_text=render(_plain_safe),
+    )
+
+
 def notify_new_critical_alerts(
     db: Session, tenant_id: int, org_login: str, alerts: list[dict], *, actor: str = "system"
 ) -> None:
@@ -632,11 +685,37 @@ def notify_new_critical_alerts(
     )
 
 
+def notify_app_access_lost(db: Session, tenant_id: int, org_login: str, what: str, sender: str) -> None:
+    """``what`` is "suspended" or "uninstalled"."""
+    after = "until it is unsuspended on GitHub" if what == "suspended" else "until it is installed and connected again"
+
+    def render(safe) -> str:
+        return (
+            f"Clevis: the GitHub App for {safe(org_login)} was {what} by {safe(sender)}. "
+            f"Scans, automations and backfills that need it stop {after}."
+        )
+
+    _notify_event(
+        db, tenant_id, org_login, EVENT_APP_ACCESS_LOST, render(_chat_safe),
+        {"org": org_login, "what": what, "actor": sender}, actor="system:app_access", plain_text=render(_plain_safe),
+    )
+
+
+def notify_repo_made_public(db: Session, tenant_id: int, org_login: str, repo: str, sender: str) -> None:
+    _notify_event(
+        db, tenant_id, org_login, EVENT_REPO_MADE_PUBLIC,
+        f"Clevis: {_chat_safe(sender)} made {_chat_safe(repo, 160)} public.",
+        {"org": org_login, "repo": repo, "actor": sender},
+        actor="system:repository_alerts", repo=repo,
+        plain_text=f"Clevis: {_plain_safe(sender)} made {_plain_safe(repo, 160)} public.",
+    )
+
+
 def notify_membership_changes(
     db: Session, tenant_id: int, org_login: str, changes: list[dict], *, actor: str = "system"
 ) -> None:
     """``changes`` is a list of ``{"subject", "by", "detail", "action", ...}`` dicts, one per removed, demoted,
-    GitHub-revoked or refused-last-admin membership change since the last sweep tick."""
+    GitHub-revoked or refused-last-admin membership change since the last sweep tick, or one accepted invitation."""
     if not changes:
         return
 
@@ -652,7 +731,12 @@ def notify_membership_changes(
         return f" [{', '.join(bits)}]" if bits else ""
 
     def render(safe) -> str:
-        shown = "; ".join(f"{safe(c['subject'])} {c['detail']} (by {safe(c['by'])}){context(c, safe)}" for c in changes[:5])
+        def line(c: dict) -> str:
+            if c.get("action") == "invitation.accept":  # the member is the actor, and the role is the news
+                return f"{safe(c['subject'])} {c['detail']} and joined as {safe(str(c.get('role', 'member')))}"
+            return f"{safe(c['subject'])} {c['detail']} (by {safe(c['by'])}){context(c, safe)}"
+
+        shown = "; ".join(line(c) for c in changes[:5])
         more = f" and {len(changes) - 5} more" if len(changes) > 5 else ""
         return f"Clevis: {len(changes)} membership change{'s' if len(changes) != 1 else ''} in {org_login}: {shown}{more}."
 
@@ -718,7 +802,8 @@ def notify_scheduled_automation_failed(
     dispatch, so a destination subscribed to ``automation_failed`` hears about both."""
 
     def render(safe) -> str:
-        why = f": {safe(reason)}" if reason else ""
+        # Longer than the default: this is a sentence of ours with the recovery step at its end, not a name.
+        why = f": {safe(reason, 300)}" if reason else ""
         return (
             f"Clevis: scheduled {safe(label)} has failed {consecutive} time{'s' if consecutive != 1 else ''} "
             f"in {safe(org_login)}{why}."

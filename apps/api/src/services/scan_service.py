@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from src.repositories import scan_results_repo
 from src.services import notifications, waivers
+from src.services.analytics_service import tally
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +46,7 @@ def persist_scan(
         checks=result["checks"],
         tenant_id=tenant_id,
         scanned_by_user_id=scanned_by_user_id,
+        excluded_repos=result.get("excluded_repos"),
     )
 
 
@@ -69,6 +71,49 @@ def comparable_scans(previous: dict, result: dict) -> bool:
     if scan_results_repo.has_errored_check([*previous["checks"], *result["checks"]]):
         return False
     return scored_ids(previous["checks"]) == scored_ids(result["checks"])
+
+
+def _fill_errored(scans: list[dict]) -> list[dict]:
+    """The newest scan's checks, each errored one replaced by the newest earlier result that evaluated it."""
+    filled = []
+    for check in scans[0]["checks"]:
+        if check.get("status") == "error":
+            earlier = (c for scan in scans[1:] for c in scan["checks"] if c.get("id") == check.get("id"))
+            check = next((c for c in earlier if c.get("status") != "error"), check)
+        filled.append(check)
+    return filled
+
+
+def alert_scores(older: list[dict], result: dict) -> tuple[int | None, int | None] | None:
+    """(previous score, current score) to judge a score drop by, or None when there is nothing comparable.
+    ``older`` are the earlier scans, newest first (``scan_results_repo`` ``_with_checks`` shape).
+
+    A check that errored is left out of both sides rather than voiding the comparison, so one permanently
+    errored check does not switch alerting off; an error in the newest earlier scan alone is bridged by the
+    last result that check had before it. Without any errored check these are the two stored scores."""
+    usable = [s for s in older if s["checks_parseable"] and all(isinstance(c, dict) for c in s["checks"])]
+    if not usable:
+        return None
+    before = _fill_errored(usable)
+    after = result["checks"]
+    errored = {c.get("id") for c in [*usable[0]["checks"], *after] if c.get("status") == "error"}
+    # Still errored after filling: nothing to compare it with, so it leaves both sides before the basis is judged.
+    still = {c.get("id") for c in [*before, *after] if c.get("status") == "error"}
+    before, after = ([c for c in checks if c.get("id") not in still] for checks in (before, after))
+    if not comparable_scans({"checks": before}, {"checks": after}):
+        return None
+    if not errored:
+        return usable[0]["score"], result["score"]
+
+    def score(checks: list[dict]) -> int | None:
+        return tally(
+            [
+                {"status": c.get("status"), "scored": c.get("scored", not c.get("informational"))}
+                for c in checks
+            ]
+        )[2]
+
+    return score(before), score(after)
 
 
 def classify_check_change(old: dict | None, new: dict) -> str | None:
@@ -120,16 +165,14 @@ def persist_scan_and_alert(
     alert is audited as ("system" for a session scan, the token for a CI scan). Returns the previous scan
     (or None) so callers can record it.
 
-    The alert compares against the newest scan *without* errored checks, not simply the newest: otherwise a
-    real drop that lands right after an errored scan would never be reported (the errored scan is not
-    comparable, and the next scan compares against the already-lowered one)."""
-    previous = scan_results_repo.latest_with_checks(db, org.github_login, tenant_id)
-    baseline = previous
-    if previous and not scan_results_repo.is_clean_baseline(previous):
-        baseline = scan_results_repo.latest_without_errors(db, org.github_login, tenant_id)
+    The alert compares the checks evaluated in both (see ``alert_scores``), so neither one errored scan nor a
+    permanently errored check hides a real drop."""
+    older = scan_results_repo.recent_with_checks(db, org.github_login, tenant_id)
+    previous = older[0] if older else None
     persist_scan(db, result, tenant_id=tenant_id, scanned_by_user_id=scanned_by_user_id, owner=owner)
-    if baseline and comparable_scans(baseline, result):
-        notify_score_drop_best_effort(db, org, baseline["score"], result["score"], actor=actor)
+    scores = alert_scores(older, result)
+    if scores:
+        notify_score_drop_best_effort(db, org, *scores, actor=actor)
     return previous
 
 

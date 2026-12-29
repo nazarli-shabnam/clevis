@@ -133,6 +133,10 @@ def _caller_is_workspace_admin(db: Session) -> bool | None:
     return bool(db.query(User.is_workspace_admin).filter(User.id == user_id).scalar())
 
 
+# Named so callers that never use a saved token (scheduled runs) can drop it from the message.
+SAVED_TOKEN_HINT = ", or add a personal access token in Settings"
+
+
 def _no_token_error(
     account_login: str,
     installation_exists: bool,
@@ -163,7 +167,7 @@ def _no_token_error(
         )
     return NoGitHubTokenAvailable(
         f"No GitHub App installation found for '{account_login}' and no token was provided. "
-        f"{install_hint}, or add a personal access token in Settings."
+        f"{install_hint}{SAVED_TOKEN_HINT}."
     )
 
 

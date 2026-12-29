@@ -38,7 +38,15 @@ def _settings(db: Session, org) -> DigestSettings:
     last_sent, last_count = digest_sweep.last_sent_info(db, org.tenant_id)
     last_failed = digest_sweep.last_failed_at(db, org.tenant_id, last_sent)
     resolved = sorted({r.lower() for r in digest_sweep.recipients_for(db, org.tenant_id, org.digest_recipients)})
-    next_due = digest_sweep.next_due_at(last_sent, digest_sweep._CADENCE_DAYS[cadence], now) if cadence else None
+    # A first digest that is part-way out is retried on the next tick, not on the next chosen day.
+    retrying = last_sent is None and digest_sweep._started(db, org.tenant_id)
+    next_due = (
+        digest_sweep.next_due_at(
+            last_sent, digest_sweep._CADENCE_DAYS[cadence], now, digest_sweep.read_schedule(),
+            digest_sweep.last_slot(db, org.tenant_id),
+        )
+        if cadence and not retrying else None
+    )
     return DigestSettings(
         enabled=org.digest_enabled,
         effective=cadence is not None,
@@ -105,7 +113,10 @@ def set_digest_settings(
 def _build(db: Session, org) -> digest_service.DigestContent:
     settings = _settings(db, org)
     label = settings.cadence or ("weekly" if settings.instance_cadence == "off" else settings.instance_cadence)
-    return digest_service.build_digest(db, tenant_id=org.tenant_id, org_login=org.github_login, period_label=label)
+    return digest_service.build_digest(
+        db, tenant_id=org.tenant_id, org_login=org.github_login, period_label=label,
+        last_sent=settings.last_sent_at, interval_days=digest_sweep._CADENCE_DAYS[label],
+    )
 
 
 @router.get("/orgs/{org_login}/digest/preview", response_model=DigestPreview)

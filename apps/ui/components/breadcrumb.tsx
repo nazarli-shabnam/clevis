@@ -41,7 +41,7 @@ export function Breadcrumb() {
         {segments.map((seg, i) => (
           <li key={i} className="flex items-center gap-1.5">
             <span className="text-subtle-foreground opacity-40">/</span>
-            <span className={i === segments.length - 1 ? "text-muted-foreground" : "text-subtle-foreground"}>
+            <span className={i === segments.length - 1 ? "text-foreground" : "text-subtle-foreground"}>
               {seg}
             </span>
           </li>

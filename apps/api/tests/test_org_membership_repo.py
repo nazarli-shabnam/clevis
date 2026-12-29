@@ -406,7 +406,7 @@ def test_two_admins_removing_each_other_queue_instead_of_deadlocking():
             session.execute(text(f"SET LOCAL app.tenant_id = {tenant_id}"))
             ctx = SimpleNamespace(org=SimpleNamespace(tenant_id=tenant_id))
             try:
-                membership = org_memberships._lock_invite_membership(session, ctx, target_id)
+                membership = org_memberships._lock_editable_membership(session, ctx, target_id, ("invite",))
                 org_memberships._refuse_if_last_admin(session, ctx, membership)
                 tenant_repo.delete_membership(session, tenant_id, target_id, commit=False)
                 session.commit()

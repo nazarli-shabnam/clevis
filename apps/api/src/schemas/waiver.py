@@ -61,7 +61,9 @@ class WaiverOut(BaseModel):
     expires_at: datetime
     created_by: str
     created_at: datetime
-    # Derived: an expired waiver is kept (for the record and to renew) but no longer excludes its check.
+    revoked_at: datetime | None = None
+    revoked_by: str | None = None
+    # Derived: an expired or revoked waiver is kept for the record but no longer excludes its check.
     active: bool = True
 
 

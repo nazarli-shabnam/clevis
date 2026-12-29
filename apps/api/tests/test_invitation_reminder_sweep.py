@@ -6,8 +6,19 @@ from unittest.mock import patch
 import pytest
 
 from src.core.db import User
-from src.repositories import invitation_repo, org_membership_repo, org_repo
+from src.repositories import audit_repo, invitation_repo, org_membership_repo, org_repo
 from src.services import invitation_reminder_sweep as sweep
+
+
+def _invite(db, org_id, address, inviter_id, *, emailed=True):
+    """An invitation plus the audit row the create route writes for it."""
+    invitation = invitation_repo.create(db, org_id, address, inviter_id)
+    audit_repo.write(
+        db, "admin@example.com", "invitation.create", "acme",
+        {"email": address, **({"email_requested": True} if emailed else {})},
+        tenant_id=invitation.tenant_id,
+    )
+    return invitation
 
 
 @pytest.fixture()
@@ -16,7 +27,8 @@ def invitation(db):
     db.add(inviter)
     db.commit()
     org = org_repo.get_or_create(db, github_login="acme")
-    return invitation_repo.create(db, org.id, "new@example.com", inviter.id)
+    org_membership_repo.get_or_create(db, org_id=org.id, user_id=inviter.id, role="admin")
+    return _invite(db, org.id, "new@example.com", inviter.id)
 
 
 def _expires_in(db, invitation, delta):
@@ -47,6 +59,14 @@ def test_an_invitation_in_its_last_day_is_reminded_exactly_once(db, invitation):
     assert invitation.reminder_sent_at is not None
 
 
+def test_no_reminder_for_an_invitation_whose_sender_is_disabled(db, invitation):
+    _expires_in(db, invitation, timedelta(hours=12))
+    db.query(User).filter(User.id == invitation.invited_by_user_id).one().disabled_at = datetime.now(timezone.utc)
+    db.commit()
+
+    _run(db).assert_not_called()
+
+
 def test_an_invitation_with_more_than_a_day_left_or_already_lapsed_is_left_alone(db, invitation):
     _expires_in(db, invitation, timedelta(days=3))
     assert not _run(db).called
@@ -59,7 +79,7 @@ def test_only_the_non_member_is_reminded_once(db, invitation, caplog):
     db.add(member)
     db.commit()
     org_membership_repo.get_or_create(db, org_id=invitation.org_id, user_id=member.id, role="member")
-    existing = invitation_repo.create(db, invitation.org_id, member.email, invitation.invited_by_user_id)
+    existing = _invite(db, invitation.org_id, member.email, invitation.invited_by_user_id)
     _expires_in(db, existing, timedelta(hours=12))
     _expires_in(db, invitation, timedelta(hours=12))
 
@@ -75,7 +95,7 @@ def test_only_the_non_member_is_reminded_once(db, invitation, caplog):
 
 
 def test_a_failed_membership_lookup_does_not_stop_the_next_reminder(db, invitation):
-    other = invitation_repo.create(db, invitation.org_id, "other@example.com", invitation.invited_by_user_id)
+    other = _invite(db, invitation.org_id, "other@example.com", invitation.invited_by_user_id)
     _expires_in(db, invitation, timedelta(hours=12))
     _expires_in(db, other, timedelta(hours=12))
 
@@ -85,6 +105,32 @@ def test_a_failed_membership_lookup_does_not_stop_the_next_reminder(db, invitati
     assert lookup.call_count == 2
     send.assert_called_once()
     assert send.call_args.args[0] == lookup.call_args_list[1].args[2]
+
+
+def test_a_link_the_admin_shares_privately_is_not_emailed_until_they_resend(db, invitation):
+    private = _invite(db, invitation.org_id, "private@example.com", invitation.invited_by_user_id, emailed=False)
+    _expires_in(db, private, timedelta(hours=12))
+    assert not _run(db).called
+
+    audit_repo.write(
+        db, "admin@example.com", "invitation.resend", "acme", {"email": private.email}, tenant_id=private.tenant_id
+    )
+    _expires_in(db, private, timedelta(hours=12))
+    assert _run(db).call_args.args[0] == private.email
+
+
+def test_a_regenerated_link_is_not_emailed(db, invitation):
+    audit_repo.write(
+        db, "admin@example.com", "invitation.create", "acme",
+        {"email": invitation.email, "email_requested": True}, tenant_id=invitation.tenant_id,
+    )
+    audit_repo.write(
+        db, "admin@example.com", "invitation.regenerate", "acme", {"email": invitation.email},
+        tenant_id=invitation.tenant_id,
+    )
+    _expires_in(db, invitation, timedelta(hours=12))
+
+    assert not _run(db).called
 
 
 def test_nothing_is_sent_or_stamped_without_smtp(db, invitation):

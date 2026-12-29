@@ -185,6 +185,37 @@ def get_pending_for_org_and_email(db: Session, org_id: int, email: str) -> Invit
     )
 
 
+def sender_still_valid(db: Session, tenant_id: int, user_id: int) -> bool:
+    """An invitation carries its sender's authority, so it is only good while they are an admin of the org on an
+    enabled account. Needs that tenant's RLS context."""
+    return (
+        db.query(Membership.id)
+        .join(User, User.id == Membership.user_id)
+        .filter(
+            Membership.tenant_id == tenant_id,
+            Membership.user_id == user_id,
+            Membership.role == "admin",
+            User.disabled_at.is_(None),
+        )
+        .first()
+        is not None
+    )
+
+
+def list_usable_for_email(db: Session, email: str) -> list[Invitation]:
+    """``list_pending_for_email`` minus invitations whose sender may no longer invite: the ones that may open a
+    closed registration."""
+    set_tenant = text("SELECT set_config('app.tenant_id', :tenant, true)")
+    previous = db.execute(text("SELECT current_setting('app.tenant_id', true)")).scalar()
+    usable = []
+    for invitation in list_pending_for_email(db, email):
+        db.execute(set_tenant, {"tenant": str(invitation.tenant_id)})  # memberships is tenant-isolated
+        if sender_still_valid(db, invitation.tenant_id, invitation.invited_by_user_id):
+            usable.append(invitation)
+    db.execute(set_tenant, {"tenant": previous or ""})
+    return usable
+
+
 def list_pending_for_email(db: Session, email: str) -> list[Invitation]:
     """Pending, unexpired invitations for an address, across every org.
 

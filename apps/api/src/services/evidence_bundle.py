@@ -8,10 +8,17 @@ Contents (all scoped to one org's tenant, over an optional date range):
 - ``members.csv`` and ``outside_collaborators.csv``: the org roster with role and 2FA status, and the
   repository access held by outside collaborators;
 - ``waivers.csv``: the waiver (accepted-risk) register as it stands, whether or not a waiver currently masks a
-  failing check; a revoked waiver is deleted, so its revocation is in ``audit_log.csv`` instead;
+  failing check, revoked waivers included, with who revoked each and when;
 - ``audit_log.csv``: the org's audit slice, read server-side with the same tenant filter as
   ``GET /orgs/{org}/audit`` (not whatever rows a browser happened to load);
-- ``manifest.json``: when, for whom, what range, which Clevis version, row counts and truncation flags.
+- ``manifest.json``: when, for whom, what range, which Clevis version, row counts, truncation flags and the
+  SHA-256 of every CSV;
+- ``SHA256SUMS``: the SHA-256 of every other file, manifest included, for ``sha256sum -c SHA256SUMS``. It only
+  catches accidental corruption: whoever edits a CSV can edit its line here too.
+
+To detect tampering, the caller records the manifest's own hash in the ``evidence.export`` audit row. Match
+``manifest.json`` to that row first, then each CSV to the manifest's ``sha256`` map (never to ``SHA256SUMS``, which
+nothing outside the zip vouches for).
 
 Known omissions due to a list cap are flagged ``truncated`` in the manifest.
 ``failed_checks.csv`` marks repository-list completeness as ``unknown`` when the stored evidence is
@@ -22,6 +29,7 @@ CSV cells get the same spreadsheet formula-injection defence as ``apps/ui/lib/cs
 """
 
 import csv
+import hashlib
 import io
 import json
 import re
@@ -165,7 +173,8 @@ def _scan_files(scans: list[dict]) -> tuple[str, str, int, bool, int]:
         for check_id in control_mapping.CHECK_CONTROLS
     }
     for s in scans:
-        history.append([s["id"], s["created_at"], s["owner"], s["score"], s["total_checks"], s["failed_checks"]])
+        history.append([s["id"], s["created_at"], s["owner"], s["score"], s["total_checks"], s["failed_checks"],
+                        "; ".join(s["excluded_repos"] or [])])
         for c in s["checks"]:
             if c.get("status") not in ("fail", "error"):
                 continue
@@ -193,7 +202,7 @@ def _scan_files(scans: list[dict]) -> tuple[str, str, int, bool, int]:
                 repos_truncated,
             ])
     return (
-        to_csv(["scan_id", "scanned_at", "owner", "score", "total_checks", "failed_checks"], history),
+        to_csv(["scan_id", "scanned_at", "owner", "score", "total_checks", "failed_checks", "excluded_repos"], history),
         to_csv(
             ["scan_id", "scanned_at", "check_id", "title", "severity", "status", "scored", "repos",
              "waived_until", "waived_owner", "waived_reason", "controls", "repos_truncated"],
@@ -213,9 +222,10 @@ def build_bundle(
     generated_by: str,
     since: datetime | None,
     until: datetime | None,
-) -> tuple[bytes, dict]:
-    """The zip bytes and the manifest dict. `until` is an inclusive end-of-day instant; the caller must
-    have set the tenant session context (the roster tables are row-level secured)."""
+) -> tuple[bytes, dict, str]:
+    """The zip bytes, the manifest dict and the SHA-256 of manifest.json as written. `until` is an inclusive
+    end-of-day instant; the caller must have set the tenant session context (the roster tables are row-level
+    secured)."""
     now = datetime.now(timezone.utc)
     files: dict[str, dict] = {}
     contents: dict[str, str] = {}
@@ -271,15 +281,17 @@ def build_bundle(
     )
     files["outside_collaborators.csv"] = {"rows": len(outside), "truncated": outside_truncated}
 
-    # The register is the current state, so the date range does not apply. A tenant is capped at a handful of
-    # waivers, so it is never truncated.
+    # The register is the current state, revoked waivers included, so the date range does not apply and nothing
+    # is truncated.
     waivers = waiver_repo.list_for_tenant(db, tenant_id)
     contents["waivers.csv"] = to_csv(
-        ["check_id", "repos", "reason", "owner", "created_by", "created_at", "expires_at", "status"],
+        ["check_id", "repos", "reason", "owner", "created_by", "created_at", "expires_at", "status", "revoked_by", "revoked_at"],
         [
             [
                 w.check_id, "; ".join(w.repos) if w.repos else "whole organization", w.reason, w.owner,
-                w.created_by, _iso(w.created_at), _iso(w.expires_at), "active" if w.expires_at > now else "expired",
+                w.created_by, _iso(w.created_at), _iso(w.expires_at),
+                "revoked" if w.revoked_at else "active" if w.expires_at > now else "expired",
+                w.revoked_by or "", _iso(w.revoked_at) if w.revoked_at else "",
             ]
             for w in waivers
         ],
@@ -311,16 +323,22 @@ def build_bundle(
         "members.csv and outside_collaborators.csv are Clevis's ingested copy (GitHub webhooks plus the "
         "membership reconciliation poll), not a live GitHub read; see roster_last_synced_at.",
         "two_factor_enabled is empty when the reconciliation poll has not read it yet (unknown, not off).",
-        "waivers.csv is the register as of generated_at, regardless of the date range; a revoked waiver is "
-        "deleted from it. Its waiver.revoke audit row is recorded in the audit log and appears in audit_log.csv only "
-        "when the date range and row limit include it.",
+        "waivers.csv is the register as of generated_at, regardless of the date range, revoked waivers included "
+        "(status, revoked_by, revoked_at). Waivers revoked before Clevis kept them were deleted and appear only as "
+        "waiver.revoke rows in the audit log.",
         "audit_log.csv lists the rows that existed when this export was generated; the export itself is "
         "recorded as an evidence.export row afterwards.",
+        "To check that the bundle was not edited after export, first compare the SHA-256 of manifest.json with "
+        "manifest_sha256 in the evidence.export audit row in Clevis, then compare the SHA-256 of every CSV with its "
+        "entry under sha256 here. SHA256SUMS is only a quick check for accidental corruption: someone who edits a "
+        "CSV can edit that file to match.",
     ]
     if unclassified:
         notes.append(
             f"{unclassified} collaborator grant(s) are not yet classified as outside or member and are not listed."
         )
+    encoded = {name: text.encode("utf-8") for name, text in contents.items()}
+    hashes = {name: hashlib.sha256(data).hexdigest() for name, data in encoded.items()}
     manifest = {
         "generated_at": now.isoformat(),
         "generated_by": generated_by,
@@ -330,12 +348,18 @@ def build_bundle(
         "roster_last_synced_at": _iso(cursor.last_synced_at) if cursor and cursor.last_synced_at else None,
         "truncated": any(f["truncated"] for f in files.values()),
         "files": files,
+        "sha256": hashes,
         "notes": notes,
     }
 
+    manifest_bytes = json.dumps(manifest, indent=2).encode("utf-8")
+    manifest_sha256 = hashlib.sha256(manifest_bytes).hexdigest()
+    sums = "".join(f"{digest}  {name}\n" for name, digest in {"manifest.json": manifest_sha256, **hashes}.items())
+
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("manifest.json", json.dumps(manifest, indent=2))
-        for name, text in contents.items():
-            z.writestr(name, text)
-    return buf.getvalue(), manifest
+        z.writestr("manifest.json", manifest_bytes)
+        z.writestr("SHA256SUMS", sums)
+        for name, data in encoded.items():
+            z.writestr(name, data)
+    return buf.getvalue(), manifest, manifest_sha256

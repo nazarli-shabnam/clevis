@@ -9,7 +9,12 @@ from sqlalchemy.orm import Session
 from src.core.db import CheckWaiver
 
 
+# Everything but the register itself (``list_for_tenant``) ignores revoked waivers.
+_live = CheckWaiver.revoked_at.is_(None)
+
+
 def list_for_tenant(db: Session, tenant_id: int) -> list[CheckWaiver]:
+    """The whole register, revoked waivers included."""
     return list(
         db.execute(
             select(CheckWaiver).where(CheckWaiver.tenant_id == tenant_id).order_by(CheckWaiver.expires_at, CheckWaiver.id)
@@ -20,7 +25,7 @@ def list_for_tenant(db: Session, tenant_id: int) -> list[CheckWaiver]:
 def active_for_tenant(db: Session, tenant_id: int, now: datetime) -> list[CheckWaiver]:
     return list(
         db.execute(
-            select(CheckWaiver).where(CheckWaiver.tenant_id == tenant_id, CheckWaiver.expires_at > now)
+            select(CheckWaiver).where(CheckWaiver.tenant_id == tenant_id, CheckWaiver.expires_at > now, _live)
         ).scalars()
     )
 
@@ -29,8 +34,9 @@ def due_for_expiry_notice(db: Session, tenant_id: int, now: datetime) -> list[Ch
     return list(
         db.execute(
             select(CheckWaiver)
-            .where(CheckWaiver.tenant_id == tenant_id, CheckWaiver.expires_at <= now, CheckWaiver.expiry_noted_at.is_(None))
+            .where(CheckWaiver.tenant_id == tenant_id, CheckWaiver.expires_at <= now, CheckWaiver.expiry_noted_at.is_(None), _live)
             .order_by(CheckWaiver.expires_at)
+            .with_for_update()  # a revoke waits for the sweep, or has committed and is left out here
         ).scalars()
     )
 
@@ -49,6 +55,7 @@ def candidates_for_expiry_warning(
             CheckWaiver.tenant_id == tenant_id,
             CheckWaiver.expires_at > now,
             CheckWaiver.expires_at <= now + timedelta(days=widest_window_days),
+            _live,
         )
         .order_by(CheckWaiver.expires_at)
     )
@@ -59,14 +66,14 @@ def candidates_for_expiry_warning(
 
 def get(db: Session, tenant_id: int, waiver_id: int) -> CheckWaiver | None:
     return db.execute(
-        select(CheckWaiver).where(CheckWaiver.tenant_id == tenant_id, CheckWaiver.id == waiver_id)
+        select(CheckWaiver).where(CheckWaiver.tenant_id == tenant_id, CheckWaiver.id == waiver_id, _live)
     ).scalar_one_or_none()
 
 
 def count_active_for_tenant(db: Session, tenant_id: int, now: datetime) -> int:
     """Unexpired waivers only: an expired one no longer applies, so it must not hold a slot under the cap."""
     return db.execute(
-        select(func.count()).select_from(CheckWaiver).where(CheckWaiver.tenant_id == tenant_id, CheckWaiver.expires_at > now)
+        select(func.count()).select_from(CheckWaiver).where(CheckWaiver.tenant_id == tenant_id, CheckWaiver.expires_at > now, _live)
     ).scalar_one()
 
 
@@ -77,8 +84,8 @@ def create(db: Session, **fields) -> CheckWaiver:
     return waiver
 
 
-def delete(db: Session, waiver: CheckWaiver) -> None:
-    db.delete(waiver)
+def revoke(db: Session, waiver: CheckWaiver, by: str, now: datetime) -> None:
+    waiver.revoked_at, waiver.revoked_by = now, by
     db.flush()
 
 

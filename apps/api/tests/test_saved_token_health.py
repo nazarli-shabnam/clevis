@@ -53,6 +53,29 @@ def test_probe_of_a_non_expiring_fine_grained_token_has_no_scopes_or_expiry():
         assert health.probe_token("github_pat_x") == Probe("ok")
 
 
+@pytest.mark.parametrize(
+    ("header", "expected"),
+    [
+        # Some tokens send a numeric offset instead of the "UTC" name (go-github parses both). The instant is the
+        # same; the value is normalized to UTC so the stored/compared expiry is unambiguous.
+        ("2027-01-31 14:05:00 -0500", datetime(2027, 1, 31, 19, 5, tzinfo=timezone.utc)),
+        ("2027-01-31 23:23:18 +0200", datetime(2027, 1, 31, 21, 23, 18, tzinfo=timezone.utc)),
+    ],
+)
+def test_probe_reads_an_expiry_sent_with_a_numeric_offset(header, expected):
+    headers = {"github-authentication-token-expiration": header}
+    with patch.object(health.httpx, "get", return_value=_response(200, headers)):
+        assert health.probe_token("ghp_x").expires_at == expected
+
+
+def test_an_unparseable_expiry_is_dropped_without_raising():
+    headers = {"github-authentication-token-expiration": "not a timestamp"}
+    with patch.object(health.httpx, "get", return_value=_response(200, headers)):
+        probe = health.probe_token("ghp_x")
+    assert probe.status == "ok"
+    assert probe.expires_at is None
+
+
 def test_a_401_is_invalid_but_other_failures_are_only_unknown():
     with patch.object(health.httpx, "get", return_value=_response(401)):
         assert health.probe_token("t").status == "invalid"

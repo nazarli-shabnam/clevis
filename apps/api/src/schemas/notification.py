@@ -8,11 +8,14 @@ EventName = Literal[
     "score_drop",
     "waiver_expired",
     "waiver_expiring",
+    "waiver_requested",
     "new_critical_alert",
     "stale_pr_summary",
     "automation_failed",
     "sla_breach",
     "membership_changed",
+    "repo_made_public",
+    "app_access_lost",
 ]
 
 

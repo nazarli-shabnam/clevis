@@ -140,6 +140,36 @@ def test_only_new_open_critical_dependabot_and_code_scanning_alerts_count(db, wo
     }
 
 
+def test_open_secret_alert_shows_to_org_admins_only_until_resolved_muted_or_snoozed(db, world):
+    t = world["acme"].tenant_id
+    _alert(db, t, number=1, kind="secret_scanning", severity=None)
+    admin = _client(db, world["users"]["admin"])
+    feed = admin.get("/orgs/acme/notifications").json()
+    assert [(i["kind"], i["title"], i["href"]) for i in feed["items"]] == [
+        ("critical_alert", "New secret-scanning alert in acme/api", "/security?secrets=acme%2Fapi")
+    ]
+    assert feed["unread_count"] == 1
+    # The row limit must not lose it from the unread count.
+    _alert(db, t, number=2, kind="secret_scanning", severity=None)
+    assert admin.get("/orgs/acme/notifications?limit=1").json()["unread_count"] == 2
+
+    admin.put("/orgs/acme/notifications/snoozes", json={"scope": "repo", "target": "acme/api", "days": 1})
+    assert admin.get("/orgs/acme/notifications").json()["unread_count"] == 0
+    admin.delete("/orgs/acme/notifications/snoozes?scope=repo&target=acme/api")
+    admin.put("/orgs/acme/notifications/preferences", json={"muted_kinds": ["critical_alert"]})
+    assert admin.get("/orgs/acme/notifications").json()["items"] == []
+    admin.put("/orgs/acme/notifications/preferences", json={"muted_kinds": []})
+
+    member = _client(db, world["users"]["member"]).get("/orgs/acme/notifications").json()
+    assert (member["items"], member["unread_count"]) == ([], 0)
+    hidden = feed["items"][0]["id"]
+    assert _client(db, world["users"]["member"]).post(f"/orgs/acme/notifications/{hidden}/dismiss").status_code == 404
+
+    db.execute(text("UPDATE security_alerts SET state = 'resolved' WHERE tenant_id = :t"), {"t": t})
+    db.commit()
+    assert _client(db, world["users"]["admin"]).get("/orgs/acme/notifications").json()["items"] == []
+
+
 def test_score_changes_that_are_not_real_drops_are_ignored(db, world):
     t = world["acme"].tenant_id
     _scan(db, t, 60, age_days=4)
@@ -669,7 +699,7 @@ def test_an_sla_alert_dismissed_before_it_breached_still_counts_as_unread(db, wo
     ids = {n: i for i, n in db.query(SecurityAlert.id, SecurityAlert.number).filter(SecurityAlert.tenant_id == t)}
     db.add(NotificationDismissal(user_id=member_user.id, tenant_id=t, item_id=f"sla_breach:{ids[0]}", dismissed_at=NOW))
     db.add(NotificationDismissal(user_id=member_user.id, tenant_id=t, item_id=f"sla_breach:{ids[1]}", dismissed_at=NOW - timedelta(days=5)))
-    # A zero-padded id passes validation and is stored as sent; it must neither crash the count nor be ignored.
+    # A legacy dismissal may have been stored with a zero-padded id; it must neither crash the count nor be ignored.
     db.add(NotificationDismissal(user_id=member_user.id, tenant_id=t, item_id=f"sla_breach:000{ids[2]}", dismissed_at=NOW))
     db.commit()
 
@@ -746,19 +776,33 @@ def test_api_token_expiry_is_tenant_scoped_and_can_be_dismissed_and_muted(db, wo
 
 
 def test_score_drop_after_an_errored_scan_is_compared_with_the_last_clean_scan(db, world):
-    # Same baseline rule as the chat alert: S1 clean 90 -> S2 errored 80 -> S3 clean 70 is a real drop from S1.
+    # Same baseline rule as the chat alert: S1 both pass -> S2 b errors -> S3 b fails is a real drop, bridged
+    # over S2 and reported once, over the checks evaluated on both sides.
     from src.core.db import ScanResult
 
     t = world["acme"].tenant_id
-    _scan(db, t, 90, age_days=3)
-    _scan(db, t, 80, age_days=2, checks=[{"id": "a", "status": "error", "scored": True}])
-    _scan(db, t, 70, age_days=1)
+    two = lambda b: [{"id": "a", "status": "pass", "scored": True}, {"id": "b", "status": b, "scored": True}]
+    _scan(db, t, 90, age_days=3, checks=two("pass"))
+    _scan(db, t, 80, age_days=2, checks=two("error"))
+    _scan(db, t, 70, age_days=1, checks=two("fail"))
     s1, _, s3 = [r.id for r in db.query(ScanResult).order_by(ScanResult.created_at).all()]
 
     drops = [i for i in _client(db, world["users"]["admin"]).get("/orgs/acme/notifications").json()["items"] if i["kind"] == "score_drop"]
 
-    assert [(d["id"], d["title"]) for d in drops] == [(f"score_drop:{s3}", "Security score dropped from 90 to 70")]
+    assert [(d["id"], d["title"]) for d in drops] == [(f"score_drop:{s3}", "Security score dropped from 100 to 50")]
     assert drops[0]["href"].endswith(f"compare={s1}")
+
+
+def test_a_drop_hidden_by_the_stored_scores_of_an_errored_scan_is_still_listed(db, world):
+    # The errored scan is stored at 50, below the 80 after it, yet over the checks both evaluated it was 100.
+    t = world["acme"].tenant_id
+    three = lambda b, c: [{"id": i, "status": s, "scored": True} for i, s in (("a", "pass"), ("b", b), ("c", c))]
+    _scan(db, t, 50, age_days=2, checks=three("error", "pass"))
+    _scan(db, t, 60, age_days=1, checks=three("error", "fail"))
+
+    drops = [i for i in _client(db, world["users"]["admin"]).get("/orgs/acme/notifications").json()["items"] if i["kind"] == "score_drop"]
+
+    assert [d["title"] for d in drops] == ["Security score dropped from 100 to 50"]
 
 
 # --- failed scheduled automations (#1407) ---------------------------------------------------------------------------
@@ -994,3 +1038,57 @@ def test_manual_test_or_resend_on_paused_destination_keeps_dismissed_item_read(d
     paused_items = [i for i in feed["items"] if i["kind"] == "destination_paused"]
     assert len(paused_items) == 1 and paused_items[0]["read"] is True
 
+
+
+def test_repo_made_public_feed_is_scoped_and_dismissible(db, world):
+    for name in ("acme", "globex"):
+        audit_repo.write(db, actor="alice", action="repository.made_public", target=f"{name}/api",
+                         payload={}, tenant_id=world[name].tenant_id)
+    admin = _client(db, world["users"]["admin"])
+    url = "/orgs/acme/notifications"
+    response = admin.get(url)
+    assert _kinds(response) == ["repo_made_public"]
+    item = response.json()["items"][0]
+    assert "acme/api" in item["title"] and "alice" in item["detail"]
+    assert admin.post(f"{url}/{item['id']}/dismiss").is_success
+    assert admin.get(url).json()["unread_count"] == 0
+    member = _client(db, world["users"]["member"])
+    assert _kinds(member.get(url)) == []
+    assert not member.post(f"{url}/{item['id']}/dismiss").is_success
+
+
+def test_repo_made_public_snooze_ignores_case_in_list_and_count(db, world):
+    tenant = world["acme"].tenant_id
+    for repo in ("Acme/API", "acme/worker"):
+        audit_repo.write(db, actor="alice", action="repository.made_public", target=repo, payload={}, tenant_id=tenant)
+    admin = _client(db, world["users"]["admin"])
+    url = "/orgs/acme/notifications"
+    assert admin.put(f"{url}/snoozes", json={"scope": "repo", "target": "ACME/api", "days": 7}).is_success
+    feed = admin.get(url).json()
+    assert feed["unread_count"] == 1
+    assert [item["title"] for item in feed["items"]] == ["acme/worker was made public"]
+
+
+@pytest.mark.parametrize("case", ["padded", "clock_skew", "activity_link"])
+def test_repo_made_public_admin_actions(db, world, case):
+    from src.core.db import set_session_tenant
+
+    set_session_tenant(db, world["acme"].tenant_id)
+    event = AuditLog(
+        tenant_id=world["acme"].tenant_id, actor="alice", action="repository.made_public",
+        target="acme/api", payload="{}", created_at=datetime.now(timezone.utc) + timedelta(minutes=2),
+    )
+    db.add(event)
+    db.commit()
+    admin = _client(db, world["users"]["admin"])
+    url = "/orgs/acme/notifications"
+    [item] = admin.get(url).json()["items"]
+    if case == "activity_link":
+        assert item["href"] == "/settings/org/acme/activity"
+    elif case == "padded":
+        assert admin.post(f"{url}/repo_made_public:00{event.id}/dismiss").status_code == 422
+    else:
+        assert not item["read"]
+        assert admin.post(f"{url}/{item['id']}/dismiss").status_code == 204
+        feed = admin.get(url).json()
+        assert feed["items"][0]["read"] and feed["unread_count"] == 0

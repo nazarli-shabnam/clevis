@@ -1,8 +1,11 @@
 """Tests for the GitHub App webhook receiver."""
 
+from contextlib import nullcontext
+from unittest.mock import patch
 import hashlib
 import hmac
 import json
+from datetime import datetime, timezone
 import random
 import threading
 
@@ -12,6 +15,10 @@ from fastapi.testclient import TestClient
 from pydantic import SecretStr
 from sqlalchemy import text
 
+from src.routers.org_notifications import router as notifications_router
+from src.repositories import audit_repo, notification_repo, org_membership_repo
+from src.core.db import User
+from src.core.auth import UserOut, require_auth
 from src.core.config import settings
 from src.core.db import (
     AuditLog,
@@ -788,6 +795,95 @@ def test_repository_renamed_rewrites_waivers_and_automation_opt_ins(db, webhook_
     assert [r.repo for r in db.query(AutomationRepoSetting)] == ["acme/service"]
 
 
+def _alert_filters(db, tenant_id):
+    """A destination filtered on the repo and two users' snoozes of it; one has already snoozed the new name."""
+    from datetime import datetime, timedelta, timezone
+
+    from src.core.db import NotificationDestination, NotificationSnooze, User
+
+    users = [User(email=f"snooze{i}@e.com", password_hash="x") for i in (1, 2)]
+    db.add_all(users)
+    db.commit()
+    db.execute(text(f"SET LOCAL app.tenant_id = {int(tenant_id)}"))
+    soon = datetime.now(timezone.utc) + timedelta(days=1)
+    later = soon + timedelta(days=30)
+    dest = NotificationDestination(
+        tenant_id=tenant_id, name="d", kind="slack", encrypted_url="x", events=["new_critical_alert"],
+        repo_glob="API, !Acme/api,api-*",
+    )
+    db.add(dest)
+    for user, target, until in ((users[0], "Acme/API", soon), (users[1], "acme/api", later),
+                                (users[1], "acme/service", soon)):
+        db.add(NotificationSnooze(user_id=user.id, tenant_id=tenant_id, scope="repo", target=target, until=until))
+    db.commit()
+    return dest, users, later
+
+
+@pytest.mark.parametrize("role", [None, "clevis_api"])
+def test_repository_renamed_moves_destination_filters_and_snoozes(db, webhook_client, role):
+    from src.core.db import NotificationSnooze
+
+    if role and not db.execute(text("SELECT 1 FROM pg_roles WHERE rolname = :r"), {"r": role}).scalar():
+        pytest.skip("the clevis_api role is not provisioned in this database")
+    org, _ = _tenant_with_repo_rows(db)
+    tenant_id = org.tenant_id
+    dest, users, later = _alert_filters(db, tenant_id)
+
+    if role:
+        db.execute(text(f"SET ROLE {role}"))
+    try:
+        resp = _post(webhook_client, "repository", _repo_event("renamed", name="service", old_name="api"))
+    finally:
+        db.execute(text("RESET ROLE"))
+
+    assert resp.status_code == 200
+    db.expire_all()
+    db.execute(text(f"SET LOCAL app.tenant_id = {int(tenant_id)}"))
+    assert dest.repo_glob == "service,!acme/service,api-*"
+    rows = {r.user_id: (r.target, r.until) for r in db.query(NotificationSnooze)}
+    assert db.query(NotificationSnooze).count() == 2
+    assert [rows[u.id][0] for u in users] == ["acme/service", "acme/service"]
+    assert rows[users[1].id][1] == later  # the later of the two ends
+
+
+def test_a_snooze_follows_a_case_only_rename_and_matches_alerts_in_any_case(db, webhook_client):
+    from src.core.db import NotificationSnooze
+    from src.core.db import SecurityAlert
+    from src.routers.org_notifications import _repo_not_snoozed
+
+    org, _ = _tenant_with_repo_rows(db)
+    tenant_id = org.tenant_id
+    _dest, users, _later = _alert_filters(db, tenant_id)
+
+    resp = _post(webhook_client, "repository", _repo_event("renamed", name="API", old_name="api"))
+
+    assert resp.status_code == 200
+    db.expire_all()
+    db.execute(text(f"SET LOCAL app.tenant_id = {int(tenant_id)}"))
+    assert db.query(NotificationSnooze).filter(NotificationSnooze.target == "acme/API").count() == 2
+    now = datetime.now(timezone.utc)
+    db.add(SecurityAlert(
+        tenant_id=tenant_id, repo="acme/api", kind="dependabot", number=1, state="open", created_at=now, updated_at=now
+    ))
+    db.flush()
+    assert db.query(SecurityAlert).filter(*_repo_not_snoozed(["acme/API"])).count() == 0
+
+
+def test_org_renamed_moves_snoozes_and_full_name_filters(db):
+    from src.core.db import NotificationSnooze
+
+    org, _ = _tenant_with_repo_rows(db)
+    tenant_id = org.tenant_id
+    dest, _users, _later = _alert_filters(db, tenant_id)
+
+    org_repo.get_or_create(db, github_login="newco", github_org_id=5)
+
+    db.expire_all()
+    db.execute(text(f"SET LOCAL app.tenant_id = {int(tenant_id)}"))
+    assert dest.repo_glob == "API,!newco/api,api-*"
+    assert sorted(r.target.lower() for r in db.query(NotificationSnooze)) == ["newco/api", "newco/api", "newco/service"]
+
+
 def test_repository_transferred_moves_the_automation_key_only(db, webhook_client):
     from src.core.db import AutomationRepoSetting
 
@@ -1239,3 +1335,273 @@ def test_a_redis_failure_after_the_rename_does_not_fail_the_delivery(db, webhook
     assert resp.status_code == 200
     db.refresh(org)
     assert org.github_login == "new-name"
+
+
+@pytest.mark.parametrize("repository", [{"full_name": "acme/api"}, {"name": "api", "owner": {"login": "acme"}}])
+def test_publicized_is_once_per_signed_body_and_installation(db, webhook_client, repository):
+    org = org_repo.get_or_create(db, github_login="acme")
+    installation_repo.create(
+        db, account_login="acme", account_type="Organization", auth_mode="app", installation_id=42, org_id=org.id
+    )
+    payload = {
+        "action": "publicized", "installation": {"id": 42}, "sender": {"login": "alice"},
+        "repository": repository,
+    }
+    assert _post(webhook_client, "repository", payload, secret="wrong").status_code >= 400
+    for override in ({"installation": {"id": 99}}, {"action": "privatized"}, {"repository": {}}):
+        assert _post(webhook_client, "repository", {**payload, **override}).status_code == 200
+    set_session_tenant(db, org.tenant_id)
+    rows = db.query(AuditLog).filter(AuditLog.action == "repository.made_public")
+    assert rows.count() == 0
+    for delivery in ("first", "retry"):
+        assert _post(webhook_client, "repository", payload, headers_extra={"X-GitHub-Delivery": delivery}).status_code == 200
+    set_session_tenant(db, org.tenant_id)
+    row = rows.one()
+    assert (row.tenant_id, row.target, row.actor) == (org.tenant_id, "acme/api", "alice")
+
+
+def test_publicized_writer_holds_sweep_slot_before_allocating_audit_id(db, webhook_client, monkeypatch):
+    from src.services.sweep_lock import try_acquire_sweep_slot
+
+    org = org_repo.get_or_create(db, github_login="acme")
+    installation_repo.create(
+        db, account_login="acme", account_type="Organization", auth_mode="app", installation_id=42, org_id=org.id
+    )
+    write = webhooks_module.audit_repo.write
+    slots = []
+
+    def observed_write(session, **kwargs):
+        with SessionLocal() as other:
+            slots.append(try_acquire_sweep_slot(other, "repository_alerts", kwargs["tenant_id"]))
+        return write(session, **kwargs)
+
+    monkeypatch.setattr(webhooks_module.audit_repo, "write", observed_write)
+    payload = {"action": "publicized", "installation": {"id": 42}, "repository": {"full_name": "acme/api"}}
+    assert _post(webhook_client, "repository", payload).status_code == 200
+    assert slots == [False]
+
+
+@pytest.mark.parametrize("role", [None, "clevis_api"])
+def test_stored_alerts_follow_a_repository_and_an_org_rename(db, webhook_client, role):
+    from src.core.db import SecurityAlert
+
+    if role and not db.execute(text("SELECT 1 FROM pg_roles WHERE rolname = :r"), {"r": role}).scalar():
+        pytest.skip("the clevis_api role is not provisioned in this database")
+    org, _ = _tenant_with_repo_rows(db)
+    tenant_id = org.tenant_id
+    db.execute(text(f"SET LOCAL app.tenant_id = {int(tenant_id)}"))
+    for repo, number in (("acme/api", 1), ("acme/api", 2), ("acme/service", 2)):
+        now = datetime.now(timezone.utc)
+        db.add(SecurityAlert(
+            tenant_id=tenant_id, repo=repo, kind="dependabot", number=number, state="open", created_at=now,
+            updated_at=now,
+        ))
+    db.commit()
+
+    def stored():
+        db.execute(text(f"SET LOCAL app.tenant_id = {int(tenant_id)}"))
+        return sorted((a.repo, a.number) for a in db.query(SecurityAlert).populate_existing())
+
+    if role:
+        db.execute(text(f"SET ROLE {role}"))
+    try:
+        assert _post(webhook_client, "repository", _repo_event("renamed", name="service", old_name="api")).status_code == 200
+    finally:
+        db.execute(text("RESET ROLE"))
+    # Alert 2 already exists under the new name, so its old row is left alone.
+    assert stored() == [("acme/api", 2), ("acme/service", 1), ("acme/service", 2)]
+
+    org_repo.get_or_create(db, github_login="newco", github_org_id=5)
+    assert stored() == [("newco/api", 2), ("newco/service", 1), ("newco/service", 2)]
+
+
+def test_a_rename_moves_one_of_two_casings_and_expires_the_sync_record(db, webhook_client):
+    from datetime import datetime, timedelta, timezone
+
+    from src.core.db import SecurityAlert, SecurityAlertSync
+    from src.repositories import repo_move_repo
+
+    org, _ = _tenant_with_repo_rows(db)
+    tenant_id = org.tenant_id
+    db.execute(text(f"SET LOCAL app.tenant_id = {int(tenant_id)}"))
+    now = datetime.now(timezone.utc)
+    for repo in ("acme/api", "acme/API"):
+        db.add(SecurityAlert(
+            tenant_id=tenant_id, repo=repo, kind="dependabot", number=1, state="open", created_at=now, updated_at=now,
+        ))
+    db.add(SecurityAlertSync(tenant_id=tenant_id, repo="acme/api", kind="dependabot"))
+    db.commit()
+
+    assert _post(webhook_client, "repository", _repo_event("renamed", name="service", old_name="api", repo_id=11)).status_code == 200
+
+    db.execute(text(f"SET LOCAL app.tenant_id = {int(tenant_id)}"))
+    repos = sorted(a.repo.lower() for a in db.query(SecurityAlert).populate_existing())
+    assert repos == ["acme/api", "acme/service"]
+    assert db.query(SecurityAlertSync).populate_existing().one().synced_at < now - timedelta(days=30)
+    before = now - timedelta(minutes=1)
+    assert repo_move_repo.current_name(db, tenant_id, "Acme/API", before) == "acme/service"
+    assert [old for old, _ in repo_move_repo.former_names(db, tenant_id, ["acme/Service"])] == ["acme/api"]
+
+
+def _connected_admin_feed(db, installation_id):
+    """An org with a connected installation, an admin, a subscribed destination and the admin's feed client."""
+    org = org_repo.get_or_create(db, github_login="suspended-org")
+    installation_repo.create(
+        db, account_login="suspended-org", account_type="Organization", auth_mode="app",
+        installation_id=installation_id, org_id=org.id,
+    )
+    admin = User(email="admin@suspended.test", name=None, password_hash=None, is_workspace_admin=False)
+    db.add(admin)
+    db.commit()
+    org_membership_repo.get_or_create(db, org_id=org.id, user_id=admin.id, role="admin")
+    db.refresh(org)
+    notification_repo.create(
+        db, tenant_id=org.tenant_id, kind="slack", name="on", encrypted_url="v2:x", events=["app_access_lost"],
+        min_score_drop=10, enabled=True,
+    )
+    app = FastAPI()
+    app.include_router(notifications_router)
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[require_auth] = lambda: UserOut(id=admin.id, email=admin.email, name=None, is_workspace_admin=False)
+    db.execute(text(f"SET app.user_id = {admin.id}"))
+    feed_client = TestClient(app)
+
+    def titles():
+        items = feed_client.get("/orgs/suspended-org/notifications").json()["items"]
+        return [i["title"] for i in items if i["kind"] == "app_access"]
+
+    return org, titles
+
+
+def _delivery(action, at):
+    return {"action": action, "installation": {"id": 4242, "updated_at": at}, "sender": {"login": "owner<1>"}}
+
+
+def test_suspension_is_recorded_announced_once_and_cleared_on_unsuspend(db, webhook_client):
+    org, titles = _connected_admin_feed(db, 4242)
+    with patch("src.routers.webhooks.SessionLocal", lambda: nullcontext(db)), patch(
+        "src.services.notifications.send", return_value=(True, "ok")
+    ) as send, patch("src.services.notifications.allowed_emails_for", return_value=set()):
+        assert _post(webhook_client, "installation", _delivery("suspend", "1")).status_code == 200
+        assert titles() == ["The GitHub App is suspended"]
+        assert installation_repo.list_for_org(db, org_id=org.id)[0].suspended_at is not None
+        _post(webhook_client, "installation", _delivery("suspend", "2"))  # already suspended: nothing new
+        assert send.call_count == 1
+        assert "suspended by owner&lt;1&gt;" in send.call_args.args[2]
+
+        assert _post(webhook_client, "installation", _delivery("unsuspend", "3")).status_code == 200
+        assert titles() == []
+        assert installation_repo.list_for_org(db, org_id=org.id)[0].suspended_at is None
+        assert send.call_count == 1
+
+
+def test_uninstall_sends_one_final_message_and_leaves_a_feed_item(db, webhook_client):
+    _org, titles = _connected_admin_feed(db, 4242)
+    with patch("src.routers.webhooks.SessionLocal", lambda: nullcontext(db)), patch(
+        "src.services.notifications.send", return_value=(True, "ok")
+    ) as send, patch("src.services.notifications.allowed_emails_for", return_value=set()):
+        _post(webhook_client, "installation", _delivery("deleted", "1"))
+        _post(webhook_client, "installation", _delivery("deleted", "1"))  # redelivery
+    assert send.call_count == 1
+    assert "was uninstalled" in send.call_args.args[2]
+    assert titles() == ["The GitHub App was uninstalled"]
+
+
+def test_a_disconnect_recorded_before_the_uninstall_webhook_leaves_no_item(db, webhook_client):
+    org, titles = _connected_admin_feed(db, 4242)
+    audit_repo.write(
+        db, actor="admin@suspended.test", action="installation.disconnected", target="suspended-org",
+        payload={"installation_id": 4242, "rows_deleted": 0}, tenant_id=org.tenant_id,
+    )
+    _post(webhook_client, "installation", _delivery("deleted", "1"))
+    assert titles() == []
+
+
+def test_a_late_suspend_delivery_does_not_override_what_github_says_now(db, webhook_client):
+    org, titles = _connected_admin_feed(db, 4242)
+    with patch("src.services.github_app.get_installation", return_value={"suspended_at": None}):
+        assert _post(webhook_client, "installation", _delivery("suspend", "1")).status_code == 200
+    assert installation_repo.list_for_org(db, org_id=org.id)[0].suspended_at is None
+    assert titles() == []
+
+
+def test_suspension_events_that_cannot_be_applied_are_harmless(webhook_client):
+    assert _post(webhook_client, "installation", {"action": "suspend", "installation": {}}).status_code == 200
+    unknown = {"action": "suspend", "installation": {"id": 999999}}
+    assert _post(webhook_client, "installation", unknown).status_code == 200
+
+
+def test_a_failed_announcement_does_not_break_the_delivery(db, webhook_client):
+    _connected_admin_feed(db, 4242)
+    with patch("src.routers.webhooks.SessionLocal", side_effect=RuntimeError("no database")):
+        assert _post(webhook_client, "installation", _delivery("suspend", "1")).status_code == 200
+
+
+def test_the_app_access_item_can_be_dismissed_and_goes_once_it_no_longer_applies(db, webhook_client):
+    org, titles = _connected_admin_feed(db, 4242)
+    _post(webhook_client, "installation", _delivery("suspend", "1"))
+    app = FastAPI()
+    app.include_router(notifications_router)
+    app.dependency_overrides[get_db] = lambda: db
+    admin = db.query(User).filter(User.email == "admin@suspended.test").one()
+    app.dependency_overrides[require_auth] = lambda: UserOut(
+        id=admin.id, email=admin.email, name=None, is_workspace_admin=False
+    )
+    client = TestClient(app)
+    items = client.get("/orgs/suspended-org/notifications").json()["items"]
+    item = next(i["id"] for i in items if i["kind"] == "app_access")
+    assert client.post(f"/orgs/suspended-org/notifications/{item}/dismiss").status_code == 204
+    assert next(i for i in client.get("/orgs/suspended-org/notifications").json()["items"] if i["id"] == item)["read"]
+
+    # The state was corrected without an unsuspend row: the suspended row alone is not enough for an item.
+    install = installation_repo.list_for_org(db, org_id=org.id)[0]
+    install.suspended_at = None
+    db.commit()
+    assert titles() == []
+
+    # An uninstall followed by a reconnect leaves nothing to tell.
+    _post(webhook_client, "installation", _delivery("deleted", "2"))
+    installation_repo.create(
+        db, account_login="suspended-org", account_type="Organization", auth_mode="app",
+        installation_id=4243, org_id=org.id,
+    )
+    assert titles() == []
+
+
+def test_a_permissions_sync_corrects_the_recorded_suspension(db):
+    from src.routers.installations import _sync_suspension
+
+    org = org_repo.get_or_create(db, github_login="acme")
+    installation_repo.create(
+        db, account_login="acme", account_type="Organization", auth_mode="app", installation_id=42, org_id=org.id
+    )
+    _sync_suspension(db, 42, {"suspended_at": "2026-12-01T00:00:00Z"}, "system:test")
+    assert installation_repo.list_for_org(db, org_id=org.id)[0].suspended_at is not None
+    _sync_suspension(db, 42, {"suspended_at": None}, "system:test")
+    assert installation_repo.list_for_org(db, org_id=org.id)[0].suspended_at is None
+
+
+def test_a_newer_suspension_timestamp_is_a_new_episode_and_an_exact_repeat_is_not(db):
+    org = org_repo.get_or_create(db, github_login="episodes")
+    installation_repo.create(
+        db, account_login="episodes", account_type="Organization", auth_mode="app", installation_id=77, org_id=org.id
+    )
+    first, second = datetime(2026, 12, 1, tzinfo=timezone.utc), datetime(2026, 12, 2, tzinfo=timezone.utc)
+    assert installation_repo.set_suspended(db, 77, first, actor="t") == org.tenant_id
+    assert installation_repo.set_suspended(db, 77, first, actor="t") is None
+    assert installation_repo.set_suspended(db, 77, second, actor="t", exact=False) is None
+    assert installation_repo.set_suspended(db, 77, second, actor="t") == org.tenant_id
+
+
+def test_disconnecting_from_clevis_sends_no_uninstall_message_and_leaves_no_item(db, webhook_client):
+    org, titles = _connected_admin_feed(db, 4242)
+    with patch("src.routers.webhooks._disconnecting_from_clevis", return_value=True), patch(
+        "src.routers.webhooks.SessionLocal", lambda: nullcontext(db)
+    ), patch("src.services.notifications.send", return_value=(True, "ok")) as send:
+        _post(webhook_client, "installation", _delivery("deleted", "1"))
+    audit_repo.write(
+        db, actor="a@b.c", action="installation.disconnected", target=org.github_login, payload={},
+        tenant_id=org.tenant_id,
+    )
+    assert send.call_count == 0
+    assert titles() == []
