@@ -199,6 +199,9 @@ def refresh_lapsed(
     for check in checks:
         if isinstance(check, dict) and isinstance(check.get("waived"), dict):
             current = rescored([check], score_hygiene=scan_hygiene, waivers=active)[0]
+            # A refresh can change coverage, but cannot recover a missing historical scoring flag.
+            if "waived" in current and "scored_before_waiver" not in check["waived"]:
+                current["waived"].pop("scored_before_waiver", None)
             if current != check:
                 check = current
                 changed = True

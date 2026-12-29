@@ -57,7 +57,7 @@ _scan_locks: dict[str, asyncio.Lock] = {}
 
 
 def _with_current_waivers(db: Session, token: ResolvedToken, scan: dict) -> dict:
-    """The stored scan with waivers that have expired or been revoked since it ran no longer lifting the score."""
+    """Recheck stamped failures against current waiver coverage, including scope edits, revocations and expiry."""
     org = org_repo.get_by_id(db, token.org_id)
     return waivers.refresh_lapsed(db, token.tenant_id, scan, score_hygiene=org_scores_hygiene(org))
 
@@ -454,7 +454,7 @@ def _badge_invalidate(org_login: str) -> None:
 
 
 def _current_badge_score(db: Session, row) -> int | None:
-    """The newest scan's score, minus the lift from waivers that have since expired or been revoked (#1385). The
+    """The newest score after checking existing stamps for scope edits, expiry and revocation. The
     waiver table is tenant-scoped, so it is only read (under that tenant) when the scan carries a waived stamp."""
     if row is None:
         return None

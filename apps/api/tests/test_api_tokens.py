@@ -1173,6 +1173,33 @@ def test_legacy_waiver_uses_an_unwaived_informational_check_for_the_scan_policy(
     assert body["score"] == (66 if scored_at_scan else 100)
 
 
+def test_legacy_stamp_does_not_inherit_a_later_hygiene_setting(db, acme):
+    from datetime import datetime, timezone
+
+    from src.core.db import CheckWaiver
+
+    token = _new_token(db, acme)
+    org = acme["org"]
+    org.score_hygiene_checks = False
+    waiver = CheckWaiver(
+        tenant_id=org.tenant_id, check_id="organization_members_2fa_enabled", repos=None, reason="r", owner="o",
+        created_by="t@e.com", expires_at=datetime.now(timezone.utc) + timedelta(days=5),
+    )
+    db.add(waiver)
+    db.commit()
+    _scan(db, org, score=100, checks=[
+        {"id": waiver.check_id, "title": "Member 2FA", "status": "fail", "informational": True,
+         "scored": False, "waived": {"waiver_ids": [waiver.id]}},
+        {"id": "organization_members_mfa_required", "title": "MFA", "status": "pass", "scored": True},
+    ])
+    client = _client(db)
+    for enabled in (False, True):
+        org.score_hygiene_checks = enabled
+        db.commit()
+        body = client.get("/api/v1/orgs/acme/score", headers=_bearer(token)).json()
+        assert (body["score"], body["score_without_waivers"]) == (100, 100)
+
+
 def test_score_api_stops_counting_a_waiver_that_expired_after_the_scan(db, acme):
     from datetime import datetime, timedelta, timezone
 
