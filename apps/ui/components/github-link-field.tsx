@@ -154,7 +154,13 @@ export function GithubLinkField() {
                     "Continue to GitHub"
                   )}
                 </Button>
-                <Button type="button" variant="outline" onClick={() => { setLinking(false); setPassword(""); setCode(""); link.reset() }}>
+                <Button
+                  type="button"
+                  variant="outline"
+                  // Once sent, the redirect still happens, so Cancel could not keep its promise.
+                  disabled={link.isPending || link.isSuccess}
+                  onClick={() => { setLinking(false); setPassword(""); setCode(""); link.reset() }}
+                >
                   Cancel
                 </Button>
               </div>

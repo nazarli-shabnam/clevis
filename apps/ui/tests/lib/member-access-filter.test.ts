@@ -38,6 +38,13 @@ describe("filterMembers (#2321)", () => {
     expect(emails(filterMembers(all, { ...NO_MEMBER_ACCESS_FILTERS, source: "invite" }))).toEqual(["contractor@example.com"])
   })
 
+  it("keeps token-connected members out of the invited filter", () => {
+    const token = { ...all[0], email: "pat@example.com", source: "pat", editable: true }
+    const invited = filterMembers([...all, token], { ...NO_MEMBER_ACCESS_FILTERS, source: "invite" })
+    expect(emails(invited)).toEqual(["contractor@example.com"])
+    expect(emails(filterMembers([...all, token], { ...NO_MEMBER_ACCESS_FILTERS, source: "pat" }))).toEqual(["pat@example.com"])
+  })
+
   it("combines filters and can match nobody", () => {
     expect(filterMembers(all, { query: "example.com", role: "admin", source: "invite" })).toEqual([])
     expect(emails(filterMembers(all, NO_MEMBER_ACCESS_FILTERS))).toEqual(["gh@example.com", "contractor@example.com"])

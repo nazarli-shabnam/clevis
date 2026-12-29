@@ -44,7 +44,8 @@ class OrgMembershipRoleIn(BaseModel):
 
 def _editable_sources(db: Session, ctx: OrgContext) -> tuple[str, ...]:
     installed = installation_repo.get_for_org(db, ctx.org.id, ctx.org.github_login)
-    return ("invite",) if installed else ("invite", "pat")
+    # A token-only connection also stores an installation row, without an installation id.
+    return ("invite",) if installed and installed.installation_id is not None else ("invite", "pat")
 
 
 def _out(membership: Membership, user: User, editable: tuple[str, ...]) -> OrgMembershipOut:
@@ -177,6 +178,7 @@ def update_org_membership(
     user: UserOut = Depends(require_auth),
     db: Session = Depends(get_db),
 ):
+    installation_repo.lock_tenant_installs(db, ctx.org.tenant_id)  # no App install may land after this decision
     editable = _editable_sources(db, ctx)
     membership = _lock_editable_membership(db, ctx, user_id, editable)
     previous = membership.role
@@ -223,6 +225,7 @@ def remove_org_membership(
     user: UserOut = Depends(require_auth),
     db: Session = Depends(get_db),
 ):
+    installation_repo.lock_tenant_installs(db, ctx.org.tenant_id)  # no App install may land after this decision
     membership = _lock_editable_membership(db, ctx, user_id, _editable_sources(db, ctx))
     _refuse_if_last_admin(db, ctx, membership)
     role = membership.role

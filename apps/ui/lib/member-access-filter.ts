@@ -1,8 +1,7 @@
 import type { OrgMembership } from "@/lib/api/types"
 
 export type MemberRoleFilter = "all" | "member" | "admin"
-/** "invite" rows are the editable ones; everything else mirrors GitHub and is shown as managed by GitHub. */
-export type MemberSourceFilter = "all" | "invite" | "github"
+export type MemberSourceFilter = "all" | "invite" | "github" | "pat"
 
 export interface MemberAccessFilters {
   query: string
@@ -17,8 +16,7 @@ export function filterMembers(members: readonly OrgMembership[], filters: Member
   const q = filters.query.trim().toLowerCase()
   return members.filter((m) => {
     if (filters.role !== "all" && m.role !== filters.role) return false
-    if (filters.source === "invite" && !m.editable) return false
-    if (filters.source === "github" && m.editable) return false
+    if (filters.source !== "all" && m.source !== filters.source) return false
     if (!q) return true
     return [m.github_login, m.email, m.name].some((field) => field?.toLowerCase().includes(q))
   })

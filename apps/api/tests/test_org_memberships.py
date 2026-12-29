@@ -1,6 +1,6 @@
 """Org admins manage invite-sourced Clevis members; GitHub-sourced ones are read-only; the last admin stays."""
 from datetime import datetime, timedelta, timezone
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi import FastAPI
@@ -103,7 +103,11 @@ def test_token_connected_members_can_be_managed_only_without_an_app_installation
     http = _client(db, admin)
     path = f"/orgs/acme/members/{other.id}"
 
-    with patch("src.routers.org_memberships.installation_repo.get_for_org", return_value=object()):
+    token_only = MagicMock(installation_id=None)
+    with patch("src.routers.org_memberships.installation_repo.get_for_org", return_value=token_only):
+        assert {m["email"]: m["editable"] for m in http.get("/orgs/acme/members").json()}["pat@example.com"] is True
+
+    with patch("src.routers.org_memberships.installation_repo.get_for_org", return_value=MagicMock(installation_id=7)):
         assert http.put(path, json={"role": "member"}).status_code == 409
         assert http.delete(path).status_code == 409
     assert {m["email"]: m["editable"] for m in http.get("/orgs/acme/members").json()}["pat@example.com"] is True
