@@ -126,6 +126,26 @@ def _waiver_for(check: dict, waivers: list[CheckWaiver]) -> dict | None:
     return _stamp(used, min(_aware(w.expires_at) for w in used), sorted(str(r) for r in failing))
 
 
+def _apply_stamp(check: dict, stamp: dict) -> None:
+    # Waiving hides whether this failure counted. Keep that bit even if every informational check was waived.
+    if check.get("informational") and isinstance(check.get("scored"), bool):
+        stamp["scored_before_waiver"] = check["scored"]
+    check["waived"] = stamp
+    check["scored"] = False
+
+
+def _scan_scores_hygiene(checks: list[dict], *, fallback: bool) -> bool:
+    """All applicable informational checks share one policy. Older stamps need an unwaived peer, if any."""
+    for check in checks:
+        if not isinstance(check, dict) or not check.get("informational") or check.get("status") == "not_applicable":
+            continue
+        stamp = check.get("waived")
+        scored = stamp.get("scored_before_waiver") if isinstance(stamp, dict) else check.get("scored")
+        if isinstance(scored, bool):
+            return scored
+    return fallback
+
+
 def rescored(checks: list[dict], *, score_hygiene: bool, waivers: list[CheckWaiver]) -> list[dict]:
     """Copies of stored `checks` re-stamped the way a scan under this policy would stamp them: ``scored`` from the
     hygiene setting, ``waived`` from `waivers`. Pure (nothing is saved); used to preview a policy without a rescan."""
@@ -135,8 +155,7 @@ def rescored(checks: list[dict], *, score_hygiene: bool, waivers: list[CheckWaiv
         check["scored"] = check.get("status") != "not_applicable" and (score_hygiene or not check.get("informational"))
         stamp = _waiver_for(check, waivers)
         if stamp is not None:
-            check["waived"] = stamp
-            check["scored"] = False
+            _apply_stamp(check, stamp)
         out.append(check)
     return out
 
@@ -154,8 +173,7 @@ def apply_to_result(db: Session, tenant_id: int, result: dict, now: datetime | N
     for check in result["checks"]:
         stamp = _waiver_for(check, waivers)
         if stamp is not None:
-            check["waived"] = stamp
-            check["scored"] = False
+            _apply_stamp(check, stamp)
             changed = True
     if changed:
         result["total_checks"], result["failed_checks"], result["score"] = tally(result["checks"])
@@ -176,10 +194,11 @@ def refresh_lapsed(
     now = now or datetime.now(timezone.utc)
     db.execute(text(f"SET LOCAL app.tenant_id = {int(tenant_id)}"))  # check_waivers is RLS-scoped; see apply_to_result
     active = waiver_repo.active_for_tenant(db, tenant_id, now)
+    scan_hygiene = _scan_scores_hygiene(checks, fallback=score_hygiene)
     out, changed = [], False
     for check in checks:
         if isinstance(check, dict) and isinstance(check.get("waived"), dict):
-            current = rescored([check], score_hygiene=score_hygiene, waivers=active)[0]
+            current = rescored([check], score_hygiene=scan_hygiene, waivers=active)[0]
             if current != check:
                 check = current
                 changed = True
@@ -195,9 +214,8 @@ def score_without_waivers(checks: list[dict], waiver_ids: set[int] | None = None
     """The score of a stored scan's `checks` if waivers did not apply: every check carrying a ``waived`` stamp (or,
     with `waiver_ids`, only those whose stamp involves one of these waivers) counts again, via the same ``tally``
     the scan uses. A waived check was failing, so it comes back scored unless it is informational and hygiene
-    scoring was off at the scan: that is read from the other informational checks (they are all scored, or none is)."""
-    informational = [c for c in checks if c.get("informational") and not c.get("waived") and c.get("status") != "not_applicable"]
-    hygiene_scored = any(c.get("scored") for c in informational)
+    scoring was off at the scan."""
+    hygiene_scored = _scan_scores_hygiene(checks, fallback=False)
     restored = []
     for check in checks:
         stamp = check.get("waived")

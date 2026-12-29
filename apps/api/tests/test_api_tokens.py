@@ -1116,6 +1116,63 @@ def test_new_waiver_does_not_apply_to_an_unwaived_failure_until_rescan(db, acme)
     assert [c["id"] for c in body["checks"] if c["waived"]] == ["repository_secret_scanning_enabled"]
 
 
+@pytest.mark.parametrize("scored_at_scan", [False, True])
+def test_edited_waiver_uses_scan_policy_even_when_all_informational_checks_were_waived(db, acme, scored_at_scan):
+    from datetime import datetime, timedelta, timezone
+
+    from src.core.db import CheckWaiver
+    from src.services import scan_service
+
+    token = _new_token(db, acme)
+    org = acme["org"]
+    org.score_hygiene_checks = scored_at_scan
+    waiver = CheckWaiver(
+        tenant_id=org.tenant_id, check_id="organization_members_2fa_enabled", repos=None, reason="r", owner="o",
+        created_by="t@e.com", expires_at=datetime.now(timezone.utc) + timedelta(days=5),
+    )
+    db.add(waiver)
+    db.commit()
+    result = {
+        "owner": "acme", "score": None, "total_checks": 0, "failed_checks": 0,
+        "checks": [
+            {"id": waiver.check_id, "title": "Member 2FA", "status": "fail", "informational": True,
+             "value": {}, "scored": scored_at_scan},
+            {"id": "organization_members_mfa_required", "title": "MFA", "status": "pass", "value": True, "scored": True},
+        ],
+    }
+    scan_service.persist_scan(db, result, tenant_id=org.tenant_id)
+    assert result["score"] == 100
+
+    org.score_hygiene_checks = not scored_at_scan
+    db.commit()
+    before = _client(db).get("/api/v1/orgs/acme/score", headers=_bearer(token)).json()
+    assert before["score_without_waivers"] == (50 if scored_at_scan else 100)
+
+    waiver.check_id = "repository_secret_scanning_enabled"
+    db.commit()
+    body = _client(db).get("/api/v1/orgs/acme/score", headers=_bearer(token)).json()
+    assert body["score"] == (50 if scored_at_scan else 100)
+    member = next(c for c in body["checks"] if c["id"] == "organization_members_2fa_enabled")
+    assert not member["waived"] and member["scored"] is scored_at_scan
+
+
+@pytest.mark.parametrize("scored_at_scan", [False, True])
+def test_legacy_waiver_uses_an_unwaived_informational_check_for_the_scan_policy(db, acme, scored_at_scan):
+    token = _new_token(db, acme)
+    org = acme["org"]
+    org.score_hygiene_checks = not scored_at_scan
+    db.commit()
+    _scan(db, org, score=100, checks=[
+        {"id": "organization_members_2fa_enabled", "title": "Member 2FA", "status": "fail", "informational": True,
+         "scored": False, "waived": {"waiver_ids": [1]}},
+        {"id": "repository_no_outside_collaborator_admins", "title": "Admins", "status": "pass",
+         "informational": True, "scored": scored_at_scan},
+        {"id": "organization_members_mfa_required", "title": "MFA", "status": "pass", "scored": True},
+    ])
+    body = _client(db).get("/api/v1/orgs/acme/score", headers=_bearer(token)).json()
+    assert body["score"] == (66 if scored_at_scan else 100)
+
+
 def test_score_api_stops_counting_a_waiver_that_expired_after_the_scan(db, acme):
     from datetime import datetime, timedelta, timezone
 
