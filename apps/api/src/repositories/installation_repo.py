@@ -130,6 +130,9 @@ def rename_personal_account(db: Session, user_id: int, new_login: str, *, instal
         if current is None:
             current = stale.pop(0)
             current.account_login, current.token_ref = new_login, f"tok_{new_login}"
+        elif current.installation_id is None:  # a sync without an id made it: keep what only the old row has
+            current.installation_id, current.auth_mode = installation_id, stale[0].auth_mode
+            current.granted_permissions = stale[0].granted_permissions
         for row in stale:
             db.delete(row)
         db.query(ActivitySyncCursor).filter(

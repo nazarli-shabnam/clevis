@@ -11,7 +11,7 @@ from pydantic import SecretStr
 from sqlalchemy.orm import Query
 
 from src.core.config import settings
-from src.core.db import User, get_db
+from src.core.db import User, get_db, set_session_user
 from src.core.rate_limit import _buckets as _rate_limit_buckets
 from src.repositories import tenant_repo
 from src.routers.github_auth import EmailAlreadyRegistered, RegistrationDisabled, find_or_create_user
@@ -892,3 +892,39 @@ def test_another_accounts_installation_is_not_renamed_at_sign_in(db):
         find_or_create_user(db, _identity(login="newname"))
 
     assert _installation_logins(db, user) == ["earlier-account"]
+
+
+def test_the_rename_is_followed_under_the_api_role_past_an_installation_github_cannot_read(db):
+    from sqlalchemy import text
+
+    from src.repositories import installation_repo
+
+    if not db.execute(text("SELECT 1 FROM pg_roles WHERE rolname = 'clevis_api'")).scalar():
+        pytest.skip("the clevis_api role is not provisioned in this database")
+    user = find_or_create_user(db, _identity(login="oldname"))
+    _personal_installation(db, user)
+    installation_repo.create(
+        db, account_login="gone", account_type="User", auth_mode="app", installation_id=92, owner_user_id=user.id
+    )
+    # A sync without an installation id already made the row for the new name.
+    installation_repo.create(
+        db, account_login="newname", account_type="User", auth_mode="app", installation_id=None, owner_user_id=user.id
+    )
+
+    def get_installation(installation_id):
+        if installation_id == 92:
+            raise RuntimeError("deleted on GitHub")
+        return {"account": {"id": 1001}}
+
+    db.execute(text("RESET app.user_id"))
+    db.execute(text("SET ROLE clevis_api"))
+    try:
+        with patch("src.services.github_app.get_installation", side_effect=get_installation):
+            find_or_create_user(db, _identity(login="newname"))
+    finally:
+        db.execute(text("RESET ROLE"))
+
+    set_session_user(db, user.id)
+    rows = {r.account_login: r.installation_id for r in installation_repo.list_for_user(db, user.id)}
+    assert rows == {"newname": 91, "gone": 92}
+

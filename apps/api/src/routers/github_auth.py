@@ -87,17 +87,25 @@ def _follow_rename(db: Session, user_id: int, identity: github_oauth.GitHubIdent
     sign-in; GitHub confirms whose installation it is, so another account's (after a relink) is left alone. Best
     effort: a failure never blocks the sign-in."""
     try:
-        for row in installation_repo.list_for_user(db, user_id):
-            if row.account_type != "User" or row.installation_id is None or row.account_login == identity.login:
-                continue
-            account = github_app.get_installation(row.installation_id).get("account") or {}
-            if account.get("id") == identity.github_user_id:
-                installation_repo.rename_personal_account(
-                    db, user_id, identity.login, installation_id=row.installation_id
-                )
+        # github_installations is behind RLS: without the session user the list below is silently empty.
+        set_session_user(db, user_id)
+        stale_ids = list(dict.fromkeys(
+            row.installation_id
+            for row in installation_repo.list_for_user(db, user_id)
+            if row.account_type == "User" and row.installation_id is not None and row.account_login != identity.login
+        ))
     except Exception:
         db.rollback()
-        logger.exception("could not check the personal installation of user %d for a rename", user_id)
+        logger.exception("could not list the personal installations of user %d", user_id)
+        return
+    for installation_id in stale_ids:
+        try:
+            account = github_app.get_installation(installation_id).get("account") or {}
+            if account.get("id") == identity.github_user_id:
+                installation_repo.rename_personal_account(db, user_id, identity.login, installation_id=installation_id)
+        except Exception:  # one dead installation must not stop the check of the others
+            db.rollback()
+            logger.exception("could not check installation %d of user %d for a rename", installation_id, user_id)
 
 
 def find_or_create_user(db: Session, identity: github_oauth.GitHubIdentity) -> User:
