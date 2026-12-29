@@ -209,6 +209,33 @@ def test_notifications_url_filters_by_kind_and_scopes_the_org():
         assert notifications_url("acme") == ""
 
 
+def test_retry_keeps_the_first_legacy_recipient_cutoff_after_an_upgrade(db):
+    from src.core.db import AuditLog, SecurityAlert
+
+    org = org_repo.get_or_create(db, github_login="digest-upgrade")
+    tenant = org.tenant_id
+    _set_tenant(db, tenant)
+    delivered = datetime.now(timezone.utc) - timedelta(hours=2)
+    db.add(AuditLog(
+        tenant_id=tenant, actor="system:digest", action="digest.recipient_sent", target=org.github_login,
+        created_at=delivered, payload='{"to":"first@example.org"}',
+    ))
+    # A fix at the first send belongs to this period. One during the retry delay belongs to the next.
+    for number, offset in enumerate((0, 1), start=1):
+        db.add(SecurityAlert(
+            tenant_id=tenant, repo="digest-upgrade/api", kind="dependabot", number=number,
+            state="fixed", severity="high", created_at=delivered - timedelta(days=1),
+            updated_at=delivered + timedelta(hours=offset),
+        ))
+    db.flush()
+    retry = digest_service.build_digest(
+        db, tenant_id=tenant, org_login=org.github_login, period_label="weekly",
+        last_sent=delivered - timedelta(days=7),
+    )
+    assert retry.fixed_count == 1
+    assert retry.fixes_through == delivered
+
+
 def test_digest_counts_only_confirmed_fixes_since_last_delivery(db):
     from src.core.db import SecurityAlert
 

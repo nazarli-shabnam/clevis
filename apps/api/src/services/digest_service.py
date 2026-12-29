@@ -160,12 +160,12 @@ def build_digest(
     # its cutoff. Otherwise fixes during delivery disappear for earlier recipients.
     first = db.execute(
         text(
-            "SELECT payload FROM audit_logs WHERE tenant_id = :t AND action = 'digest.recipient_sent' "
+            "SELECT payload, created_at FROM audit_logs WHERE tenant_id = :t AND action = 'digest.recipient_sent' "
             "AND (CAST(:sent AS timestamptz) IS NULL OR created_at > :sent) ORDER BY created_at, id LIMIT 1"
         ),
         {"t": tenant_id, "sent": last_sent},
-    ).scalar()
-    fixes_through = _fixes_through(first, now)
+    ).first()
+    fixes_through = _fixes_through(first.payload, first.created_at) if first is not None else now
     fixed_count = fixed_critical = 0
     mttr_days = 0.0
     if last_sent is not None:
