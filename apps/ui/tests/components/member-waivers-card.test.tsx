@@ -63,7 +63,7 @@ describe("MemberWaiversCard", () => {
     ])
     const expires = inDays(5)
     waiversMock.mockResolvedValue([
-      { id: 9, check_id: "c1", repos: null, reason: "kept", owner: "team", expires_at: inDays(5), active: false },
+      { id: 9, check_id: "c1", repos: null, reason: "kept", owner: "team", expires_at: inDays(5), active: false, revoked_at: inDays(-1) },
       { id: 7, check_id: "c1", repos: null, reason: "accepted", owner: "team", expires_at: expires, active: true },
       { id: 8, check_id: "c1", repos: null, reason: "old one", owner: "team", expires_at: inDays(-5), active: false },
     ])

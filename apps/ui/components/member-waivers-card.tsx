@@ -44,8 +44,8 @@ export function MemberWaiversCard({ orgLogin }: { orgLogin: string }) {
     const waiver = waivers.data?.find((w) => w.id === r.waiver_id)
     // Revoking clears waiver_id. An id that is not in the list just means the two lists were read at different moments.
     if (!waiver) return <>{by}{r.waiver_id === null && " · waiver since revoked"}</>
-    // Inactive before its expiry can only mean it was revoked.
-    if (!waiver.active && Date.parse(waiver.expires_at) > Date.now()) return <>{by} · waiver since revoked</>
+    // A server that keeps revoked waivers says so; the browser's clock cannot tell revoked from expired.
+    if (waiver.revoked_at) return <>{by} · waiver since revoked</>
     return <>{by} · {waiver.active ? "expires" : "expired"} <Time iso={waiver.expires_at} due /></>
   }
 
