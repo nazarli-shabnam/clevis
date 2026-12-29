@@ -14,7 +14,13 @@ import type { WaiverRequest } from "@/lib/api/types"
 /** Org admins: waiver requests members have sent. Approving creates the waiver (owner = the requester, expiry as
  * requested); denying closes the request. The requester can also withdraw their own pending request.
  * Renders nothing while there is none waiting. */
-export function WaiverRequestsCard({ orgLogin }: { orgLogin: string }) {
+export function WaiverRequestsCard({
+  orgLogin,
+  isAdmin = true,
+}: {
+  orgLogin: string
+  isAdmin?: boolean
+}) {
   const queryClient = useQueryClient()
   const me = useMe()
   const { titleOf } = useWaivableChecks(orgLogin)
@@ -65,7 +71,10 @@ export function WaiverRequestsCard({ orgLogin }: { orgLogin: string }) {
       <ul className="divide-y divide-border">
         {pending.map((r) => {
           const title = titleOf(r.check_id)
-          const isMine = r.status === "pending" && !!me.data?.email && me.data.email === r.requested_by
+          const isMine =
+            r.status === "pending" &&
+            me.data?.id != null &&
+            r.requested_by_user_id === me.data.id
           return (
             <li
               key={r.id}
@@ -94,23 +103,27 @@ export function WaiverRequestsCard({ orgLogin }: { orgLogin: string }) {
                     Withdraw
                   </Button>
                 )}
-                <Button
-                  size="sm"
-                  disabled={busy}
-                  onClick={() => decide.mutate({ id: r.id, approve: true })}
-                  aria-label={`Approve the request to waive ${title}`}
-                >
-                  Approve
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={busy}
-                  onClick={() => decide.mutate({ id: r.id, approve: false })}
-                  aria-label={`Deny the request to waive ${title}`}
-                >
-                  Deny
-                </Button>
+                {isAdmin && (
+                  <>
+                    <Button
+                      size="sm"
+                      disabled={busy}
+                      onClick={() => decide.mutate({ id: r.id, approve: true })}
+                      aria-label={`Approve the request to waive ${title}`}
+                    >
+                      Approve
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busy}
+                      onClick={() => decide.mutate({ id: r.id, approve: false })}
+                      aria-label={`Deny the request to waive ${title}`}
+                    >
+                      Deny
+                    </Button>
+                  </>
+                )}
               </div>
             </li>
           )

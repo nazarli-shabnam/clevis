@@ -81,6 +81,7 @@ class WaiverRequestOut(BaseModel):
     reason: str
     requested_expires_at: datetime
     requested_by: str
+    requested_by_user_id: int | None = None
     status: str
     decided_by: str | None
     decided_at: datetime | None
