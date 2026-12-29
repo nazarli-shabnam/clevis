@@ -9,6 +9,7 @@ import type { AtRiskRepo, NotificationItem, NotificationKind } from "@/lib/api/t
 /** Lower sorts first. Public visibility changes share the top priority with critical alerts. */
 const KIND_RANK: Record<NotificationKind, number> = {
   repo_made_public: 0,
+  app_access: 0,
   critical_alert: 0,
   sla_breach: 1,
   waiver_expired: 2,
@@ -23,7 +24,7 @@ const KIND_RANK: Record<NotificationKind, number> = {
   waiver_request: 11,
   destination_paused: 12,
 }
-const CRITICAL_KINDS = new Set<NotificationKind>(["repo_made_public", "critical_alert", "sla_breach", "waiver_expired"])
+const CRITICAL_KINDS = new Set<NotificationKind>(["app_access", "repo_made_public", "critical_alert", "sla_breach", "waiver_expired"])
 const SHOWN_FEED_ITEMS = 5
 
 type Entry =

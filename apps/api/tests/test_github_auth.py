@@ -3,6 +3,9 @@
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 
+from datetime import datetime, timezone
+
+import bcrypt
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -13,7 +16,7 @@ from sqlalchemy.orm import Query
 from src.core.config import settings
 from src.core.db import User, get_db
 from src.core.rate_limit import _buckets as _rate_limit_buckets
-from src.repositories import tenant_repo
+from src.repositories import org_membership_repo, tenant_repo
 from src.routers.github_auth import EmailAlreadyRegistered, RegistrationDisabled, find_or_create_user
 from src.routers.github_auth import router as gh_router
 from src.services import github_oauth
@@ -57,6 +60,7 @@ def test_github_signup_is_allowed_when_registration_is_disabled_but_the_email_ha
 
     owner = find_or_create_user(db, _identity())
     org = org_repo.get_or_create(db, github_login="acme")
+    org_membership_repo.get_or_create(db, org_id=org.id, user_id=owner.id, role="admin")
     invitation_repo.create(db, org_id=org.id, email="hubot@example.com", invited_by_user_id=owner.id)
 
     with patch("src.routers.github_auth.registration_enabled", return_value=False):
@@ -516,10 +520,14 @@ def test_registration_setting_is_read_from_the_database(db):
 
 # --- linking GitHub to a signed-in password account (#1007) --------------------------------------
 
+_LINK_PASSWORD = "correct-horse-battery"
+
+
 def _password_user(db, email="pw@example.com", **fields):
     from src.core.db import User
 
-    user = User(email=email, name=None, password_hash="x", is_workspace_admin=False, email_verified=True, **fields)
+    fields.setdefault("password_hash", bcrypt.hashpw(_LINK_PASSWORD.encode(), bcrypt.gensalt(4)).decode())
+    user = User(email=email, name=None, is_workspace_admin=False, email_verified=True, **fields)
     db.add(user)
     db.commit()
     db.refresh(user)
@@ -532,8 +540,32 @@ def _session(user) -> str:
     return create_access_token(user.id, user.email, False, None, user.token_version)
 
 
-def _start_link(client, user, token=None):
-    return client.post("/auth/github/link", headers={"Authorization": f"Bearer {token or _session(user)}"})
+def _start_link(client, user, token=None, **body):
+    return client.post(
+        "/auth/github/link",
+        headers={"Authorization": f"Bearer {token or _session(user)}"},
+        json={"password": _LINK_PASSWORD, **body},
+    )
+
+
+def test_link_start_needs_the_password_and_a_code_when_two_factor_is_on(gh_client, db, oauth_configured):
+    from src.services import totp
+
+    user = _password_user(db)
+    assert _start_link(gh_client, user, password="wrong-password").status_code == 400
+
+    secret = totp.new_secret()
+    user.totp_secret_enc = totp.seal(secret)
+    user.totp_enabled_at = datetime.now(timezone.utc)
+    db.commit()
+    assert _start_link(gh_client, user).status_code == 400
+    assert _start_link(gh_client, user, code="000000x").status_code == 400
+    code = totp._code_at(secret, totp.current_step())
+    assert _start_link(gh_client, user, code=code).status_code == 200
+    assert _start_link(gh_client, user, code=code).status_code == 400  # a code is spent once
+
+    bare = _password_user(db, "nopw@example.com", password_hash=None)
+    assert _start_link(gh_client, bare).status_code == 409
 
 
 def _link_state(resp) -> str:
@@ -594,7 +626,7 @@ def test_a_signed_in_password_user_links_github_and_gets_their_org_memberships(g
     db.refresh(user)
     assert (user.github_user_id, user.github_login, user.avatar_url, user.name) == (555, "octo", "http://a", "Octo Cat")
     # Linking changes neither the sign-in credentials nor the email, and does not start another session.
-    assert user.email == "pw@example.com" and user.password_hash == "x"
+    assert user.email == "pw@example.com" and bcrypt.checkpw(_LINK_PASSWORD.encode(), user.password_hash.encode())
     assert "clevis_session" not in resp.headers.get("set-cookie", "")
     sync.assert_called_once()
     assert sync.call_args.args[1].id == user.id and sync.call_args.args[2] == "gho_x"
@@ -795,6 +827,7 @@ def test_github_signup_is_limited_to_the_allowed_domains_unless_invited(db):
     owner = find_or_create_user(db, _identity())
     db.execute(text("INSERT INTO app_config (key, value, updated_at) VALUES ('allowed_registration_domains', 'corp.example', NOW())"))
     org = org_repo.get_or_create(db, github_login="acme")
+    org_membership_repo.get_or_create(db, org_id=org.id, user_id=owner.id, role="admin")
     invitation_repo.create(db, org_id=org.id, email="guest@elsewhere.example", invited_by_user_id=owner.id)
 
     ok = find_or_create_user(db, _identity(github_user_id=2002, login="ann", email="Ann@Corp.example"))

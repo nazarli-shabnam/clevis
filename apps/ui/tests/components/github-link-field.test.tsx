@@ -30,6 +30,13 @@ function renderField() {
   )
 }
 
+async function startLinking(password = "hunter2hunter2", code?: string) {
+  fireEvent.click(await screen.findByRole("button", { name: /Link GitHub account/ }))
+  fireEvent.change(screen.getByLabelText("Password"), { target: { value: password } })
+  if (code) fireEvent.change(screen.getByLabelText("Two-factor code"), { target: { value: code } })
+  fireEvent.click(screen.getByRole("button", { name: "Continue to GitHub" }))
+}
+
 describe("GithubLinkField", () => {
   beforeEach(() => {
     meMock.mockReset()
@@ -96,7 +103,7 @@ describe("GithubLinkField", () => {
     meMock.mockResolvedValue({ id: 1, github_login: null })
     linkMock.mockResolvedValue({ url: "https://github.com/login/oauth/authorize?state=s" })
     renderField()
-    fireEvent.click(await screen.findByRole("button", { name: /Link GitHub account/ }))
+    await startLinking()
     await waitFor(() => expect(window.location.href).toBe("https://github.com/login/oauth/authorize?state=s"))
     expect(screen.getByRole("button", { name: /Opening GitHub/ })).toBeDisabled()
   })
@@ -105,7 +112,7 @@ describe("GithubLinkField", () => {
     meMock.mockResolvedValue({ id: 1, github_login: null })
     linkMock.mockResolvedValue({ url: "javascript:alert(1)" })
     renderField()
-    fireEvent.click(await screen.findByRole("button", { name: /Link GitHub account/ }))
+    await startLinking()
     expect(await screen.findByRole("alert")).toHaveTextContent("invalid GitHub address")
     expect(window.location.href).toBe("")
   })
@@ -114,9 +121,42 @@ describe("GithubLinkField", () => {
     meMock.mockResolvedValue({ id: 1, github_login: null })
     linkMock.mockRejectedValue(new Error("GitHub sign-in isn't set up on this server yet"))
     renderField()
-    fireEvent.click(await screen.findByRole("button", { name: /Link GitHub account/ }))
+    await startLinking()
     expect(await screen.findByRole("alert")).toHaveTextContent("isn't set up on this server")
-    expect(screen.getByRole("button", { name: /Link GitHub account/ })).toBeEnabled()
+    expect(screen.getByRole("button", { name: "Continue to GitHub" })).toBeEnabled()
+  })
+
+  it("sends the password and, with two-factor on, the code", async () => {
+    meMock.mockResolvedValue({ id: 1, github_login: null, mfa_enabled: true })
+    linkMock.mockResolvedValue({ url: "https://github.com/login/oauth/authorize?state=s" })
+    renderField()
+    await startLinking("hunter2hunter2", " 123456 ")
+    await waitFor(() => expect(linkMock).toHaveBeenCalledWith("hunter2hunter2", "123456"))
+  })
+
+  it("cannot be cancelled while a request that will redirect is pending", async () => {
+    meMock.mockResolvedValue({ id: 1, github_login: null })
+    linkMock.mockReturnValue(new Promise(() => {}))
+    renderField()
+    await startLinking()
+    await waitFor(() => expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled())
+  })
+
+  it("closes the link form and forgets the password when cancelled", async () => {
+    meMock.mockResolvedValue({ id: 1, github_login: null })
+    renderField()
+    fireEvent.click(await screen.findByRole("button", { name: /Link GitHub account/ }))
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "hunter2hunter2" } })
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+    fireEvent.click(screen.getByRole("button", { name: /Link GitHub account/ }))
+    expect(screen.getByLabelText("Password")).toHaveValue("")
+  })
+
+  it("asks a password-less account to set a password first", async () => {
+    meMock.mockResolvedValue({ id: 1, github_login: null, has_password: false })
+    renderField()
+    expect(await screen.findByText(/to be able to link GitHub/)).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /Link GitHub account/ })).not.toBeInTheDocument()
   })
 
   it("renders nothing until the profile is known, and nothing if it cannot be loaded", async () => {
