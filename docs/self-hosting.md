@@ -142,6 +142,8 @@ Clevis already stores — no additional GitHub App permission.
 - Requires SMTP (the same `SMTP_*` block as email verification above).
 - Enable it in **Settings → Instance Configuration → Leadership Digest** (`weekly` or
   `monthly`), or set the `digest_cadence` app-config key directly.
+- `digest_weekday`, `digest_hour` and `digest_timezone` (default: any weekday, midnight UTC)
+  choose when on a due day the digest goes out.
 - `digest_poll_seconds` (default `3600`, clamped `[300, 86400]`) controls how often the
   API's background sweep checks whether a digest is due; a tenant is emailed at most once
   per cadence interval, tracked via a `digest.sent` audit-log entry.

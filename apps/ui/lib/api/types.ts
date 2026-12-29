@@ -141,6 +141,7 @@ export interface CheckWaivedStamp {
 }
 
 export interface CheckWaiver {
+  revoked_at?: string | null
   id: number
   check_id: string
   /** null = the whole org. */
@@ -183,6 +184,7 @@ export type AlertEvent =
   | "score_drop"
   | "waiver_expired"
   | "waiver_expiring"
+  | "waiver_requested"
   | "new_critical_alert"
   | "stale_pr_summary"
   | "automation_failed"

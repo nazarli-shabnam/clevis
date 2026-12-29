@@ -143,6 +143,75 @@ def test_org_controls_save_the_schedule_and_each_repos_idle_days(db):
     assert listed["stale_cache_repos"] == {"acme/api": 14}
 
 
+def test_the_preview_counts_what_would_be_deleted_and_writes_nothing(db):
+    org = org_repo.get_or_create(db, github_login="acme")
+    admin = _user(db, "preview-admin@e.com")
+    org_membership_repo.get_or_create(db, org_id=org.id, user_id=admin.id, role="admin")
+    app = FastAPI()
+    app.include_router(schedules_router)
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[require_auth] = lambda: admin
+    db.execute(text(f"SET app.user_id = {admin.id}"))
+    github = _FakeClient([{**_cache(1, 3000), "size_in_bytes": 100}, {**_cache(2, 2000), "size_in_bytes": 50}])
+    url = "/orgs/acme/repos/acme/api/automation/stale-cache-clear/preview"
+
+    with (
+        patch("src.routers.automation_schedules.resolve_org_token", return_value="itok") as token,
+        patch("src.routers.automation_schedules.GitHubClient", return_value=github),
+    ):
+        body = TestClient(app).get(url, params={"idle_days": 7}).json()
+
+    assert body == {"count": 2, "bytes": 150, "capped": False, "can_delete": True}
+    assert github.deleted == []
+    assert token.call_args.kwargs["client_token"] is None and token.call_args.kwargs["allow_client_token"] is False
+    assert db.execute(text("SELECT COUNT(*) FROM audit_logs")).scalar() == 0
+
+
+def test_the_preview_says_when_the_app_cannot_delete(db):
+    org = org_repo.get_or_create(db, github_login="acme")
+    admin = _user(db, "preview-perms@e.com")
+    org_membership_repo.get_or_create(db, org_id=org.id, user_id=admin.id, role="admin")
+    app = FastAPI()
+    app.include_router(schedules_router)
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[require_auth] = lambda: admin
+    db.execute(text(f"SET app.user_id = {admin.id}"))
+    row = MagicMock(granted_permissions={"actions": "read"})
+
+    with (
+        patch("src.routers.automation_schedules.resolve_org_token", return_value="itok"),
+        patch("src.routers.automation_schedules.GitHubClient", return_value=_FakeClient([])),
+        patch("src.routers.automation_schedules.installation_repo.get_for_org", return_value=row),
+    ):
+        body = TestClient(app).get("/orgs/acme/repos/acme/api/automation/stale-cache-clear/preview").json()
+
+    assert body["can_delete"] is False
+
+
+def test_the_preview_reports_a_missing_installation_and_a_github_error(db):
+    org = org_repo.get_or_create(db, github_login="acme")
+    admin = _user(db, "preview-errors@e.com")
+    org_membership_repo.get_or_create(db, org_id=org.id, user_id=admin.id, role="admin")
+    app = FastAPI()
+    app.include_router(schedules_router)
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[require_auth] = lambda: admin
+    db.execute(text(f"SET app.user_id = {admin.id}"))
+    client = TestClient(app)
+    url = "/orgs/acme/repos/acme/api/automation/stale-cache-clear/preview"
+
+    missing = client.get(url)
+    assert missing.status_code == 400 and "personal access token" not in missing.json()["detail"]
+
+    github = MagicMock()
+    github.request.side_effect = httpx.RequestError("down", request=MagicMock())
+    with (
+        patch("src.routers.automation_schedules.resolve_org_token", return_value="itok"),
+        patch("src.routers.automation_schedules.GitHubClient", return_value=github),
+    ):
+        assert client.get(url).status_code == 503
+
+
 def test_a_name_pattern_covers_matching_repositories_and_an_explicit_opt_out_wins(db):
     org = org_repo.get_or_create(db, github_login="acme")
     admin = _user(db, "pattern-admin@e.com")

@@ -677,10 +677,11 @@ def test_drop_after_an_errored_scan_is_compared_with_the_last_clean_scan(db, acm
     _seed(db, org, 90, clean)
     # B: a GitHub hiccup errors a check and lowers the score; intended: no alert
     assert _run_persist(db, org, _result(70, [_chk("a"), _chk("b", "error")])).call_count == 0
-    # C: clean again but really at 70; the baseline is A (90), not the errored B, so the drop is reported
-    assert _run_persist(db, org, _result(70, clean)).call_count == 1
-    # D: unchanged, now compared with the clean C (70): nothing new to report
-    assert _run_persist(db, org, _result(70, clean)).call_count == 0
+    # C: clean again and b really fails; B's errored b is bridged by A's pass, so the drop is reported
+    dropped = [_chk("a"), _chk("b", "fail")]
+    assert _run_persist(db, org, _result(50, dropped)).call_count == 1
+    # D: unchanged, now compared with C: nothing new to report
+    assert _run_persist(db, org, _result(50, dropped)).call_count == 0
 
 
 def test_malformed_stored_checks_are_skipped_as_baseline_without_failing_the_scan(db, acme):
@@ -689,14 +690,16 @@ def test_malformed_stored_checks_are_skipped_as_baseline_without_failing_the_sca
     clean = [_chk("a"), _chk("b")]
     _seed(db, org, 90, clean)
     _seed(db, org, 70, ["not-a-dict"])  # newest row has a non-dict check element
-    assert _run_persist(db, org, _result(70, clean)).call_count == 1  # baseline is the clean 90 row
+    assert _run_persist(db, org, _result(70, clean)).call_count == 1  # the malformed row is skipped: 90 -> 70
 
 
-def test_no_alert_when_no_clean_baseline_exists(db, acme):
+def test_without_a_clean_baseline_only_the_checks_both_scans_evaluated_count(db, acme):
     org = acme["org"]
     _dest(db, org)
     _seed(db, org, 90, [_chk("a"), _chk("b", "error")])
-    assert _run_persist(db, org, _result(10, [_chk("a", "fail"), _chk("b", "fail")])).call_count == 0
+    assert _run_persist(db, org, _result(50, [_chk("a"), _chk("b", "fail")])).call_count == 0  # only b moved
+    _seed(db, org, 90, [_chk("a"), _chk("b", "error")])
+    assert _run_persist(db, org, _result(10, [_chk("a", "fail"), _chk("b", "error")])).call_count == 1
 
 
 def test_no_alert_when_the_scored_check_set_changed(db, acme):

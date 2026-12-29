@@ -70,7 +70,7 @@
   /* Text */
   --foreground:         #ecedee;
   --muted-foreground:   #9aa0a8;
-  --subtle-foreground:  #6b7078;
+  --subtle-foreground:  #8a9099;
 
   /* Borders */
   --border:       #2a2d32;
@@ -143,7 +143,7 @@
   --overlay: #ffffff;
   --foreground: #14161a;
   --muted-foreground: #5b626c;
-  --subtle-foreground: #8a919b;
+  --subtle-foreground: #5f6670;
   --border: #d9dde3;
   --border-muted: #e8ebef;
   --primary: #2f6fe0;
