@@ -25,7 +25,11 @@ export function MemberWaiversCard({ orgLogin }: { orgLogin: string }) {
     queryFn: () => api.waiverRequests.list(orgLogin),
     retry: false,
   })
-  const waivers = useQuery<CheckWaiver[]>({ queryKey: ["waivers", orgLogin], queryFn: () => api.waivers.list(orgLogin), retry: false })
+  const waivers = useQuery<CheckWaiver[]>({ queryKey: ["waivers", orgLogin], queryFn: () => api.waivers.list(orgLogin),
+    retry: false,
+    // `active` is computed by the API, so an expired waiver only leaves the list on a refetch.
+    refetchInterval: 60_000,
+  })
 
   const mine = requests.data ?? []
   const active = (waivers.data ?? []).filter((w) => w.active)
@@ -40,6 +44,8 @@ export function MemberWaiversCard({ orgLogin }: { orgLogin: string }) {
     const waiver = waivers.data?.find((w) => w.id === r.waiver_id)
     // Revoking clears waiver_id. An id that is not in the list just means the two lists were read at different moments.
     if (!waiver) return <>{by}{r.waiver_id === null && " · waiver since revoked"}</>
+    // Inactive before its expiry can only mean it was revoked.
+    if (!waiver.active && Date.parse(waiver.expires_at) > Date.now()) return <>{by} · waiver since revoked</>
     return <>{by} · {waiver.active ? "expires" : "expired"} <Time iso={waiver.expires_at} due /></>
   }
 

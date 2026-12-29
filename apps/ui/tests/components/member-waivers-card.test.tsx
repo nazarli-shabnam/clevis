@@ -37,11 +37,12 @@ const request = (over: Record<string, unknown>) => ({
 
 function mount() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(
+  const view = render(
     <QueryClientProvider client={queryClient}>
       <MemberWaiversCard orgLogin="acme" />
     </QueryClientProvider>,
   )
+  return { ...view, queryClient }
 }
 
 beforeEach(() => {
@@ -58,9 +59,12 @@ describe("MemberWaiversCard", () => {
       request({ id: 3, status: "approved", decided_by: "boss@e.com", waiver_id: 7 }),
       request({ id: 4, status: "approved", decided_by: "boss@e.com", waiver_id: null }),
       request({ id: 5, status: "approved", decided_by: "boss@e.com", waiver_id: 99 }),
+      request({ id: 6, status: "approved", decided_by: "boss@e.com", waiver_id: 9 }),
     ])
+    const expires = inDays(5)
     waiversMock.mockResolvedValue([
-      { id: 7, check_id: "c1", repos: null, reason: "accepted", owner: "team", expires_at: inDays(5), active: true },
+      { id: 9, check_id: "c1", repos: null, reason: "kept", owner: "team", expires_at: inDays(5), active: false },
+      { id: 7, check_id: "c1", repos: null, reason: "accepted", owner: "team", expires_at: expires, active: true },
       { id: 8, check_id: "c1", repos: null, reason: "old one", owner: "team", expires_at: inDays(-5), active: false },
     ])
     mount()
@@ -69,7 +73,9 @@ describe("MemberWaiversCard", () => {
     expect(rows[0].textContent).toContain("pending asked until")
     expect(rows[1].textContent).toContain("denied by boss@e.com: fix it")
     expect(rows[2].textContent).toContain("approved by boss@e.com · expires")
+    expect(rows[2].querySelector("time")?.getAttribute("datetime")).toBe(expires)
     expect(rows[3].textContent).toContain("waiver since revoked")
+    expect(rows[5].textContent).toContain("waiver since revoked")
     expect(rows[4].textContent).toContain("approved by boss@e.com")
     expect(rows[4].textContent).not.toContain("revoked")
     const active = screen.getByRole("list", { name: "Active waivers" })
@@ -82,8 +88,8 @@ describe("MemberWaiversCard", () => {
   it("renders nothing when there is nothing to show", async () => {
     listMock.mockResolvedValue([])
     waiversMock.mockResolvedValue([])
-    const { container } = mount()
-    await vi.waitFor(() => expect(waiversMock).toHaveBeenCalled())
+    const { container, queryClient } = mount()
+    await vi.waitFor(() => expect(queryClient.getQueryCache().findAll({ predicate: (q) => q.state.status === "success" })).toHaveLength(3))
     expect(container.textContent).toBe("")
   })
 
