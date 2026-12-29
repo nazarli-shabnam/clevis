@@ -467,7 +467,7 @@ describe("AutomationPage", () => {
     expect(dispatchMock).not.toHaveBeenCalled();
   });
 
-  it("arms then confirms 'Dispatch all', showing the result summary", async () => {
+  it.each([0, 1])("shows skip reasons after confirming 'Dispatch all' with %i failures", async (failures) => {
     workflowsMock.mockResolvedValue({
       repository: "acme/demo",
       workflows: [
@@ -481,12 +481,14 @@ describe("AutomationPage", () => {
       ref: "main",
       results: [
         { workflow_id: 1, name: "CI", status: "dispatched", message: null },
-        { workflow_id: 2, name: "Release", status: "failed", message: "Resource not accessible by integration" },
+        failures
+          ? { workflow_id: 2, name: "Release", status: "failed", message: "Resource not accessible by integration" }
+          : { workflow_id: 2, name: "Release", status: "dispatched", message: null },
         { workflow_id: 3, name: "Deploy", status: "skipped", message: "Needs inputs: environment" },
       ],
-      dispatched_count: 1,
+      dispatched_count: 2 - failures,
       skipped_count: 1,
-      failed_count: 1,
+      failed_count: failures,
     });
 
     renderPage();
@@ -499,13 +501,15 @@ describe("AutomationPage", () => {
     fireEvent.click(screen.getByText("Confirm — dispatch all"));
 
     await waitFor(() => expect(dispatchAllMock).toHaveBeenCalledWith("acme", "demo", { token: "", ref: "main" }));
-    await waitFor(() => expect(screen.getByText("1 dispatched")).toBeInTheDocument());
-    expect(screen.getByText("Release: Resource not accessible by integration")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText(`${2 - failures} dispatched`)).toBeInTheDocument());
+    if (failures) {
+      expect(screen.getByText("Release: Resource not accessible by integration")).toBeInTheDocument();
+    }
     expect(screen.getByText("Deploy: Needs inputs: environment")).toBeInTheDocument();
 
     // Reloading workflows clears the previous bulk-dispatch summary.
     fireEvent.click(screen.getByText("Load workflows"));
-    await waitFor(() => expect(screen.queryByText("1 dispatched")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByText(`${2 - failures} dispatched`)).not.toBeInTheDocument());
   });
 
   it("previews 'Dispatch all' as a dry run that shows what would run (#1522)", async () => {
