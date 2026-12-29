@@ -478,6 +478,7 @@ def test_an_email_change_moves_the_digest_and_email_alert_recipients(client, db,
         )
     ]
     before = [d.encrypted_url for d in others]
+    destination.last_status, destination.consecutive_failures = "failed", 9  # the old mailbox was bouncing
     db.add_all([destination, *others])
     db.commit()
     token = email_change.make_token(user, "moved@example.com")
@@ -495,6 +496,7 @@ def test_an_email_change_moves_the_digest_and_email_alert_recipients(client, db,
     db.refresh(destination)
     assert org.digest_recipients == ["keep@example.com", "moved@example.com"]
     assert json.loads(decrypt_job_token(destination.encrypted_url, key)) == ["moved@example.com"]
+    assert destination.last_status is None and destination.consecutive_failures == 0
     assert [db.get(NotificationDestination, d.id).encrypted_url for d in others] == before
     (row,) = _rows(db, "notification.recipient_email_changed")
     assert row.tenant_id == org.tenant_id

@@ -13,12 +13,13 @@ import logging
 from datetime import datetime, timedelta, timezone
 
 import jwt
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from src.core._crypto import decrypt_job_token, encrypt_job_token
 from src.core.config import settings
-from src.core.db import set_session_tenant, set_session_user
-from src.repositories import audit_repo, notification_repo, tenant_repo
+from src.core.db import set_session_tenant, set_session_user, NotificationDestination
+from src.repositories import audit_repo, tenant_repo
 
 logger = logging.getLogger(__name__)
 
@@ -85,16 +86,31 @@ def move_org_alerts(db: Session, user_id: int, old_email: str, new_email: str) -
         if org.digest_recipients and old in (str(r).lower() for r in org.digest_recipients):
             org.digest_recipients = moved(org.digest_recipients)
             changed["digest"] = True
-        for dest in notification_repo.list_for_tenant(db, org.tenant_id):
-            if dest.kind != "email":
-                continue
-            db.refresh(dest, with_for_update=True)
+        # The lock destination creation takes, so none can be added with the old address after this read. The
+        # locking query re-reads each row and leaves out one deleted meanwhile.
+        db.execute(
+            text("SELECT pg_advisory_xact_lock(hashtext('notification_destinations'), :t)"), {"t": org.tenant_id}
+        )
+        destinations = (
+            db.query(NotificationDestination)
+            .filter(NotificationDestination.tenant_id == org.tenant_id, NotificationDestination.kind == "email")
+            .order_by(NotificationDestination.id)
+            .with_for_update()
+            .populate_existing()
+            .all()
+        )
+        for dest in destinations:
             key = settings.job_secret_key.get_secret_value()
             try:
                 stored = json.loads(decrypt_job_token(dest.encrypted_url, key))
                 if old not in (r.lower() for r in stored):
                     continue
                 dest.encrypted_url = encrypt_job_token(json.dumps(moved(stored)), key)
+                # Delivery health described the old address, as when an admin edits the recipients.
+                if dest.last_status != "paused":
+                    dest.last_status = None
+                    dest.last_error = None
+                    dest.consecutive_failures = 0
             except Exception:  # an unreadable destination must not block the account's own email change
                 logger.exception("notification destination %s could not be updated", dest.id)
                 continue
