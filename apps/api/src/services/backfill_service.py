@@ -48,13 +48,22 @@ def enqueue(db: Session, *, tenant_id: int, account_login: str, account_type: st
 def _enqueue_security_alerts_if_needed(
     db: Session, *, tenant_id: int, account_login: str, account_type: str, token_fields: dict
 ) -> None:
-    """Skipped while a (repo, kind) is recorded as read recently (security_alert_syncs, within ALERT_SYNC_TTL),
-    while a job is queued or running, or after a recent failed/empty run. New alerts arrive by webhook, so it
-    runs on first install, after a reinstall, and again only once the record has aged out."""
+    """Refresh expired coverage and new webhook-only inventory, respecting active jobs and the retry cooldown."""
     # security_alert_syncs is tenant-isolated: set the context for this read (SET LOCAL, ends with the commit).
     db.execute(text(f"SET LOCAL app.tenant_id = {int(tenant_id)}"))
     already = db.execute(
-        text("SELECT 1 FROM security_alert_syncs WHERE tenant_id = :t AND synced_at >= :fresh LIMIT 1"),
+        # An open alert from a newly seen repo needs a listing even while the rest of the tenant is fresh.
+        text("""
+            WITH fresh AS (
+                SELECT lower(repo) AS repo, kind FROM security_alert_syncs
+                WHERE tenant_id = :t AND synced_at >= :fresh AND kind IN ('dependabot', 'code_scanning')
+            )
+            SELECT 1 WHERE EXISTS (SELECT 1 FROM fresh) AND NOT EXISTS (
+                SELECT lower(repo), kind FROM security_alerts
+                WHERE tenant_id = :t AND state = 'open' AND kind IN ('dependabot', 'code_scanning')
+                EXCEPT SELECT repo, kind FROM fresh
+            )
+        """),
         {"t": tenant_id, "fresh": datetime.now(timezone.utc) - ALERT_SYNC_TTL},
     ).fetchone()
     if already is not None:

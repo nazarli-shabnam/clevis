@@ -16,6 +16,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Iterator
 
 _FAILING = {"fail", "error"}
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
@@ -104,17 +105,18 @@ def fetch_score(api_url: str, org: str, token: str, refresh: bool) -> dict:
     return _request("POST", f"{base}/scan", token) if refresh else _request("GET", f"{base}/score", token)
 
 
-def _sla_failures(summary: dict, org: str) -> list[str]:
+def _sla_failures(summary: dict, org: str) -> Iterator[str]:
     """Unknown coverage is an unavailable gate (exit 2), never a clean bill of health."""
     kinds = summary.get("kinds")
     owner = summary.get("org")
     if not isinstance(kinds, dict) or not isinstance(owner, str) or owner.lower() != org.lower():
         raise ValueError("missing or mismatched organization in the alert summary")
-    failures = []
+    missing = []
     for kind in ("dependabot", "code_scanning"):
         entry = kinds.get(kind)
         if not isinstance(entry, dict) or entry.get("synced") is not True:
-            raise ValueError(f"{kind} alerts are not fully synced. Check the latest alert backfill.")
+            missing.append(kind)
+            continue
         counts = entry.get("severities")
         for severity in ("critical", "high", "medium", "low"):
             row = counts.get(severity) if isinstance(counts, dict) else None
@@ -124,8 +126,9 @@ def _sla_failures(summary: dict, org: str) -> list[str]:
             if type(total) is not int or type(breaches) is not int or not 0 <= breaches <= total:
                 raise ValueError(f"invalid {kind} {severity} alert counts")
             if breaches:
-                failures.append(f"{kind} ({severity}): {breaches} of {total} open alerts past SLA")
-    return failures
+                yield f"{kind} ({severity}): {breaches} of {total} open alerts past SLA"
+    if missing:
+        raise ValueError(f"{', '.join(missing)} alerts are not fully synced. Check the latest alert backfill.")
 
 
 def main(env: dict[str, str] | None = None) -> int:
@@ -165,8 +168,6 @@ def main(env: dict[str, str] | None = None) -> int:
 
     try:
         data = fetch_score(api_url, org, token, refresh == "true")
-        if sla == "true":
-            summary = _request("GET", f"{_org_url(api_url, org)}/alerts/summary", token)
     except urllib.error.HTTPError as exc:
         print(f"Clevis API returned HTTP {exc.code}{_error_detail(exc)}", file=sys.stderr)
         return 2
@@ -186,12 +187,6 @@ def main(env: dict[str, str] | None = None) -> int:
         return 2
 
     problems = evaluate(data, threshold, required, max_scan_age)
-    if sla == "true":
-        try:
-            problems.extend(_sla_failures(summary, org))
-        except ValueError as exc:
-            print(f"Cannot evaluate alert SLA: {exc}", file=sys.stderr)
-            return 2
     print(f"Clevis score for {_workflow_command_text(org)}: {_workflow_command_text(data.get('score'))} (threshold {threshold})")
     out = env.get("GITHUB_OUTPUT")
     if out and isinstance(data.get("score"), int):
@@ -203,6 +198,20 @@ def main(env: dict[str, str] | None = None) -> int:
                 fh.write(f"scan-age-seconds={data['scan_age_seconds']}\n")
     for problem in problems:
         print(f"::error::Clevis gate failed: {_workflow_command_text(problem)}")
+    # A missing alert listing must not suppress a valid score or any known failures.
+    if sla == "true":
+        try:
+            summary = _request("GET", f"{_org_url(api_url, org)}/alerts/summary", token)
+            for failure in _sla_failures(summary, org):
+                print(f"::error::Clevis gate failed: {failure}")
+                problems.append(failure)
+        except urllib.error.HTTPError as exc:
+            print(f"Clevis API returned HTTP {exc.code}{_error_detail(exc)}", file=sys.stderr)
+            return 2
+        except (OSError, http.client.HTTPException, ValueError) as exc:
+            detail = str(exc) if type(exc) is ValueError else type(exc).__name__
+            print(f"Cannot evaluate alert SLA: {_workflow_command_text(detail)}", file=sys.stderr)
+            return 2
     return 1 if problems else 0
 
 

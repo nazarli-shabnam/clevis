@@ -67,11 +67,15 @@ toward `score`, `total_checks` and `failed_checks`; `false` for waived and infor
 
 ## Exit codes
 
+With the alert gate enabled, an overdue alert also returns 1. An invalid input or unavailable
+alert assessment returns 2, even if the score fails. The action still prints the score, writes
+the score outputs and reports failures from any fully synced kind when the other is missing.
+
 | Code | Meaning |
 |------|---------|
 | 0 | Gate passed |
-| 1 | An enabled alert deadline check found a breach, score below the threshold, or a named check is failing/errored/missing, or the scan is older than `max-scan-age` (or has no age while it is set) |
-| 2 | Alert coverage or counts unavailable, invalid SLA input, or could not obtain a score (bad config such as a `threshold` outside 0-100 or a `refresh` that is not `true` or `false`, HTTP error, unreachable API, connection/TLS error, unreadable response, or no scored checks yet: the API returns a `null` score when nothing was assessed, for example an org with no repositories) |
+| 1 | Score below the threshold, or a named check is failing/errored/missing, or the scan is older than `max-scan-age` (or has no age while it is set) |
+| 2 | Could not obtain a score (bad config such as a `threshold` outside 0-100 or a `refresh` that is not `true` or `false`, HTTP error, unreachable API, connection/TLS error, unreadable response, or no scored checks yet: the API returns a `null` score when nothing was assessed, for example an org with no repositories) |
 
 The script uses only the Python standard library, so it also works as a plain CLI:
 `CLEVIS_API_URL=... CLEVIS_ORG=acme CLEVIS_TOKEN=... CLEVIS_THRESHOLD=80 python3 check.py`.

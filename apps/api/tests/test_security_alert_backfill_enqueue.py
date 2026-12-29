@@ -49,6 +49,31 @@ def test_not_enqueued_once_alerts_have_been_synced(db):
     assert _alert_jobs(db) == []
 
 
+@pytest.mark.parametrize(("repo", "state", "expected"), [
+    ("acme/new", "open", 1), ("ACME/API", "open", 0), ("acme/new", "fixed", 0),
+])
+def test_fresh_sync_does_not_mask_a_webhook_only_repository(db, repo, state, expected):
+    org = org_repo.get_or_create(db, github_login="acme")
+    db.execute(text(f"SET app.tenant_id = {int(org.tenant_id)}"))
+    db.execute(text(
+        "INSERT INTO security_alert_syncs (tenant_id, repo, kind) "
+        "VALUES (:t, 'acme/api', 'dependabot'), (:t, 'acme/api', 'code_scanning')"
+    ), {"t": org.tenant_id})
+    db.execute(text(
+        "INSERT INTO security_alerts (tenant_id, repo, kind, number, state, created_at, updated_at) "
+        "VALUES (:t, :repo, 'dependabot', 1, :state, now(), now())"
+    ), {"t": org.tenant_id, "repo": repo, "state": state})
+    db.commit()
+
+    _enqueue(db, org)
+    _enqueue(db, org)
+    assert len(_alert_jobs(db)) == expected
+    if expected:
+        _finish_an_hour_ago(db, "done")
+        _enqueue(db, org)
+        assert len(_alert_jobs(db)) == 1  # preserve the cooldown for incomplete runs
+
+
 def test_enqueued_again_once_the_sync_record_has_aged_out(db):
     org = org_repo.get_or_create(db, github_login="acme")
     db.execute(text(f"SET app.tenant_id = {int(org.tenant_id)}"))

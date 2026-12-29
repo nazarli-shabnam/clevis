@@ -1235,6 +1235,36 @@ def test_action_sla_gate_is_opt_in_and_fails_closed(capsys):
     assert "sync" in capsys.readouterr().err.lower()
 
 
+@pytest.mark.parametrize("unavailable", ["dependabot", "code_scanning", "timeout", "http"])
+def test_unavailable_sla_keeps_score_outputs_and_known_failures(tmp_path, capsys, unavailable):
+    check = _load_check()
+    out = tmp_path / "outputs"
+    env = {"CLEVIS_API_URL": "https://c.example", "CLEVIS_ORG": "acme", "CLEVIS_TOKEN": "clv_x",
+           "CLEVIS_THRESHOLD": "90", "CLEVIS_FAIL_ON_SLA_BREACH": "true", "GITHUB_OUTPUT": str(out)}
+    score = {"score": 80, "reused": True, "scan_age_seconds": 12}
+    counts = {s: {"open": 1, "breaches": int(s == "critical")} for s in ("critical", "high", "medium", "low")}
+    kinds = {k: {"synced": k != unavailable, "severities": counts if k != unavailable else None}
+             for k in ("dependabot", "code_scanning")}
+    summary = {"org": "acme", "kinds": kinds}
+    if unavailable == "timeout":
+        summary = TimeoutError()
+    elif unavailable == "http":
+        import urllib.error
+
+        summary = urllib.error.HTTPError("https://c.example", 503, "unavailable", {}, None)
+    with patch.object(check, "_request", side_effect=[score, summary]):
+        assert check.main(env) == 2
+    output = capsys.readouterr()
+    assert "Clevis score for acme: 80" in output.out
+    assert "below the threshold 90" in output.out
+    assert out.read_text() == "score=80\nreused=true\nscan-age-seconds=12\n"
+    if unavailable == "http":
+        assert "HTTP 503" in output.err
+    elif unavailable != "timeout":
+        assert f"{unavailable} alerts are not fully synced" in output.err
+        assert output.out.count("1 of 1 open alerts past SLA") == 1
+
+
 def test_token_openapi_lists_only_the_token_callable_routes():
     """The trimmed reference (#1345): only /api/v1 routes, each with its scope and bearer auth, no settings routes."""
     import src.routers.api_tokens as mod
