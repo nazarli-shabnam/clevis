@@ -730,7 +730,9 @@ def test_out_of_order_security_alert_delivery_does_not_overwrite_newer_state(pg_
 def test_code_scanning_alert_with_null_state_is_processed_without_touching_alerts(pg_conn, tenant_id):
     conn, state = pg_conn
     base = _ALERT_PAYLOADS[1][2]
-    payload = {**base, "alert": {**base["alert"], "number": 2142}}
+    # Unique per run: security_alerts rows outlive the test.
+    repo = f"acme/null-state-{uuid.uuid4().hex[:8]}"
+    payload = {**base, "repository": {**base["repository"], "full_name": repo}, "alert": {**base["alert"], "number": 2142}}
     outside = {**payload, "alert": {**payload["alert"], "state": None, "updated_at": "2026-08-25T11:00:00Z"}}
 
     def deliver(delivery_id, body, entry_id):
@@ -743,12 +745,12 @@ def test_code_scanning_alert_with_null_state_is_processed_without_touching_alert
             assert cur.fetchone()[0] == "processed"
 
     deliver("d-null-state-1", outside, "1-0")
-    assert _security_alert(conn, tenant_id, "acme/widgets", "code_scanning", 2142) is None
+    assert _security_alert(conn, tenant_id, repo, "code_scanning", 2142) is None
 
     deliver("d-null-state-2", payload, "2-0")
-    before = _security_alert(conn, tenant_id, "acme/widgets", "code_scanning", 2142)
+    before = _security_alert(conn, tenant_id, repo, "code_scanning", 2142)
     deliver("d-null-state-3", outside, "3-0")
-    assert _security_alert(conn, tenant_id, "acme/widgets", "code_scanning", 2142) == before
+    assert _security_alert(conn, tenant_id, repo, "code_scanning", 2142) == before
 
 
 def test_security_alert_with_missing_alert_number_is_dropped_not_crashed(pg_conn, tenant_id):
