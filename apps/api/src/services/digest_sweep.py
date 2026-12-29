@@ -157,7 +157,12 @@ def _due_at(last_sent: datetime | None, interval_days: int, now: datetime, sched
     if last_sent is not None:
         if last_sent.tzinfo is None:
             last_sent = last_sent.replace(tzinfo=timezone.utc)
-        day = _slot_on_or_before(last_sent.astimezone(schedule.tz).date(), schedule) + timedelta(days=interval_days)
+        local = last_sent.astimezone(schedule.tz)
+        day = local.date()
+        # A late-evening slot can be sent just after midnight: that send still belongs to the day before.
+        if at(day) > local and local - at(day - timedelta(days=1)) < timedelta(hours=6):
+            day -= timedelta(days=1)
+        day = _slot_on_or_before(day, schedule) + timedelta(days=interval_days)
         if schedule.weekday is not None:
             day += timedelta(days=(schedule.weekday - day.weekday()) % 7)
         return at(day)
@@ -192,7 +197,9 @@ def _started(db: Session, tenant_id: int) -> bool:
     return db.execute(
         text(
             "SELECT 1 FROM audit_logs WHERE tenant_id = :t "
-            "AND action IN ('digest.recipient_sent', 'digest.recipient_failed') LIMIT 1"
+            "AND action IN ('digest.recipient_sent', 'digest.recipient_failed') "
+            # An attempt abandoned long ago (digest switched off since) no longer overrides the chosen day.
+            "AND created_at > now() - interval '7 days' LIMIT 1"
         ),
         {"t": tenant_id},
     ).first() is not None

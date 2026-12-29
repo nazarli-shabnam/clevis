@@ -385,3 +385,10 @@ def test_a_first_digest_that_misses_its_hour_by_a_little_still_goes_out():
     late_hour = digest_sweep.Schedule(hour=23)
     assert digest_sweep._is_due(None, datetime(2026, 11, 10, 1, 0, tzinfo=timezone.utc), 7, late_hour)  # 2 h after
     assert not digest_sweep._is_due(None, datetime(2026, 11, 10, 12, 0, tzinfo=timezone.utc), 7, late_hour)
+
+
+def test_a_send_just_after_midnight_does_not_shift_a_late_evening_cycle():
+    late = digest_sweep.Schedule(hour=23)
+    sent = datetime(2026, 3, 3, 0, 10, tzinfo=timezone.utc)  # the slot of the 2nd, landed on the 3rd
+    assert digest_sweep.next_due_at(sent, 7, sent, late) == datetime(2026, 3, 9, 23, tzinfo=timezone.utc)
+
