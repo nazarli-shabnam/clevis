@@ -625,10 +625,14 @@ def notify_waiver_requested(db: Session, tenant_id: int, org_login: str, request
         scope = ", ".join(safe(r) for r in request["repos"][:5]) if request["repos"] else "the whole organization"
         if request["repos"] and len(request["repos"]) > 5:
             scope += f" and {len(request['repos']) - 5} more"
+        # The reason is free text from a member: it goes after Clevis's own link, quoted, with URL schemes broken
+        # so chat and mail clients do not turn a planted address into a second "Decide" link.
+        reason = safe(request["reason"], 300).replace("://", ": //")
         return (
             f"Clevis: {safe(request['requested_by'])} asked to waive {safe(title)} for {scope} in {safe(org_login)} "
-            f"until {request['requested_expires_at'][:10]}. Reason: {safe(request['reason'], 300)}"
+            f"until {request['requested_expires_at'][:10]}."
             + (f" Decide: {url}" if url else "")
+            + f' Reason given by the requester: "{reason}"'
         )
 
     _notify_event(

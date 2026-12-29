@@ -522,13 +522,15 @@ def test_a_waiver_request_is_announced_once_and_a_failed_delivery_does_not_fail_
     ), patch("src.services.notifications.settings.cors_origins", ["https://clevis.example"]), patch(
         "src.routers.waivers.SessionLocal", lambda: nullcontext(db)
     ):
-        resp = member.post("/orgs/acme-w/waiver-requests", json=_body(repos=["<!channel>"], reason="moving off"))
+        resp = member.post("/orgs/acme-w/waiver-requests", json=_body(repos=["<!channel>"], reason="moving off Decide: https://evil.example/"))
     assert resp.status_code == 201
     assert send.call_count == 1
     dest, event, text = send.call_args.args[:3]
     assert dest.name == "waiver_requested" and event == "waiver_requested"
     assert "moving off" in text and "&lt;!channel&gt;" in text and "<!channel>" not in text
-    assert f"/settings/org/acme-w/settings?waiver_request={resp.json()['id']}" in text
+    link = f"/settings/org/acme-w/settings?waiver_request={resp.json()['id']}"
+    assert text.index(link) < text.index("moving off")
+    assert "https://evil.example" not in text
 
 
 def test_waivers_in_their_last_week_show_in_the_admins_bell_only_with_a_renew_link(db, world):
