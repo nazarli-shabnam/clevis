@@ -186,7 +186,7 @@ describe("stale-cache preview (#2096)", () => {
   }
 
   it("shows what would be deleted and drops it when the input changes", async () => {
-    previewMock.mockResolvedValue({ count: 2, bytes: 2048, capped: false });
+    previewMock.mockResolvedValue({ count: 2, bytes: 2048, capped: false, can_delete: true });
     await preview("web");
     expect(await screen.findByRole("status")).toHaveTextContent("2 caches");
     expect(previewMock).toHaveBeenCalledWith("acme", "acme", "web", 7);
@@ -195,17 +195,18 @@ describe("stale-cache preview (#2096)", () => {
   });
 
   it("says when nothing or a full run's worth would be deleted", async () => {
-    previewMock.mockResolvedValue({ count: 0, bytes: 0, capped: false });
+    previewMock.mockResolvedValue({ count: 0, bytes: 0, capped: false, can_delete: true });
     await preview("web");
     expect(await screen.findByRole("status")).toHaveTextContent("No cache would be deleted");
     cleanup();
-    previewMock.mockResolvedValue({ count: 500, bytes: 1, capped: true });
+    previewMock.mockResolvedValue({ count: 500, bytes: 1, capped: true, can_delete: false });
     await preview("web");
     expect(await screen.findByRole("status")).toHaveTextContent("any others go on later runs");
     cleanup();
     previewMock.mockResolvedValue({ count: 1, bytes: 1, capped: false });
     await preview("web");
     expect(await screen.findByRole("status")).toHaveTextContent("1 cache (");
+    expect(await screen.findByText(/lacks the Actions write permission/)).toBeInTheDocument();
   });
 
   it("shows a failed preview", async () => {

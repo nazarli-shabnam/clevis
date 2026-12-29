@@ -1051,7 +1051,7 @@ export const api = {
     ) =>
       put<AutomationSchedules>(`/orgs/${encodeURIComponent(orgLogin)}/automation-schedules`, body),
     previewStaleCache: (orgLogin: string, owner: string, repo: string, idleDays: number) =>
-      get<{ count: number; bytes: number; capped: boolean }>(
+      get<{ count: number; bytes: number; capped: boolean; can_delete: boolean }>(
         `/orgs/${encodeURIComponent(orgLogin)}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/automation/stale-cache-clear/preview?idle_days=${idleDays}`,
       ),
     setStaleCacheRepo: (orgLogin: string, owner: string, repo: string, enabled: boolean, idleDays: number) =>

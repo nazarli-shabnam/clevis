@@ -319,6 +319,11 @@ export function AutomationSchedulesCard({ orgLogin }: { orgLogin: string }) {
                   : `${preview.data.count} ${preview.data.count === 1 ? "cache" : "caches"} (${formatBytes(preview.data.bytes)}) would be deleted now.${preview.data.capped ? " That is one run's limit; any others go on later runs." : ""}`}
               </p>
             )}
+            {previewed && preview.data && !preview.data.can_delete && (
+              <p role="alert" className="text-xs text-destructive">
+                The GitHub App lacks the Actions write permission, so the scheduled run could not delete them.
+              </p>
+            )}
             {previewed && preview.isError && (
               <p role="alert" className="text-xs text-destructive">
                 {preview.error.message}

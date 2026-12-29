@@ -161,10 +161,31 @@ def test_the_preview_counts_what_would_be_deleted_and_writes_nothing(db):
     ):
         body = TestClient(app).get(url, params={"idle_days": 7}).json()
 
-    assert body == {"count": 2, "bytes": 150, "capped": False}
+    assert body == {"count": 2, "bytes": 150, "capped": False, "can_delete": True}
     assert github.deleted == []
     assert token.call_args.kwargs["client_token"] is None and token.call_args.kwargs["allow_client_token"] is False
     assert db.execute(text("SELECT COUNT(*) FROM audit_logs")).scalar() == 0
+
+
+def test_the_preview_says_when_the_app_cannot_delete(db):
+    org = org_repo.get_or_create(db, github_login="acme")
+    admin = _user(db, "preview-perms@e.com")
+    org_membership_repo.get_or_create(db, org_id=org.id, user_id=admin.id, role="admin")
+    app = FastAPI()
+    app.include_router(schedules_router)
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[require_auth] = lambda: admin
+    db.execute(text(f"SET app.user_id = {admin.id}"))
+    row = MagicMock(granted_permissions={"actions": "read"})
+
+    with (
+        patch("src.routers.automation_schedules.resolve_org_token", return_value="itok"),
+        patch("src.routers.automation_schedules.GitHubClient", return_value=_FakeClient([])),
+        patch("src.routers.automation_schedules.installation_repo.get_for_org", return_value=row),
+    ):
+        body = TestClient(app).get("/orgs/acme/repos/acme/api/automation/stale-cache-clear/preview").json()
+
+    assert body["can_delete"] is False
 
 
 def test_the_preview_reports_a_missing_installation_and_a_github_error(db):
