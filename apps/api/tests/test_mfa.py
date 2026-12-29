@@ -113,23 +113,39 @@ def test_sign_in_asks_for_the_code_after_the_password_and_a_code_works_once(clie
     assert _login(client, code=good).status_code == 401  # the same code cannot be replayed
 
 
-@pytest.mark.parametrize("zero", ["\u0660", "\uff10"], ids=["arabic-indic", "fullwidth"])
-def test_a_code_in_non_ascii_digits_is_refused_like_a_wrong_code(client, db, owner, zero):
-    def translate(code):
-        return "".join(chr(ord(zero) + int(digit)) for digit in code)
+def _in_digits_from(zero, code):
+    return "".join(chr(ord(zero) + int(digit)) for digit in code)
 
+
+NON_ASCII_DIGITS = pytest.mark.parametrize("zero", ["\u0660", "\uff10"], ids=["arabic-indic", "fullwidth"])
+
+
+@NON_ASCII_DIGITS
+def test_signing_in_with_non_ascii_digits_fails_like_a_wrong_code(client, db, owner, zero):
+    secret, _, _ = _enrol(client, owner)
+
+    assert _login(client, code=_in_digits_from(zero, _code(secret, 1))).status_code == 401
+    assert db.query(AuditLog).filter(AuditLog.action == "auth.mfa_failed").count() == 1
+    assert _login(client, code=_code(secret, 1)).status_code == 200
+
+
+@NON_ASCII_DIGITS
+def test_enabling_and_disabling_refuse_a_code_in_non_ascii_digits(client, db, owner, zero):
     setup = client.post("/auth/me/mfa/setup", headers=_h(owner), json={"password": PASSWORD}).json()
-    enable = client.post("/auth/me/mfa/enable", headers=_h(owner), json={"code": translate(_code(setup["secret"]))})
+    enable = client.post(
+        "/auth/me/mfa/enable", headers=_h(owner), json={"code": _in_digits_from(zero, _code(setup["secret"]))}
+    )
     assert enable.status_code == 400
     secret, _, owner = _enrol(client, owner)
+    assert db.query(AuditLog).filter(AuditLog.action == "auth.mfa_failed").count() == 0
 
     disable = client.post(
-        "/auth/me/mfa/disable", headers=_h(owner), json={"password": PASSWORD, "code": translate(_code(secret, 1))}
+        "/auth/me/mfa/disable",
+        headers=_h(owner),
+        json={"password": PASSWORD, "code": _in_digits_from(zero, _code(secret, 1))},
     )
     assert disable.status_code == 400
-    assert _login(client, code=translate(_code(secret, 1))).status_code == 401
-    assert db.query(AuditLog).filter(AuditLog.action == "auth.mfa_failed").count() >= 1
-    assert _login(client, code=_code(secret, 1)).status_code == 200
+    assert db.query(AuditLog).filter(AuditLog.action == "auth.mfa_failed").count() == 1
 
 
 def test_a_recovery_code_signs_in_once_and_is_then_spent(client, owner):
