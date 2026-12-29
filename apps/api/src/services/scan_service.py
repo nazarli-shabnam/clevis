@@ -49,7 +49,7 @@ def persist_scan(
     )
 
 
-def comparable_scans(previous: dict, result: dict, *, allow_errored: bool = False) -> bool:
+def comparable_scans(previous: dict, result: dict) -> bool:
     """Whether a score drop between two scans reflects a real change worth alerting on.
 
     An errored check (GitHub hiccup, missing permission) lowers the score without the org getting
@@ -67,7 +67,7 @@ def comparable_scans(previous: dict, result: dict, *, allow_errored: bool = Fals
             or (c.get("waived") and c.get("status") != "not_applicable" and not c.get("informational"))
         }
 
-    if not allow_errored and scan_results_repo.has_errored_check([*previous["checks"], *result["checks"]]):
+    if scan_results_repo.has_errored_check([*previous["checks"], *result["checks"]]):
         return False
     return scored_ids(previous["checks"]) == scored_ids(result["checks"])
 
@@ -95,19 +95,20 @@ def alert_scores(older: list[dict], result: dict) -> tuple[int | None, int | Non
         return None
     before = _fill_errored(usable)
     after = result["checks"]
-    if not comparable_scans({"checks": before}, {"checks": after}, allow_errored=True):
-        return None
     errored = {c.get("id") for c in [*usable[0]["checks"], *after] if c.get("status") == "error"}
+    # Still errored after filling: nothing to compare it with, so it leaves both sides before the basis is judged.
+    still = {c.get("id") for c in [*before, *after] if c.get("status") == "error"}
+    before, after = ([c for c in checks if c.get("id") not in still] for checks in (before, after))
+    if not comparable_scans({"checks": before}, {"checks": after}):
+        return None
     if not errored:
         return usable[0]["score"], result["score"]
-    still = {c.get("id") for c in [*before, *after] if c.get("status") == "error"}
 
     def score(checks: list[dict]) -> int | None:
         return tally(
             [
                 {"status": c.get("status"), "scored": c.get("scored", not c.get("informational"))}
                 for c in checks
-                if c.get("id") not in still
             ]
         )[2]
 

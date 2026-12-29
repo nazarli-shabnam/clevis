@@ -763,6 +763,18 @@ def test_score_drop_after_an_errored_scan_is_compared_with_the_last_clean_scan(d
     assert drops[0]["href"].endswith(f"compare={_s2}")
 
 
+def test_a_drop_hidden_by_the_stored_scores_of_an_errored_scan_is_still_listed(db, world):
+    # The errored scan is stored at 50, below the 80 after it, yet over the checks both evaluated it was 100.
+    t = world["acme"].tenant_id
+    three = lambda b, c: [{"id": i, "status": s, "scored": True} for i, s in (("a", "pass"), ("b", b), ("c", c))]
+    _scan(db, t, 50, age_days=2, checks=three("error", "pass"))
+    _scan(db, t, 60, age_days=1, checks=three("error", "fail"))
+
+    drops = [i for i in _client(db, world["users"]["admin"]).get("/orgs/acme/notifications").json()["items"] if i["kind"] == "score_drop"]
+
+    assert [d["title"] for d in drops] == ["Security score dropped from 100 to 50"]
+
+
 # --- failed scheduled automations (#1407) ---------------------------------------------------------------------------
 
 

@@ -151,7 +151,8 @@ def _score_drop_items(
     # actually dropped, since that is the only place it is needed.
     """Score drops between comparable scans in the window, newest first, after the cursor."""
     q = db.query(
-        ScanResult.id, ScanResult.score, ScanResult.created_at, ScanResult.failed_checks, ScanResult.total_checks
+        ScanResult.id, ScanResult.score, ScanResult.created_at, ScanResult.failed_checks, ScanResult.total_checks,
+        ScanResult.checks_json.contains('"error"').label("errored"),
     ).filter(func.lower(ScanResult.owner) == org_login.lower(), ScanResult.tenant_id == tenant_id)
     if cursor is not None:
         # Ties on the cursor's instant are settled on the drops below; a drop is dated by its newer scan,
@@ -167,7 +168,8 @@ def _score_drop_items(
         rows += ordered.filter(ScanResult.created_at < since).limit(_BASELINE_LOOKBACK).all()
     # rows are newest first. Like the alert (scan_service.persist_scan_and_alert), a scan is compared with the
     # scan before it, errored checks filled from the last _BASELINE_LOOKBACK (scan_service.alert_scores).
-    # A drop needs a higher score somewhere in that lookback, so checks_json is only read for those scans.
+    # A drop needs a score at least as high somewhere in that lookback, or an errored check in the scan before
+    # (which depresses its stored score), so checks_json is only read for those scans.
     suspects = [
         (i, newer)
         for i, newer in enumerate(rows)
@@ -175,16 +177,23 @@ def _score_drop_items(
         and _aware(newer.created_at) >= since
         and newer.score is not None
         and (cursor is None or (_aware(newer.created_at), "score_drop", newer.id) < cursor)
-        and any(o.score is not None and o.score >= newer.score for o in rows[i + 1 : i + 1 + _BASELINE_LOOKBACK])
+        and (
+            any(o.score is not None and o.score >= newer.score for o in rows[i + 1 : i + 1 + _BASELINE_LOOKBACK])
+            or any(o.errored for o in rows[i + 1 : i + 2])
+        )
     ]
     if not suspects:
         return []
     ids = {r.id for i, newer in suspects for r in (newer, *rows[i + 1 : i + 1 + _BASELINE_LOOKBACK])}
     checks = dict(db.query(ScanResult.id, ScanResult.checks_json).filter(ScanResult.id.in_(ids)).all())
 
+    parsed: dict[int, dict] = {}  # lookbacks overlap: each row is parsed once
+
     def stored(r) -> dict:
-        return {"score": r.score, "checks": scan_results_repo._parse_checks(checks[r.id]),
-                "checks_parseable": scan_results_repo._parse_checks_strict(checks[r.id]) is not None}
+        if r.id not in parsed:
+            parsed[r.id] = {"score": r.score, "checks": scan_results_repo._parse_checks(checks[r.id]),
+                            "checks_parseable": scan_results_repo._parse_checks_strict(checks[r.id]) is not None}
+        return parsed[r.id]
 
     items: list[dict] = []
     for i, newer in suspects:
