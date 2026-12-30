@@ -248,6 +248,9 @@ class SetupRequiredResponse(BaseModel):
     # told apart from an App that was never set up.
     github_app_configured: bool = False
     github_app_slug: str | None = None
+    # GitHub refused the App's credentials (deleted App or revoked key), so there is nothing to install.
+    github_app_rejected: bool = False
+    github_app_checking: bool = False
 
 
 class VerifyEmailRequest(BaseModel):
@@ -287,6 +290,7 @@ def _pending_invitations_for(db: Session, email: str) -> list[PendingInvitationS
 def setup_required(db: Session = Depends(get_db)):
     """No auth required — used by the UI before any redirect decision."""
     count = db.query(User).count()
+    app_slug, app_rejected, app_checking = github_app.get_app_slug_state()
     try:
         signup_open = registration_enabled(db)
     except SQLAlchemyError:
@@ -298,7 +302,9 @@ def setup_required(db: Session = Depends(get_db)):
         "registration_enabled": signup_open,
         "github_oauth_enabled": github_oauth.is_configured(),
         "github_app_configured": github_app.credentials_configured(),
-        "github_app_slug": github_app.get_app_slug(),
+        "github_app_slug": app_slug,
+        "github_app_rejected": app_rejected,
+        "github_app_checking": app_checking,
     }
 
 
@@ -351,8 +357,10 @@ def _holds_invitation_for(db: Session, email: str, token: str | None) -> bool:
     caller was invited, so it opens a closed registration for that one address."""
     if not token:
         return False
+    # Bytes, because compare_digest() raises a TypeError for a str with non-ASCII characters.
     return any(
-        secrets.compare_digest(invitation.token, token) for invitation in invitation_repo.list_usable_for_email(db, email)
+        secrets.compare_digest(invitation.token.encode(), token.encode())
+        for invitation in invitation_repo.list_usable_for_email(db, email)
     )
 
 

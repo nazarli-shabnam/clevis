@@ -1134,6 +1134,7 @@ export const api = {
       post<InvitationOut>(`/orgs/${encodeURIComponent(orgLogin)}/invitations/${invitationId}/revoke`, {}),
     preview: (token: string) => get<InvitationPreview>(`/invitations/${encodeURIComponent(token)}`),
     accept: (token: string) => post<{ org_login: string; role: string }>(`/invitations/${encodeURIComponent(token)}/accept`, {}),
+    decline: (token: string) => post<void>(`/invitations/${encodeURIComponent(token)}/decline`, {}),
   },
   collab: {
     // token is optional — only orgs without a connected App installation need it.
@@ -1225,6 +1226,8 @@ export const api = {
         github_oauth_enabled?: boolean
         github_app_configured?: boolean
         github_app_slug?: string | null
+        github_app_rejected?: boolean
+        github_app_checking?: boolean
       }>("/auth/setup-required"),
     setup: (email: string, password: string, name?: string) =>
       post<{ access_token: string; user: { id: number; email: string; name: string | null; is_workspace_admin: boolean } }>(

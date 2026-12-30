@@ -17,7 +17,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from src.core.db import Org, SessionLocal, WebhookDelivery, get_db, set_session_tenant
+from src.core.db import Org, SessionLocal, User, WebhookDelivery, get_db, set_session_tenant
 from src.core.rate_limit import rate_limit
 from src.core.redis_client import get_redis_client
 from src.repositories import (
@@ -70,6 +70,8 @@ _INGESTED_EVENT_TYPES = {
 # only receives events it subscribes to, so every registration path (the manifest flow, the Settings status
 # page) must use this full set, not just the queued one.
 _HANDLED_EVENT_TYPES = {"repository"}
+# installation_target (a personal account rename) is handled too but not listed: GitHub does not document that a
+# manifest accepts it, and a rejected name would break App creation. GitHub sign-in applies the rename as well.
 SUBSCRIBED_EVENT_TYPES = _INGESTED_EVENT_TYPES | _HANDLED_EVENT_TYPES
 
 # Redis Stream key the ingestion path XADDs onto; the worker's consumer group reads
@@ -180,6 +182,8 @@ def _dispatch_event(
     #
     # installation_repositories has nothing to sync yet -- github_installations tracks
     # the installation itself, not per-repo access. Accepted (200) so GitHub doesn't retry.
+    elif event == "installation_target" and payload.get("action") == "renamed" and payload.get("target_type") == "User":
+        _apply_once(db, raw_body, "installation_target", lambda: _handle_personal_account_renamed(db, payload))
     elif event == "repository" and payload.get("action") == "publicized":
         _apply_once(db, raw_body, "repository.publicized", lambda: _handle_repository_publicized(db, payload))
     elif event == "repository" and payload.get("action") in {"renamed", "transferred"}:
@@ -411,6 +415,23 @@ def _handle_organization_renamed(db: Session, payload: dict) -> bool | None:
         logger.warning("organization.renamed to %r conflicts with another connected org; not applied", new_login)
         return False  # may clear when that org is renamed away: leave the delivery retryable
     org_repo.get_or_create(db, new_login, org_id)
+
+
+def _handle_personal_account_renamed(db: Session, payload: dict) -> None:
+    """A personal account was renamed: move its connection to the new login. Only the user whose installation this
+    is and whose GitHub id is the renamed account's is touched."""
+    installation_id = _resolve_event_installation_id(payload)
+    account = payload.get("account") or {}
+    account_id, new_login = _as_int(account.get("id")), _as_login(account.get("login"))
+    if installation_id is None or account_id is None or new_login is None:
+        logger.warning("installation_target.renamed webhook has no usable installation/account")
+        return
+    user = db.query(User).filter(User.github_user_id == account_id).first()
+    if user is None:
+        return
+    user.github_login = new_login
+    db.commit()
+    installation_repo.rename_personal_account(db, user.id, new_login, installation_id=installation_id)
 
 
 def _handle_repository_publicized(db: Session, payload: dict) -> bool:

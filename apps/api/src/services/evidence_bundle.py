@@ -15,8 +15,8 @@ Contents (all scoped to one org's tenant, over an optional date range):
   failing check, revoked waivers included, with who revoked each and when;
 - ``audit_log.csv``: the org's audit slice, read server-side with the same tenant filter as
   ``GET /orgs/{org}/audit`` (not whatever rows a browser happened to load);
-- ``manifest.json``: when, for whom, what range, which Clevis version, row counts, truncation flags and the
-  SHA-256 of every CSV;
+- ``manifest.json``: when, for whom, what range, which Clevis version, the scoring policy in force, row counts,
+  truncation flags and the SHA-256 of every CSV;
 - ``SHA256SUMS``: the SHA-256 of every other file, manifest included, for ``sha256sum -c SHA256SUMS``. It only
   catches accidental corruption: whoever edits a CSV can edit its line here too.
 
@@ -251,10 +251,11 @@ def build_bundle(
     generated_by: str,
     since: datetime | None,
     until: datetime | None,
+    scoring_policy: dict,
 ) -> tuple[bytes, dict, str]:
     """The zip bytes, the manifest dict and the SHA-256 of manifest.json as written. `until` is an inclusive
-    end-of-day instant; the caller must have set the tenant session context (the roster tables are row-level
-    secured)."""
+    end-of-day instant; `scoring_policy` is the org's current one, recorded in the manifest as given. The caller must
+    have set the tenant session context (the roster tables are row-level secured)."""
     now = datetime.now(timezone.utc)
     files: dict[str, dict] = {}
     contents: dict[str, str] = {}
@@ -392,6 +393,8 @@ def build_bundle(
         "waivers.csv is the register as of generated_at, regardless of the date range, revoked waivers included "
         "(status, revoked_by, revoked_at). Waivers revoked before Clevis kept them were deleted and appear only as "
         "waiver.revoke rows in the audit log.",
+        "scoring_policy is the org's policy at generated_at, not necessarily the one each scan in scan_history.csv ran "
+        "under. A null target_score means the org has set none.",
         "audit_log.csv lists the rows that existed when this export was generated; the export itself is "
         "recorded as an evidence.export row afterwards.",
         "To check that the bundle was not edited after export, first compare the SHA-256 of manifest.json with "
@@ -411,6 +414,7 @@ def build_bundle(
         "org": org_login,
         "range": {"since": _iso(since) or None, "until": _iso(until) or None},
         "clevis_version": VERSION,
+        "scoring_policy": scoring_policy,
         "roster_last_synced_at": _iso(cursor.last_synced_at) if cursor and cursor.last_synced_at else None,
         "alert_sla_days": sla,
         "truncated": any(f["truncated"] for f in files.values()),

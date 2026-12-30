@@ -69,7 +69,7 @@ def test_setup_required_reports_github_app_slug_and_configuration(auth_client, m
 
     monkeypatch.setattr(settings, "github_app_id", "123")
     monkeypatch.setattr(settings, "github_app_private_key", SecretStr("pem"))
-    monkeypatch.setattr(github_app, "get_app_slug", lambda: "clevis-app")
+    monkeypatch.setattr(github_app, "get_app_slug_state", lambda: ("clevis-app", False, False))
     body = auth_client.get("/auth/setup-required").json()
     assert body["github_app_configured"] is True
     assert body["github_app_slug"] == "clevis-app"
@@ -349,6 +349,7 @@ def test_an_invitation_token_opens_a_closed_registration_for_its_own_address_onl
 
     assert attempt("newcomer@example.com", None).status_code == 403  # no token: still closed
     assert attempt("newcomer@example.com", "not-the-token").status_code == 403
+    assert attempt("newcomer@example.com", "\u00e9").status_code == 403  # non-ASCII: refused, not a 500
     assert attempt("someone-else@example.com", token).status_code == 403  # a token opens only its own address
     resp = attempt("Newcomer@Example.com", token)
     assert resp.status_code == 201 and resp.json()["user"]["email"] == "newcomer@example.com"

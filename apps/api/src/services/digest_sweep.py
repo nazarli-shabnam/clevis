@@ -285,8 +285,7 @@ def _deliver(db, tenant_id, org_login, cadence, interval_days, recipients, conte
     Each row is committed, which releases the transaction-scoped slot, so the slot is re-taken after every
     recipient and this tenant is abandoned (a peer replica is delivering) if it can't be, with the state
     re-read each round so nothing a peer sent is sent again."""
-    subject = digest_service.render_subject(content)
-    body = digest_service.render_text(content)
+    waiting_for_first_success = False
     attempted: set[str] = set()  # one try per address per tick; a failed one waits for the next tick
     while True:
         last_sent = _last_sent_at(db, tenant_id)
@@ -298,6 +297,18 @@ def _deliver(db, tenant_id, org_login, cadence, interval_days, recipients, conte
             db.commit()  # every address was given up on a moment ago; wait before trying them again
             return
         done, failures = _delivery_state(db, tenant_id, last_sent, last_failed)
+        # A failed first attempt released the slot. If a peer delivered in
+        # between, its first success fixes the cutoff for this entire period.
+        peer_delivered = waiting_for_first_success and bool(done)
+        if peer_delivered:
+            content = digest_service.build_digest(
+                db, tenant_id=tenant_id, org_login=org_login, period_label=cadence,
+                last_sent=last_sent, interval_days=interval_days,
+            )
+        if not attempted or peer_delivered:
+            subject = digest_service.render_subject(content)
+            body = digest_service.render_text(content)
+            cutoff = content.fixes_through.isoformat() if content.fixes_through else None
         pending = [
             a for a in recipients if a.lower() not in done and failures.get(a.lower(), 0) < MAX_ATTEMPTS_PER_RECIPIENT
         ]
@@ -321,6 +332,7 @@ def _deliver(db, tenant_id, org_login, cadence, interval_days, recipients, conte
                 target=org_login,
                 payload={
                     "cadence": cadence, "recipients": len(done), "score": content.latest_score,
+                    "fixes_through": cutoff,
                     "slot": _sending_slot(last_sent, interval_days, now, schedule, last_slot(db, tenant_id)).isoformat(),
                 },
                 tenant_id=tenant_id,
@@ -338,8 +350,12 @@ def _deliver(db, tenant_id, org_login, cadence, interval_days, recipients, conte
         except Exception:
             logger.exception("digest sweep: failed to email %s for tenant %d", address, tenant_id)
             action = "digest.recipient_failed"
+        waiting_for_first_success = not done and action == "digest.recipient_failed"
+        payload = {"to": address}
+        if action == "digest.recipient_sent":
+            payload["fixes_through"] = cutoff
         audit_repo.write(
-            db, actor="system:digest", action=action, target=org_login, payload={"to": address}, tenant_id=tenant_id
+            db, actor="system:digest", action=action, target=org_login, payload=payload, tenant_id=tenant_id
         )
         if not try_acquire_sweep_slot(db, _SWEEP_KEY, tenant_id):
             return

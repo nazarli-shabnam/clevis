@@ -15,7 +15,7 @@ from sqlalchemy.exc import IntegrityError
 from src.core.coded_errors import CodedHTTPException, coded_http_exception_handler
 from src.core.auth import UserOut, require_auth
 from src.core.rate_limit import _buckets as _rate_limit_buckets
-from src.core.db import Invitation, User, get_db
+from src.core.db import AuditLog, Invitation, User, get_db
 from src.repositories import invitation_repo, org_membership_repo, org_repo
 from src.routers.invitations import router as invitations_router
 
@@ -1132,3 +1132,25 @@ def test_an_invitee_with_no_tenant_context_can_accept(db, acme_org):
 
     assert _client(db, acme_org["invitee"]).post(f"/invitations/{_token(created)}/accept").status_code == 200
 
+
+def test_only_the_verified_invitee_can_decline_and_it_cannot_then_be_accepted(db, acme_org):
+    admin = _client(db, acme_org["admin"])
+    token = admin.post("/orgs/acme/invitations", json={"email": "shy@example.com"}).json()["invite_link"].rsplit("/", 1)[-1]
+
+    other = _client(db, _make_user(db, "someone-else@example.com"))
+    assert other.post(f"/invitations/{token}/decline").status_code == 403
+    invitee = _make_user(db, "shy@example.com", email_verified=False)
+    unverified = _client(db, invitee).post(f"/invitations/{token}/decline")
+    assert unverified.status_code == 403 and unverified.json()["code"] == "email_unverified"
+
+    db.query(User).filter(User.id == invitee.id).update({"email_verified": True})
+    db.commit()
+    client = _client(db, invitee)
+    assert client.get("/invitations/mine").json() != []
+    assert client.post(f"/invitations/{token}/decline").status_code == 204
+    assert client.get("/invitations/mine").json() == []
+    assert client.post(f"/invitations/{token}/accept").status_code == 409
+    assert client.post(f"/invitations/{token}/decline").status_code == 409
+    assert client.post("/invitations/nope/decline").status_code == 404
+    row = db.query(AuditLog).filter(AuditLog.action == "invitation.decline").one()
+    assert row.actor == "shy@example.com"

@@ -1,5 +1,6 @@
 """Unit tests for the GitHub App installation-token service (no DB, httpx mocked)."""
 
+import threading
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
@@ -302,7 +303,7 @@ def test_get_org_membership_role_propagates_other_http_errors():
             github_app.get_org_membership_role("itok", "acme", "founder")
 
 
-# ── get_app_slug ──────────────────────────────────────────────────────────────
+# ── get_app_slug_state ──────────────────────────────────────────────────────────────
 
 def _slug_response(slug):
     resp = MagicMock()
@@ -310,11 +311,123 @@ def _slug_response(slug):
     return resp
 
 
-def test_app_slug_setting_wins_without_calling_github(app_configured, monkeypatch):
+def _rechecked_slug_status():
+    """The status once the background recheck of a configured slug has finished."""
+    github_app.get_app_slug_state()[:2]
+    with github_app._slug_lookup_lock:  # held until the recheck is done
+        pass
+    return github_app.get_app_slug_state()[:2]
+
+
+def test_app_slug_setting_wins_over_githubs_answer(app_configured, monkeypatch):
     monkeypatch.setattr(settings, "github_app_slug", "from-env")
     with patch("src.services.github_app.httpx.Client") as mock_cls:
-        assert github_app.get_app_slug() == "from-env"
-    mock_cls.assert_not_called()
+        mock_cls.return_value = _mock_get_client(_slug_response("other"))
+        assert _rechecked_slug_status() == ("from-env", False)
+
+
+@pytest.mark.parametrize(
+    "status,slug,rejected",
+    [(401, None, True), (404, None, True), (403, "from-env", False), (500, "from-env", False)],
+)
+def test_configured_slug_is_dropped_only_when_github_rejects_the_app(app_configured, monkeypatch, status, slug, rejected):
+    monkeypatch.setattr(settings, "github_app_slug", "from-env")
+    resp = httpx.Response(status, request=httpx.Request("GET", "https://api.github.com/app"))
+    with patch("src.services.github_app.httpx.Client") as mock_cls:
+        mock_cls.return_value = _mock_get_client(resp)
+        assert _rechecked_slug_status() == (slug, rejected)
+
+
+def test_a_configured_slug_is_answered_without_waiting_for_github(app_configured, monkeypatch):
+    monkeypatch.setattr(settings, "github_app_slug", "from-env")
+    release = threading.Event()
+    rejection = httpx.Response(404, request=httpx.Request("GET", "https://api.github.com/app"))
+
+    def slow(*_args, **_kwargs):
+        release.wait(10)
+        return rejection
+
+    with patch("src.services.github_app.httpx.Client") as mock_cls:
+        mock_client = _mock_get_client(rejection)
+        mock_client.get.side_effect = slow
+        mock_cls.return_value = mock_client
+        assert github_app.get_app_slug_state()[:2] == ("from-env", False)
+        assert github_app.get_app_slug_state()[:2] == ("from-env", False)
+        release.set()
+        assert _rechecked_slug_status() == (None, True)
+    assert mock_client.get.call_count == 1
+
+
+@pytest.mark.parametrize("status,body", [(500, b""), (200, b"<html>maintenance</html>")])
+def test_an_outage_does_not_bring_back_a_rejected_app(app_configured, monkeypatch, status, body):
+    monkeypatch.setattr(settings, "github_app_slug", "from-env")
+    request = httpx.Request("GET", "https://api.github.com/app")
+    answers = [httpx.Response(404, request=request), httpx.Response(status, request=request, content=body)]
+    client = _mock_get_client(MagicMock())
+    client.get.side_effect = answers
+    with patch.object(github_app.httpx, "Client", return_value=client):
+        github_app.get_app_slug_state()[:2]
+        assert _rechecked_slug_status() == (None, True)
+        with github_app._lock:  # expire the rejection so GitHub is asked again
+            github_app._slug_cache = (*github_app._slug_cache[:3], 0.0)
+        github_app.get_app_slug_state()[:2]
+        assert _rechecked_slug_status() == (None, True)
+
+
+def test_a_rejection_seen_elsewhere_drops_the_cached_install_slug(app_configured, monkeypatch):
+    monkeypatch.setattr(settings, "github_app_slug", "from-env")
+    with patch("src.services.github_app.httpx.Client") as mock_cls:
+        mock_cls.return_value = _mock_get_client(_slug_response("from-github"))
+        assert _rechecked_slug_status() == ("from-env", False)
+    github_app.mark_rejected()
+    assert github_app.get_app_slug_state()[:2] == (None, True)
+
+
+def test_a_recheck_thread_that_cannot_start_releases_the_lock(app_configured, monkeypatch):
+    monkeypatch.setattr(settings, "github_app_slug", "from-env")
+    with patch.object(github_app.threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
+        assert github_app.get_app_slug_state()[:2] == ("from-env", False)
+    assert not github_app._slug_lookup_lock.locked()
+
+
+def test_a_stale_answer_says_it_is_being_rechecked(app_configured, monkeypatch):
+    monkeypatch.setattr(settings, "github_app_slug", "from-env")
+    # The recheck finishing before the caller reads the answer must not clear the flag.
+    with patch.object(github_app.threading.Thread, "start", lambda self: github_app._slug_lookup_lock.release()):
+        assert github_app.get_app_slug_state() == ("from-env", False, True)
+
+
+def test_cached_slug_status_is_not_reused_for_other_credentials(app_configured, monkeypatch):
+    monkeypatch.setattr(settings, "github_app_slug", None)
+    gone = httpx.Response(404, request=httpx.Request("GET", "https://api.github.com/app"))
+    with patch("src.services.github_app.httpx.Client") as mock_cls:
+        mock_cls.return_value = _mock_get_client(gone)
+        assert github_app.get_app_slug_state()[:2] == (None, True)
+        # Replaced without clear_cache(), as when another process confirmed the new App.
+        monkeypatch.setattr(settings, "github_app_id", "999999")
+        mock_cls.return_value = _mock_get_client(_slug_response("new-app"))
+        assert github_app.get_app_slug_state()[:2] == ("new-app", False)
+        # No readable credentials: nothing to report as rejected.
+        monkeypatch.setattr(settings, "github_app_id", None)
+        assert github_app.get_app_slug_state()[:2] == (None, False)
+
+
+def test_app_slug_uses_one_credential_snapshot(app_configured, monkeypatch):
+    # An App replaced right after the snapshot must not lend its key to the old App's slug.
+    snapshot = github_app.github_app_credentials.app_snapshot
+
+    def replaced_after_snapshot():
+        old = snapshot()
+        monkeypatch.setattr(settings, "github_app_id", "999999")
+        return old
+
+    monkeypatch.setattr(github_app.github_app_credentials, "app_snapshot", replaced_after_snapshot)
+    with patch("src.services.github_app.httpx.Client") as mock_cls:
+        mock_client = _mock_get_client(_slug_response("old-app"))
+        mock_cls.return_value = mock_client
+        assert github_app.get_app_slug_state()[0] == "old-app"
+    token = mock_client.get.call_args.kwargs["headers"]["Authorization"].removeprefix("Bearer ")
+    assert jwt.decode(token, app_configured, algorithms=["RS256"], options={"verify_exp": False})["iss"] == _APP_ID
 
 
 def test_app_slug_is_read_from_github_with_the_app_jwt_and_cached(app_configured, monkeypatch):
@@ -322,8 +435,8 @@ def test_app_slug_is_read_from_github_with_the_app_jwt_and_cached(app_configured
     with patch("src.services.github_app.httpx.Client") as mock_cls:
         mock_client = _mock_get_client(_slug_response("clevis-app"))
         mock_cls.return_value = mock_client
-        assert github_app.get_app_slug() == "clevis-app"
-        assert github_app.get_app_slug() == "clevis-app"
+        assert github_app.get_app_slug_state()[0] == "clevis-app"
+        assert github_app.get_app_slug_state()[0] == "clevis-app"
     assert mock_client.get.call_count == 1
     assert mock_client.get.call_args.args[0].endswith("/app")
     token = mock_client.get.call_args.kwargs["headers"]["Authorization"].removeprefix("Bearer ")
@@ -335,7 +448,7 @@ def test_app_slug_is_none_when_app_not_configured(monkeypatch):
     monkeypatch.setattr(settings, "github_app_id", None)
     github_app.clear_cache()
     with patch("src.services.github_app.httpx.Client") as mock_cls:
-        assert github_app.get_app_slug() is None
+        assert github_app.get_app_slug_state()[0] is None
     mock_cls.assert_not_called()
 
 
@@ -347,21 +460,21 @@ def test_app_slug_failure_is_none_and_briefly_cached(app_configured, monkeypatch
         mock_client.__exit__ = MagicMock(return_value=False)
         mock_client.get = MagicMock(side_effect=httpx.ConnectError("down"))
         mock_cls.return_value = mock_client
-        assert github_app.get_app_slug() is None
-        assert github_app.get_app_slug() is None
+        assert github_app.get_app_slug_state()[0] is None
+        assert github_app.get_app_slug_state()[0] is None
     assert mock_client.get.call_count == 1
 
 def test_app_slug_encrypted_key_typeerror_is_none_and_cached(app_configured, monkeypatch):
     monkeypatch.setattr(settings, "github_app_slug", None)
     calls = []
 
-    def boom():
+    def boom(**_):
         calls.append(1)
         raise TypeError("Password was not given but private key is encrypted")
 
     monkeypatch.setattr(github_app, "generate_app_jwt", boom)
-    assert github_app.get_app_slug() is None
-    assert github_app.get_app_slug() is None
+    assert github_app.get_app_slug_state()[0] is None
+    assert github_app.get_app_slug_state()[0] is None
     assert len(calls) == 1
 
 
@@ -375,7 +488,7 @@ def test_concurrent_slug_misses_share_one_lookup(app_configured, monkeypatch):
         mock_client.get.side_effect = lambda *a, **k: (_time.sleep(0.2), _slug_response("clevis-app"))[1]
         mock_cls.return_value = mock_client
         results = []
-        threads = [threading.Thread(target=lambda: results.append(github_app.get_app_slug())) for _ in range(5)]
+        threads = [threading.Thread(target=lambda: results.append(github_app.get_app_slug_state()[0])) for _ in range(5)]
         for t in threads:
             t.start()
         for t in threads:
@@ -610,3 +723,12 @@ def test_list_installations_refuses_a_listing_longer_than_max_pages(app_configur
     with patch("src.services.github_app.httpx.Client", return_value=client):
         with pytest.raises(ValueError):
             github_app.list_installations(max_pages=2)
+
+
+def test_app_snapshot_skips_the_database_when_the_environment_has_everything(monkeypatch):
+    monkeypatch.setattr(settings, "github_app_id", _APP_ID)
+    monkeypatch.setattr(settings, "github_app_private_key", SecretStr("env-key"))
+    monkeypatch.setattr(settings, "github_app_slug", "env-app")
+    credentials = github_app.github_app_credentials
+    monkeypatch.setattr(credentials, "stored", MagicMock(side_effect=AssertionError("read the database")))
+    assert credentials.app_snapshot() == (_APP_ID, "env-key", "env-app")

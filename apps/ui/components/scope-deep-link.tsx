@@ -24,6 +24,22 @@ export function ScopeDeepLink() {
   const { scope } = useActiveScope()
   const mine = useMyOrgs(org !== "")
   const handled = useRef("")
+  const active = scope?.login ?? ""
+  const previous = useRef(active)
+
+  // Once the scope changes, a kept `?org=` must follow it, or a copied link opens the org the user just left.
+  useEffect(() => {
+    const before = previous.current
+    previous.current = active
+    if (!before || before === active) return
+    const url = new URL(window.location.href)
+    const linked = url.searchParams.get("org")
+    if (linked === null) return
+    if (scope?.kind !== "org") url.searchParams.delete("org")
+    else if (!sameLogin(linked.trim(), active)) url.searchParams.set("org", active)
+    else return
+    window.history.replaceState(null, "", url)
+  }, [active, scope])
 
   useEffect(() => {
     if (!org || !mine.data || handled.current === org) return
