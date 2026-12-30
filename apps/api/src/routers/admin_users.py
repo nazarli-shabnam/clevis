@@ -23,7 +23,7 @@ from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 
 from src.core.auth import UserOut, require_workspace_admin
-from src.core.db import User, UserSession, get_db, set_session_user
+from src.core.db import Membership, Org, User, UserSession, get_db, set_session_user
 from src.core.rate_limit import check_account_rate_limit, rate_limit
 from src.repositories import api_token_repo, audit_repo, session_repo, tenant_repo
 from src.routers.auth import _Password, _verify_password
@@ -31,6 +31,11 @@ from src.services import account_deletion, security_notice
 
 router = APIRouter()
 _limited = [Depends(rate_limit())]  # on the changes only: the list is read (and searched) freely
+
+
+class AdminUserOrg(BaseModel):
+    org: str
+    role: str
 
 
 class AdminUserOut(BaseModel):
@@ -43,14 +48,38 @@ class AdminUserOut(BaseModel):
     is_workspace_admin: bool
     disabled: bool
     last_seen_at: datetime | None
+    two_factor: bool
+    orgs: list[AdminUserOrg]
 
 
-def _out(user: User, last_seen: datetime | None) -> AdminUserOut:
+def _out(user: User, last_seen: datetime | None, orgs: list[AdminUserOrg]) -> AdminUserOut:
     return AdminUserOut(
         id=user.id, email=user.email, name=user.name, created_at=user.created_at, email_verified=user.email_verified,
         github_login=user.github_login, is_workspace_admin=user.is_workspace_admin, disabled=user.disabled_at is not None,
-        last_seen_at=last_seen,
+        last_seen_at=last_seen, two_factor=user.totp_enabled_at is not None, orgs=orgs,
     )
+
+
+def _orgs_by_user(db: Session, user_ids: list[int], admin_id: int) -> dict[int, list[AdminUserOrg]]:
+    """RLS shows a membership only to its own user or tenant, so each listed account is read as itself and the
+    session is handed back to the admin.
+
+    ponytail: one query per listed account (at most 200); a SECURITY DEFINER function if that is ever slow."""
+    orgs: dict[int, list[AdminUserOrg]] = {}
+    try:
+        for user_id in user_ids:
+            set_session_user(db, user_id)
+            rows = (
+                db.query(Org.github_login, Membership.role)
+                .join(Membership, Membership.tenant_id == Org.tenant_id)
+                .filter(Membership.user_id == user_id)
+                .order_by(func.lower(Org.github_login))
+                .all()
+            )
+            orgs[user_id] = [AdminUserOrg(org=login, role=role) for login, role in rows]
+    finally:
+        set_session_user(db, admin_id)
+    return orgs
 
 
 def _target(db: Session, user_id: int) -> User:
@@ -77,7 +106,7 @@ def list_users(
     q: str | None = Query(None, max_length=200),
     limit: int = Query(50, ge=1, le=200),
     before_id: int | None = Query(None, ge=1),
-    _admin: UserOut = Depends(require_workspace_admin),
+    admin: UserOut = Depends(require_workspace_admin),
     db: Session = Depends(get_db),
 ):
     seen = (
@@ -89,7 +118,13 @@ def list_users(
         query = query.filter(User.email.ilike(f"%{escaped}%", escape="\\"))
     if before_id is not None:
         query = query.filter(User.id < before_id)
-    return [_out(u, s) for u, s in query.order_by(User.id.desc()).limit(limit).all()]
+    rows = query.order_by(User.id.desc()).limit(limit).all()
+    # Built before the memberships are read: nothing below may depend on whose session is active.
+    out = [_out(u, s, []) for u, s in rows]
+    orgs = _orgs_by_user(db, [u.id for u, _ in rows], admin.id)
+    for entry in out:
+        entry.orgs = orgs.get(entry.id, [])
+    return out
 
 
 @router.post("/{user_id}/revoke-sessions", dependencies=_limited)

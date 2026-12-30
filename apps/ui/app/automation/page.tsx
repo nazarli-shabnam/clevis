@@ -198,7 +198,7 @@ export default function AutomationPage() {
     },
   })
 
-  // A dry run: which active workflows have a workflow_dispatch trigger and would run. Dispatches nothing.
+  // A dry run: which active workflows would run without inputs. Dispatches nothing.
   const previewAllMutation = useMutation({
     mutationFn: () => api.automation.dispatchAll(owner.trim(), repo.trim(), { token, ref: ref.trim(), dry_run: true }),
   })
@@ -582,7 +582,7 @@ export default function AutomationPage() {
                 <div className="px-4 py-3 border-t border-border flex flex-col gap-1.5 text-xs">
                   <p>
                     <span className="text-green-400">{previewAllMutation.data.would_dispatch_count} would run</span>
-                    <span className="text-muted-foreground"> · {previewAllMutation.data.skipped_count} have no workflow_dispatch trigger</span>
+                    <span className="text-muted-foreground"> · {previewAllMutation.data.skipped_count} skipped</span>
                     <span className={previewAllMutation.data.failed_count > 0 ? "text-destructive" : "text-muted-foreground"}>
                       {" · "}{previewAllMutation.data.failed_count} could not be checked
                     </span>
@@ -612,12 +612,14 @@ export default function AutomationPage() {
                       {" · "}{dispatchAllMutation.data.failed_count} failed
                     </span>
                   </p>
-                  {dispatchAllMutation.data.failed_count > 0 && (
-                    <ul className="text-destructive list-disc pl-6">
+                  {(dispatchAllMutation.data.failed_count > 0 || dispatchAllMutation.data.skipped_count > 0) && (
+                    <ul className="text-muted-foreground list-disc pl-6">
                       {dispatchAllMutation.data.results
-                        .filter((r) => r.status === "failed")
+                        .filter((r) => r.status === "failed" || r.status === "skipped")
                         .map((r) => (
-                          <li key={r.workflow_id}>{r.name}: {r.message}</li>
+                          <li key={r.workflow_id} className={r.status === "failed" ? "text-destructive" : undefined}>
+                            {r.name}: {r.message}
+                          </li>
                         ))}
                     </ul>
                   )}

@@ -7,6 +7,7 @@ local row.
 """
 
 import logging
+from datetime import datetime
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -26,6 +27,8 @@ from src.repositories import (
     pending_installation_repo,
     tenant_repo,
 )
+from src.core.redis_client import get_redis_client
+from src.routers.webhooks import _announce_access, disconnecting_key
 from src.schemas.installation import (
     AutomationPermissionOut,
     BlockedFeatureOut,
@@ -87,6 +90,19 @@ def _verify_installation(installation_id: int | None, account_login: str, accoun
     return installation
 
 
+def _sync_suspension(db: Session, installation_id: int, installation: dict, actor: str) -> None:
+    """Correct the recorded suspension from GitHub's own answer, so a missed webhook does not leave it wrong."""
+    if "suspended_at" in installation:
+        since = installation["suspended_at"]
+        tenant_id = installation_repo.set_suspended(
+            db, installation_id, datetime.fromisoformat(since) if since else None, actor=actor
+        )
+        # The webhook that follows will see no change, so announce it here or nobody does.
+        if tenant_id is not None and since:
+            by = (installation.get("suspended_by") or {}).get("login") or "someone on GitHub"
+            _announce_access(tenant_id, "suspended", by)
+
+
 def _capture_permissions_best_effort(db: Session, installation_id: int | None, installation: dict | None) -> None:
     """Opportunistically persist GitHub's `permissions` dict for a just-synced install.
     Best-effort: the install already succeeded and this is enrichment, so a failure here
@@ -100,6 +116,7 @@ def _capture_permissions_best_effort(db: Session, installation_id: int | None, i
         _, changed = installation_repo.update_permissions(db, installation_id=installation_id, permissions=permissions)
         if changed:
             github_app.forget_installation_tokens(installation_id)
+        _sync_suspension(db, installation_id, installation, "system:installation_sync")
     except Exception:
         db.rollback()
         logger.exception("failed to capture permissions for installation %s", installation_id)
@@ -151,6 +168,7 @@ def _to_installation_out(row) -> InstallationOut:
         installation_id=row.installation_id,
         created_at=row.created_at,
         permissions_synced_at=row.permissions_synced_at,
+        suspended_at=row.suspended_at,
         blocked_features=[
             BlockedFeatureOut(feature=b.feature, label=b.label, missing=b.missing) for b in blocked
         ],
@@ -161,7 +179,9 @@ def _to_installation_out(row) -> InstallationOut:
 def _refresh_permissions(db: Session, installation_id: int):
     """Re-read the installation's permissions from GitHub and persist them. The caller has
     already confirmed the row belongs to the requester; returns the updated row."""
-    permissions = _fetch_installation(installation_id).get("permissions")
+    installation = _fetch_installation(installation_id)
+    _sync_suspension(db, installation_id, installation, "system:installation_sync")
+    permissions = installation.get("permissions")
     if not isinstance(permissions, dict):
         raise HTTPException(status_code=502, detail="GitHub did not return installation permissions")
     _, changed = installation_repo.update_permissions(db, installation_id=installation_id, permissions=permissions)
@@ -270,7 +290,13 @@ def delete_org_installation(
     if installation is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Installation not found for this organization")
 
-    _uninstall_on_github(installation_id)
+    _mark_disconnecting(installation_id)
+    try:
+        _uninstall_on_github(installation_id)
+    except HTTPException as exc:
+        if exc.status_code != 502:  # GitHub said no: the App stays, so a later uninstall is news again
+            _unmark_disconnecting(installation_id)
+        raise
 
     # require_org_role already set tenant session context above -- delete_by_installation_id's
     # own resolve-then-set is for its other caller (the unauthenticated webhook receiver).
@@ -281,8 +307,22 @@ def delete_org_installation(
         action="installation.disconnected",
         target=ctx.org.github_login,
         payload={"installation_id": installation_id, "rows_deleted": count},
-        tenant_id=tenant_id,
+        tenant_id=tenant_id or ctx.org.tenant_id,  # None when the uninstall webhook removed the row first
     )
+
+
+def _unmark_disconnecting(installation_id: int) -> None:
+    try:
+        get_redis_client().delete(disconnecting_key(installation_id))
+    except Exception:
+        logger.warning("could not clear the disconnect mark; it expires on its own", exc_info=True)
+
+
+def _mark_disconnecting(installation_id: int) -> None:
+    try:
+        get_redis_client().set(disconnecting_key(installation_id), "1", ex=60)
+    except Exception:
+        logger.warning("could not mark the disconnect; the uninstall may be announced", exc_info=True)
 
 
 def _live_org_role(org_login: str, installation_id: int, db_user: User) -> str | None:

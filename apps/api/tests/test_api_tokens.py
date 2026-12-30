@@ -519,6 +519,35 @@ def test_action_main_exit_codes(tmp_path):
     assert check.main({**env, "CLEVIS_THRESHOLD": "abc"}) == 2
 
 
+def test_action_threshold_target_uses_the_orgs_target_score(capsys):
+    check = _load_check()
+    env = {"CLEVIS_API_URL": "https://c.example", "CLEVIS_ORG": "acme", "CLEVIS_TOKEN": "clv_x", "CLEVIS_THRESHOLD": "target"}
+    with patch.object(check, "fetch_score", return_value={"score": 80, "checks": [], "target_score": 80}):
+        assert check.main(env) == 0
+        assert "(threshold 80)" in capsys.readouterr().out
+    with patch.object(check, "fetch_score", return_value={"score": 80, "checks": [], "target_score": 81}):
+        assert check.main(env) == 1
+        assert "below the threshold 81" in capsys.readouterr().out
+    for unset in ({"score": 80, "checks": [], "target_score": None}, {"score": 80, "checks": []}):
+        with patch.object(check, "fetch_score", return_value=unset):
+            assert check.main(env) == 2
+            assert "has no target score" in capsys.readouterr().err
+
+
+def test_score_reports_the_orgs_target_score(db, acme):
+    token = _new_token(db, acme)
+    _scan(db, acme["org"])
+    client = _client(db)
+    assert client.get("/api/v1/orgs/acme/score", headers=_bearer(token)).json()["target_score"] is None
+
+    acme["org"].target_score = 90
+    db.commit()
+    assert client.get("/api/v1/orgs/acme/score", headers=_bearer(token)).json()["target_score"] == 90
+    # The reused-scan answer of POST /scan carries it too.
+    reused = client.post("/api/v1/orgs/acme/scan", headers=_bearer(token)).json()
+    assert (reused["reused"], reused["target_score"]) == (True, 90)
+
+
 def test_action_null_score_is_exit_2_not_a_failed_gate(capsys):
     check = _load_check()
     env = {"CLEVIS_API_URL": "https://c.example", "CLEVIS_ORG": "acme", "CLEVIS_TOKEN": "clv_x", "CLEVIS_THRESHOLD": "0"}

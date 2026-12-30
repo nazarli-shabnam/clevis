@@ -210,6 +210,29 @@ describe("SecurityPage", () => {
     expect(await screen.findByRole("button", { name: /run scan|rescan/i })).not.toBeDisabled();
   });
 
+  it.each([
+    [90, "var(--score-good)"],
+    [50, "var(--score-mid)"],
+    [20, "var(--score-low)"],
+    [null, "var(--muted-foreground)"],
+  ] as const)("uses theme-aware CSS variable for score %s gauge ring and number (#2404)", async (score, expectedColor) => {
+    localStorage.setItem("active_scope", JSON.stringify({ kind: "org", login: "acme" }));
+    analyticsOverviewMock.mockResolvedValue({ owner: "acme", score, total_checks: score === null ? 0 : 10, failed_checks: 0, repo_count: 1, checks: [] });
+    renderPage();
+    const scanButton = screen.getByRole("button", { name: /run scan/i });
+    await waitFor(() => expect(scanButton).not.toBeDisabled());
+    fireEvent.click(scanButton);
+
+    const label = score === null ? "n/a" : String(score);
+    const valueEl = await screen.findByText(label);
+    expect(valueEl.getAttribute("style")).toContain(`color: ${expectedColor}`);
+    const gaugeSvg = screen.getByRole("img", {
+      name: score === null ? "Security score: not available" : `Security score: ${score} out of 100`,
+    });
+    const progressCircle = gaugeSvg.querySelectorAll("circle")[1];
+    expect(progressCircle?.getAttribute("stroke")).toBe(expectedColor);
+  });
+
   it("shows the score's change since the previous scan under the gauge (#1285)", async () => {
     localStorage.setItem("active_scope", JSON.stringify({ kind: "org", login: "acme" }));
     analyticsOverviewMock.mockResolvedValue({ owner: "acme", score: 85, total_checks: 0, failed_checks: 0, repo_count: 0, checks: [] });
@@ -917,6 +940,7 @@ describe("SecurityPage", () => {
           total_checks: 2,
           failed_checks: 1,
           created_at: "2026-07-10T00:00:00Z",
+          excluded_repos: ["sandbox-1", "sandbox-2"],
           checks: [
             { id: "organization_members_mfa_required", title: "Org 2FA", severity: "high", status: "fail", scored: true },
             {
@@ -941,9 +965,9 @@ describe("SecurityPage", () => {
     expect(filename).toMatch(/^clevis-scan-history-acme-\d{4}-\d{2}-\d{2}\.csv$/);
     expect(mime).toBe("text/csv");
     expect(csv.split("\r\n")).toEqual([
-      "scanned_at,owner,score,total_checks,failed_checks,check_id,check_title,severity,status,scored,waived,waived_until,waived_reason,repos,repos_may_be_partial",
-      "2026-07-10T00:00:00Z,acme,70,2,1,organization_members_mfa_required,Org 2FA,high,fail,true,false,,,,false",
-      `2026-07-10T00:00:00Z,acme,70,2,1,branch_protection,Protected branches,medium,fail,false,true,2026-08-01T00:00:00Z,"'=pending, review","api; web",false`,
+      "scanned_at,owner,score,total_checks,failed_checks,check_id,check_title,severity,status,scored,waived,waived_until,waived_reason,repos,repos_may_be_partial,excluded_repos",
+      '2026-07-10T00:00:00Z,acme,70,2,1,organization_members_mfa_required,Org 2FA,high,fail,true,false,,,,false,"sandbox-1; sandbox-2"',
+      `2026-07-10T00:00:00Z,acme,70,2,1,branch_protection,Protected branches,medium,fail,false,true,2026-08-01T00:00:00Z,"'=pending, review","api; web",false,"sandbox-1; sandbox-2"`,
     ]);
   });
 
@@ -976,7 +1000,7 @@ describe("SecurityPage", () => {
 
     await waitFor(() => expect(downloadTextFileMock).toHaveBeenCalled());
     const row = downloadTextFileMock.mock.calls[0][1].split("\r\n")[1];
-    expect(row).toBe(`2026-07-10T00:00:00Z,acme,70,1,1,branch_protection,Protected,high,fail,,false,,,"${value.repos.join("; ")}",${partial}`);
+    expect(row).toBe(`2026-07-10T00:00:00Z,acme,70,1,1,branch_protection,Protected,high,fail,,false,,,"${value.repos.join("; ")}",${partial},`);
   });
 
   it("passes the chosen date window to the export and tolerates entries without checks", async () => {
@@ -1006,7 +1030,7 @@ describe("SecurityPage", () => {
     const [, csv] = downloadTextFileMock.mock.calls[0];
     // One data row, all check columns empty.
     expect(csv.trim().split("\r\n")).toHaveLength(2);
-    expect(csv.split("\r\n")[1]).toBe("2026-07-10T00:00:00Z,acme,70,2,1,,,,,,,,,,");
+    expect(csv.split("\r\n")[1]).toBe("2026-07-10T00:00:00Z,acme,70,2,1,,,,,,,,,,,");
   });
 
   it("shows an inline error when the export request fails", async () => {
@@ -1660,5 +1684,46 @@ describe("SecurityPage", () => {
 
     await waitFor(() => expect(screen.getByText("GitHub Personal Access Token")).toBeInTheDocument());
     expect(screen.queryByRole("link", { name: /GitHub Personal Access Token/i })).not.toBeInTheDocument();
+  });
+
+  it("opens one repo's secret alerts from ?secrets= without running the matrix (#2086)", async () => {
+    localStorage.setItem("active_scope", JSON.stringify({ kind: "org", login: "acme" }));
+    mockSearchParams = new URLSearchParams("secrets=acme%2Fapi");
+
+    renderPage();
+
+    await waitFor(() => expect(secretScanningMock).toHaveBeenCalledWith("acme", "api", ""));
+    expect(await screen.findByText("No secret scanning alerts for this repo")).toBeInTheDocument();
+    expect(securityMatrixMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps the linked repo selected after the matrix is run", async () => {
+    localStorage.setItem("active_scope", JSON.stringify({ kind: "org", login: "acme" }));
+    mockSearchParams = new URLSearchParams("secrets=acme%2Fapi");
+    securityMatrixMock.mockResolvedValue({
+      owner: "acme",
+      repos: [{
+        repo: "other", branch_protection: true, secret_scanning: true, dependabot_enabled: true,
+        dependabot_critical_count: 0, dependabot_high_count: 0, code_scanning: true, force_push_allowed: false,
+        score: 100, unknown_dimensions: [], alerts_source: "github",
+      }],
+      summary: { fully_compliant_count: 1, critical_risk_count: 0, secret_hits_count: 0, vuln_by_severity: { critical: 0, high: 0, medium: 0, low: 0 } },
+    });
+
+    renderPage();
+    fireEvent.click(screen.getByRole("button", { name: /run scan/i }));
+
+    await waitFor(() => expect(screen.getByRole("combobox", { name: "Repository" })).toHaveValue("api"));
+  });
+
+  it("ignores a ?secrets= link for another org", async () => {
+    localStorage.setItem("active_scope", JSON.stringify({ kind: "org", login: "acme" }));
+    mockSearchParams = new URLSearchParams("secrets=globex%2Fapi");
+
+    renderPage();
+
+    await waitFor(() => expect(analyticsHistoryMock).toHaveBeenCalledWith("acme"));
+    expect(screen.queryByText("Secret Scanning Alerts")).not.toBeInTheDocument();
+    expect(secretScanningMock).not.toHaveBeenCalled();
   });
 });

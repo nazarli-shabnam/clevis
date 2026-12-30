@@ -27,6 +27,8 @@ nothing and records nothing, so the first run after it is turned on is not held 
 
 import logging
 import threading
+from fnmatch import fnmatchcase
+from types import SimpleNamespace
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
@@ -273,13 +275,50 @@ def _has_installation(db: Session, org_id: int) -> bool:
     )
 
 
-def _enabled_repos(db: Session, tenant_id: int, feature: str, run_index: int = 0) -> list:
-    """The enabled repos for one run: all of them, or, past MAX_REPOS_PER_RUN, the window ``run_index`` selects."""
-    rows = [s for s in automation_settings_repo.list_for_feature(db, tenant_id, feature) if s.enabled and "/" in s.repo]
-    if len(rows) > MAX_REPOS_PER_RUN:
-        start = (run_index * MAX_REPOS_PER_RUN) % len(rows)
-        rows = rows[start:] + rows[:start]
-    return rows[:MAX_REPOS_PER_RUN]
+def _enabled_rows(db: Session, tenant_id: int, feature: str) -> list:
+    """Every saved row when at least one opts something in (a repo or a name pattern), else nothing. Disabled rows
+    come along because an explicit per-repo opt-out wins over a pattern."""
+    rows = [s for s in automation_settings_repo.list_for_feature(db, tenant_id, feature) if "/" in s.repo]
+    return rows if any(s.enabled for s in rows) else []
+
+
+def _targets(
+    rows: list, client: GitHubClient, org_login: str, run_index: int = 0, errors: list | None = None
+) -> list:
+    """The repos for one run: the explicitly enabled ones plus the installation's repositories matching an enabled
+    name pattern that have no row of their own. All of them, or, past MAX_REPOS_PER_RUN, the window ``run_index``
+    selects. With ``errors`` given, a failed repository listing is added to it and the named repos still run."""
+    patterns = [r for r in rows if r.enabled and automation_settings_repo.is_pattern(r.repo)]
+    explicit = {r.repo: r for r in rows if not automation_settings_repo.is_pattern(r.repo)}
+    matched: dict = {}
+    if patterns:
+        try:
+            for repo in client.request_paginated("/installation/repositories", items_key="repositories"):
+                name = str(repo.get("full_name", "")).lower()
+                if repo.get("archived") or name in explicit or not name.startswith(f"{org_login.lower()}/"):
+                    continue
+                matching = [p for p in patterns if fnmatchcase(name, p.repo)]
+                if matching:
+                    # Several patterns: the longest idle threshold, so overlapping ones delete the least.
+                    chosen = max(matching, key=lambda p: int((p.extra or {}).get("idle_days", 0)))
+                    matched[name] = SimpleNamespace(repo=name, mode=chosen.mode, extra=chosen.extra)
+        except Exception as exc:
+            if errors is None or not any(r.enabled for r in explicit.values()):
+                raise
+            logger.warning("could not list repositories for %s's name patterns", org_login, exc_info=True)
+            errors.append(exc)
+
+    def window(repos: list, size: int) -> list:
+        if len(repos) > size > 0:
+            start = (run_index * size) % len(repos)
+            repos = repos[start:] + repos[:start]
+        return repos[:size]
+
+    # Repos an admin named go first, so a broad pattern cannot push them out of most runs; a quarter of the run is
+    # still kept for pattern matches, or enough named repos would mean no match is ever processed.
+    reserved = min(len(matched), MAX_REPOS_PER_RUN // 4)
+    named = window([explicit[n] for n in sorted(explicit) if explicit[n].enabled], MAX_REPOS_PER_RUN - reserved)
+    return named + window([matched[n] for n in sorted(matched)], MAX_REPOS_PER_RUN - len(named))
 
 
 def _failure_reason(exc: Exception) -> str:
@@ -377,19 +416,27 @@ def _run_one(db: Session, auto: Automation, org_id: int, tenant_id: int, org_log
         return _record_failure(db, auto, tenant_id, org_login, exc)
     # One window per cadence period, so a run after the previous one starts at the next repos.
     run_index = int(now.timestamp() // CADENCE_INTERVAL[cadence].total_seconds())
-    repos = _enabled_repos(db, tenant_id, auto.feature, run_index)
-    if not repos:
+    rows = _enabled_rows(db, tenant_id, auto.feature)
+    if not rows:
         db.commit()
         return False
     # Detach the loaded settings so the marker commit does not expire them: reading ``setting.repo`` afterwards
     # would otherwise begin a transaction that sits idle through the GitHub work.
-    for setting in repos:
+    for setting in rows:
         db.expunge(setting)
     # Commit the marker (releasing the transaction-scoped lock) before the long GitHub work.
     audit_repo.write(db, actor=auto.actor, action=f"{auto.name}.scheduled_started", target=org_login, payload={}, tenant_id=tenant_id)
     try:
         with _RunHeartbeat(auto, tenant_id, org_login):
-            summary = auto.run(db, GitHubClient(token), tenant_id, org_login, repos, auto.actor)
+            client = GitHubClient(token)
+            listing_errors: list = []
+            repos = _targets(rows, client, org_login, run_index, listing_errors)
+            summary = auto.run(db, client, tenant_id, org_login, repos, auto.actor)
+        if listing_errors:  # recorded as a failed run, so it is retried and admins are told
+            raise AutomationRunFailed(
+                f"could not list repositories for name patterns ({type(listing_errors[0]).__name__}); "
+                "repositories enabled by name were processed"
+            )
         audit_repo.write(
             db, actor=auto.actor, action=f"{auto.name}.scheduled", target=org_login,
             payload={"cadence": cadence, **summary}, tenant_id=tenant_id,
@@ -420,7 +467,7 @@ def run_automation_sweep(db: Session) -> None:
             try:
                 # github_installations and automation_repo_settings are tenant-isolated: read with the tenant set.
                 set_session_tenant(db, tenant_id)
-                if not _has_installation(db, org_id) or not _enabled_repos(db, tenant_id, auto.feature):
+                if not _has_installation(db, org_id) or not _enabled_rows(db, tenant_id, auto.feature):
                     continue
                 since = _due_since(db, auto, tenant_id, cadence, now)
             except Exception:

@@ -140,6 +140,36 @@ def test_only_new_open_critical_dependabot_and_code_scanning_alerts_count(db, wo
     }
 
 
+def test_open_secret_alert_shows_to_org_admins_only_until_resolved_muted_or_snoozed(db, world):
+    t = world["acme"].tenant_id
+    _alert(db, t, number=1, kind="secret_scanning", severity=None)
+    admin = _client(db, world["users"]["admin"])
+    feed = admin.get("/orgs/acme/notifications").json()
+    assert [(i["kind"], i["title"], i["href"]) for i in feed["items"]] == [
+        ("critical_alert", "New secret-scanning alert in acme/api", "/security?secrets=acme%2Fapi")
+    ]
+    assert feed["unread_count"] == 1
+    # The row limit must not lose it from the unread count.
+    _alert(db, t, number=2, kind="secret_scanning", severity=None)
+    assert admin.get("/orgs/acme/notifications?limit=1").json()["unread_count"] == 2
+
+    admin.put("/orgs/acme/notifications/snoozes", json={"scope": "repo", "target": "acme/api", "days": 1})
+    assert admin.get("/orgs/acme/notifications").json()["unread_count"] == 0
+    admin.delete("/orgs/acme/notifications/snoozes?scope=repo&target=acme/api")
+    admin.put("/orgs/acme/notifications/preferences", json={"muted_kinds": ["critical_alert"]})
+    assert admin.get("/orgs/acme/notifications").json()["items"] == []
+    admin.put("/orgs/acme/notifications/preferences", json={"muted_kinds": []})
+
+    member = _client(db, world["users"]["member"]).get("/orgs/acme/notifications").json()
+    assert (member["items"], member["unread_count"]) == ([], 0)
+    hidden = feed["items"][0]["id"]
+    assert _client(db, world["users"]["member"]).post(f"/orgs/acme/notifications/{hidden}/dismiss").status_code == 404
+
+    db.execute(text("UPDATE security_alerts SET state = 'resolved' WHERE tenant_id = :t"), {"t": t})
+    db.commit()
+    assert _client(db, world["users"]["admin"]).get("/orgs/acme/notifications").json()["items"] == []
+
+
 def test_score_changes_that_are_not_real_drops_are_ignored(db, world):
     t = world["acme"].tenant_id
     _scan(db, t, 60, age_days=4)
@@ -746,19 +776,33 @@ def test_api_token_expiry_is_tenant_scoped_and_can_be_dismissed_and_muted(db, wo
 
 
 def test_score_drop_after_an_errored_scan_is_compared_with_the_last_clean_scan(db, world):
-    # Same baseline rule as the chat alert: S1 clean 90 -> S2 errored 80 -> S3 clean 70 is a real drop from S1.
+    # Same baseline rule as the chat alert: S1 both pass -> S2 b errors -> S3 b fails is a real drop, bridged
+    # over S2 and reported once, over the checks evaluated on both sides.
     from src.core.db import ScanResult
 
     t = world["acme"].tenant_id
-    _scan(db, t, 90, age_days=3)
-    _scan(db, t, 80, age_days=2, checks=[{"id": "a", "status": "error", "scored": True}])
-    _scan(db, t, 70, age_days=1)
+    two = lambda b: [{"id": "a", "status": "pass", "scored": True}, {"id": "b", "status": b, "scored": True}]
+    _scan(db, t, 90, age_days=3, checks=two("pass"))
+    _scan(db, t, 80, age_days=2, checks=two("error"))
+    _scan(db, t, 70, age_days=1, checks=two("fail"))
     s1, _, s3 = [r.id for r in db.query(ScanResult).order_by(ScanResult.created_at).all()]
 
     drops = [i for i in _client(db, world["users"]["admin"]).get("/orgs/acme/notifications").json()["items"] if i["kind"] == "score_drop"]
 
-    assert [(d["id"], d["title"]) for d in drops] == [(f"score_drop:{s3}", "Security score dropped from 90 to 70")]
+    assert [(d["id"], d["title"]) for d in drops] == [(f"score_drop:{s3}", "Security score dropped from 100 to 50")]
     assert drops[0]["href"].endswith(f"compare={s1}")
+
+
+def test_a_drop_hidden_by_the_stored_scores_of_an_errored_scan_is_still_listed(db, world):
+    # The errored scan is stored at 50, below the 80 after it, yet over the checks both evaluated it was 100.
+    t = world["acme"].tenant_id
+    three = lambda b, c: [{"id": i, "status": s, "scored": True} for i, s in (("a", "pass"), ("b", b), ("c", c))]
+    _scan(db, t, 50, age_days=2, checks=three("error", "pass"))
+    _scan(db, t, 60, age_days=1, checks=three("error", "fail"))
+
+    drops = [i for i in _client(db, world["users"]["admin"]).get("/orgs/acme/notifications").json()["items"] if i["kind"] == "score_drop"]
+
+    assert [d["title"] for d in drops] == ["Security score dropped from 100 to 50"]
 
 
 # --- failed scheduled automations (#1407) ---------------------------------------------------------------------------

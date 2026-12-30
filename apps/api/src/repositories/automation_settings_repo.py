@@ -16,6 +16,11 @@ from sqlalchemy.orm import Session
 from src.core.db import AutomationRepoSetting
 
 
+def is_pattern(repo: str) -> bool:
+    """A row keyed ``owner/<glob>`` opts repositories in by name (GitHub names never contain ``*`` or ``?``)."""
+    return "*" in repo or "?" in repo
+
+
 def get(db: Session, tenant_id: int, repo: str, feature: str) -> AutomationRepoSetting | None:
     repo = repo.lower()  # GitHub repo names are case-insensitive; see the module note
     return db.execute(
@@ -77,6 +82,16 @@ def upsert(
     assert row is not None
     db.refresh(row)  # core upsert bypasses the identity map — pull fresh column values
     return row
+
+
+def delete_exclusion(db: Session, tenant_id: int, repo: str, feature: str) -> bool:
+    """Drop a repository's opt-out row, so name patterns apply to it again. Opt-in rows are left alone."""
+    row = get(db, tenant_id, repo, feature)
+    if row is None or row.enabled:
+        return False
+    db.delete(row)
+    db.flush()
+    return True
 
 
 def rename_repo(db: Session, tenant_id: int, old_repo: str, new_repo: str) -> int:
