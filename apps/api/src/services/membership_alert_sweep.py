@@ -51,6 +51,33 @@ _PHRASES = {
 }
 
 
+# A refusal is re-written on every reconcile tick and every sign-in while the condition still holds; AGENTS.md
+# says each refused change is announced once.
+_REFUSED_ACTIONS = {"membership.github_revoke_refused", "membership.github_demote_refused"}
+
+
+def _repeats_previous_refusal(db: Session, row: AuditLog) -> bool:
+    """Whether this ``*_refused`` row repeats the previous membership row for the same member. The worker writes
+    the refusal with the member as ``target`` and ``github-reconcile`` as actor; the sign-in and saved-PAT
+    re-verification write it with the org as target and the member's email as actor, so both a target and an
+    actor are needed to name the member (two admins signing in share the org target)."""
+    if row.action not in _REFUSED_ACTIONS:
+        return False
+    previous = (
+        db.query(AuditLog.action)
+        .filter(
+            AuditLog.tenant_id == row.tenant_id,
+            AuditLog.action.like("membership.%"),
+            AuditLog.target == row.target,
+            AuditLog.actor == row.actor,
+            AuditLog.id < row.id,
+        )
+        .order_by(AuditLog.id.desc())
+        .first()
+    )
+    return previous is not None and previous[0] == row.action
+
+
 def _payload(row: AuditLog) -> dict:
     try:
         value = json.loads(row.payload) if row.payload else {}
@@ -222,11 +249,15 @@ def _unannounced(
         db.commit()  # release the advisory slot
         return []
     reconciled = _reconciled_members(db, settled)
-    described = [c for c in (_describe(db, r, org_login, reconciled) for r in settled) if c is not None]
+    described = []
+    for r in settled:
+        change = _describe(db, r, org_login, reconciled)
+        if change is not None and not _repeats_previous_refusal(db, r):
+            described.append(change)
     # The cursor moves first, in its own commit: a delivery problem must not re-announce on the next tick.
     audit_repo.write(
         db, actor=ACTOR, action=cursor_action, target=org_login,
-        payload={"through_id": settled[-1].id, "announced": sum(r.action in _PHRASES for r in settled)},
+        payload={"through_id": settled[-1].id, "announced": len(described)},
         tenant_id=tenant_id,
     )
     return described

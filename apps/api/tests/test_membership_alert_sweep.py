@@ -119,6 +119,41 @@ def test_reconcile_alerts_resolve_github_ids_without_changing_the_audit_target(d
     db.expire_all()
     assert [row.target for row in rows] == [target for _, target, _ in cases]
 
+def test_a_refusal_repeated_on_the_next_tick_is_announced_once(db, org):
+    _sweep(db)  # cursor
+    _row(db, org, "membership.github_revoke_refused", actor="github-reconcile", target="github_user:111")
+
+    assert [c["action"] for c in _sweep(db).call_args.args[3]] == ["membership.github_revoke_refused"]
+
+    # The reconcile writes the same refusal again while the last admin is still absent from GitHub's roster.
+    _row(db, org, "membership.github_revoke_refused", actor="github-reconcile", target="github_user:111")
+    assert not _sweep(db).called
+
+
+def test_a_membership_change_in_between_makes_the_next_refusal_announced_again(db, org):
+    _sweep(db)
+    _row(db, org, "membership.github_revoke_refused", actor="github-reconcile", target="github_user:111")
+    _sweep(db)
+    _row(db, org, "membership.github_revoked", actor="github-reconcile", target="github_user:111")
+    _row(db, org, "membership.github_revoke_refused", actor="github-reconcile", target="github_user:111")
+
+    changes = _sweep(db).call_args.args[3]
+
+    assert [c["action"] for c in changes] == ["membership.github_revoked", "membership.github_revoke_refused"]
+
+
+def test_sign_in_refusals_of_two_members_are_each_announced_once(db, org):
+    # The sign-in path targets the org and names the member as the actor, so both admins share the target.
+    _sweep(db)
+    _row(db, org, "membership.github_revoke_refused", actor="a@m.com", payload={"reason": "sign_in", "refused": "last_admin"})
+    _row(db, org, "membership.github_revoke_refused", actor="b@m.com", payload={"reason": "sign_in", "refused": "last_admin"})
+
+    assert [c["subject"] for c in _sweep(db).call_args.args[3]] == ["a@m.com", "b@m.com"]
+
+    for who in ("a@m.com", "b@m.com"):
+        _row(db, org, "membership.github_revoke_refused", actor=who, payload={"reason": "sign_in", "refused": "last_admin"})
+    assert not _sweep(db).called
+
 
 def test_a_grant_advances_the_cursor_without_an_alert_and_a_fresh_row_waits_for_the_next_tick(db, org):
     _sweep(db)
