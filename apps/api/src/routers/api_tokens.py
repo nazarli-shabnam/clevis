@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 
 from src.core.api_token_auth import require_scope
 from src.core.auth import UserOut, require_auth
-from src.core.db import Membership, get_db, release_connection, set_session_tenant
+from src.core.db import Membership, User, get_db, release_connection, set_session_tenant
 from src.core.path_params import RowId
 from src.core.rate_limit import check_account_rate_limit
 from src.core.rbac import OrgContext, require_org_role
@@ -74,7 +74,12 @@ def _recent_scan(db: Session, token: ResolvedToken) -> dict | None:
 
 @router.get("/orgs/{org_login}/api-tokens", response_model=list[ApiTokenOut])
 def list_tokens(ctx: OrgContext = Depends(require_org_role(min_role="admin")), db: Session = Depends(get_db)):
-    members = {uid for (uid,) in db.query(Membership.user_id).filter(Membership.tenant_id == ctx.org.tenant_id)}
+    members = {
+        uid
+        for (uid,) in db.query(Membership.user_id)
+        .join(User, User.id == Membership.user_id)
+        .filter(Membership.tenant_id == ctx.org.tenant_id, User.disabled_at.is_(None))
+    }
     out = []
     for row in api_token_repo.list_for_tenant(db, ctx.org.tenant_id):
         item = ApiTokenOut.model_validate(row)
