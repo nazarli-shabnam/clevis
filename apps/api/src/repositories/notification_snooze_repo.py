@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta, timezone
 
+from sqlalchemy import func, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -50,3 +51,38 @@ def cancel(db: Session, user_id: int, tenant_id: int, scope: str, target: str) -
     )
     db.commit()
     return n > 0
+
+
+_MOVE_REPO_SQL = """
+    WITH moved AS (
+        DELETE FROM notification_snoozes
+        WHERE tenant_id = :tenant_id AND scope = 'repo' AND lower(target) = :old
+        RETURNING user_id, until
+    )
+    INSERT INTO notification_snoozes (user_id, tenant_id, scope, target, until)
+    SELECT user_id, :tenant_id, 'repo', :new, max(until) FROM moved GROUP BY user_id
+    ON CONFLICT (user_id, tenant_id, scope, target)
+    DO UPDATE SET until = greatest(notification_snoozes.until, excluded.until)
+"""
+
+
+def rename_repo(db: Session, tenant_id: int, old_repo: str, new_repo: str) -> None:
+    """Move every user's snooze of ``owner/name`` to the repository's new name; where one is already snoozed
+    under the new name, the later end wins. Does not commit."""
+    db.execute(text(_MOVE_REPO_SQL), {"tenant_id": tenant_id, "old": old_repo.lower(), "new": new_repo})
+
+
+def rename_owner(db: Session, tenant_id: int, old_owner: str, new_owner: str) -> None:
+    """The same for every repo snooze under a renamed org. Does not commit."""
+    prefix = f"{old_owner.lower()}/"
+    targets = (
+        db.query(NotificationSnooze.target)
+        .filter(
+            NotificationSnooze.tenant_id == tenant_id,
+            NotificationSnooze.scope == "repo",
+            func.lower(NotificationSnooze.target).startswith(prefix, autoescape=True),
+        )
+        .distinct()
+    )
+    for (target,) in targets.all():
+        rename_repo(db, tenant_id, target, f"{new_owner}/{target[len(prefix):]}")

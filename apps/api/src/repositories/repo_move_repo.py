@@ -1,6 +1,8 @@
 """Remembered repository moves (``repo_move_edges``), keyed by GitHub's stable repo id. Callers set the tenant
 context first (RLS) and commit; nothing here commits. Names are lowercase ``owner/name``."""
 
+from datetime import datetime
+
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -50,3 +52,32 @@ def last_known_name(db: Session, tenant_id: int, repo_id: int) -> str | None:
         ),
         {"t": tenant_id, "r": repo_id},
     ).scalar()
+
+
+def current_name(db: Session, tenant_id: int, name: str, since: datetime) -> str:
+    """The lowercase ``owner/name`` that ``name``, as used at ``since``, has moved to (itself if it has not). Only
+    later moves count, so a repo that reuses a freed name keeps it."""
+    current = name.lower()
+    moves = db.execute(
+        text("SELECT old_name, new_name FROM repo_move_edges WHERE tenant_id = :t AND created_at > :since ORDER BY created_at"),
+        {"t": tenant_id, "since": since},
+    )
+    for old, new in moves:
+        if old == current:
+            current = new
+    return current
+
+
+def former_names(db: Session, tenant_id: int, names: list[str]) -> list[tuple[str, datetime]]:
+    """``(old name, moved at)`` for every move that ended, directly or through later moves, at one of ``names``."""
+    targets = {n.lower() for n in names}
+    found = []
+    moves = db.execute(
+        text("SELECT old_name, new_name, created_at FROM repo_move_edges WHERE tenant_id = :t ORDER BY created_at DESC"),
+        {"t": tenant_id},
+    )
+    for old, new, moved_at in moves:
+        if new in targets:
+            targets.add(old)
+            found.append((old, moved_at))
+    return found

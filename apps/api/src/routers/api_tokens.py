@@ -199,9 +199,10 @@ def _scan_age_seconds(scanned_at: str | None) -> int | None:
     return max(0, int((datetime.now(timezone.utc) - datetime.fromisoformat(scanned_at)).total_seconds()))
 
 
-def _score_out(org_login: str, scan: dict, *, reused: bool) -> ScoreOut:
+def _score_out(org_login: str, scan: dict, *, reused: bool, target_score: int | None) -> ScoreOut:
     lift = waivers.waiver_lift(scan) if any(isinstance(c, dict) and c.get("waived") for c in scan["checks"]) else None
     return ScoreOut(
+        target_score=target_score,
         score_without_waivers=None if lift is None else scan["score"] - lift,
         waivers_add=lift,
         org=org_login,
@@ -244,7 +245,8 @@ def latest_score(org_login: str, token: ResolvedToken = Depends(require_scope("r
     scan = scan_results_repo.latest_with_checks(db, token.org_login, token.tenant_id)
     if scan is None:
         raise HTTPException(status_code=404, detail="No scan yet; run one with POST /api/v1/orgs/{org}/scan")
-    return _score_out(token.org_login, _with_current_waivers(db, token, scan), reused=True)
+    target = org_repo.get_by_id(db, token.org_id).target_score
+    return _score_out(token.org_login, _with_current_waivers(db, token, scan), reused=True, target_score=target)
 
 
 def build_token_openapi(app) -> dict:
@@ -302,13 +304,13 @@ async def run_scan(org_login: str, token: ResolvedToken = Depends(require_scope(
     # Callers queue behind an in-flight scan, then find its result as the "recent" one and return it.
     async with _scan_locks.setdefault(token.org_login.lower(), asyncio.Lock()):
 
-        def _recent() -> dict | None:
+        def _recent() -> tuple[dict | None, int | None]:
             set_session_tenant(db, token.tenant_id)
-            return _recent_scan(db, token)
+            return _recent_scan(db, token), org_repo.get_by_id(db, token.org_id).target_score
 
-        recent = await anyio.to_thread.run_sync(_recent)
+        recent, target = await anyio.to_thread.run_sync(_recent)
         if recent is not None:
-            return _score_out(token.org_login, recent, reused=True)
+            return _score_out(token.org_login, recent, reused=True, target_score=target)
         return await _scan_and_record(token, db)
 
 
@@ -338,7 +340,7 @@ async def _scan_and_record(token: ResolvedToken, db: Session) -> ScoreOut:
 
     # One thread for the whole DB sequence: a Session is not safe to share between threads at once,
     # and these steps depend on each other anyway.
-    def _record_and_notify() -> dict:
+    def _record_and_notify() -> tuple[dict, int | None]:
         set_session_tenant(db, token.tenant_id)
         previous = persist_scan_and_alert(
             db, org_repo.get_by_id(db, token.org_id), result, token.tenant_id, actor=actor
@@ -361,10 +363,12 @@ async def _scan_and_record(token: ResolvedToken, db: Session) -> ScoreOut:
         except Exception:
             db.rollback()
             logger.exception("could not audit the api-token scan for %s", token.org_login)
-        return scan_results_repo.latest_with_checks(db, token.org_login, token.tenant_id)
+        scan = scan_results_repo.latest_with_checks(db, token.org_login, token.tenant_id)
+        # Read after the scan: an admin may have changed the target while it ran.
+        return scan, org_repo.get_by_id(db, token.org_id).target_score
 
-    scan = await anyio.to_thread.run_sync(_record_and_notify)
-    return _score_out(token.org_login, scan, reused=False)
+    scan, target = await anyio.to_thread.run_sync(_record_and_notify)
+    return _score_out(token.org_login, scan, reused=False, target_score=target)
 
 
 # --- badge (opt-in, public) ---
