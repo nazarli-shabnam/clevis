@@ -6,34 +6,53 @@ from datetime import datetime
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-def record(db: Session, tenant_id: int, repo_id: int, old: str, new: str) -> str:
-    """Store the move ``old -> new`` and return the name ``old`` ends up at once every move recorded so far for
-    this repo is followed, so a move delivered after a later one still lands on the final name."""
+def record(db: Session, tenant_id: int, repo_id: int, old: str, new: str, moved_at: datetime | None = None) -> str:
+    """Store the move ``old -> new`` and return the name the repository ends up at once every move recorded so
+    far for it is followed, so a move delivered after a later one still lands on the final name.
+
+    ``moved_at`` is when GitHub moved it (the event's ``repository.updated_at``). With it, moves are ordered by
+    when they happened, so a move back to an earlier name wins over the stale edges its chain loops through
+    (``api -> service -> core -> api`` ends at ``api``, not at ``service``). Without it the edges carry only
+    their insert time, which says nothing about an out-of-order delivery, so the walk follows names alone."""
     # Serialise moves per tenant until the caller commits, so a concurrent delivery reads this edge.
     db.execute(text("SELECT pg_advisory_xact_lock(hashtext('repo_move_edges'), :t)"), {"t": tenant_id})
     db.execute(
         text(
             """
             INSERT INTO repo_move_edges (tenant_id, github_repo_id, old_name, new_name, created_at)
-            VALUES (:t, :r, :old, :new, clock_timestamp())
-            ON CONFLICT (tenant_id, github_repo_id, old_name) DO UPDATE SET new_name = EXCLUDED.new_name, created_at = clock_timestamp()
+            VALUES (:t, :r, :old, :new, COALESCE(CAST(:moved_at AS timestamptz), clock_timestamp()))
+            ON CONFLICT (tenant_id, github_repo_id, old_name)
+            DO UPDATE SET new_name = EXCLUDED.new_name, created_at = EXCLUDED.created_at
             """
         ),
-        {"t": tenant_id, "r": repo_id, "old": old, "new": new},
+        {"t": tenant_id, "r": repo_id, "old": old, "new": new, "moved_at": moved_at},
     )
-    edges = dict(
-        db.execute(
-            text("SELECT old_name, new_name FROM repo_move_edges WHERE tenant_id = :t AND github_repo_id = :r"),
-            {"t": tenant_id, "r": repo_id},
-        ).all()
-    )
-    # ponytail: order is inferred from the edges alone; a rename-back loop stops at the first repeated name.
-    # The edge set is finite and `seen` grows each hop, so this ends without a hop cap (a cap returned a mid-chain name).
-    seen, name = {old}, old
-    while (nxt := edges.get(name)) is not None and nxt not in seen:
-        seen.add(nxt)
-        name = nxt
-    return name
+    rows = db.execute(
+        text("SELECT old_name, new_name, created_at FROM repo_move_edges WHERE tenant_id = :t AND github_repo_id = :r"),
+        {"t": tenant_id, "r": repo_id},
+    ).all()
+    if moved_at is None:
+        # Only insert times, which mirror delivery rather than GitHub's order: follow names alone, as before.
+        # The edge set is finite and `seen` grows each hop, so this ends without a hop cap (a cap returned a
+        # mid-chain name).
+        edges = {old_name: new_name for old_name, new_name, _ in rows}
+        seen, name = {old}, old
+        while (nxt := edges.get(name)) is not None and nxt not in seen:
+            seen.add(nxt)
+            name = nxt
+        return name
+    # Follow only moves made after the one that led here; the earliest such move is the next link of the chain.
+    moves: dict[str, list[tuple[datetime, str]]] = {}
+    for old_name, new_name, created_at in rows:
+        moves.setdefault(old_name, []).append((created_at, new_name))
+    seen = {new}
+    name, at = new, moved_at
+    while True:
+        newer = [(created_at, nxt) for created_at, nxt in moves.get(name, ()) if created_at > at and nxt not in seen]
+        if not newer:
+            return name
+        at, name = min(newer)
+        seen.add(name)
 
 
 def last_known_name(db: Session, tenant_id: int, repo_id: int) -> str | None:

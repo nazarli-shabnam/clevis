@@ -747,7 +747,7 @@ def test_organization_renamed_for_an_unknown_org_creates_nothing(db, webhook_cli
     assert db.query(Org).filter(Org.github_login == "ghost").count() == 0
 
 
-def _repo_event(action, *, owner="acme", name, old_name=None, old_owner=None, installation_id=77, repo_id=None):
+def _repo_event(action, *, owner="acme", name, old_name=None, old_owner=None, installation_id=77, repo_id=None, updated_at=None):
     changes = {}
     if old_name:
         changes["repository"] = {"name": {"from": old_name}}
@@ -756,7 +756,12 @@ def _repo_event(action, *, owner="acme", name, old_name=None, old_owner=None, in
     return {
         "action": action,
         "installation": {"id": installation_id},
-        "repository": {"name": name, "owner": {"login": owner}, **({"id": repo_id} if repo_id else {})},
+        "repository": {
+            "name": name,
+            "owner": {"login": owner},
+            **({"id": repo_id} if repo_id else {}),
+            **({"updated_at": updated_at} if updated_at else {}),
+        },
         "changes": changes,
     }
 
@@ -913,6 +918,29 @@ def test_repository_renames_delivered_out_of_order_end_at_the_final_name(db, web
     assert [r.repo for r in db.query(AutomationRepoSetting)] == ["acme/final"]
 
 
+def test_repository_renamed_back_to_an_earlier_name_ends_on_it(db, webhook_client):
+    from src.core.db import AutomationRepoSetting
+
+    org, waiver = _tenant_with_repo_rows(db)
+
+    _post(webhook_client, "repository", _repo_event(
+        "renamed", name="service", old_name="api", repo_id=9, updated_at="2026-12-01T10:00:00Z"
+    ))
+    _post(webhook_client, "repository", _repo_event(
+        "renamed", name="core", old_name="service", repo_id=9, updated_at="2026-12-02T10:00:00Z"
+    ))
+    # The third move loops back to `api`; the edges left at `api -> service -> core` must not win over it.
+    resp = _post(webhook_client, "repository", _repo_event(
+        "renamed", name="api", old_name="core", repo_id=9, updated_at="2026-12-03T10:00:00Z"
+    ))
+
+    assert resp.status_code == 200
+    db.expire_all()
+    db.execute(text(f"SET LOCAL app.tenant_id = {int(org.tenant_id)}"))
+    assert sorted(waiver.repos) == ["api", "other"]
+    assert [r.repo for r in db.query(AutomationRepoSetting)] == ["acme/api"]
+
+
 def test_repository_transfer_with_a_rename_uses_the_last_recorded_name(db, webhook_client):
     from src.core.db import AutomationRepoSetting
 
@@ -928,6 +956,23 @@ def test_repository_transfer_with_a_rename_uses_the_last_recorded_name(db, webho
     db.execute(text(f"SET LOCAL app.tenant_id = {int(org.tenant_id)}"))
     assert sorted(waiver.repos) == ["other", "renamed"]
     assert [r.repo for r in db.query(AutomationRepoSetting)] == ["newco/renamed"]
+
+
+def test_repo_move_edges_follow_github_times_not_delivery_order(db):
+    from datetime import datetime, timezone
+
+    from src.repositories import repo_move_repo
+
+    org = org_repo.get_or_create(db, github_login="time-org")
+    db.execute(text(f"SET LOCAL app.tenant_id = {int(org.tenant_id)}"))
+    at = lambda day: datetime(2026, 12, day, 10, tzinfo=timezone.utc)
+    assert repo_move_repo.record(db, org.tenant_id, 3, "o/a", "o/b", moved_at=at(1)) == "o/b"
+    assert repo_move_repo.record(db, org.tenant_id, 3, "o/b", "o/c", moved_at=at(2)) == "o/c"
+    # A redelivery of the older move writes its own (older) time back and still lands on the newer name.
+    assert repo_move_repo.record(db, org.tenant_id, 3, "o/a", "o/b", moved_at=at(1)) == "o/c"
+    # The chain back to `o/a` is the newest move, so it wins over the edges it loops through.
+    assert repo_move_repo.record(db, org.tenant_id, 3, "o/c", "o/a", moved_at=at(3)) == "o/a"
+    assert repo_move_repo.last_known_name(db, org.tenant_id, 3) == "o/a"
 
 
 def test_repo_move_chain_longer_than_twenty_hops_and_rename_back_loop_resolve(db):
