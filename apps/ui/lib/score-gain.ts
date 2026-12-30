@@ -1,9 +1,10 @@
 import type { CheckResult } from "@/lib/api/types"
 
 /** Whether a check counts toward the score, as the API stamps it: a waived or unscored check is stored with
- * `scored: false`. Scans stored before the stamp existed mean "counts unless informational". */
+ * `scored: false`. Scans stored before the stamp existed mean "counts unless informational", and never a
+ * not-applicable check, which the scorer has always left out. */
 function counts(check: CheckResult): boolean {
-  return check.scored ?? !check.informational
+  return check.scored ?? (check.status !== "not_applicable" && !check.informational)
 }
 
 function failing(check: CheckResult): boolean {
@@ -14,6 +15,15 @@ function failing(check: CheckResult): boolean {
  * the server will not award; 1 of 6 failed is 83. */
 function penalty(failed: number, scored: number): number {
   return Math.ceil((failed * 100) / scored)
+}
+
+/** The score these checks add up to now: `100 - ceil(failed * 100 / scored)`, null with nothing scored. A stored
+ * scan keeps the score its own scan wrote (older scans floored the penalty, so 1 of 6 failed stored 84 where
+ * today it is 83), so a mismatch with the shown score means a card's points would not add up on that score. */
+export function scoreFromChecks(checks: CheckResult[]): number | null {
+  const scored = checks.filter(counts).length
+  if (scored === 0) return null
+  return 100 - penalty(checks.filter((c) => counts(c) && failing(c)).length, scored)
 }
 
 /** The points the score gains when `check` stops failing: removing one failed check from the numerator.

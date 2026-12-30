@@ -9,7 +9,7 @@ import { PageHeader } from "@/components/page-header"
 import { ScanChangesCard, scanChangesKey } from "@/components/scan-changes-card"
 import { scoreChangeFrom, scoreChangeText, type ScoreChange } from "@/lib/score-change"
 import { scoreWithoutWaivers } from "@/lib/score-waivers"
-import { checkPointGain, checksToReachTarget } from "@/lib/score-gain"
+import { checkPointGain, checksToReachTarget, scoreFromChecks } from "@/lib/score-gain"
 import { ScanExplorer } from "@/components/scan-explorer"
 import { EmptyStateNoAccount } from "@/components/empty-state"
 import { CheckCard } from "@/components/check-card"
@@ -487,6 +487,12 @@ export default function SecurityPage() {
     : []
 
   const allChecks = shown?.checks ?? []
+  // A stored scan keeps the score its own rounding wrote; when it no longer matches the checks, the card points
+  // would not add up on the displayed score (older scans floored the penalty), so they are left out.
+  const scoreMatchesChecks = shown !== undefined && scoreFromChecks(shown.checks) === shown.score
+  const pointsById = new Map<string, number | null>(
+    shown && scoreMatchesChecks ? shown.checks.map((c) => [c.id, checkPointGain(c, shown.checks)]) : [],
+  )
   const statusBreakdown = [
     { name: "Passed", value: allChecks.filter((c) => c.status === "pass").length, color: "#34d399" },
     { name: "Failed · high", value: allChecks.filter((c) => c.status === "fail" && c.severity === "high").length, color: "#f87171" },
@@ -744,7 +750,9 @@ export default function SecurityPage() {
                   <TargetScoreBanner
                     score={shown.score}
                     target={target}
-                    fixesNeeded={target === undefined ? null : checksToReachTarget(shown.checks, target)}
+                    fixesNeeded={
+                      target === undefined || !scoreMatchesChecks ? null : checksToReachTarget(shown.checks, target)
+                    }
                   />
                 )}
                 {shown.owner.toLowerCase() === lookupOwner.toLowerCase() && (
@@ -884,7 +892,7 @@ export default function SecurityPage() {
                   <CheckCard
                     key={c.id}
                     check={c}
-                    points={checkPointGain(c, shown?.checks ?? [])}
+                    points={pointsById.get(c.id) ?? null}
                     owner={isOrgMemberOnly(memberships, shownOwner) ? undefined : shownOwner}
                     // Waivers are an org-admin action on a connected Clevis org (the API 403/404s otherwise).
                     waiveOrg={

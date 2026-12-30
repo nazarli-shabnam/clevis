@@ -1,10 +1,36 @@
 import { describe, expect, it } from "vitest"
-import { checkPointGain, checksToReachTarget } from "@/lib/score-gain"
+import { checkPointGain, checksToReachTarget, scoreFromChecks } from "@/lib/score-gain"
 import type { CheckResult } from "@/lib/api/types"
 
 const stamp = { waiver_ids: [1], until: "2099-01-01T00:00:00+00:00", reason: "r", owner: "o", repos: null }
 const check = (over: Partial<CheckResult>): CheckResult =>
   ({ id: "c", title: "C", severity: "high", remediation: "", status: "pass", value: {}, scored: true, ...over }) as CheckResult
+
+describe("scoreFromChecks", () => {
+  it("matches the server's flooring: 1 of 6 failed is 83", () => {
+    const checks = [check({ id: "bad", status: "fail" }), ...["a", "b", "c", "d", "e"].map((id) => check({ id }))]
+    expect(scoreFromChecks(checks)).toBe(83)
+    expect(100 - checkPointGain(checks[0], checks)!).toBe(100 - 17)
+  })
+
+  it("leaves out waived, informational and not-applicable checks", () => {
+    const checks = [
+      check({ id: "bad", status: "fail" }),
+      check({ id: "ok" }),
+      check({ id: "w", status: "fail", waived: stamp, scored: false }),
+      check({ id: "h", informational: true, status: "fail", scored: false }),
+      check({ id: "na", status: "not_applicable", scored: false }),
+      // A scan stored before the `scored` stamp: a not-applicable check never counted, then or now.
+      check({ id: "old-na", status: "not_applicable", scored: null }),
+    ]
+    expect(scoreFromChecks(checks)).toBe(50)
+    expect(checkPointGain(checks[0], checks)).toBe(50)
+  })
+
+  it("is null when nothing was scored", () => {
+    expect(scoreFromChecks([check({ id: "h", informational: true, scored: false })])).toBeNull()
+  })
+})
 
 describe("checkPointGain", () => {
   it("mirrors the server: fixing 1 of 6 failed checks is worth the 17 points up to 83", () => {

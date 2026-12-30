@@ -377,7 +377,8 @@ describe("SecurityPage", () => {
     targetScoreMock.mockResolvedValue({ target: 90 });
     const stamp = { waiver_ids: [1], until: "2099-01-01T00:00:00+00:00", reason: "r", owner: "o", repos: null };
     analyticsOverviewMock.mockResolvedValue({
-      owner: "acme", score: 67, total_checks: 5, failed_checks: 2, repo_count: 1,
+      // Matches what the checks add up to (4 scored, 1 failing), so the cards may promise points.
+      owner: "acme", score: 75, total_checks: 5, failed_checks: 2, repo_count: 1,
       checks: [
         { id: "waived", title: "Waived high", severity: "high", remediation: "", status: "fail", value: { type: "boolean", enabled: false }, scored: false, waived: stamp },
         { id: "open", title: "Open medium", severity: "medium", remediation: "", status: "fail", value: { type: "boolean", enabled: false }, scored: true },
