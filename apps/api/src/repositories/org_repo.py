@@ -67,12 +67,16 @@ def _apply_rename(db: Session, org: Org, new_login: str) -> None:
     them after a rename. The sync cursors cache the login too, and the gap-heal and membership-reconcile
     sweeps resolve a token from it. The PAT saved for the org is keyed by login too (``saved_tokens.org``);
     for a PAT-only org it is the only token source. Automation opt-ins (``automation_repo_settings.repo``, ``owner/name``) follow too. Scans an org member ran from their personal tenant keep the old owner."""
-    old_login = org.github_login
-    org.github_login = new_login
     if org.tenant_id is not None:
         # These tables' RLS WITH CHECK needs app.tenant_id = the org's tenant. SET LOCAL so the
         # context ends with this commit (same pattern as ensure_tenant_linked).
         db.execute(text(f"SET LOCAL app.tenant_id = {int(org.tenant_id)}"))
+    # Locked and re-read: a release or another rename may have committed since `org` was loaded, and the rows
+    # to move are keyed by the login the org has now.
+    db.refresh(org, with_for_update=True)
+    old_login = org.github_login
+    org.github_login = new_login
+    if org.tenant_id is not None:
         db.query(GitHubInstallation).filter(GitHubInstallation.org_id == org.id).update(
             {GitHubInstallation.account_login: new_login, GitHubInstallation.token_ref: f"tok_{new_login}"},
             synchronize_session=False,
@@ -113,6 +117,8 @@ def release_login(db: Session, org: Org) -> str | None:
     having changed nothing, when the row was renamed after `org` was loaded (the operator confirmed that login)."""
     confirmed = org.github_login
     org = ensure_tenant_linked(db, org)
+    # The tenant context comes first: under RLS, FOR UPDATE finds no row without it.
+    set_session_tenant(db, org.tenant_id)
     # Locked and re-read: a rename or a settings change may have committed while the operator was typing.
     db.refresh(org, with_for_update=True)
     old_login = org.github_login
@@ -121,7 +127,6 @@ def release_login(db: Session, org: Org) -> str | None:
         return None
     suffix = f"_released_{org.id}"
     released = old_login[: 39 - len(suffix)] + suffix  # 39: the longest owner the API and UI routes accept
-    set_session_tenant(db, org.tenant_id)
     org.badge_enabled, org.digest_enabled, org.scheduled_scans = False, False, False
     org.pr_nudge_schedule, org.dependabot_triage_schedule, org.stale_cache_clear_schedule = False, False, False
     # An old "join <login>" link would still admit people to the old organization's data.

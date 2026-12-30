@@ -239,6 +239,13 @@ def _scope_filters(scope: HistoryScope, owner: str, user: UserOut) -> dict:
     return {"owner": owner, "scanned_by_user_id": user.id, "personal_tenant_id": scope.personal_tenant_id}
 
 
+def _scan_not_stored() -> HTTPException:
+    return HTTPException(
+        status_code=409,
+        detail="The organization changed or your access to it ended during the scan, so nothing was stored. Run it again.",
+    )
+
+
 def _persist_personal_scan(db: Session, user: UserOut, result: dict, member_tenant_id: int | None = None) -> None:
     """Store a scan run through the personal endpoint.
 
@@ -248,14 +255,15 @@ def _persist_personal_scan(db: Session, user: UserOut, result: dict, member_tena
     write into an org's tenant.
 
     ``member_tenant_id`` is the org tenant the scan started for. If the login belongs to another one by now
-    (released and recreated meanwhile), the scan is dropped: the new organization must see none of the old data.
+    (released and recreated meanwhile), or the user no longer reaches it, nothing is stored and the caller gets a
+    409: the new organization must see none of the old data.
     """
     org = org_repo.get_by_login_ci(db, result["owner"])
     if org is not None:
         org = org_repo.ensure_tenant_linked(db, org)
         if tenant_repo.get_membership(db, org.tenant_id, user.id) is not None:
             if member_tenant_id is not None and org.tenant_id != member_tenant_id:
-                return
+                raise _scan_not_stored()
             # The alert reads the org's notification destinations (RLS), which needs the tenant context.
             set_tenant_session_context(db, org.tenant_id, user.id)
             # The same persist-and-alert step the org route, the API-token route and the scheduled sweep use,
@@ -264,6 +272,8 @@ def _persist_personal_scan(db: Session, user: UserOut, result: dict, member_tena
                 db, org, result, org.tenant_id, scanned_by_user_id=user.id, owner=org.github_login
             )
             return
+    if member_tenant_id is not None:
+        raise _scan_not_stored()
     personal_tenant = tenant_repo.ensure_personal_tenant(db, user.id)
     _persist_scan(db, result, tenant_id=personal_tenant.id, scanned_by_user_id=user.id)
 

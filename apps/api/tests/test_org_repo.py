@@ -281,6 +281,9 @@ def test_releasing_a_login_lets_the_new_github_org_connect_without_the_old_data(
     with pytest.raises(org_repo.OrgIdentityMismatch):
         org_repo.get_or_create(db, github_login="recreated", github_org_id=222)
 
+    # A fresh CLI session has no tenant context.
+    db.info.pop("tenant_id", None)
+    db.execute(text("RESET app.tenant_id"))
     if role:
         db.execute(text(f"SET ROLE {role}"))
     try:
@@ -342,3 +345,19 @@ def test_a_rename_during_the_confirmation_prompt_stops_the_release(db):
 
     assert org_repo.release_login(db, org) is None
 
+
+
+def test_a_rename_that_overlaps_a_release_moves_the_scans_with_the_org(db):
+    org = org_repo.get_or_create(db, github_login="overlap-org", github_org_id=902)
+    with tenant_write(db, org.tenant_id):
+        db.add(ScanResult(tenant_id=org.tenant_id, owner="overlap_released", score=1, total_checks=1,
+                          failed_checks=0, checks_json="[]"))
+        db.commit()
+    db.refresh(org)
+    # What a release committed after the rename request had loaded the row.
+    db.execute(text("UPDATE orgs SET github_login = 'overlap_released' WHERE id = :i"), {"i": org.id})
+
+    org_repo._apply_rename(db, org, "new-name")
+
+    set_session_tenant(db, org.tenant_id)
+    assert [s.owner for s in db.query(ScanResult).filter(ScanResult.tenant_id == org.tenant_id)] == ["new-name"]
