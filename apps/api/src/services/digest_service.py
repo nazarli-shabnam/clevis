@@ -8,7 +8,7 @@ import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import func, text
+from sqlalchemy import func, text, tuple_
 from sqlalchemy.orm import Session
 
 from src.core.db import Org, ScanResult, SecurityAlert
@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 
 _ACTIVITY_WINDOW_DAYS = 7
 _MAX_RISK_ITEMS = 8
+_BASELINE_LOOKBACK = 10  # Same history window as the score-drop alert and notification feed.
 
 
 @dataclass
@@ -128,6 +129,21 @@ def build_digest(
                 previous = baseline(within.order_by(None).order_by(ScanResult.created_at, ScanResult.id))
                 if previous is not None:
                     comparison_label = f"{previous.created_at.astimezone(timezone.utc):%Y-%m-%d}"
+    elif (
+        latest is not None and latest.score is not None and previous is not None
+        and (previous.score is None or not _comparable(previous, latest))
+        and _comparable(latest, latest)
+    ):
+        # Without a prior digest, skip unusable scans for both the delta and check changes.
+        # Start strictly before the previous scan, including when timestamps tie.
+        older = history.filter(
+            tuple_(ScanResult.created_at, ScanResult.id) < (previous.created_at, previous.id)
+        ).limit(_BASELINE_LOOKBACK - 1)
+        for candidate in older:
+            if candidate.score is not None and _comparable(candidate, latest):
+                previous = candidate
+                comparison_label = "the last comparable scan"
+                break
 
     failing: list[str] = []
     if latest is not None and latest.checks_json:
