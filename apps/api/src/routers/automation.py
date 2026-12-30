@@ -274,9 +274,10 @@ def _dispatch_input_fields(doc: dict) -> list[WorkflowInputField] | None:
         # `on: workflow_dispatch` or `on: [push, workflow_dispatch]`: dispatchable, with nothing to fill in.
         declared = triggers if isinstance(triggers, list) else [triggers]
         return [] if "workflow_dispatch" in declared else None
-    if triggers.get("workflow_dispatch") is None:
+    if "workflow_dispatch" not in triggers:
         return None
-    dispatch = triggers.get("workflow_dispatch")
+    # `on: {workflow_dispatch:}` (a bare trigger with no inputs) is dispatchable with nothing to fill in.
+    dispatch = triggers["workflow_dispatch"]
     inputs = dispatch.get("inputs") if isinstance(dispatch, dict) else None
     if not isinstance(inputs, dict):
         return []
@@ -284,6 +285,9 @@ def _dispatch_input_fields(doc: dict) -> list[WorkflowInputField] | None:
     for name, spec in inputs.items():
         spec = spec if isinstance(spec, dict) else {}
         default = spec.get("default")
+        # A malformed `options:` (a scalar instead of a list) must not fail the whole endpoint: the field just
+        # offers no choices, like a choice input GitHub itself would refuse.
+        options = spec.get("options")
         fields.append(
             WorkflowInputField(
                 name=str(name),
@@ -291,7 +295,7 @@ def _dispatch_input_fields(doc: dict) -> list[WorkflowInputField] | None:
                 type=str(spec.get("type") or "string"),
                 required=bool(spec.get("required")),
                 default=None if default is None else _input_default(default),
-                options=[str(o) for o in (spec.get("options") or [])],
+                options=[str(o) for o in options] if isinstance(options, list) else [],
             )
         )
     return fields

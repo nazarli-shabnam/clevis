@@ -80,6 +80,14 @@ const DEMO_REPO = {
 };
 
 /** Types the owner, waits for the repo dropdown to populate, then selects `name`. */
+/** Wait for the inputs request to settle, then arm the dispatch the way a user would (the button is disabled
+ * while the inputs are loading). */
+async function armDispatch() {
+  const button = await screen.findByRole("button", { name: "Dispatch workflow" });
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
+}
+
 async function enterOwnerAndSelectRepo(owner: string, name: string) {
   fireEvent.change(screen.getByPlaceholderText("e.g. octocat"), { target: { value: owner } });
   await waitFor(() => expect(screen.getByRole("option", { name })).toBeInTheDocument());
@@ -350,7 +358,7 @@ describe("AutomationPage", () => {
       expect(screen.getByText("Dispatch workflow")).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByText("Dispatch workflow"));
+    await armDispatch();
     expect(dispatchMock).not.toHaveBeenCalled();
     expect(screen.getByText("Confirm dispatch")).toBeInTheDocument();
 
@@ -392,7 +400,7 @@ describe("AutomationPage", () => {
     fireEvent.change(choice, { target: { value: "staging" } })
     expect(screen.queryByText("Fill the required inputs before dispatching.")).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByText("Dispatch workflow"));
+    await armDispatch();
     fireEvent.click(screen.getByText("Confirm dispatch"));
 
     await waitFor(() => {
@@ -402,6 +410,49 @@ describe("AutomationPage", () => {
         inputs: { environment: "staging" },
       });
     });
+  });
+
+  it("disables dispatch until the inputs arrive (#2537)", async () => {
+    workflowsMock.mockResolvedValue({
+      repository: "acme/demo",
+      workflows: [{ id: 1, name: "Deploy", path: ".github/workflows/deploy.yml", state: "active", last_run_status: null, last_run_conclusion: null, last_run_at: null }],
+    });
+    runsMock.mockResolvedValue({ repository: "acme/demo", runs: [] });
+    let resolveInputs!: (v: unknown) => void;
+    inputsMock.mockReturnValueOnce(new Promise((r) => { resolveInputs = r; }));
+    renderPage();
+    await enterOwnerAndSelectRepo("acme", "demo");
+    fireEvent.click(screen.getByText("Load workflows"));
+    await waitFor(() => expect(screen.getByText("Deploy")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: /Dispatch/i }));
+
+    expect(await screen.findByText(/Loading the workflow/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Dispatch workflow" })).toBeDisabled();
+
+    resolveInputs({ repository: "acme/demo", workflow_id: 1, ref: "main", inputs: [], note: null });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Dispatch workflow" })).toBeEnabled());
+  });
+
+  it("still lets a dispatch through when the inputs request failed, and retries the request (#2537)", async () => {
+    workflowsMock.mockResolvedValue({
+      repository: "acme/demo",
+      workflows: [{ id: 1, name: "Deploy", path: ".github/workflows/deploy.yml", state: "active", last_run_status: null, last_run_conclusion: null, last_run_at: null }],
+    });
+    runsMock.mockResolvedValue({ repository: "acme/demo", runs: [] });
+    inputsMock.mockRejectedValueOnce(new Error("inputs unavailable"));
+    inputsMock.mockResolvedValue({ repository: "acme/demo", workflow_id: 1, ref: "main", inputs: [], note: null });
+    renderPage();
+    await enterOwnerAndSelectRepo("acme", "demo");
+    fireEvent.click(screen.getByText("Load workflows"));
+    await waitFor(() => expect(screen.getByText("Deploy")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: /Dispatch/i }));
+
+    expect(await screen.findByText(/Inputs could not be loaded/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Dispatch workflow" })).toBeEnabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(inputsMock).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByText(/Inputs could not be loaded/)).not.toBeInTheDocument());
   });
 
   it("links runs to GitHub and refreshes the list on demand (#992)", async () => {
@@ -445,7 +496,7 @@ describe("AutomationPage", () => {
     fireEvent.click(screen.getByText("Load workflows"));
     await screen.findByText("run-1");
     fireEvent.click(screen.getByRole("button", { name: /Dispatch/i }));
-    fireEvent.click(await screen.findByText("Dispatch workflow"));
+    await armDispatch();
 
     // Only the interval and the clock are faked; react-query still settles through real timeouts, so each step
     // lets those run before looking at the page.
@@ -755,7 +806,7 @@ describe("AutomationPage", () => {
     const refInput = screen.getByDisplayValue("main");
     fireEvent.change(refInput, { target: { value: "release" } });
 
-    fireEvent.click(screen.getByText("Dispatch workflow"));
+    await armDispatch();
     fireEvent.click(screen.getByText("Confirm dispatch"));
 
     await waitFor(() => {
@@ -784,7 +835,7 @@ describe("AutomationPage", () => {
     fireEvent.click(screen.getByRole("button", { name: /Dispatch/i }));
 
     expect(screen.getByDisplayValue("master")).toBeInTheDocument();
-    fireEvent.click(screen.getByText("Dispatch workflow"));
+    await armDispatch();
     fireEvent.click(screen.getByText("Confirm dispatch"));
     await waitFor(() => {
       expect(dispatchMock).toHaveBeenCalledWith("acme", "demo", 1, { token: "", ref: "master" });
@@ -830,7 +881,7 @@ describe("AutomationPage", () => {
     it("clears the previous workflow's 'Workflow dispatched' result when another workflow is selected", async () => {
       await loadDemoWithCi();
       fireEvent.click(rowDispatch("CI"));
-      fireEvent.click(screen.getByText("Dispatch workflow"));
+      await armDispatch();
       fireEvent.click(screen.getByText("Confirm dispatch"));
       expect(await screen.findByText(/Workflow dispatched —/)).toBeInTheDocument();
 

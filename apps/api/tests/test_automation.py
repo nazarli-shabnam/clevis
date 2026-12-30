@@ -222,6 +222,58 @@ def test_workflow_inputs_note_a_workflow_without_dispatch(automation_client):
     assert body["inputs"] == [] and "no workflow_dispatch trigger" in body["note"]
 
 
+def test_workflow_inputs_empty_when_dispatch_is_the_bare_mapping_key(automation_client):
+    # A bare `workflow_dispatch:` trigger with no inputs is dispatchable; it must not get the "no trigger" note.
+    resp = _inputs(
+        automation_client,
+        workflow={"id": 7, "path": ".github/workflows/ci.yml"},
+        blob=_yaml_blob("on:\n  workflow_dispatch:\n"),
+    )
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["inputs"] == [] and body["note"] is None
+
+
+def test_workflow_inputs_keep_github_scalar_words_as_strings(automation_client):
+    # GitHub reads only true/false as booleans; `on` and `off` stay strings, as choice options and defaults.
+    doc = """
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        default: on
+        options: [on, off]
+      verbose:
+        type: boolean
+        default: true
+"""
+    body = _inputs(automation_client, workflow={"id": 7, "path": ".github/workflows/deploy.yml"}, blob=_yaml_blob(doc)).json()
+
+    fields = {f["name"]: f for f in body["inputs"]}
+    assert fields["mode"]["default"] == "on" and fields["mode"]["options"] == ["on", "off"]
+    assert fields["verbose"]["default"] == "true"
+
+
+def test_workflow_inputs_survive_malformed_options(automation_client):
+    # `options: 5` is not a list: the field just offers no choices instead of failing the endpoint.
+    doc = """
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: 5
+"""
+    resp = _inputs(automation_client, workflow={"id": 7, "path": ".github/workflows/deploy.yml"}, blob=_yaml_blob(doc))
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["note"] is None
+    assert body["inputs"][0]["name"] == "mode" and body["inputs"][0]["options"] == []
+
+
 def test_personal_list_runs_no_duration_when_not_completed_or_missing_timestamps(automation_client):
     with patch("src.routers.automation.GitHubClient") as mock_client:
         mock_client.return_value.request.return_value = {

@@ -86,11 +86,16 @@ export default function AutomationPage() {
   })
   const dispatchInputs = dispatchInputsQuery.data?.inputs ?? []
   const [inputValues, setInputValues] = useState<Record<string, string>>({})
+  // Reset only when the form itself changes (another workflow, ref or edited inputs): a refetch of the same form
+  // must keep what the user typed, and a changed form drops the armed confirmation typed for the old one.
+  const inputSignature = JSON.stringify(dispatchInputs)
   useEffect(() => {
     const next: Record<string, string> = {}
     for (const field of dispatchInputs) if (field.default != null) next[field.name] = field.default
     setInputValues(next)
-  }, [dispatchInputsQuery.data])
+    setDispatchArmed(false)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [inputSignature])
   const missingInput = dispatchInputs.some((field) => field.required && !(inputValues[field.name] ?? "").trim())
 
   const { scope } = useActiveScope()
@@ -500,6 +505,18 @@ export default function AutomationPage() {
                 {dispatchInputsQuery.data?.note && (
                   <p className="text-xs text-muted-foreground">{dispatchInputsQuery.data.note}</p>
                 )}
+                {dispatchInputsQuery.isLoading && (
+                  <p className="text-xs text-muted-foreground">Loading the workflow&apos;s inputs…</p>
+                )}
+                {dispatchInputsQuery.isError && (
+                  <p className="text-xs text-destructive flex items-center gap-1.5">
+                    <Warning className="size-3 shrink-0" />
+                    Inputs could not be loaded ({dispatchInputsQuery.error.message}); dispatch still works without them.
+                    <button type="button" className="font-medium underline" onClick={() => dispatchInputsQuery.refetch()}>
+                      Retry
+                    </button>
+                  </p>
+                )}
                 {missingInput && (
                   <p className="text-xs text-yellow-400/80">Fill the required inputs before dispatching.</p>
                 )}
@@ -512,7 +529,9 @@ export default function AutomationPage() {
                       setDispatchArmed(true)
                     }
                   }}
-                  disabled={dispatchMutation.isPending || !ref.trim() || writesBlocked || missingInput}
+                  disabled={
+                    dispatchMutation.isPending || !ref.trim() || writesBlocked || missingInput || dispatchInputsQuery.isLoading
+                  }
                 >
                   <Play className="size-3.5" />
                   {dispatchArmed ? "Confirm dispatch" : "Dispatch workflow"}
