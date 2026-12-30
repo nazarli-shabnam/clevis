@@ -173,12 +173,15 @@ def _run_dependabot_triage(
 def _run_stale_cache_clear(
     db: Session, client: GitHubClient, tenant_id: int, org_login: str, repos: list, actor: str
 ) -> dict:
-    deleted_total, failed, stale = 0, 0, 0
+    deleted_total, kept_total, failed, stale = 0, 0, 0, 0
     for setting in repos:
         owner, name = _repo_parts(setting.repo)
-        idle_days = int((setting.extra or {}).get("idle_days", stale_cache_clear.DEFAULT_IDLE_DAYS))
+        extra = setting.extra or {}
+        idle_days = int(extra.get("idle_days", stale_cache_clear.DEFAULT_IDLE_DAYS))
         try:
-            deleted = stale_cache_clear.clear_idle_caches(client, owner, name, idle_days)
+            outcome = stale_cache_clear.clear_idle_caches(
+                client, owner, name, idle_days, keep=stale_cache_clear.KeepRules.from_extra(extra)
+            )
         except (httpx.HTTPStatusError, httpx.RequestError) as exc:
             payload = {"idle_days": idle_days, "error": type(exc).__name__}
             if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in _STALE_REPO_STATUSES:
@@ -188,14 +191,15 @@ def _run_stale_cache_clear(
                 failed += 1
             audit_repo.write(db, actor, "stale_cache_clear.sweep", setting.repo, payload, tenant_id=tenant_id)
             continue
-        deleted_total += deleted
+        deleted_total += outcome.deleted
+        kept_total += outcome.kept
         audit_repo.write(
             db, actor, "stale_cache_clear.sweep", setting.repo,
-            {"idle_days": idle_days, "deleted": deleted}, tenant_id=tenant_id,
+            {"idle_days": idle_days, "deleted": outcome.deleted, "kept": outcome.kept}, tenant_id=tenant_id,
         )
     if failed:
         raise AutomationRunFailed(f"{failed} of {len(repos)} repositories failed")
-    return {"repos": len(repos), "deleted": deleted_total, "failed": failed, "stale": stale}
+    return {"repos": len(repos), "deleted": deleted_total, "kept": kept_total, "failed": failed, "stale": stale}
 
 
 @dataclass(frozen=True)
