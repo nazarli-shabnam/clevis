@@ -9,7 +9,7 @@ merged the existing ones). ``get`` and ``upsert`` normalise it, so callers may p
 
 from __future__ import annotations
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -109,6 +109,17 @@ def rename_repo(db: Session, tenant_id: int, old_repo: str, new_repo: str) -> in
             """
         ),
         {"tenant_id": tenant_id, "old": old_repo.lower(), "new": new_repo.lower()},
+    )
+    return result.rowcount
+
+
+def disable_all(db: Session, tenant_id: int, repo: str) -> int:
+    """Turn off every automation opt-in saved for one repository. A deleted repo's rows must not opt a later,
+    unrelated repository that reuses the name into scheduled writes. Does not commit."""
+    result = db.execute(
+        update(AutomationRepoSetting)
+        .where(AutomationRepoSetting.tenant_id == tenant_id, AutomationRepoSetting.repo == repo.lower())
+        .values(enabled=False)
     )
     return result.rowcount
 

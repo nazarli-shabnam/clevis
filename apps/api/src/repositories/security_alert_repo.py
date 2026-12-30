@@ -48,3 +48,26 @@ def rename_owner(db: Session, tenant_id: int, old_owner: str, new_owner: str) ->
     ).scalars().all()
     for repo in repos:
         rename_repo(db, tenant_id, repo, f"{new_owner}/{repo[len(prefix):]}")
+
+
+_CLOSE_DELETED_REPO_SQL = """
+    UPDATE security_alerts
+    SET state = CASE WHEN kind = 'secret_scanning' THEN 'resolved' ELSE 'fixed' END,
+        updated_at = now(),
+        details = details || '{"closed_by_sync": true}'::jsonb
+    WHERE tenant_id = :tenant_id AND lower(repo) = lower(:repo) AND state = 'open'
+"""
+
+
+def close_for_deleted_repo(db: Session, tenant_id: int, repo: str) -> int:
+    """A repository was deleted: close its open alerts now instead of counting them until the next backfill
+    (~a month). The close is inferred, so it carries the same ``closed_by_sync`` mark the backfill uses and stays
+    out of fix times. Its sync records are expired rather than left fresh, so a later repository reusing the name
+    is asked about live instead of inheriting "read in full". Does not commit."""
+    params = {"tenant_id": tenant_id, "repo": repo}
+    closed = db.execute(text(_CLOSE_DELETED_REPO_SQL), params).rowcount
+    db.execute(
+        text("UPDATE security_alert_syncs SET synced_at = 'epoch' WHERE tenant_id = :tenant_id AND lower(repo) = lower(:repo)"),
+        params,
+    )
+    return closed
