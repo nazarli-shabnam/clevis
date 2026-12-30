@@ -1,0 +1,9 @@
+# Report only: the merge gates are the coverage floors and diff-cover steps in .github/workflows/ci.yml.
+coverage:
+  status:
+    project:
+      default:
+        informational: true
+    patch:
+      default:
+        informational: true

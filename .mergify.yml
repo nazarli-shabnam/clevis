@@ -1,0 +1,16 @@
+# Nothing is queued or merged on its own: a maintainer (write access) adds the `queue` label.
+# The ruleset on main still applies, Mergify adds its required checks and reviews to the queue conditions.
+queue_rules:
+  - name: default
+    queue_conditions:
+      - base = main
+      - label = queue
+    merge_method: merge
+
+pull_request_rules:
+  - name: queue pull requests labelled "queue"
+    conditions:
+      - base = main
+      - label = queue
+    actions:
+      queue:

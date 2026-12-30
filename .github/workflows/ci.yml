@@ -116,6 +116,15 @@ jobs:
           sed -E 's#^SF:(.*)$#SF:apps/ui/\1#' apps/ui/coverage/lcov.info | tr '\134' '/' > apps/ui/coverage/lcov-root-relative.info
           diff-cover apps/ui/coverage/lcov-root-relative.info --compare-branch=origin/main --fail-under=90
 
+      # No token: pull request code runs in this job. Needs "token authentication" off in Codecov's settings.
+      - name: Upload UI coverage to Codecov
+        if: ${{ !cancelled() }}
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
+        with:
+          files: apps/ui/coverage/lcov-root-relative.info
+          flags: ui
+          disable_search: true
+
   python:
     name: Python Tests + Compile
     runs-on: ubuntu-latest
@@ -239,6 +248,15 @@ jobs:
 
       - name: Diff coverage (new/changed Python lines must be tested)
         run: diff-cover coverage.xml --compare-branch=origin/main --fail-under=90
+
+      # No token: pull request code runs in this job. Needs "token authentication" off in Codecov's settings.
+      - name: Upload Python coverage to Codecov
+        if: ${{ !cancelled() }}
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
+        with:
+          files: coverage.xml
+          flags: python
+          disable_search: true
 
       - name: Compile Python sources
         run: python -m compileall apps/api/src apps/worker/src

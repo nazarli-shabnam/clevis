@@ -1,0 +1,29 @@
+name: Release PR
+
+# Runs after CI passes on main, not on the push itself: merging the release PR creates the vX.Y.Z tag, and
+# release.yml refuses to publish a commit whose CI run has not finished. Nothing is checked out or run here.
+on:
+  workflow_run: # zizmor: ignore[dangerous-triggers] no code from the triggering run is checked out or executed
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: release-please
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    name: Release PR / tag
+    # `event == 'push'` keeps out pull request runs from a fork branch that is also called main.
+    if: github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
+        with:
+          # A personal access token, not GITHUB_TOKEN: a tag or PR made with GITHUB_TOKEN starts no
+          # workflows, so release.yml would never publish and the release PR would get no CI.
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN }}

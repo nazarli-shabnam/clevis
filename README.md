@@ -8,6 +8,9 @@
 
 [![CI](https://img.shields.io/github/actions/workflow/status/nazarli-shabnam/clevis/ci.yml?style=for-the-badge&logo=githubactions&logoColor=white&label=CI)](https://github.com/nazarli-shabnam/clevis/actions/workflows/ci.yml)
 [![CodeQL](https://img.shields.io/github/actions/workflow/status/nazarli-shabnam/clevis/codeql.yml?style=for-the-badge&logo=github&logoColor=white&label=CodeQL)](https://github.com/nazarli-shabnam/clevis/actions/workflows/codeql.yml)
+[![Codecov](https://img.shields.io/codecov/c/github/nazarli-shabnam/clevis?style=for-the-badge&logo=codecov&logoColor=white&label=Coverage)](https://app.codecov.io/gh/nazarli-shabnam/clevis)
+[![Quality Gate](https://img.shields.io/sonar/quality_gate/nazarli-shabnam_clevis?server=https%3A%2F%2Fsonarcloud.io&style=for-the-badge&logo=sonarqubecloud&logoColor=white&label=Sonar)](https://sonarcloud.io/summary/new_code?id=nazarli-shabnam_clevis)
+[![OpenSSF Scorecard](https://img.shields.io/ossf-scorecard/github.com/nazarli-shabnam/clevis?style=for-the-badge&label=Scorecard)](https://scorecard.dev/viewer/?uri=github.com/nazarli-shabnam/clevis)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-a855f7?style=for-the-badge)](LICENSE)
 [![Self-host](https://img.shields.io/badge/Self--host-Docker_Compose-2496ED?style=for-the-badge&logo=docker&logoColor=white)](#quickstart)
 
