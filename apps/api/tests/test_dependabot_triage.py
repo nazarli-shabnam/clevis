@@ -958,3 +958,23 @@ def test_a_package_is_not_named_by_a_line_about_a_dotted_one_that_starts_with_it
     assert _decide(group, allow_dev_minor=True)[0] == "skipped"  # `foo` has no line of its own
     with_line = group + "\nUpdates `foo` from 1.2.0 to 1.2.1."
     assert _decide(with_line, allow_dev_minor=True)[0] == "would_approve"
+# --- token lifetime for a long sweep (#2516) -------------------------------
+
+
+def test_the_sweep_mints_its_token_with_the_job_margin(db, acme):
+    calls: list[dict] = []
+
+    def fake_resolve(_db, **kwargs):
+        calls.append(kwargs)
+        return "ghp_minted"
+
+    client = _client(db, acme["admin"].id)
+    with patch("src.routers.dependabot_triage.resolve_org_token", side_effect=fake_resolve), patch(
+        "src.routers.dependabot_triage.GitHubClient"
+    ) as mock:
+        _wire(mock, prs=[_pr()])
+        assert client.post(
+            "/orgs/acme/dependabot-triage", json={"token": "ghp_admin", "repos": ["acme/api"]}
+        ).status_code == 200
+
+    assert calls and all(c["for_job"] is True for c in calls)

@@ -166,15 +166,29 @@ def run_triage(
     x_github_token: str | None = Header(default=None),
     run_async: bool = Query(False, alias="async"),
 ):
-    try:
-        token = resolve_org_token(
-            db,
-            org_id=ctx.org.id,
-            account_login=ctx.org.github_login,
-            client_token=pick_client_token(body.token, x_github_token),
+    owner = ctx.org.github_login
+    org_id = ctx.org.id
+    tenant_id = ctx.org.tenant_id
+    client_token = pick_client_token(body.token, x_github_token)
+
+    def resolve_token(session: Session) -> str:
+        # The sweep can take minutes over many repos, and an async run may also wait for a pool slot:
+        # a token minted with the 60 s request margin expired mid-run (#2516).
+        return resolve_org_token(
+            session,
+            org_id=org_id,
+            account_login=owner,
+            client_token=client_token,
+            for_job=True,
         )
-    except NoGitHubTokenAvailable as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # An async run mints its token inside work(), so queue time does not spend the token's lifetime.
+    token: str | None = None
+    if not run_async:
+        try:
+            token = resolve_token(db)
+        except NoGitHubTokenAvailable as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     # GitHub repo names are case-insensitive; key and look up lowercased so "Acme/API" and
     # "acme/api" resolve to the same saved setting (and the same repo isn't run twice).
@@ -201,15 +215,16 @@ def run_triage(
         target = [r for r in body.repos if not (r.lower() in seen or seen.add(r.lower()))]
     # A dry run touches nothing on GitHub, so it must not count as a run (the onboarding step reads this action).
     audit_repo.write(
-        db, user.email, "dependabot_triage.dryrun" if body.dry_run else "dependabot_triage.run", ctx.org.github_login,
-        {"repos": target, "dry_run": body.dry_run}, tenant_id=ctx.org.tenant_id,
+        db, user.email, "dependabot_triage.dryrun" if body.dry_run else "dependabot_triage.run", owner,
+        {"repos": target, "dry_run": body.dry_run}, tenant_id=tenant_id,
     )
 
-    owner = ctx.org.github_login
-    tenant_id = ctx.org.tenant_id
-
     def work(session: Session) -> TriageResponse:
-        client = GitHubClient(token)
+        try:
+            job_token = token or resolve_token(session)
+        except NoGitHubTokenAvailable as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        client = GitHubClient(job_token)
         out: list[DecisionOut] = []
         forbidden_repos = 0
         for done, full_repo in enumerate(target):

@@ -96,22 +96,35 @@ def bulk_branch_protection(
     run_async: bool = Query(False, alias="async"),
 ):
     # require_org_role already ran set_tenant_session_context for this org's tenant.
-    try:
-        token = resolve_org_token(
-            db,
-            org_id=ctx.org.id,
-            account_login=ctx.org.github_login,
-            client_token=pick_client_token(body.token, x_github_token),
+    owner = ctx.org.github_login
+    org_id = ctx.org.id
+    tenant_id = ctx.org.tenant_id
+    client_token = pick_client_token(body.token, x_github_token)
+
+    def resolve_token(session: Session) -> str:
+        # The batch can take minutes over up to 100 repos, and an async run may also wait for a pool slot:
+        # a token minted with the 60 s request margin expired mid-run (#2516).
+        return resolve_org_token(
+            session,
+            org_id=org_id,
+            account_login=owner,
+            client_token=client_token,
+            for_job=True,
         )
-    except NoGitHubTokenAvailable as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # An async run mints its token inside work(), so queue time does not spend the token's lifetime.
+    token: str | None = None
+    if not run_async:
+        try:
+            token = resolve_token(db)
+        except NoGitHubTokenAvailable as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     try:
         preset = branch_protection_bulk.normalize_preset(body.preset)
     except branch_protection_bulk.PresetValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    owner = ctx.org.github_login
     action = "branch_protection.bulk_dryrun" if body.dry_run else "branch_protection.bulk_apply"
     audit_repo.write(
         db, user.email, action, owner,
@@ -124,12 +137,14 @@ def bulk_branch_protection(
         tenant_id=ctx.org.tenant_id,
     )
 
-    tenant_id = ctx.org.tenant_id
-
     def work(session: Session) -> BulkDryRunResponse | BulkApplyResponse:
+        try:
+            job_token = token or resolve_token(session)
+        except NoGitHubTokenAvailable as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         # plan_bulk / apply_bulk capture every httpx error per repo -- a whole-batch failure
         # surfaces as every result carrying an error, which _all_forbidden turns into the hint.
-        client = GitHubClient(token)
+        client = GitHubClient(job_token)
         if body.dry_run:
             diffs = branch_protection_bulk.plan_bulk(client, owner, body.repos, body.preset)
             if _all_forbidden([d.error for d in diffs]):
