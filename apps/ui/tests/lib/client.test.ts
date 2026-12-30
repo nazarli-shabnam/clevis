@@ -1307,6 +1307,22 @@ describe("installations.lookup / installations.sync", () => {
   });
 });
 
+describe("installations.listForOrg", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("asks the API for each installation's repository selection when asked (#2370)", async () => {
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(new Response("[]", { status: 200 }))));
+
+    await api.installations.listForOrg("acme", true);
+
+    const [url] = (fetch as ReturnType<typeof vi.fn>).mock.calls[0];
+    expect(String(url)).toMatch(/\/orgs\/acme\/installations\?selection=true$/);
+  });
+});
+
 describe("installations.refreshPermissions", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
