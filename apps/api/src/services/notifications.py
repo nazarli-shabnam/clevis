@@ -32,9 +32,8 @@ from sqlalchemy.orm import Session
 from src.core._crypto import decrypt_job_token
 from src.core.config import settings
 from src.core.db import NotificationDestination
-from src.services import email
+from src.services import email, github_paths
 from src.repositories import audit_repo, notification_repo
-from src.services.github_app_manifest import web_base
 
 logger = logging.getLogger(__name__)
 
@@ -684,7 +683,7 @@ def _review_links(org_login: str, alerts: list[dict]) -> str:
             if len(secret_repos) == 1
             else f"orgs/{quote(org_login, safe='')}/security/alerts/secret-scanning"
         )
-        parts.append(f"{web_base()}/{path}")
+        parts.append(f"{github_paths.web_base(settings.github_api_base)}/{path}")
     parts = [p for p in parts if p]
     return f" Review: {' and '.join(parts)}" if parts else ""
 
