@@ -50,7 +50,7 @@ def _enqueue_security_alerts_if_needed(
 ) -> None:
     """Skipped while a (repo, kind) is recorded as read recently (security_alert_syncs, within ALERT_SYNC_TTL),
     while a job is queued or running, or after a recent failed/empty run. New alerts arrive by webhook, so it
-    runs on first install and again only once the record has aged out."""
+    runs on first install, after a reinstall, and again only once the record has aged out."""
     # security_alert_syncs is tenant-isolated: set the context for this read (SET LOCAL, ends with the commit).
     db.execute(text(f"SET LOCAL app.tenant_id = {int(tenant_id)}"))
     already = db.execute(
@@ -59,17 +59,23 @@ def _enqueue_security_alerts_if_needed(
     ).fetchone()
     if already is not None:
         return
+    # A job enqueued before the current installation was connected says nothing about it: the uninstall purged the
+    # alerts and sync records that job wrote. The row was deleted with it, so created_at is the reinstall time.
+    installed_at = db.execute(
+        text("SELECT max(created_at) FROM github_installations WHERE tenant_id = :t"), {"t": tenant_id}
+    ).scalar()
     cutoff = datetime.now(timezone.utc) - _ALERTS_RETRY_AFTER
-    if has_blocking_job(db, ALERTS_JOB_TYPE, tenant_id, cutoff):
+    if has_blocking_job(db, ALERTS_JOB_TYPE, tenant_id, cutoff, created_since=installed_at):
         return
     # A job that finished but recorded nothing (e.g. the token can read no alerts at all) is not retried every
     # pass either: it would cost a request per repo and kind each time.
     ran_recently = db.execute(
         text(
             "SELECT 1 FROM jobs WHERE job_type = :job_type AND tenant_id = :t AND status = 'done' "
-            "AND updated_at >= :cutoff LIMIT 1"
+            "AND updated_at >= :cutoff AND created_at >= COALESCE(CAST(:installed_at AS timestamptz), '-infinity') "
+            "LIMIT 1"
         ),
-        {"job_type": ALERTS_JOB_TYPE, "t": tenant_id, "cutoff": cutoff},
+        {"job_type": ALERTS_JOB_TYPE, "t": tenant_id, "cutoff": cutoff, "installed_at": installed_at},
     ).fetchone()
     if ran_recently is not None:
         return

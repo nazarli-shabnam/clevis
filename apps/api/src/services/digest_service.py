@@ -111,7 +111,7 @@ def build_digest(
             if previous is None:
                 previous = baseline(within.order_by(None).order_by(ScanResult.created_at, ScanResult.id))
                 if previous is not None:
-                    comparison_label = f"{previous.created_at:%Y-%m-%d}"
+                    comparison_label = f"{previous.created_at.astimezone(timezone.utc):%Y-%m-%d}"
 
     failing: list[str] = []
     if latest is not None and latest.checks_json:
@@ -246,7 +246,7 @@ def render_text(content: DigestContent) -> str:
             trend = f" (no change since {content.comparison_label})"
         lines.append(f"Security score: {content.latest_score}/100{trend}")
         if content.scanned_at is not None:
-            lines.append(f"Last scanned: {content.scanned_at:%Y-%m-%d %H:%M UTC}")
+            lines.append(f"Last scanned: {content.scanned_at.astimezone(timezone.utc):%Y-%m-%d %H:%M UTC}")
     if content.target_score is not None:
         gap = 0 if content.latest_score is None else content.target_score - content.latest_score
         status = "" if content.latest_score is None else f" ({gap} point{'s' if gap != 1 else ''} to go)" if gap > 0 else " (met)"

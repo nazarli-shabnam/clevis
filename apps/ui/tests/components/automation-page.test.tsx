@@ -467,12 +467,13 @@ describe("AutomationPage", () => {
     expect(dispatchMock).not.toHaveBeenCalled();
   });
 
-  it("arms then confirms 'Dispatch all', showing the result summary", async () => {
+  it.each([0, 1])("shows skip reasons after confirming 'Dispatch all' with %i failures", async (failures) => {
     workflowsMock.mockResolvedValue({
       repository: "acme/demo",
       workflows: [
         { id: 1, name: "CI", path: "p", state: "active", last_run_status: null, last_run_conclusion: null, last_run_at: null },
         { id: 2, name: "Release", path: "p", state: "active", last_run_status: null, last_run_conclusion: null, last_run_at: null },
+        { id: 3, name: "Deploy", path: "p", state: "active", last_run_status: null, last_run_conclusion: null, last_run_at: null },
       ],
     });
     runsMock.mockResolvedValue({ repository: "acme/demo", runs: [] });
@@ -480,11 +481,14 @@ describe("AutomationPage", () => {
       ref: "main",
       results: [
         { workflow_id: 1, name: "CI", status: "dispatched", message: null },
-        { workflow_id: 2, name: "Release", status: "failed", message: "Resource not accessible by integration" },
+        failures
+          ? { workflow_id: 2, name: "Release", status: "failed", message: "Resource not accessible by integration" }
+          : { workflow_id: 2, name: "Release", status: "dispatched", message: null },
+        { workflow_id: 3, name: "Deploy", status: "skipped", message: "Needs inputs: environment" },
       ],
-      dispatched_count: 1,
-      skipped_count: 0,
-      failed_count: 1,
+      dispatched_count: 2 - failures,
+      skipped_count: 1,
+      failed_count: failures,
     });
 
     renderPage();
@@ -497,12 +501,15 @@ describe("AutomationPage", () => {
     fireEvent.click(screen.getByText("Confirm — dispatch all"));
 
     await waitFor(() => expect(dispatchAllMock).toHaveBeenCalledWith("acme", "demo", { token: "", ref: "main" }));
-    await waitFor(() => expect(screen.getByText("1 dispatched")).toBeInTheDocument());
-    expect(screen.getByText("Release: Resource not accessible by integration")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText(`${2 - failures} dispatched`)).toBeInTheDocument());
+    if (failures) {
+      expect(screen.getByText("Release: Resource not accessible by integration")).toBeInTheDocument();
+    }
+    expect(screen.getByText("Deploy: Needs inputs: environment")).toBeInTheDocument();
 
     // Reloading workflows clears the previous bulk-dispatch summary.
     fireEvent.click(screen.getByText("Load workflows"));
-    await waitFor(() => expect(screen.queryByText("1 dispatched")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByText(`${2 - failures} dispatched`)).not.toBeInTheDocument());
   });
 
   it("previews 'Dispatch all' as a dry run that shows what would run (#1522)", async () => {
@@ -511,6 +518,7 @@ describe("AutomationPage", () => {
       workflows: [
         { id: 1, name: "CI", path: "p", state: "active", last_run_status: null, last_run_conclusion: null, last_run_at: null },
         { id: 2, name: "Release", path: "p", state: "active", last_run_status: null, last_run_conclusion: null, last_run_at: null },
+        { id: 3, name: "Deploy", path: "p", state: "active", last_run_status: null, last_run_conclusion: null, last_run_at: null },
       ],
     });
     runsMock.mockResolvedValue({ repository: "acme/demo", runs: [] });
@@ -520,10 +528,11 @@ describe("AutomationPage", () => {
       results: [
         { workflow_id: 1, name: "CI", status: "would_dispatch", message: null },
         { workflow_id: 2, name: "Release", status: "skipped", message: "No workflow_dispatch trigger" },
+        { workflow_id: 3, name: "Deploy", status: "skipped", message: "Needs inputs: environment" },
       ],
       dispatched_count: 0,
       would_dispatch_count: 1,
-      skipped_count: 1,
+      skipped_count: 2,
       failed_count: 0,
     });
 
@@ -536,6 +545,8 @@ describe("AutomationPage", () => {
 
     await waitFor(() => expect(dispatchAllMock).toHaveBeenCalledWith("acme", "demo", { token: "", ref: "main", dry_run: true }));
     expect(await screen.findByText("1 would run")).toBeInTheDocument();
+    expect(screen.getByText(/2 skipped/)).toBeInTheDocument();
+    expect(screen.getByText("Deploy: Needs inputs: environment")).toBeInTheDocument();
     expect(screen.getByText("Release: No workflow_dispatch trigger")).toBeInTheDocument();
   });
 

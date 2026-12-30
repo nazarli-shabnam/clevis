@@ -10,6 +10,7 @@ import { CommandPalette } from "@/components/command-palette"
 import { KeyboardShortcuts } from "@/components/keyboard-shortcuts"
 import { EmailVerificationBanner } from "@/components/email-verification-banner"
 import { RunningJobsBanner } from "@/components/running-jobs-banner"
+import { AppSuspendedBanner } from "@/components/app-suspended-banner"
 import { NonMemberNotice } from "@/components/non-member-notice"
 import { ScopeDeepLink } from "@/components/scope-deep-link"
 import { isPublicRoute } from "@/lib/public-routes"
@@ -26,11 +27,11 @@ export function ShellRouter({ children }: { children: React.ReactNode }) {
       <AppSidebar />
       <SidebarInset>
         <header className="flex h-10 shrink-0 items-center justify-between border-b border-border/60 px-4">
-          <div className="flex items-center gap-3">
-            <SidebarTrigger className="size-6 text-muted-foreground hover:text-foreground" />
+          <div className="flex min-w-0 items-center gap-3">
+            <SidebarTrigger className="size-6 shrink-0 text-muted-foreground hover:text-foreground" />
             <Breadcrumb />
           </div>
-          <div className="flex items-center gap-1">
+          <div className="flex shrink-0 items-center gap-1">
             <NotificationBell />
             <CommandPalette />
             <KeyboardShortcuts />
@@ -45,6 +46,7 @@ export function ShellRouter({ children }: { children: React.ReactNode }) {
             <ScopeDeepLink />
           </Suspense>
           <NonMemberNotice />
+          <AppSuspendedBanner />
           {children}
         </div>
       </SidebarInset>

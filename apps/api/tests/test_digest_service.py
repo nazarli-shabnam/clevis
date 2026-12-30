@@ -370,3 +370,26 @@ def test_digest_reports_the_target_and_waivers_only_when_there_is_something(db):
     db.commit()
     _set_tenant(db, org.tenant_id)
     assert "Target: 70 (met)" in build()
+
+
+def test_digest_uses_utc_for_both_scan_dates_in_a_non_utc_session(db):
+    org = org_repo.get_or_create(db, github_login="digest-tz")
+    for day, score in [(27, 90), (28, 60)]:
+        scan_results_repo.insert(
+            db, owner=org.github_login, score=score, total_checks=3, failed_checks=2,
+            checks=CHECKS, tenant_id=org.tenant_id,
+        )
+        _set_tenant(db, org.tenant_id)
+        db.execute(
+            text("UPDATE scan_results SET created_at = :ts WHERE owner = 'digest-tz' AND score = :score"),
+            {"ts": datetime(2026, 12, day, 23, 30, tzinfo=timezone.utc), "score": score},
+        )
+
+    db.execute(text("SET LOCAL TIME ZONE 'Asia/Baku'"))
+    content = digest_service.build_digest(
+        db, tenant_id=org.tenant_id, org_login=org.github_login, period_label="weekly",
+        last_sent=datetime(2026, 12, 26, tzinfo=timezone.utc),
+    )
+    rendered = digest_service.render_text(content)
+    assert "Last scanned: 2026-12-28 23:30 UTC" in rendered
+    assert "down 30 since 2026-12-27" in rendered

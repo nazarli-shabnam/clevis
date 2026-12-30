@@ -96,3 +96,12 @@ def test_only_a_5xx_from_github_counts_as_unreachable(code, expected):
 def test_a_missing_consumer_heartbeat_is_a_warning(db, calm):
     calm.get.return_value = None
     assert _rows(_client(db).get("/internal/status"))["redis"]["status"] == "warn"
+
+
+def test_the_running_build_is_reported_and_an_unset_one_says_unknown(db, calm):
+    assert _rows(_client(db).get("/internal/status"))["build"]["detail"] == "Version unknown, commit unknown"
+    with patch.object(instance_status, "BUILD_VERSION", "v1.2.0"), patch.object(
+        instance_status, "BUILD_COMMIT", "0123456789abcdef"
+    ):
+        row = _rows(_client(db).get("/internal/status"))["build"]
+    assert row["detail"] == "Version v1.2.0, commit 0123456789ab"
