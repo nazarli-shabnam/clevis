@@ -3,10 +3,14 @@
 import io
 import os
 import subprocess
+import sys
 import tarfile
 from pathlib import Path
 
 import pytest
+
+# The stub ``docker`` and the script under test need POSIX paths; CI runs these on Linux.
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="restore.sh tests need POSIX paths")
 
 _SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "restore.sh"
 
