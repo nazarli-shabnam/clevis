@@ -132,6 +132,7 @@ describe("WaiverRequestsCard", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Withdraw/i }))
 
     await screen.findByText(/already approved/)
+    await waitFor(() => expect(screen.queryByRole("button", { name: /Withdraw/i })).not.toBeInTheDocument())
   })
 })
 
