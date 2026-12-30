@@ -481,6 +481,45 @@ class OrgWorkflowTokenPermissions(Check):
         return {"status": "fail" if default != "read" or can_approve else "pass", "value": value}
 
 
+class DependabotAlertsEnabled(_PerRepoCheck):
+    """`DependabotAlertsCheck` counts repos whose alerts are off and skips them, so turning the feature off on
+    the one repo with critical alerts turns that check green and raises the score. This informational check
+    names those repos instead, and leaves that check's scoring alone."""
+
+    metadata = CheckMetadata(
+        check_id="repository_dependabot_alerts_enabled",
+        title="Dependabot alerts enabled",
+        severity="low",
+        remediation="Enable Dependabot alerts for the repository (Settings -> Code security).",
+        informational=True,
+    )
+
+    def __init__(self) -> None:
+        self._disabled: list[dict] = []
+
+    def _inspect(self, base_url, owner, repo, token):
+        try:
+            _gh._get(
+                f"{base_url}/repos/{_gh._repo_api_path(owner, repo)}/dependabot/alerts?state=open&per_page=1",
+                token,
+            )
+        except httpx.HTTPStatusError as exc:
+            if _gh._feature_disabled(exc):
+                # The same 403 DependabotAlertsCheck counts as "disabled": a real answer about the setting.
+                self._disabled.append(repo)
+                return False, 0
+            # Any other 403, a 404 or a 5xx says nothing about the setting: unknown, not enabled.
+            raise
+        return True, 0
+
+    def run(self, owner, token, base_url="https://api.github.com", repos=None, account_type="Organization"):
+        self._disabled = []
+        out = super().run(owner, token, base_url=base_url, repos=repos, account_type=account_type)
+        if self._disabled:
+            out["value"] = _gh._with_repos(out["value"], owner, self._disabled)
+        return out
+
+
 HYGIENE_CHECKS = (
     CodeownersPresent,
     SecurityPolicyPresent,
@@ -492,4 +531,5 @@ HYGIENE_CHECKS = (
     DefaultBranchRequiresReview,
     SecretScanningPushProtection,
     OrgWorkflowTokenPermissions,
+    DependabotAlertsEnabled,
 )
