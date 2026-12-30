@@ -59,7 +59,7 @@ describe("AdminUsersCard (#1510)", () => {
 
     expect(await screen.findByText("u2@x.com")).toBeInTheDocument()
     expect(screen.getByText(/Unverified · GitHub @octo/)).toBeInTheDocument()
-    expect(screen.getByText("Disabled")).toBeInTheDocument()
+    expect(screen.getByText("Disabled", { selector: "span" })).toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "Disable u1@x.com" })).toBeNull() // an admin cannot be disabled
     expect(screen.getByRole("button", { name: "Delete u2@x.com" })).toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "Delete u3@x.com" })).toBeNull() // verified: not deletable
@@ -95,10 +95,10 @@ describe("AdminUsersCard (#1510)", () => {
     renderCard()
 
     fireEvent.click(await screen.findByRole("button", { name: "Show more" }))
-    await waitFor(() => expect(listMock).toHaveBeenLastCalledWith("", 51))
+    await waitFor(() => expect(listMock).toHaveBeenLastCalledWith("", 51, undefined))
 
     fireEvent.change(screen.getByLabelText("Search users by email"), { target: { value: "u5" } })
-    await waitFor(() => expect(listMock).toHaveBeenLastCalledWith("u5", undefined))
+    await waitFor(() => expect(listMock).toHaveBeenLastCalledWith("u5", undefined, undefined))
   })
 
   it("signs a user out and enables a disabled one after confirming, and Cancel closes the confirmation", async () => {
@@ -178,6 +178,20 @@ describe("AdminUsersCard (#1510)", () => {
     expect(screen.queryByRole("button", { name: "Remove u1@x.com as workspace admin" })).not.toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "Remove u3@x.com as workspace admin" })).not.toBeInTheDocument()
   })
+})
+
+it("filters by account state server-side and keeps paging", async () => {
+  listMock.mockImplementation(async (_q: string, beforeId?: number) =>
+    beforeId === undefined ? Array.from({ length: 50 }, (_, i) => user(100 - i)) : [user(5)],
+  )
+  renderCard()
+  await screen.findByText("u100@x.com")
+
+  fireEvent.change(screen.getByLabelText("Filter by account state"), { target: { value: "unverified" } })
+  await waitFor(() => expect(listMock).toHaveBeenLastCalledWith("", undefined, "unverified"))
+
+  fireEvent.click(await screen.findByRole("button", { name: "Show more" }))
+  await waitFor(() => expect(listMock).toHaveBeenLastCalledWith("", 51, "unverified"))
 })
 
 it("shows each account's organizations, roles and two-factor state", async () => {
