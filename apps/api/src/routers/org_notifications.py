@@ -17,8 +17,8 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import and_, func, or_
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, func, or_, true, tuple_
+from sqlalchemy.orm import Bundle, Session
 
 from src.core._sanitize import sanitize_error
 from src.core.auth import UserOut, require_auth
@@ -439,21 +439,38 @@ def _below_target_run(db: Session, org_login: str, tenant_id: int, target: int):
     """``(latest, start)`` of the current stretch of scored scans under ``target``, or None when the newest scored
     scan has reached it (or there is none). ``start`` is the oldest scan of that stretch: it dates and keys the
     item, so daily scans that stay under the target are one standing item, not a new unread one each day."""
-    rows = (
-        db.query(ScanResult.id, ScanResult.score, ScanResult.created_at)
-        .filter(func.lower(ScanResult.owner) == org_login.lower(), ScanResult.tenant_id == tenant_id, ScanResult.score.isnot(None))
-        .order_by(ScanResult.created_at.desc(), ScanResult.id.desc())
-        .limit(_MAX_SCANS_IN_WINDOW)
-        .all()
+    scans = db.query(ScanResult.id, ScanResult.score, ScanResult.created_at).filter(
+        func.lower(ScanResult.owner) == org_login.lower(),
+        ScanResult.tenant_id == tenant_id,
+        ScanResult.score.isnot(None),
     )
-    if not rows or rows[0].score >= target:
-        return None
-    start = rows[0]
-    for row in rows:
-        if row.score >= target:
-            break
-        start = row
-    return rows[0], start
+    newest = scans.order_by(ScanResult.created_at.desc(), ScanResult.id.desc())
+    # One statement gives both ends the same snapshot, even if a backdated scan arrives.
+    # The lateral lookup only needs the oldest scored scan after the last recovery
+    # (or the first ever if there was none), and only when the latest score is low.
+    latest = newest.limit(1).subquery()
+    last_met = newest.filter(ScanResult.score >= target).limit(1).subquery()
+    start = (
+        scans.outerjoin(last_met, true())
+        .filter(
+            latest.c.score < target,
+            or_(
+                last_met.c.id.is_(None),
+                tuple_(ScanResult.created_at, ScanResult.id) > tuple_(last_met.c.created_at, last_met.c.id),
+            ),
+        )
+        .order_by(ScanResult.created_at, ScanResult.id)
+        .limit(1)
+        .correlate(latest)
+        .subquery()
+        .lateral()
+    )
+    return (
+        db.query(Bundle("latest", *latest.c), Bundle("start", *start.c))
+        .select_from(latest)
+        .join(start, true())
+        .first()
+    )
 
 
 def _below_target_items(db: Session, org_login: str, org, tenant_id: int) -> list[dict]:
