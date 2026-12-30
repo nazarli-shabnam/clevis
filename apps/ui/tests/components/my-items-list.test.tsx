@@ -76,6 +76,34 @@ describe("MyItemsList", () => {
     expect(screen.getByText(/No pull requests/)).toBeInTheDocument();
   });
 
+  it("keeps a working Prev on an emptied page instead of claiming there are none (#2296)", () => {
+    const onPageChange = vi.fn();
+    render(
+      <MyItemsList
+        items={[]}
+        isLoading={false}
+        isError={false}
+        errorMessage=""
+        onRetry={() => {}}
+        retrying={false}
+        emptyNoun="pull requests"
+        totalCount={25}
+        page={2}
+        perPage={25}
+        onPageChange={onPageChange}
+      />,
+    );
+
+    // Not the "none" empty state: the page is stale, the list is not empty.
+    expect(screen.queryByText("No pull requests")).toBeNull();
+    expect(screen.getByText(/No pull requests on this page/)).toBeInTheDocument();
+    expect(screen.getByText(/25 total/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Prev" }));
+    expect(onPageChange).toHaveBeenCalledWith(1);
+    expect(screen.getByRole("button", { name: "Next" })).toBeDisabled();
+  });
+
   it("shows a retry option instead of items when isError is set", () => {
     const onRetry = vi.fn();
     render(
