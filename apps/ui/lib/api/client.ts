@@ -103,6 +103,7 @@ import type {
   AdminUserOut,
   SyncInstallationsResponse,
   WorkflowLintResponse,
+  WorkflowInputsResponse,
   WorkflowsResponse,
 } from "./types"
 import { describeJob, forgetJob, jobGeneration, markLive, trackJob, unmarkLive } from "@/lib/running-jobs"
@@ -766,6 +767,12 @@ export const api = {
     runs: (owner: string, repo: string, token?: string, perPage = 10) =>
       get<RunsResponse>(
         `/me/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/actions/runs?per_page=${perPage}`,
+        githubTokenHeader(token),
+      ),
+    // What the dispatch form has to fill in; a note and no inputs when the file cannot be read at this ref.
+    inputs: (owner: string, repo: string, workflowId: number, ref: string, token?: string) =>
+      get<WorkflowInputsResponse>(
+        `/me/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/workflows/${workflowId}/inputs?ref=${encodeURIComponent(ref)}`,
         githubTokenHeader(token),
       ),
     dispatch: (

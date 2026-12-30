@@ -26,6 +26,8 @@ from src.schemas.automation import (
     DispatchResponse,
     RunSummary,
     RunsResponse,
+    WorkflowInputField,
+    WorkflowInputsResponse,
     WorkflowSummary,
     WorkflowsResponse,
 )
@@ -237,6 +239,96 @@ def _dispatch_skip_reason(client: GitHubClient, owner: str, repo: str, path: str
         if isinstance(spec, dict) and spec.get("required") is True and spec.get("default") is None
     ]
     return f"Needs inputs: {', '.join(missing)}" if missing else None
+
+
+def _read_workflow_doc(client: GitHubClient, owner: str, repo: str, path: str, ref: str) -> dict:
+    """The workflow file at ``path`` on ``ref``, parsed. Raises ``ValueError`` on a file that cannot be read, so
+    callers report that workflow as failed rather than guessing; httpx errors propagate."""
+    blob = client.request("GET", f"/repos/{owner}/{repo}/contents/{quote_path(path)}", params={"ref": ref})
+    if not isinstance(blob, dict):  # a directory on this ref comes back as a list
+        raise ValueError("workflow file could not be read")
+    content = blob.get("content")
+    if blob.get("encoding") == "none" or not isinstance(content, str) or (not content and blob.get("size") != 0):
+        raise ValueError("workflow file could not be read")
+    try:
+        doc = yaml.load(base64.b64decode(content).decode("utf-8"), Loader=_WorkflowLoader)
+    except Exception as exc:
+        # PyYAML constructors can raise non-YAMLError exceptions (e.g. KeyError for !!bool foo).
+        raise ValueError("workflow file could not be read") from exc
+    if not isinstance(doc, dict):
+        raise ValueError("workflow file could not be read")
+    return doc
+
+
+def _input_default(value: object) -> str:
+    """A dispatch sends strings, so a boolean default becomes "true"/"false"."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
+
+
+def _dispatch_input_fields(doc: dict) -> list[WorkflowInputField] | None:
+    """`on.workflow_dispatch.inputs` as form fields, or None when the workflow has no dispatch trigger."""
+    triggers = doc.get("on", doc.get(True))  # YAML 1.1 reads a bare `on:` key as the boolean True
+    if not isinstance(triggers, dict):
+        # `on: workflow_dispatch` or `on: [push, workflow_dispatch]`: dispatchable, with nothing to fill in.
+        declared = triggers if isinstance(triggers, list) else [triggers]
+        return [] if "workflow_dispatch" in declared else None
+    if triggers.get("workflow_dispatch") is None:
+        return None
+    dispatch = triggers.get("workflow_dispatch")
+    inputs = dispatch.get("inputs") if isinstance(dispatch, dict) else None
+    if not isinstance(inputs, dict):
+        return []
+    fields: list[WorkflowInputField] = []
+    for name, spec in inputs.items():
+        spec = spec if isinstance(spec, dict) else {}
+        default = spec.get("default")
+        fields.append(
+            WorkflowInputField(
+                name=str(name),
+                description=str(spec.get("description") or ""),
+                type=str(spec.get("type") or "string"),
+                required=bool(spec.get("required")),
+                default=None if default is None else _input_default(default),
+                options=[str(o) for o in (spec.get("options") or [])],
+            )
+        )
+    return fields
+
+
+def _workflow_inputs(owner: str, repo: str, workflow_id: int, ref: str, token: str) -> WorkflowInputsResponse:
+    """The workflow's dispatch inputs at ``ref``. A file that cannot be read is a 200 with a note and no inputs, so
+    the caller dispatches the way it did before this endpoint existed."""
+    client = GitHubClient(token)
+    try:
+        workflow = client.request("GET", f"/repos/{owner}/{repo}/actions/workflows/{workflow_id}")
+    except (httpx.HTTPStatusError, httpx.RequestError) as exc:
+        raise _github_error(exc) from exc
+    path = workflow.get("path") if isinstance(workflow, dict) else None
+    base = {"repository": f"{owner}/{repo}", "workflow_id": workflow_id, "ref": ref}
+    if not isinstance(path, str) or not path:
+        return WorkflowInputsResponse(
+            **base, inputs=[], note="GitHub did not say where this workflow's file is, so its inputs are not shown."
+        )
+    try:
+        doc = _read_workflow_doc(client, owner, repo, path, ref)
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code != 404:
+            raise _github_error(exc) from exc
+        return WorkflowInputsResponse(
+            **base, inputs=[], note="The workflow file could not be read at this ref, so its inputs are not shown."
+        )
+    except httpx.RequestError as exc:
+        raise _github_error(exc) from exc
+    except ValueError:
+        return WorkflowInputsResponse(
+            **base, inputs=[], note="The workflow file could not be read, so its inputs are not shown."
+        )
+    fields = _dispatch_input_fields(doc)
+    if fields is None:
+        return WorkflowInputsResponse(**base, inputs=[], note="This workflow has no workflow_dispatch trigger.")
+    return WorkflowInputsResponse(**base, inputs=fields)
 
 
 def _preview_dispatch_all(
@@ -472,6 +564,24 @@ def personal_list_runs(
     except NoGitHubTokenAvailable as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return _list_runs(owner, repo, token, per_page)
+
+
+@router.get("/me/repos/{owner}/{repo}/workflows/{workflow_id}/inputs", response_model=WorkflowInputsResponse)
+def personal_workflow_inputs(
+    owner: Owner,
+    repo: Repo,
+    workflow_id: int,
+    ref: str = Query(..., min_length=1, max_length=255),
+    user: UserOut = Depends(require_auth),
+    db: Session = Depends(get_db),
+    x_github_token: str | None = Header(default=None),
+):
+    """What a dispatch of this workflow has to fill in, for the dispatch form. Read-only."""
+    try:
+        token = resolve_owner_token(db, user_id=user.id, owner=owner, client_token=x_github_token)
+    except NoGitHubTokenAvailable as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return _workflow_inputs(owner, repo, workflow_id, ref, token)
 
 
 @router.post("/me/repos/{owner}/{repo}/workflows/{workflow_id}/dispatch", response_model=DispatchResponse)

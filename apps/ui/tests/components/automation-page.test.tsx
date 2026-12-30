@@ -6,6 +6,7 @@ const tokensListMock = vi.fn();
 const workflowsMock = vi.fn();
 const runsMock = vi.fn();
 const dispatchMock = vi.fn();
+const inputsMock = vi.fn();
 const dispatchAllMock = vi.fn();
 const reposListMock = vi.fn();
 const installationsListMock = vi.fn();
@@ -30,6 +31,7 @@ vi.mock("@/lib/api/client", () => ({
     automation: {
       workflows: (...args: unknown[]) => workflowsMock(...args),
       runs: (...args: unknown[]) => runsMock(...args),
+      inputs: (...args: unknown[]) => inputsMock(...args),
       dispatch: (...args: unknown[]) => dispatchMock(...args),
       dispatchAll: (...args: unknown[]) => dispatchAllMock(...args),
     },
@@ -91,6 +93,8 @@ describe("AutomationPage", () => {
     workflowsMock.mockReset();
     runsMock.mockReset();
     dispatchMock.mockReset();
+    inputsMock.mockReset();
+    inputsMock.mockResolvedValue({ repository: "acme/demo", workflow_id: 1, ref: "main", inputs: [], note: null });
     dispatchAllMock.mockReset();
     reposListMock.mockReset();
     reposListMock.mockResolvedValue({ org: "acme", total: 1, repos: [DEMO_REPO] });
@@ -354,6 +358,49 @@ describe("AutomationPage", () => {
 
     await waitFor(() => {
       expect(dispatchMock).toHaveBeenCalledWith("acme", "demo", 1, { token: "", ref: "main" });
+    });
+  });
+
+  it("renders a required choice input and dispatches the chosen value (#2537)", async () => {
+    workflowsMock.mockResolvedValue({
+      repository: "acme/demo",
+      workflows: [{ id: 1, name: "Deploy", path: ".github/workflows/deploy.yml", state: "active", last_run_status: null, last_run_conclusion: null, last_run_at: null }],
+    });
+    runsMock.mockResolvedValue({ repository: "acme/demo", runs: [] });
+    inputsMock.mockResolvedValue({
+      repository: "acme/demo",
+      workflow_id: 1,
+      ref: "main",
+      note: null,
+      inputs: [
+        { name: "environment", description: "Where to deploy", type: "choice", required: true, default: null, options: ["staging", "production"] },
+      ],
+    });
+    dispatchMock.mockResolvedValue({ dispatched: true, message: "Workflow dispatched." });
+
+    renderPage();
+    await enterOwnerAndSelectRepo("acme", "demo");
+    fireEvent.click(screen.getByText("Load workflows"));
+    await waitFor(() => expect(screen.getByText("Deploy")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: /Dispatch/i }));
+    await waitFor(() => expect(screen.getByText("Dispatch workflow")).toBeInTheDocument());
+
+    // Required and unset: the dispatch is not offered until it is chosen.
+    const choice = await screen.findByLabelText(/environment/)
+    expect(screen.getByText("Fill the required inputs before dispatching.")).toBeInTheDocument()
+    fireEvent.change(choice, { target: { value: "staging" } })
+    expect(screen.queryByText("Fill the required inputs before dispatching.")).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByText("Dispatch workflow"));
+    fireEvent.click(screen.getByText("Confirm dispatch"));
+
+    await waitFor(() => {
+      expect(dispatchMock).toHaveBeenCalledWith("acme", "demo", 1, {
+        token: "",
+        ref: "main",
+        inputs: { environment: "staging" },
+      });
     });
   });
 

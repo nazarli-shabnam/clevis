@@ -129,6 +129,99 @@ def test_personal_list_runs_github_error_propagates(automation_client):
     assert resp.status_code == 400
 
 
+_TOKEN_HEADER = {"X-GitHub-Token": "ghp_testtoken123456789012345678901234"}
+
+
+def _yaml_blob(text: str) -> dict:
+    import base64
+
+    return {"content": base64.b64encode(text.encode()).decode(), "encoding": "base64"}
+
+
+def _inputs(automation_client, *, workflow: dict, blob):
+    with patch("src.routers.automation.GitHubClient") as mock_client:
+        mock_client.return_value.request.side_effect = [workflow, blob]
+        return automation_client.get(
+            "/me/repos/acme/demo/workflows/7/inputs?ref=main", headers=_TOKEN_HEADER
+        )
+
+
+def test_workflow_inputs_reads_a_required_choice_and_a_boolean_default(automation_client):
+    doc = """
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Where to deploy
+        type: choice
+        required: true
+        options: [staging, production]
+      dry_run:
+        type: boolean
+        default: false
+"""
+    resp = _inputs(automation_client, workflow={"id": 7, "path": ".github/workflows/deploy.yml"}, blob=_yaml_blob(doc))
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["note"] is None and body["workflow_id"] == 7 and body["ref"] == "main"
+    assert body["inputs"][0] == {
+        "name": "environment",
+        "description": "Where to deploy",
+        "type": "choice",
+        "required": True,
+        "default": None,
+        "options": ["staging", "production"],
+    }
+    # A dispatch sends strings, so the boolean default is the string GitHub will receive.
+    assert body["inputs"][1]["type"] == "boolean" and body["inputs"][1]["default"] == "false"
+    assert body["inputs"][1]["required"] is False
+
+
+def test_workflow_inputs_empty_when_the_workflow_only_declares_dispatch(automation_client):
+    resp = _inputs(automation_client, workflow={"id": 7, "path": ".github/workflows/ci.yml"}, blob=_yaml_blob("on: [push, workflow_dispatch]\n"))
+
+    assert resp.status_code == 200
+    assert resp.json()["inputs"] == [] and resp.json()["note"] is None
+
+
+def test_workflow_inputs_note_a_file_that_is_not_readable(automation_client):
+    resp = _inputs(
+        automation_client,
+        workflow={"id": 7, "path": ".github/workflows/broken.yml"},
+        blob=_yaml_blob("on: [\n"),  # not valid YAML
+    )
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["inputs"] == [] and "could not be read" in body["note"]
+
+
+def test_workflow_inputs_note_a_missing_file_at_this_ref(automation_client):
+    missing = httpx.HTTPStatusError(
+        "404",
+        request=httpx.Request("GET", "https://api.github.com/x"),
+        response=httpx.Response(404, request=httpx.Request("GET", "https://api.github.com/x")),
+    )
+    resp = _inputs(automation_client, workflow={"id": 7, "path": ".github/workflows/new.yml"}, blob=missing)
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["inputs"] == [] and "at this ref" in body["note"]
+
+
+def test_workflow_inputs_note_a_workflow_without_dispatch(automation_client):
+    resp = _inputs(
+        automation_client,
+        workflow={"id": 7, "path": ".github/workflows/ci.yml"},
+        blob=_yaml_blob("on:\n  push:\n"),
+    )
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["inputs"] == [] and "no workflow_dispatch trigger" in body["note"]
+
+
 def test_personal_list_runs_no_duration_when_not_completed_or_missing_timestamps(automation_client):
     with patch("src.routers.automation.GitHubClient") as mock_client:
         mock_client.return_value.request.return_value = {
