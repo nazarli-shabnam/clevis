@@ -376,8 +376,7 @@ def personal_secret_scanning(
     except NoGitHubTokenAvailable as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
-    # Always live: secret scanning is deliberately not backfilled into security_alerts, so stored rows only
-    # hold alerts whose webhooks arrived after install and would under-report (and hide resolved ones).
+    # Always live: the backfill stores only open secret alerts, so stored rows would hide resolved ones.
     client = GitHubClient(token)
     try:
         raw = client.request_paginated(

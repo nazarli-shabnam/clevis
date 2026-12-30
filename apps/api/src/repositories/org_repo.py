@@ -5,7 +5,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from src.core.db import ActivitySyncCursor, GitHubInstallation, Invitation, NotificationDestination, Org, OrgMembershipSyncCursor, SavedToken, ScanResult, set_session_tenant, tenant_write
-from src.repositories import audit_repo, automation_settings_repo, tenant_repo
+from src.repositories import (
+    audit_repo, automation_settings_repo, notification_repo, notification_snooze_repo, security_alert_repo, tenant_repo,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +87,12 @@ def _apply_rename(db: Session, org: Org, new_login: str) -> None:
             {OrgMembershipSyncCursor.org_login: new_login}, synchronize_session=False
         )
         automation_settings_repo.rename_owner(db, org.tenant_id, old_login, new_login)
+        notification_snooze_repo.rename_owner(db, org.tenant_id, old_login, new_login)
+        security_alert_repo.rename_owner(db, org.tenant_id, old_login, new_login)
+        prefix = f"{old_login.lower()}/"
+        notification_repo.rewrite_repo_globs(
+            db, org.tenant_id, lambda e: f"{new_login}/{e[len(prefix):]}" if e.startswith(prefix) else None
+        )
         # saved_tokens.org is unique. RLS hides other tenants' rows, so a pre-check could miss a token saved
         # under the new login; try the move in a savepoint and leave the old row if the name is taken.
         try:

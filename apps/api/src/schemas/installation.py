@@ -62,6 +62,7 @@ class InstallationOut(BaseModel):
     # `permissions_synced_at` is None for installs that predate permission tracking --
     # `blocked_features` is empty too, so the UI shows "not yet checked" not a false "all good".
     permissions_synced_at: datetime | None = None
+    suspended_at: datetime | None = None
     blocked_features: list[BlockedFeatureOut] = []
     # Every optional automation (blocked or not), for the Permissions doctor view.
     automations: list[AutomationPermissionOut] = []

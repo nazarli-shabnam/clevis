@@ -70,7 +70,7 @@
   /* Text */
   --foreground:         #ecedee;
   --muted-foreground:   #9aa0a8;
-  --subtle-foreground:  #6b7078;
+  --subtle-foreground:  #8a9099;
 
   /* Borders */
   --border:       #2a2d32;
@@ -87,6 +87,11 @@
   --destructive:        #d1453b;
   --warning:            #c99a3e;
   --alert:              var(--destructive);
+
+  /* Score gauge bands — preserve exact pre-#2404 hex values in dark theme. */
+  --score-good: #4ade80;
+  --score-mid:  #facc15;
+  --score-low:  #f87171;
 
   /* Sidebar */
   --sidebar:                    #0a0b0d;
@@ -143,7 +148,7 @@
   --overlay: #ffffff;
   --foreground: #14161a;
   --muted-foreground: #5b626c;
-  --subtle-foreground: #8a919b;
+  --subtle-foreground: #5f6670;
   --border: #d9dde3;
   --border-muted: #e8ebef;
   --primary: #2f6fe0;
@@ -191,6 +196,11 @@
   --color-red-500: #c42323;
   --color-green-400: #127236;
   --color-blue-400: #1d4ed8;
+
+  /* Score gauge bands reuse the WCAG AA status overrides above. */
+  --score-good: var(--color-green-400);
+  --score-mid:  var(--color-yellow-400);
+  --score-low:  var(--color-red-400);
 }
 
 @layer base {

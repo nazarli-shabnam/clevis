@@ -20,6 +20,11 @@ RUN chmod +x entrypoint.sh && chmod -R a+rX /app
 # Source and site-packages stay root-owned (read-only to the app), and bytecode isn't written
 # at runtime since /app isn't writable.
 ENV PYTHONDONTWRITEBYTECODE=1
+# Which build this is, shown in Settings -> System status and the clevis_build_info metric.
+ARG CLEVIS_BUILD_VERSION=unknown
+ARG CLEVIS_BUILD_COMMIT=unknown
+ENV CLEVIS_BUILD_VERSION=$CLEVIS_BUILD_VERSION
+ENV CLEVIS_BUILD_COMMIT=$CLEVIS_BUILD_COMMIT
 RUN groupadd --system --gid 10001 app \
     && useradd --system --uid 10001 --gid app --create-home --shell /usr/sbin/nologin app
 USER app

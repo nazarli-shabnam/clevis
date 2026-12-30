@@ -200,15 +200,15 @@ def _nudge_pr(
         results.append(NudgeResult(number, title, "would-comment"))
         return 1
     age_days = (now - (_parse_ts(pr.get("created_at")) or now)).days
+    updated = _parse_ts(pr.get("updated_at"))
+    message = f"This pull request has been open for {age_days} {'day' if age_days == 1 else 'days'}"
+    if updated is not None:
+        idle_days = (now - updated).days
+        message += f" and was last updated {idle_days} {'day' if idle_days == 1 else 'days'} ago"
     client.request(
         "POST",
         f"/repos/{owner}/{repo}/issues/{number}/comments",
-        json={
-            "body": (
-                f"This pull request has been open for {age_days} days without review "
-                f"activity. Could a maintainer take a look?\n\n{_NUDGE_MARKER}"
-            )
-        },
+        json={"body": f"{message}. Could a maintainer take a look?\n\n{_NUDGE_MARKER}"},
     )
     results.append(NudgeResult(number, title, "commented"))
     return 1

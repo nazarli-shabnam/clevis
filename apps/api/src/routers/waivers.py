@@ -4,16 +4,17 @@ revoke and decide requests.
 Every change is audited. Creating or editing one does not rescan: the new score appears on the next
 scan, and the stored scan keeps the waivers that applied when it ran."""
 
+import logging
 from datetime import datetime, timezone
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 from sqlalchemy import text
 from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.orm import Session
 
 from src.core.auth import UserOut, require_auth
-from src.core.db import CheckWaiver, WaiverRequest, get_db
+from src.core.db import CheckWaiver, WaiverRequest, get_db, SessionLocal, set_session_tenant
 from src.core.path_params import RowId
 from src.core.rbac import OrgContext, require_org_role
 from src.repositories import audit_repo, waiver_repo, waiver_request_repo
@@ -26,9 +27,11 @@ from src.schemas.waiver import (
     WaiverRequestIn,
     WaiverRequestOut,
 )
+from src.services import notifications
 from src.services import waivers as waiver_service
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 def _aware(value: datetime) -> datetime:
@@ -37,7 +40,7 @@ def _aware(value: datetime) -> datetime:
 
 def _out(w: CheckWaiver, now: datetime) -> WaiverOut:
     out = WaiverOut.model_validate(w)
-    out.active = _aware(w.expires_at) > now
+    out.active = w.revoked_at is None and _aware(w.expires_at) > now
     return out
 
 
@@ -133,6 +136,16 @@ def _get_or_404(db: Session, ctx: OrgContext, waiver_id: int) -> CheckWaiver:
     return waiver
 
 
+def _lock_live(db: Session, waiver: CheckWaiver) -> None:
+    """Re-read under a row lock; 404 if it was revoked (or its organization deleted) since it was loaded."""
+    try:
+        db.refresh(waiver, with_for_update=True)
+    except InvalidRequestError:
+        raise HTTPException(status_code=404, detail="Waiver not found")
+    if waiver.revoked_at is not None:
+        raise HTTPException(status_code=404, detail="Waiver not found")
+
+
 @router.put("/orgs/{org_login}/waivers/{waiver_id}", response_model=WaiverOut)
 def update_waiver(
     waiver_id: RowId,
@@ -145,11 +158,7 @@ def update_waiver(
     waiver = _get_or_404(db, ctx, waiver_id)
     # Re-read under lock: the expiry sweep may have advanced the stage since the load, and an assignment equal to
     # the stale loaded value would be left out of the UPDATE, so the renewal would keep the sweep's stage.
-    try:
-        db.refresh(waiver, with_for_update=True)
-    except InvalidRequestError:
-        # Revoked (hard-deleted) between the load and the lock: the same answer as when it was already gone.
-        raise HTTPException(status_code=404, detail="Waiver not found")
+    _lock_live(db, waiver)
     _validate(body, now)  # after the refresh, so a concurrently revoked waiver answers 404 whatever the body
     before = _payload(waiver)
     old_expiry = _aware(waiver.expires_at)
@@ -178,8 +187,9 @@ def revoke_waiver(
     db: Session = Depends(get_db),
 ):
     waiver = _get_or_404(db, ctx, waiver_id)
+    _lock_live(db, waiver)
     payload = _payload(waiver)
-    waiver_repo.delete(db, waiver)
+    waiver_repo.revoke(db, waiver, user.email, datetime.now(timezone.utc))
     audit_repo.write(
         db, actor=user.email, action="waiver.revoke", target=ctx.org.github_login,
         payload=payload, tenant_id=ctx.org.tenant_id, commit=False,
@@ -208,6 +218,7 @@ def _request_payload(r: WaiverRequest) -> dict:
 @router.post("/orgs/{org_login}/waiver-requests", response_model=WaiverRequestOut, status_code=status.HTTP_201_CREATED)
 def request_waiver(
     body: WaiverRequestIn,
+    background: BackgroundTasks,
     ctx: OrgContext = Depends(require_org_role(min_role="member")),
     user: UserOut = Depends(require_auth),
     db: Session = Depends(get_db),
@@ -231,13 +242,29 @@ def request_waiver(
         requested_by=user.email,
         requested_by_user_id=user.id,
     )
+    payload = _request_payload(request)
+    org_login = ctx.org.github_login
     audit_repo.write(
-        db, actor=user.email, action="waiver.request", target=ctx.org.github_login,
-        payload=_request_payload(request), tenant_id=tenant_id, commit=False,
+        db, actor=user.email, action="waiver.request", target=org_login, payload=payload, tenant_id=tenant_id, commit=False,
     )
     db.commit()
     db.refresh(request)
+    # Sent after the response: a slow webhook or SMTP host must not make the member think the request failed and
+    # send it again.
+    background.add_task(_announce_request, tenant_id, org_login, payload, user.email)
     return request
+
+
+def _announce_request(tenant_id: int, org_login: str, payload: dict, actor: str) -> None:
+    """Own session: the request's one is not for use after the response."""
+    try:
+        with SessionLocal() as db:
+            set_session_tenant(db, tenant_id)
+            check_id = payload["check_id"]
+            title = next((c["title"] for c in waiver_service.waivable_checks() if c["id"] == check_id), check_id)
+            notifications.notify_waiver_requested(db, tenant_id, org_login, payload, title=title, actor=actor)
+    except Exception:
+        logger.exception("could not announce waiver request %s", payload["request_id"])
 
 
 @router.get("/orgs/{org_login}/waiver-requests", response_model=list[WaiverRequestOut])

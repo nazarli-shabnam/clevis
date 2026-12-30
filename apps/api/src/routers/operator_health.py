@@ -20,6 +20,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from src.core.auth import require_auth, require_workspace_admin
+from src.core.version import BUILD_COMMIT, BUILD_VERSION
 from src.core.db import get_db, set_session_tenant
 from src.core.redis_client import get_redis_client
 from src.core.config import settings
@@ -47,6 +48,18 @@ def _authorize(authorization: str | None, db: Session) -> None:
         raise HTTPException(status_code=401, detail="Not authenticated")
     credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials=authorization[7:])
     require_workspace_admin(require_auth(credentials=credentials, session=None, db=db))
+
+
+def _label(value: str) -> str:
+    return value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+
+
+def _build_lines() -> list[str]:
+    return [
+        "# HELP clevis_build_info The running version and commit; the value is always 1.",
+        "# TYPE clevis_build_info gauge",
+        f'clevis_build_info{{version="{_label(BUILD_VERSION)}",commit="{_label(BUILD_COMMIT)}"}} 1',
+    ]
 
 
 def _db_lines(db: Session) -> list[str]:
@@ -196,5 +209,5 @@ def metrics(authorization: str | None = Header(default=None), db: Session = Depe
         logger.warning("metrics: background loop status unavailable", exc_info=True)
     else:
         lines.extend(loop_lines)
-    body = "\n".join(lines + _org_lines(db) + _redis_lines()) + "\n"
+    body = "\n".join(_build_lines() + lines + _org_lines(db) + _redis_lines()) + "\n"
     return Response(content=body, media_type="text/plain; version=0.0.4; charset=utf-8")
