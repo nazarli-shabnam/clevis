@@ -818,14 +818,26 @@ export const api = {
     // Default off; only patch-level dependabot[bot] bumps with green checks and no pending human
     // review are acted on. approve_and_merge is the only mode that merges.
     getRepo: (org: string, owner: string, repo: string) =>
-      get<{ enabled: boolean; mode: "approve_only" | "approve_and_merge"; merge_method: string }>(
+      get<{
+        enabled: boolean
+        mode: "approve_only" | "approve_and_merge"
+        merge_method: string
+        blocked_packages?: string[]
+        allow_dev_minor?: boolean
+      }>(
         `/orgs/${encodeURIComponent(org)}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/automation/dependabot-triage`,
       ),
     setRepo: (
       org: string,
       owner: string,
       repo: string,
-      body: { enabled: boolean; mode?: "approve_only" | "approve_and_merge"; merge_method?: string },
+      body: {
+        enabled: boolean
+        mode?: "approve_only" | "approve_and_merge"
+        merge_method?: string
+        blocked_packages?: string[]
+        allow_dev_minor?: boolean
+      },
     ) =>
       put<{ enabled: boolean; mode: string; merge_method: string }>(
         `/orgs/${encodeURIComponent(org)}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/automation/dependabot-triage`,
