@@ -164,6 +164,35 @@ def test_security_matrix_computes_rows_and_summary(client):
     assert body["summary"]["fully_compliant_count"] == 0
 
 
+def test_security_matrix_ruleset_only_branch_settles_force_push_from_the_rules(client):
+    """A branch protected only by a ruleset has protection.enabled false, so /protection 404s; force push is
+    allowed unless a ruleset blocks it, not unknown (which would drop the dimension from the score)."""
+    def _request(method, path, params=None):
+        if path.endswith("/branches/main/protection"):
+            raise _branch_error(404)
+        if path.endswith("/branches/main"):
+            return {"protected": True, "protection": {"enabled": False}}
+        if path.endswith("/dependabot/alerts") or path.endswith("/code-scanning/alerts"):
+            return []
+        return {}
+
+    def _paginated(path, params=None, items_key=None):
+        if path.endswith("/repos"):
+            return [{"name": "api", "default_branch": "main"}]
+        return []  # the ruleset list: no non_fast_forward rule
+
+    with patch("src.routers.security.GitHubClient") as mock_client:
+        mock_client.return_value.request_paginated.side_effect = _paginated
+        mock_client.return_value.request.side_effect = _request
+        resp = client.get("/me/analytics/security-matrix/acme", headers={"X-GitHub-Token": "ghp_test"})
+
+    row = resp.json()["repos"][0]
+    assert row["branch_protection"] is True
+    assert row["force_push_allowed"] is True
+    assert "force_push" not in row["unknown_dimensions"]
+    assert [c.args[1] for c in mock_client.return_value.request_paginated.call_args_list if "/rules/branches/" in c.args[1]]
+
+
 def test_security_matrix_reports_when_it_scanned_only_part_of_the_org(client):
     from src.routers.security import _MAX_REPOS_FOR_MATRIX
 
