@@ -883,6 +883,37 @@ def test_dismissal_saved_under_an_old_retry_id_only_applies_to_its_own_streak(db
     }
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+def test_pruning_keeps_an_old_automation_dismissal_only_until_recovery(db, world, legacy):
+    from src.core.db import NotificationDismissal
+
+    org, user = world["acme"], world["users"]["admin"]
+    _enable_automation(db, org, "pr_nudge")
+    attempts = [
+        AuditLog(tenant_id=org.tenant_id, actor="system:pr_nudge", action="pr_nudge.scheduled_failed",
+                 target="acme", payload="{}", created_at=NOW - timedelta(days=age))
+        for age in (123, 122)
+    ]
+    db.add_all(attempts)
+    db.flush()
+    mark = f"automation_failed:{attempts[1 if legacy else 0].id}"
+    db.add(NotificationDismissal(user_id=user.id, tenant_id=org.tenant_id, item_id=mark, dismissed_at=NOW - timedelta(days=121)))
+    db.commit()
+    _audit(db, org.tenant_id, "dependabot_triage.scheduled")
+    _audit(db, org.tenant_id, "pr_nudge.scheduled_failed")
+    _alert(db, org.tenant_id, number=1)
+    admin = _client(db, user)
+    alert = next(i for i in admin.get("/orgs/acme/notifications").json()["items"] if i["kind"] == "critical_alert")
+    url = f"/orgs/acme/notifications/{alert['id']}/dismiss"
+    assert admin.post(url).status_code == 204
+    (item,) = _failed_items(db, user)
+    assert item["read"] is True
+
+    _audit(db, org.tenant_id, "pr_nudge.scheduled")
+    assert admin.post(url).status_code == 204
+    assert db.get(NotificationDismissal, (user.id, org.tenant_id, mark)) is None
+
+
 def test_disabled_schedules_and_repos_hide_failures_but_an_enabled_pattern_counts(db, world, monkeypatch):
     org = world["acme"]
     user = world["users"]["admin"]
