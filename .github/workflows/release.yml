@@ -10,9 +10,11 @@ permissions:
   contents: read
 
 # One release at a time: overlapping runs would race on the mutable `:latest` tag. Queue, never
-# cancel, so a started publish is not left half-pushed.
+# cancel, so a started publish is not left half-pushed. Without `queue: max` GitHub keeps only one
+# pending run per group, so a third tag silently cancelled the second one's publish (#2526).
 concurrency:
   group: release
+  queue: max
   cancel-in-progress: false
 
 jobs:
