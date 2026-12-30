@@ -182,6 +182,26 @@ describe("SecurityPage", () => {
     expect(analyticsHistoryMock).toHaveBeenCalledWith("acme");
   });
 
+  it("scans the org it looked up when the name has a trailing space (#2165)", async () => {
+    localStorage.setItem("active_scope", JSON.stringify({ kind: "org", login: "acme" }));
+    analyticsOverviewMock.mockResolvedValue({ owner: "acme", score: 90, total_checks: 0, failed_checks: 0, repo_count: 0, checks: [] });
+    renderPage();
+    const box = screen.getByLabelText("Organization");
+    fireEvent.change(box, { target: { value: "acme " } });
+    await waitFor(() => expect(installationsListForOrgMock).toHaveBeenCalledWith("acme"));
+
+    const scanButton = screen.getByRole("button", { name: /run scan/i });
+    await waitFor(() => expect(scanButton).not.toBeDisabled());
+    fireEvent.click(scanButton);
+
+    await waitFor(() => expect(analyticsOverviewMock).toHaveBeenCalled());
+    expect(analyticsOverviewMock.mock.calls[0][0]).toBe("acme");
+    await waitFor(() => expect(securityMatrixMock).toHaveBeenCalled());
+    expect(securityMatrixMock.mock.calls[0][0]).toBe("acme");
+    // The results belong to the same name, so the page keeps them instead of treating them as stale.
+    expect(await screen.findByText("90")).toBeInTheDocument();
+  });
+
   it("shows the changed-since-last-scan panel for the active org scope", async () => {
     localStorage.setItem("active_scope", JSON.stringify({ kind: "org", login: "acme" }));
     renderPage();
