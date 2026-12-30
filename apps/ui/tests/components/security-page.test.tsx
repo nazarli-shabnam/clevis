@@ -372,6 +372,35 @@ describe("SecurityPage", () => {
     expect(targetScoreMock).toHaveBeenCalledWith("acme");
   });
 
+  it("shows the points each failing check is worth and puts the ones that can move the score first (#2381)", async () => {
+    orgsMineMock.mockResolvedValue([{ org_login: "acme", role: "member" }]);
+    targetScoreMock.mockResolvedValue({ target: 90 });
+    const stamp = { waiver_ids: [1], until: "2099-01-01T00:00:00+00:00", reason: "r", owner: "o", repos: null };
+    analyticsOverviewMock.mockResolvedValue({
+      owner: "acme", score: 67, total_checks: 5, failed_checks: 2, repo_count: 1,
+      checks: [
+        { id: "waived", title: "Waived high", severity: "high", remediation: "", status: "fail", value: { type: "boolean", enabled: false }, scored: false, waived: stamp },
+        { id: "open", title: "Open medium", severity: "medium", remediation: "", status: "fail", value: { type: "boolean", enabled: false }, scored: true },
+        { id: "ok1", title: "Passing one", severity: "low", remediation: "", status: "pass", value: { type: "boolean", enabled: true }, scored: true },
+        { id: "ok2", title: "Passing two", severity: "low", remediation: "", status: "pass", value: { type: "boolean", enabled: true }, scored: true },
+        { id: "ok3", title: "Passing three", severity: "low", remediation: "", status: "pass", value: { type: "boolean", enabled: true }, scored: true },
+      ],
+    });
+    renderPage();
+    fireEvent.change(screen.getByPlaceholderText("e.g. octocat"), { target: { value: "acme" } });
+    const scanButton = screen.getByRole("button", { name: /run scan/i });
+    await waitFor(() => expect(scanButton).not.toBeDisabled());
+    fireEvent.click(scanButton);
+
+    const open = await screen.findByText("Open medium");
+    const waived = await screen.findByText("Waived high");
+    // 4 scored checks with 1 failing: 100 - ceil(100 / 4) = 75, so passing it is worth 25.
+    expect(screen.getByText("+25 points")).toBeInTheDocument();
+    // The waived card cannot move the score, so the count that can comes first even at a lower severity.
+    expect(open.compareDocumentPosition(waived) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(await screen.findByText(/Fix 1 check to reach the target\./)).toBeInTheDocument();
+  });
+
   it("does not read the target for an org the caller is not in", async () => {
     orgsMineMock.mockResolvedValue([]);
     analyticsOverviewMock.mockResolvedValue({ owner: "acme", score: 72, total_checks: 0, failed_checks: 0, repo_count: 0, checks: [] });

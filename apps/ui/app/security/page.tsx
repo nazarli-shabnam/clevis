@@ -9,6 +9,7 @@ import { PageHeader } from "@/components/page-header"
 import { ScanChangesCard, scanChangesKey } from "@/components/scan-changes-card"
 import { scoreChangeFrom, scoreChangeText, type ScoreChange } from "@/lib/score-change"
 import { scoreWithoutWaivers } from "@/lib/score-waivers"
+import { checkPointGain, checksToReachTarget } from "@/lib/score-gain"
 import { ScanExplorer } from "@/components/scan-explorer"
 import { EmptyStateNoAccount } from "@/components/empty-state"
 import { CheckCard } from "@/components/check-card"
@@ -106,8 +107,14 @@ const SEVERITY_ORDER: Record<string, number> = { high: 0, medium: 1, low: 2 }
 const STATUS_ORDER: Record<CheckResult["status"], number> = { fail: 0, error: 1, pass: 2, not_applicable: 3 }
 
 function sortChecks(checks: CheckResult[]): CheckResult[] {
+  // Fixing any counted failing check is worth the same points, so this mainly lifts the ones that would move
+  // the score above the waived and unscored ones, which show no points at all (#2381).
+  const gain = new Map(checks.map((c) => [c.id, checkPointGain(c, checks)]))
   return [...checks].sort((a, b) => {
     if (a.status !== b.status) return STATUS_ORDER[a.status] - STATUS_ORDER[b.status]
+    const gainA = gain.get(a.id) ?? -1
+    const gainB = gain.get(b.id) ?? -1
+    if (gainA !== gainB) return gainB - gainA
     // Within same status: high → medium → low
     return (SEVERITY_ORDER[a.severity] ?? 9) - (SEVERITY_ORDER[b.severity] ?? 9)
   })
@@ -734,7 +741,11 @@ export default function SecurityPage() {
             {shown && memberships.some((m) => m.org_login.toLowerCase() === shown.owner.toLowerCase()) && (
               <div className="px-4 pt-3">
                 {shown.owner.toLowerCase() === lookupOwner.toLowerCase() && (
-                  <TargetScoreBanner score={shown.score} target={target} />
+                  <TargetScoreBanner
+                    score={shown.score}
+                    target={target}
+                    fixesNeeded={target === undefined ? null : checksToReachTarget(shown.checks, target)}
+                  />
                 )}
                 {shown.owner.toLowerCase() === lookupOwner.toLowerCase() && (
                   <StaleScanBanner
@@ -873,6 +884,7 @@ export default function SecurityPage() {
                   <CheckCard
                     key={c.id}
                     check={c}
+                    points={checkPointGain(c, shown?.checks ?? [])}
                     owner={isOrgMemberOnly(memberships, shownOwner) ? undefined : shownOwner}
                     // Waivers are an org-admin action on a connected Clevis org (the API 403/404s otherwise).
                     waiveOrg={

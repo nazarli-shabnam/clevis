@@ -95,6 +95,17 @@ describe("TargetScoreBanner", () => {
     expect(screen.getByRole("status")).toHaveTextContent("1 point below")
   })
 
+  it("says how many failing checks to fix to reach the target (#2381)", () => {
+    render(<TargetScoreBanner score={72} target={85} fixesNeeded={2} />)
+    expect(screen.getByRole("status")).toHaveTextContent("Fix 2 checks to reach the target.")
+    cleanup()
+    render(<TargetScoreBanner score={84} target={85} fixesNeeded={1} />)
+    expect(screen.getByRole("status")).toHaveTextContent("Fix 1 check to reach the target.")
+    cleanup()
+    render(<TargetScoreBanner score={72} target={85} fixesNeeded={null} />)
+    expect(screen.getByRole("status")).not.toHaveTextContent("to reach the target")
+  })
+
   it("shows nothing without a target or score, or once the target is met", () => {
     for (const [score, target] of [[72, undefined], [null, 85], [85, 85], [99, 85]] as const) {
       const { container } = render(<TargetScoreBanner score={score} target={target} />)
