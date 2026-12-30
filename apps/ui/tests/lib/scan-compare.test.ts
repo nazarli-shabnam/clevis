@@ -54,6 +54,13 @@ describe("diffScans", () => {
     expect(diff.changed).toEqual([{ check: newer[2], before: "1/5", after: "2/5" }])
   })
 
+  it("counts only fail -> pass as fixed, as the server rule does", () => {
+    const older = [check("a", "fail"), check("b", "fail"), check("c", "error")]
+    const newer = [check("a", "pass"), check("b", "not_applicable"), check("c", "pass")]
+
+    expect(diffScans(older, newer).fixed.map((c) => c.id)).toEqual(["a"])
+  })
+
   it("reports nothing when two scans match", () => {
     const scan = [check("a", "fail"), check("b", "pass")]
     expect(diffScans(scan, scan)).toEqual({ newlyFailing: [], fixed: [], changed: [] })

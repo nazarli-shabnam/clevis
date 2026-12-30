@@ -48,7 +48,9 @@ export function scanCounts(checks: readonly StoredCheck[]): ScanCounts {
 export interface ScanDiff {
   /** Failing in the newer scan but not in the older one (including checks the older scan did not have). */
   newlyFailing: StoredCheck[]
-  /** Failing in the older scan, present and no longer failing in the newer one. */
+  /** Failing in the older scan and passing in the newer one. A failure that became not_applicable, or an
+   * error that became a pass, is not a fix: `scan_service.classify_check_change` counts only fail -> pass, and
+   * the two views of the same scan must agree (#2071). */
   fixed: StoredCheck[]
   /** Failing in both, with a different value (e.g. more repositories affected). */
   changed: { check: StoredCheck; before: string; after: string }[]
@@ -63,7 +65,7 @@ export function diffScans(older: readonly StoredCheck[], newer: readonly StoredC
   for (const [id, now] of after) {
     const was = before.get(id)
     if (isFailing(now) && (!was || !isFailing(was))) diff.newlyFailing.push(now)
-    else if (!isFailing(now) && was && isFailing(was)) diff.fixed.push(now)
+    else if (was?.status === "fail" && now.status === "pass") diff.fixed.push(now)
     else if (isFailing(now) && was && isFailing(was)) {
       const [a, b] = [checkValueSummary(was.value), checkValueSummary(now.value)]
       // The summary can match while the affected repos moved (2/5 on repo-a vs repo-b): compare them too.
