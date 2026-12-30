@@ -31,6 +31,10 @@ export function MfaCard() {
     setPassword("")
     setCode("")
     queryClient.invalidateQueries({ queryKey: KEY })
+    // Turning it on ends every other session and turning it off changes what they are worth, so the
+    // lists beside this card refetch instead of showing sessions the server has already ended.
+    queryClient.invalidateQueries({ queryKey: ["auth.sessions"] })
+    queryClient.invalidateQueries({ queryKey: ["auth.activity"] })
     // The GitHub link form asks for a code only when the cached profile says two-factor is on.
     queryClient.invalidateQueries({ queryKey: ME_QUERY_KEY })
   }
