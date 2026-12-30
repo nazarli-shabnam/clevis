@@ -135,6 +135,14 @@ def _recreate_group(client: redis.Redis) -> None:
         time.sleep(5)
 
 
+def _is_ref_only_push(payload: dict) -> bool:
+    """A push that only creates or deletes a branch or tag (delete-on-merge, say), so nobody pushed commits.
+    GitHub sends a separate `create` event for a new branch or tag, which is recorded (#1387, #2144)."""
+    if payload.get("deleted") is True or (payload.get("ref") or "").startswith("refs/tags/"):
+        return True
+    return payload.get("created") is True and not payload.get("commits")
+
+
 def _summarize(event_type: str, payload: dict) -> str:
     """Per-event-type summary text from the raw webhook body."""
     if event_type == "push":
@@ -658,11 +666,11 @@ def _process_entry(
         return
 
     if (event_type == "release" and payload.get("action") != "published") or (
-        event_type == "push" and payload.get("deleted") is True
+        event_type == "push" and _is_ref_only_push(payload)
     ):
         # GitHub sends created/published/released/edited/deleted separately, so one publish arrives as
-        # several deliveries; only "published" is recorded so a release is counted once. A push that deletes
-        # a branch or tag (e.g. delete-on-merge) carries no commits and is not a push, so it is not recorded.
+        # several deliveries; only "published" is recorded so a release is counted once. A push that only
+        # creates or deletes a ref is not recorded either, see _is_ref_only_push.
         with pg_conn.cursor() as cur:
             cur.execute("UPDATE webhook_deliveries SET status = 'processed' WHERE id = %s", (delivery_row_id,))
         pg_conn.commit()

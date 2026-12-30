@@ -237,13 +237,24 @@ def test_release_actions_other_than_published_are_acked_without_an_event(pg_conn
         assert cur.fetchone()[0] == "processed"
 
 
-@pytest.mark.parametrize("deleted, expected_rows", [(True, 0), (False, 1)])
-def test_a_branch_deleting_push_is_acked_without_an_event(pg_conn, tenant_id, deleted, expected_rows):
+@pytest.mark.parametrize(
+    "push, expected_rows",
+    [
+        ({"ref": "refs/heads/feature", "deleted": True, "commits": []}, 0),
+        ({"ref": "refs/tags/v1.2.0", "created": True, "commits": []}, 0),
+        ({"ref": "refs/tags/v1.2.0", "forced": True, "commits": [{}]}, 0),  # a moved tag
+        ({"ref": "refs/heads/feature", "created": True, "commits": []}, 0),
+        ({"ref": "refs/heads/feature", "created": True, "commits": [{}]}, 1),
+        ({"ref": "refs/heads/feature", "forced": True, "commits": []}, 1),
+        ({"ref": "refs/heads/feature", "deleted": False, "commits": []}, 1),
+    ],
+)
+def test_a_push_that_only_creates_or_deletes_a_ref_is_acked_without_an_event(pg_conn, tenant_id, push, expected_rows):
     conn, state = pg_conn
-    repo = f"acme/del-{uuid.uuid4().hex[:8]}"  # unique per run: rows persist
-    delivery_id = f"d-push-deleted-{repo}"
+    repo = f"acme/ref-{uuid.uuid4().hex[:8]}"  # unique per run: rows persist
+    delivery_id = f"d-push-ref-{repo}"
     payload = {
-        "ref": "refs/heads/feature", "deleted": deleted, "commits": [],
+        **push,
         "repository": {"full_name": repo}, "sender": {"login": "octocat", "avatar_url": ""},
     }
     row_id = _make_delivery(conn, state, tenant_id=tenant_id, delivery_id=delivery_id, event_type="push", payload=payload)
