@@ -134,14 +134,20 @@ def _org_lines(db: Session) -> list[str]:
         if newest:
             scan_age.append(f'clevis_last_scan_age_seconds{{org="{label}"}} {max(0.0, now - float(newest)):.0f}')
         count = db.execute(
-            text("SELECT count(*) FROM notification_destinations WHERE last_status = 'failed' AND tenant_id = :t"), {"t": tenant_id}
+            text(
+                "SELECT count(*) FROM notification_destinations "
+                # 'paused' is a failure outcome too: after 10 failed sends the destination is switched off
+                # and marked paused, and it must stay visible until someone re-enables it (#2523).
+                "WHERE last_status IN ('failed', 'paused') AND tenant_id = :t"
+            ),
+            {"t": tenant_id},
         ).scalar()
         failing.append(f'clevis_destination_failures{{org="{label}"}} {int(count or 0)}')
     return [
         "# HELP clevis_last_scan_age_seconds Seconds since the org's newest stored scan (absent for an org never scanned).",
         "# TYPE clevis_last_scan_age_seconds gauge",
         *scan_age,
-        "# HELP clevis_destination_failures Notification destinations whose last send failed, per org.",
+        "# HELP clevis_destination_failures Notification destinations whose last send failed, or that were paused after repeated failures, per org.",
         "# TYPE clevis_destination_failures gauge",
         *failing,
     ]

@@ -167,6 +167,23 @@ def test_per_org_scan_age_and_failing_destinations(http, token, db):
     assert _value(body, 'clevis_destination_failures{org="never-org"}') == 0
 
 
+def test_a_paused_destination_still_counts_as_failing(http, token, db):
+    # pause_if_failing switches a repeatedly failing destination off and marks it 'paused'. Counting only
+    # 'failed' made the alert resolve exactly when the destination stopped delivering (#2523).
+    org = org_repo.get_or_create(db, github_login="paused-org")
+    db.add(NotificationDestination(
+        tenant_id=org.tenant_id, kind="generic", name="paused", events=[], encrypted_url="x",
+        enabled=False, last_status="paused",
+    ))
+    db.add(NotificationDestination(
+        tenant_id=org.tenant_id, kind="generic", name="back", events=[], encrypted_url="x", last_status="ok",
+    ))
+    db.commit()
+
+    body = _metrics(http, token, _fake_redis()).text
+    assert _value(body, 'clevis_destination_failures{org="paused-org"}') == 1
+
+
 def test_loop_query_failure_preserves_other_metrics(http, token, db):
     from sqlalchemy import text
 
