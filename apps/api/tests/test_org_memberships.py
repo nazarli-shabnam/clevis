@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from src.core.auth import UserOut, require_auth
 from src.core.db import AuditLog, Membership, User, get_db, set_session_tenant, set_session_user
-from src.repositories import org_membership_repo, org_repo
+from src.repositories import installation_repo, org_membership_repo, org_repo
 from src.routers.org_memberships import router
 
 
@@ -97,8 +97,10 @@ def test_an_admin_removes_an_invite_member_and_it_is_audited(db, org, admin, con
     assert len(_audit(db, "membership.remove")) == 1
 
 
-def test_token_connected_members_can_be_managed_only_without_an_app_installation(db, org, admin):
+def test_linked_token_members_can_be_managed_only_without_an_app_installation(db, org, admin):
     other = _user(db, "pat@example.com")
+    db.get(User, other.id).github_user_id = 123
+    db.commit()
     org_membership_repo.get_or_create(db, org_id=org.id, user_id=other.id, role="admin", source="pat")
     http = _client(db, admin)
     path = f"/orgs/acme/members/{other.id}"
@@ -108,12 +110,49 @@ def test_token_connected_members_can_be_managed_only_without_an_app_installation
         assert {m["email"]: m["editable"] for m in http.get("/orgs/acme/members").json()}["pat@example.com"] is True
 
     with patch("src.routers.org_memberships.installation_repo.get_for_org", return_value=MagicMock(installation_id=7)):
+        assert {m["email"]: m["editable"] for m in http.get("/orgs/acme/members").json()}["pat@example.com"] is False
         assert http.put(path, json={"role": "member"}).status_code == 409
         assert http.delete(path).status_code == 409
     assert {m["email"]: m["editable"] for m in http.get("/orgs/acme/members").json()}["pat@example.com"] is True
     assert http.put(path, json={"role": "member"}).status_code == 200
     assert http.delete(path).status_code == 204
     assert _role(db, org, other) is None
+
+
+def test_app_install_keeps_unlinked_token_members_manageable_by_an_admin(db, org, admin):
+    other = _user(db, "unlinked@example.com", github_login="old-login")
+    org_membership_repo.get_or_create(db, org_id=org.id, user_id=other.id, role="member", source="pat")
+    installation_repo.upsert(
+        db, org_id=org.id, account_login="acme", account_type="Organization", auth_mode="app", installation_id=7,
+    )
+    assert _client(db, other).delete("/orgs/acme/members/me").status_code == 409
+    http = _client(db, admin)
+    path = f"/orgs/acme/members/{other.id}"
+    members = {m["user_id"]: m for m in http.get("/orgs/acme/members").json()}
+    assert members[other.id]["editable"] is True
+    assert members[admin.id]["editable"] is False
+
+    updated = http.put(path, json={"role": "admin"})
+    assert updated.status_code == 200 and updated.json()["editable"] is True
+    assert _role(db, org, other) == "admin"
+    assert http.delete(path).status_code == 204
+    assert _role(db, org, other) is None
+    for action in ("membership.update", "membership.remove"):
+        (entry,) = _audit(db, action)
+        assert entry.actor == admin.email and '"source": "pat"' in entry.payload
+
+
+def test_unlinked_token_member_with_app_still_has_last_admin_protection(db, org):
+    only = _user(db, "last@example.com")
+    org_membership_repo.get_or_create(db, org_id=org.id, user_id=only.id, role="admin", source="pat")
+    installation_repo.upsert(
+        db, org_id=org.id, account_login="acme", account_type="Organization", auth_mode="app", installation_id=7,
+    )
+    http = _client(db, only)
+    path = f"/orgs/acme/members/{only.id}"
+    for response in (http.put(path, json={"role": "member"}), http.delete(path)):
+        assert response.status_code == 409 and "at least one admin" in response.json()["detail"]
+    assert _role(db, org, only) == "admin"
 
 
 def test_github_sourced_members_cannot_be_changed_or_removed(db, org, admin):
@@ -185,7 +224,12 @@ def test_unknown_user_is_404_and_an_invalid_role_is_422(db, org, admin, contract
     assert http.put(f"/orgs/acme/members/{contractor.id}", json={"role": "owner"}).status_code == 422
 
 
-def test_a_membership_in_another_org_is_not_reachable_through_this_one(db, org, admin):
+@pytest.mark.parametrize("app_installed", [False, True])
+def test_a_membership_in_another_org_is_not_reachable_through_this_one(db, org, admin, app_installed):
+    if app_installed:
+        installation_repo.upsert(
+            db, org_id=org.id, account_login="acme", account_type="Organization", auth_mode="app", installation_id=7,
+        )
     other_org = org_repo.get_or_create(db, github_login="other-org")
     stranger = _user(db, "stranger@example.com")
     org_membership_repo.get_or_create(db, org_id=other_org.id, user_id=stranger.id, role="member", source="invite")

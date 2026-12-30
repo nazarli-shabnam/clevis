@@ -105,8 +105,8 @@ export function ClevisMembersCard({ orgLogin }: { orgLogin: string }) {
         </p>
       )}
       <p className="px-4 pt-3 text-xs text-muted-foreground">
-        Everyone with access to {orgLogin} in Clevis. Members managed by GitHub follow their GitHub organization role;
-        invited members (and, without an App installation, token-connected ones) can be changed or removed here. An organization always keeps at least one admin.
+        You can change roles or remove invited members here. For token-connected members, GitHub manages access only
+        when {orgLogin} has the App installed and the member has a linked GitHub account. An organization always keeps at least one admin.
       </p>
       {query.isLoading ? (
         <div className="px-4 py-4 flex items-center gap-2 text-sm text-muted-foreground">
