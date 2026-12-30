@@ -77,7 +77,8 @@ def test_the_list_filters_by_unverified_disabled_and_admin(client, db, admin, vi
     db.query(User).filter(User.email == "checked@example.com").update({"email_verified": True})
     db.commit()
 
-    assert [u["email"] for u in _users(client, admin, state="unverified")] == ["squat@example.com"]
+    # A disabled account is still unverified: registration never verified it, and disabling does not either.
+    assert sorted(u["email"] for u in _users(client, admin, state="unverified")) == ["off@example.com", "squat@example.com"]
     assert [u["email"] for u in _users(client, admin, state="disabled")] == ["off@example.com"]
     assert [u["email"] for u in _users(client, admin, state="admin")] == ["root@example.com"]
     assert len(_users(client, admin)) == 4  # unfiltered still lists every state

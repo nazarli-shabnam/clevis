@@ -22,6 +22,9 @@ describe("api.adminUsers (#1510)", () => {
     const m2 = stubFetch();
     await api.adminUsers.list("");
     expect(call(m2).url).toBe("/auth/admin/users?limit=50");
+    const m3 = stubFetch();
+    await api.adminUsers.list("", undefined, "unverified");
+    expect(call(m3).url).toBe("/auth/admin/users?limit=50&state=unverified");
   });
 
   it.each([
