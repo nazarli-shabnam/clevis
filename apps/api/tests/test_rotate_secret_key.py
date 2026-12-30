@@ -130,10 +130,12 @@ def test_a_value_no_configured_key_opens_is_reported_and_left_alone(cli, stored,
     assert "cannot decrypt saved_tokens" in capsys.readouterr().err
 
 
-def test_it_refuses_to_run_without_a_retired_key(cli, monkeypatch, capsys):
+def test_report_without_a_retired_key_and_nothing_stored_succeeds(cli, monkeypatch, capsys):
+    # Report-only is the "what is still under the retired key?" check; with nothing stored there is nothing to find.
+    # (`--apply` still refuses: see test_apply_without_previous_keys_still_refuses.)
     monkeypatch.delenv("JOB_SECRET_KEY_PREVIOUS")
-    assert cli() == 1
-    assert "JOB_SECRET_KEY_PREVIOUS is empty" in capsys.readouterr().err
+    assert cli() == 0
+    assert "unreadable: 0" in capsys.readouterr().out
 
 
 def test_an_unknown_argument_is_a_usage_error(cli, capsys):
