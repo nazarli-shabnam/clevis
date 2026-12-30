@@ -32,7 +32,7 @@ from sqlalchemy.orm import Session
 from src.core._crypto import decrypt_job_token
 from src.core.config import settings
 from src.core.db import NotificationDestination
-from src.services import email
+from src.services import email, github_paths
 from src.repositories import audit_repo, notification_repo
 
 logger = logging.getLogger(__name__)
@@ -666,6 +666,28 @@ def notify_waiver_expiring(
     )
 
 
+def _review_links(org_login: str, alerts: list[dict]) -> str:
+    """The "Review: ..." tail of the alert message, pointing only at pages that list the alerts it names: the feed
+    holds critical Dependabot and code scanning alerts, the burn-down adds the high ones, and secret scanning
+    alerts are listed on GitHub only."""
+    parts: list[str] = []
+    others = [a for a in alerts if a["kind"] != "secret_scanning"]
+    if others and all(a["severity"] == "critical" for a in others):
+        parts.append(notifications_url(org_login, kind="critical_alert", unread=True))
+    elif others and settings.cors_origins:
+        parts.append(f"{settings.cors_origins[0]}/security/burndown?org={quote(org_login, safe='')}&kind=all")
+    secret_repos = {a["repo"] for a in alerts if a["kind"] == "secret_scanning"}
+    if secret_repos:
+        path = (
+            f"{quote(next(iter(secret_repos)))}/security/secret-scanning"
+            if len(secret_repos) == 1
+            else f"orgs/{quote(org_login, safe='')}/security/alerts/secret-scanning"
+        )
+        parts.append(f"{github_paths.web_base(settings.github_api_base)}/{path}")
+    parts = [p for p in parts if p]
+    return f" Review: {' and '.join(parts)}" if parts else ""
+
+
 def notify_waiver_requested(db: Session, tenant_id: int, org_login: str, request: dict, *, title: str, actor: str) -> None:
     """A member asked for a waiver. ``request`` is its audit payload (id, check, repos, reason, requester, expiry)."""
     url = (
@@ -704,10 +726,9 @@ def notify_new_critical_alerts(
     def render(alerts: list[dict], safe) -> str:
         shown = "; ".join(f"{safe(a['repo'])} ({safe(a['kind'].replace('_', ' '))} #{int(a['number'])})" for a in alerts[:5])
         more = f" and {len(alerts) - 5} more" if len(alerts) > 5 else ""
-        link = notifications_url(org_login, kind="critical_alert", unread=True)
         return (
             f"Clevis: {len(alerts)} new critical/high security alert{'s' if len(alerts) != 1 else ''} in {org_login}: {shown}{more}."
-            + (f" Review: {link}" if link else "")
+            + _review_links(org_login, alerts)
         )
 
     def build(alerts: list[dict]) -> tuple[str, str, dict]:
