@@ -965,8 +965,11 @@ def test_run_rate_limited_403_reports_the_reset_instead_of_the_hint(db, acme):
         request=httpx.Request("GET", "https://api.github.com"),
         response=httpx.Response(403, headers={"Retry-After": "60"}),
     )
-    with patch("src.routers.dependabot_triage.GitHubClient") as mock:
-        mock.return_value.request_paginated.side_effect = err
+    # The triage itself is mocked: an unconfigured repository short-circuits before any GitHub call, so the
+    # router's classification of the error is what this test is about.
+    with patch("src.routers.dependabot_triage.GitHubClient"), patch(
+        "src.routers.dependabot_triage.dependabot_triage.triage", side_effect=err
+    ):
         resp = client.post("/orgs/acme/dependabot-triage", json={"token": "ghp_x", "repos": ["acme/api"]})
 
     assert resp.status_code == 200
