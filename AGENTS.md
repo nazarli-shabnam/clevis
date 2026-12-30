@@ -279,6 +279,13 @@ A bug fix doesn't need surrounding cleanup. Don't touch files outside what was a
 
 Never bypass a failing hook with `--no-verify`, `HUSKY=0`, or by editing/deleting files under `.husky/` — fix the underlying failure (usually a missing dependency or a real lint/type/test error) instead.
 
+## Before opening a pull request
+
+Both rules apply to every pull request, whether an AI agent or a human opens it.
+
+1. **Run `/code-review` on the branch's diff before creating the PR.** Fix what it finds, or list each unfixed finding in the PR description with the reason. If your tool has no `/code-review` command, review the diff another way and say in the description that `/code-review` was not run.
+2. **Be absolutely honest in the PR description about how the functionality was tested.** State what you actually ran or clicked through and what happened, including failures. State just as plainly what you did **not** test and why. Never describe a test as run or passing if it was not, and don't present typecheck, lint, build or unit tests as proof that the feature works end to end if you never exercised it.
+
 ## AI Attribution Policy
 
 - All AI-authored commits use a `Co-Authored-By: <Agent Name> <noreply@...>` trailer, regardless of which tool made the commit.
