@@ -16,7 +16,7 @@ import type { WaiverRequest } from "@/lib/api/types"
  * Renders nothing while there is none waiting. */
 export function WaiverRequestsCard({
   orgLogin,
-  isAdmin = true,
+  isAdmin = false,
 }: {
   orgLogin: string
   isAdmin?: boolean
@@ -60,7 +60,7 @@ export function WaiverRequestsCard({
       </div>
     )
   }
-  if (pending.length === 0) return null
+  if (pending.length === 0 && !withdraw.error && !decide.error) return null
 
   return (
     <div className="card mb-4">

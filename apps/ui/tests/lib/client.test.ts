@@ -1602,6 +1602,11 @@ describe("waivers, notification preferences and evidence endpoints", () => {
     const denyBare = stub({ id: 3 })
     await api.waiverRequests.deny("acme", 3);
     expect(JSON.parse(String(denyBare()[1].body))).toEqual({ note: null });
+
+    const withdraw = stub(undefined, 204);
+    await api.waiverRequests.withdraw("acme", 3);
+    expect(withdraw()[0]).toMatch(/\/orgs\/acme\/waiver-requests\/3$/);
+    expect(withdraw()[1].method).toBe("DELETE");
   });
 
   it("notification destinations use the org-scoped routes", async () => {

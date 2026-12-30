@@ -92,6 +92,7 @@ export default function OrgSettingsPage() {
           <CircleNotch className="size-3.5 animate-spin" /> Checking your access…
         </div>
       ) : notAdmin ? (
+        <>
         <div className="card px-4 py-4">
           <span className="section-title">Organization settings</span>
           <p className="text-xs text-muted-foreground mt-1">
@@ -100,6 +101,12 @@ export default function OrgSettingsPage() {
               : `Changing ${orgLogin}'s settings needs an admin membership, and you don't have one for this organization.`}
           </p>
         </div>
+        {role === "member" && (
+            <div className="mt-4">
+              <WaiverRequestsCard orgLogin={orgLogin} isAdmin={false} />
+            </div>
+          )}
+        </>
       ) : (
         <>
           <SectionNav sections={SECTIONS} />
@@ -130,7 +137,7 @@ export default function OrgSettingsPage() {
             <AutomationSchedulesCard orgLogin={orgLogin} />
           </Section>
           <Section id="waivers" summary={summaries.waivers} label="Waivers">
-            <WaiverRequestsCard orgLogin={orgLogin} />
+            <WaiverRequestsCard orgLogin={orgLogin} isAdmin />
             <WaiversCard orgLogin={orgLogin} />
           </Section>
           <Section id="health" summary={summaries.health} label="Health and evidence">

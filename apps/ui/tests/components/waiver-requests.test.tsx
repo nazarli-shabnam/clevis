@@ -87,7 +87,7 @@ describe("WaiverRequestsCard", () => {
   it("lists pending requests and approves one", async () => {
     listMock.mockResolvedValue([request()])
     approveMock.mockResolvedValue(request({ status: "approved" }))
-    wrap(<WaiverRequestsCard orgLogin="acme" />)
+    wrap(<WaiverRequestsCard orgLogin="acme" isAdmin />)
 
     await screen.findByText(/dev@e.com asked to waive/)
     expect(screen.getByText("1 waiting")).toBeInTheDocument()
@@ -99,7 +99,7 @@ describe("WaiverRequestsCard", () => {
   it("denies a request", async () => {
     listMock.mockResolvedValue([request()])
     denyMock.mockResolvedValue(request({ status: "denied" }))
-    wrap(<WaiverRequestsCard orgLogin="acme" />)
+    wrap(<WaiverRequestsCard orgLogin="acme" isAdmin />)
 
     fireEvent.click(await screen.findByRole("button", { name: /Deny the request to waive/ }))
 
@@ -123,14 +123,15 @@ describe("WaiverRequestsCard", () => {
     expect(await screen.findByText("whole organization")).toBeInTheDocument()
   })
 
-  it("shows the server's error when a decision fails", async () => {
-    listMock.mockResolvedValue([request()])
-    approveMock.mockRejectedValue(new Error("This request was already denied"))
-    wrap(<WaiverRequestsCard orgLogin="acme" />)
+  it("shows the server's error when withdrawing fails, even if the queue is empty afterward", async () => {
+    listMock.mockResolvedValueOnce([request({ id: 10, status: "pending", requested_by_user_id: 1 })])
+    listMock.mockResolvedValueOnce([])
+    withdrawMock.mockRejectedValue(new Error("This request was already approved"))
+    wrap(<WaiverRequestsCard orgLogin="acme" isAdmin />)
 
-    fireEvent.click(await screen.findByRole("button", { name: /Approve the request to waive/ }))
+    fireEvent.click(await screen.findByRole("button", { name: /Withdraw/i }))
 
-    await screen.findByText(/already denied/)
+    await screen.findByText(/already approved/)
   })
 })
 

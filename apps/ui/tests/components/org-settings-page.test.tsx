@@ -23,6 +23,7 @@ vi.mock("@/components/scheduled-scans-card", () => ({ ScheduledScansCard: card("
 vi.mock("@/components/digest-card", () => ({ DigestCard: card("digest") }));
 vi.mock("@/components/automation-schedules-card", () => ({ AutomationSchedulesCard: card("automation") }));
 vi.mock("@/components/waivers-card", () => ({ WaiversCard: card("waivers") }));
+vi.mock("@/components/waiver-requests-card", () => ({ WaiverRequestsCard: ({ isAdmin }: { isAdmin?: boolean }) => <div data-testid="waiver-requests" data-is-admin={String(Boolean(isAdmin))} /> }));
 vi.mock("@/components/clevis-members-card", () => ({ ClevisMembersCard: card("clevis-access") }));
 vi.mock("@/components/ingestion-health-card", () => ({ IngestionHealthCard: card("ingestion") }));
 vi.mock("@/components/evidence-export-card", () => ({ EvidenceExportCard: card("evidence") }));
@@ -116,11 +117,13 @@ describe("org Settings page (#1130)", () => {
     for (const cmd of orgEntries) expect(document.getElementById(String(cmd.href).split("#")[1]), String(cmd.href)).not.toBeNull();
   });
 
-  it("explains to a plain member that settings are admin-only, mounting no card", async () => {
+  it("explains to a plain member that settings are admin-only and shows their waiver requests without admin actions", async () => {
     role = "member";
     renderWith(<OrgSettingsPage />);
 
-    expect(await screen.findByText(/limited to organization admins/)).toBeInTheDocument();
+    expect(await screen.findByText(/limited to organization admins/i)).toBeInTheDocument();
+    expect(screen.getByTestId("waiver-requests")).toHaveAttribute("data-is-admin", "false");
+    expect(screen.queryByTestId("waivers")).not.toBeInTheDocument();
     expect(screen.queryByTestId("hygiene")).not.toBeInTheDocument();
   });
 });
