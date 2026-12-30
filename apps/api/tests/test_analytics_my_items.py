@@ -394,7 +394,8 @@ def test_my_reviews_asks_github_for_oldest_first_and_maps_created_at(http):
     assert resp.json()["items"][0]["created_at"].startswith("2026-06-01")
 
 
-def test_my_prs_keeps_githubs_default_sort(http):
+@pytest.mark.parametrize("endpoint", ["my-prs", "my-issues"])
+def test_my_prs_and_my_issues_order_by_latest_update(http, endpoint):
     seen = {}
 
     def _request_side_effect(method, path, params=None):
@@ -410,9 +411,10 @@ def test_my_prs_keeps_githubs_default_sort(http):
         patch("src.routers.analytics.GitHubClient") as mock_client,
     ):
         mock_client.return_value.request.side_effect = _request_side_effect
-        http.get("/me/github/my-prs?owner=acme")
+        resp = http.get(f"/me/github/{endpoint}?owner=acme&page=2")
 
-    assert "sort" not in seen
+    assert resp.status_code == 200
+    assert (seen["sort"], seen["order"]) == ("updated", "desc")
 
 
 @pytest.mark.parametrize("path", ["/me/github/my-prs", "/me/github/my-reviews", "/me/github/my-issues"])
