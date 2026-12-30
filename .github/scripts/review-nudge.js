@@ -1,36 +1,43 @@
 // Tell the author which review threads are still open, and the owner when a PR is ready (.github/workflows/review-nudge.yml).
 
-const BOT = "github-actions"; // GraphQL logins carry no "[bot]"
-const RABBIT = "coderabbitai";
+const BOT = "github-actions[bot]";
+const RABBIT = "coderabbitai[bot]";
 const MARKER = "<!-- review-nudge";
 const LISTED = 20;
 const LABEL = "ready for review";
 // CodeRabbit rewrites its summary comment; these states mean the current code has not been reviewed.
 const NOT_REVIEWED = /(rate limited|review in progress|skip review) by coderabbit\.ai/;
 
+const THREADS = `pageInfo { hasNextPage endCursor }
+  nodes { id isResolved path comments(first: 1) { nodes { url author { login } } } }`;
+
 const QUERY = `query($owner: String!, $repo: String!, $after: String) {
   repository(owner: $owner, name: $repo) {
     pullRequests(states: OPEN, first: 20, after: $after) {
       pageInfo { hasNextPage endCursor }
       nodes {
-        number isDraft mergeable headRefOid
+        id number isDraft mergeable headRefOid
         author { login __typename }
         labels(first: 50) { nodes { name } }
-        reviewThreads(first: 100) {
-          pageInfo { hasNextPage }
-          nodes { id isResolved path comments(first: 1) { nodes { url author { login } } } }
-        }
-        opening: comments(first: 30) { nodes { body author { login } } }
-        latest: comments(last: 100) { nodes { databaseId body author { login } } }
+        reviewThreads(first: 100) { ${THREADS} }
         commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
       }
     }
   }
 }`;
 
-const said = (pr) => pr.latest.nodes.filter((c) => c.author?.login === BOT && c.body.includes(MARKER));
+const MORE_THREADS = `query($id: ID!, $after: String) {
+  node(id: $id) { ... on PullRequest { reviewThreads(first: 100, after: $after) { ${THREADS} } } }
+}`;
 
-function threadsMessage(login, open) {
+// Ours, oldest first (the order the API lists them in).
+const said = (pr) => pr.comments.filter((c) => c.user.login === BOT && c.body.includes(MARKER));
+
+// Every thread and commit we have announced; each new comment carries them all, as the old one is deleted.
+const seen = (pr) => new Set(said(pr).flatMap((c) => /:seen (\S+)/.exec(c.body)?.[1].split(",") || []));
+const marker = (pr, added) => `${MARKER}:seen ${[...new Set([...seen(pr), ...added])].join(",")} -->`;
+
+function threadsMessage(login, open, footer) {
   const lines = open.slice(0, LISTED).map((t) => {
     const first = t.comments.nodes[0];
     return `- [\`${t.path}\`](${first?.url}) from ${first?.author?.login || "a deleted user"}`;
@@ -40,16 +47,16 @@ function threadsMessage(login, open) {
     `@${login}, ${open.length === 1 ? "1 review comment is" : `${open.length} review comments are`} still unresolved:`,
     lines.join("\n"),
     "For each one, either push a fix or reply saying why you are not changing it, then click **Resolve conversation**.",
-    `${MARKER}:threads ${open.map((t) => t.id).join(",")} -->`,
+    footer,
   ].join("\n\n");
 }
 
 function isReady(pr, owner) {
-  if (pr.isDraft || pr.author?.login === owner || pr.mergeable !== "MERGEABLE" || pr.reviewThreads.pageInfo.hasNextPage) return false;
+  if (pr.isDraft || pr.author?.login === owner || pr.mergeable !== "MERGEABLE") return false;
   if (pr.reviewThreads.nodes.some((t) => !t.isResolved)) return false;
   if (pr.commits.nodes[0]?.commit.statusCheckRollup?.state !== "SUCCESS") return false;
   // A rate limited PR still has a green CodeRabbit check, so read its summary comment.
-  const summary = pr.opening.nodes.find((c) => c.author?.login === RABBIT && c.body.includes("summarize by coderabbit.ai"));
+  const summary = pr.comments.find((c) => c.user.login === RABBIT && c.body.includes("summarize by coderabbit.ai"));
   return Boolean(summary) && !NOT_REVIEWED.test(summary.body);
 }
 
@@ -59,15 +66,28 @@ function plan(pr, owner) {
   const author = pr.author?.login;
   if (open.length) {
     if (!author || pr.author.__typename === "Bot") return null;
-    const told = new Set(said(pr).flatMap((c) => /:threads (\S+)/.exec(c.body)?.[1].split(",") || []));
+    const told = seen(pr);
     // Only a thread the author has not been told about is worth another notification.
-    return open.some((t) => !told.has(t.id)) ? { kind: "threads", body: threadsMessage(author, open) } : null;
+    if (!open.some((t) => !told.has(t.id))) return null;
+    return { kind: "threads", body: threadsMessage(author, open, marker(pr, open.map((t) => t.id))) };
   }
 
   if (!isReady(pr, owner)) return null;
-  const marker = `${MARKER}:ready ${pr.headRefOid} -->`;
-  if (said(pr).some((c) => c.body.includes(marker))) return null;
-  return { kind: "ready", body: `@${owner}, ready for your review: CI passes and no review comments are unresolved.\n\n${marker}` };
+  if (seen(pr).has(pr.headRefOid)) return null;
+  const body = `@${owner}, ready for your review: CI passes and no review comments are unresolved.`;
+  return { kind: "ready", body: `${body}\n\n${marker(pr, [pr.headRefOid])}` };
+}
+
+// The query returns one page of threads; comments come from REST, which can be paged to the end.
+async function load({ github, owner, repo }, pr) {
+  let { pageInfo, nodes } = pr.reviewThreads;
+  while (pageInfo.hasNextPage) {
+    const next = (await github.graphql(MORE_THREADS, { id: pr.id, after: pageInfo.endCursor })).node.reviewThreads;
+    nodes = nodes.concat(next.nodes);
+    pageInfo = next.pageInfo;
+  }
+  const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: pr.number, per_page: 100 });
+  return { ...pr, reviewThreads: { nodes }, comments: comments.map((c) => ({ ...c, body: c.body || "" })) };
 }
 
 async function run({ github, context, core, dryRun }) {
@@ -76,7 +96,8 @@ async function run({ github, context, core, dryRun }) {
   let count = 0;
   do {
     const page = (await github.graphql(QUERY, { owner, repo, after })).repository.pullRequests;
-    for (const pr of page.nodes) {
+    for (const node of page.nodes) {
+      const pr = await load({ github, owner, repo }, node);
       const next = plan(pr, owner);
       const ready = isReady(pr, owner);
       // UNKNOWN is GitHub still working it out, not a reason to take the label off.
@@ -84,15 +105,15 @@ async function run({ github, context, core, dryRun }) {
       const unlabelled = ready && !pr.labels.nodes.some((l) => l.name === LABEL);
       if (next) count += 1;
       const todo = [next && `post ${next.kind}`, unlabelled && "add label", stale && "remove label"].filter(Boolean);
-      if (!todo.length) continue;
-      core.info(`${dryRun ? "Would " : ""}${todo.join(", ")} on #${pr.number}`);
+      // A delete that failed earlier leaves an extra comment behind.
+      const old = next ? said(pr) : said(pr).slice(0, -1);
+      if (!todo.length && !old.length) continue;
+      core.info(`${dryRun ? "Would " : ""}${todo.join(", ") || "clean up"} on #${pr.number}`);
       if (dryRun) continue;
       try {
         const issue = { owner, repo, issue_number: pr.number };
-        if (next) {
-          await github.rest.issues.createComment({ ...issue, body: next.body });
-          for (const c of said(pr)) await github.rest.issues.deleteComment({ owner, repo, comment_id: c.databaseId });
-        }
+        if (next) await github.rest.issues.createComment({ ...issue, body: next.body });
+        for (const c of old) await github.rest.issues.deleteComment({ owner, repo, comment_id: c.id });
         // After the comment, so the label never shows up before the tag.
         if (unlabelled) await github.rest.issues.addLabels({ ...issue, labels: [LABEL] });
         if (stale) await github.rest.issues.removeLabel({ ...issue, name: LABEL });
