@@ -28,11 +28,16 @@ REMINDER_WINDOW = timedelta(hours=24)
 
 def _email_was_asked_for(db: Session, tenant_id: int, address: str) -> bool:
     """Whether the admin had Clevis email this address (``send_email`` on create, or a later resend) rather than
-    sharing the link themselves. The newest create or resend row for the address is the current invitation's."""
+    sharing the link themselves. The newest create, resend or regenerate row for the address decides: a regenerated
+    link is handed to the admin to share, so it is not emailed."""
     rows = (
         db.query(AuditLog.action, AuditLog.payload)
-        .filter(AuditLog.tenant_id == tenant_id, AuditLog.action.in_(("invitation.create", "invitation.resend")))
+        .filter(
+            AuditLog.tenant_id == tenant_id,
+            AuditLog.action.in_(("invitation.create", "invitation.resend", "invitation.regenerate")),
+        )
         .order_by(AuditLog.id.desc())
+        .yield_per(200)  # audit rows are never purged, and the match is usually among the newest
     )
     for action, raw in rows:
         payload = json.loads(raw)
@@ -69,17 +74,20 @@ def run_invitation_reminder_sweep(db: Session) -> None:
                 .with_for_update(skip_locked=True)
                 .all()
             )
-            reminders = [(i.email, i.token, i.expires_at) for i in due]
+            reminders = [(i.email, i.token, i.expires_at, i.invited_by_user_id) for i in due]
             for invitation in due:
                 invitation.reminder_sent_at = now
             db.commit()  # the markers land first (and release the advisory slot): the emails are best-effort
-            for address, token, expires_at in reminders:
+            for address, token, expires_at, sender_id in reminders:
                 if expires_at <= datetime.now(timezone.utc):
                     continue  # lapsed while the earlier emails were going out
                 try:
                     if invitation_repo.existing_member_note(db, tenant_id, address) is not None:
                         db.rollback()
                         continue  # already a member through another path
+                    if not invitation_repo.sender_still_valid(db, tenant_id, sender_id):
+                        db.rollback()
+                        continue  # the link would be refused
                     if not _email_was_asked_for(db, tenant_id, address):
                         db.rollback()
                         continue  # the admin shares this link privately

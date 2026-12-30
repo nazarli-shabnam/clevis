@@ -35,7 +35,7 @@ class DigestContent:
     # not on the same basis, so no delta is shown (same rule as the score-drop alert).
     scores_comparable: bool = True
     failing_checks: list[str] = field(default_factory=list)
-    # Checks that newly failed / recovered since the previous scan (empty when the two scans are not comparable).
+    # Checks that newly failed / recovered since the baseline scan (empty when the two scans are not comparable).
     newly_failing: list[str] = field(default_factory=list)
     recovered: list[str] = field(default_factory=list)
     push_events_7d: int = 0
@@ -44,6 +44,8 @@ class DigestContent:
     # Open Dependabot alerts past their SLA: how many in all, and the oldest few as display lines.
     sla_breach_total: int = 0
     sla_breaches: list[str] = field(default_factory=list)
+
+    comparison_label: str | None = "the previous scan"
 
     @property
     def score_delta(self) -> int | None:
@@ -57,18 +59,51 @@ class DigestContent:
         return self.latest_score is None
 
 
-def build_digest(db: Session, *, tenant_id: int, org_login: str, period_label: str) -> DigestContent:
+def build_digest(
+    db: Session, *, tenant_id: int, org_login: str, period_label: str,
+    last_sent: datetime | None = None, interval_days: int | None = None,
+) -> DigestContent:
     """Assemble the digest for one org tenant. The caller must have set this tenant's
     RLS session context already (scan_results / repo_event_daily_counts are tenant-scoped)."""
-    scans = (
+    history = (
         db.query(ScanResult)
         .filter(scan_results_repo.org_scope_filter(org_login, tenant_id))
         .order_by(ScanResult.created_at.desc(), ScanResult.id.desc())
-        .limit(2)
-        .all()
     )
+    scans = history.limit(2).all()
     latest = scans[0] if scans else None
     previous = scans[1] if len(scans) > 1 else None
+
+    comparison_label = "the previous scan"
+    if last_sent is not None and latest is not None:
+        comparison_label = None
+        previous = None
+        if latest.score is not None and _comparable(latest, latest):
+            scored = history.filter(ScanResult.score.isnot(None))
+            prior = scored.filter(ScanResult.created_at <= last_sent)
+            within = scored.filter(ScanResult.created_at > last_sent, ScanResult.id != latest.id)
+            if interval_days is not None:
+                prior = prior.filter(ScanResult.created_at >= last_sent - timedelta(days=interval_days))
+
+            def baseline(query):
+                return next((row for row in query.yield_per(50) if _comparable(row, latest)), None)
+
+            previous = baseline(prior)
+            if previous is not None:
+                comparison_label = "the previous digest"
+            elif interval_days is not None:
+                cutoff = datetime.now(timezone.utc) - timedelta(days=interval_days)
+                if cutoff > last_sent:
+                    previous = baseline(within.filter(ScanResult.created_at <= cutoff))
+                    if previous is not None:
+                        comparison_label = f"{interval_days} days ago"
+
+            # A changed set of checks can make every earlier scan incomparable.
+            # Preserve movement within this period without comparing the latest scan to itself.
+            if previous is None:
+                previous = baseline(within.order_by(None).order_by(ScanResult.created_at, ScanResult.id))
+                if previous is not None:
+                    comparison_label = f"{previous.created_at.astimezone(timezone.utc):%Y-%m-%d}"
 
     failing: list[str] = []
     if latest is not None and latest.checks_json:
@@ -90,7 +125,7 @@ def build_digest(db: Session, *, tenant_id: int, org_login: str, period_label: s
                 and c.get("scored", not c.get("informational"))
             ][:_MAX_RISK_ITEMS]
 
-    comparable = _comparable(previous, latest)
+    comparable = comparison_label is not None and _comparable(previous, latest)
     newly_failing, recovered = _check_changes(previous, latest) if comparable else ([], [])
 
     # Inclusive lower bound: the window is _ACTIVITY_WINDOW_DAYS days counting today --
@@ -122,6 +157,7 @@ def build_digest(db: Session, *, tenant_id: int, org_login: str, period_label: s
         latest_score=latest.score if latest else None,
         previous_score=previous.score if previous else None,
         scores_comparable=comparable,
+        comparison_label=comparison_label,
         scanned_at=latest.created_at if latest else None,
         failing_checks=failing,
         newly_failing=newly_failing,
@@ -176,19 +212,21 @@ def render_text(content: DigestContent) -> str:
     ]
     if content.latest_score is not None:
         delta = content.score_delta
-        if not content.scores_comparable:
+        if content.comparison_label is None:
+            trend = " (no comparable scan for the previous digest)"
+        elif not content.scores_comparable:
             trend = " (not comparable with the previous scan: it had an errored check or scored different checks)"
         elif delta is None:
             trend = " (first recorded scan)"
         elif delta > 0:
-            trend = f" (up {delta} since the previous scan)"
+            trend = f" (up {delta} since {content.comparison_label})"
         elif delta < 0:
-            trend = f" (down {abs(delta)} since the previous scan)"
+            trend = f" (down {abs(delta)} since {content.comparison_label})"
         else:
-            trend = " (no change since the previous scan)"
+            trend = f" (no change since {content.comparison_label})"
         lines.append(f"Security score: {content.latest_score}/100{trend}")
         if content.scanned_at is not None:
-            lines.append(f"Last scanned: {content.scanned_at:%Y-%m-%d %H:%M UTC}")
+            lines.append(f"Last scanned: {content.scanned_at.astimezone(timezone.utc):%Y-%m-%d %H:%M UTC}")
 
     lines.append("")
     if content.failing_checks:
@@ -198,7 +236,7 @@ def render_text(content: DigestContent) -> str:
         lines.append("Open risk items: none in the latest scan.")
 
     if content.newly_failing or content.recovered:
-        lines += ["", "Changed since the previous scan:"]
+        lines += ["", f"Changed since {content.comparison_label}:"]
         lines.extend(f"  - newly failing: {title}" for title in content.newly_failing)
         lines.extend(f"  - recovered: {title}" for title in content.recovered)
 

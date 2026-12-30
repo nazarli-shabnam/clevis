@@ -10,6 +10,7 @@ import type {
   ApiToken,
   ApiTokenCreated,
   ScanChanges,
+  AutomationName,
   AutomationSchedules,
   DigestPreview,
   DigestSettings,
@@ -1050,6 +1051,18 @@ export const api = {
       body: { pr_nudges?: boolean | null; dependabot_triage?: boolean | null; stale_cache_clear?: boolean | null },
     ) =>
       put<AutomationSchedules>(`/orgs/${encodeURIComponent(orgLogin)}/automation-schedules`, body),
+    setAutomationPattern: (
+      orgLogin: string,
+      body: { automation: AutomationName; pattern: string; enabled: boolean; idle_days?: number },
+    ) => put<AutomationSchedules>(`/orgs/${encodeURIComponent(orgLogin)}/automation-patterns`, body),
+    removeAutomationExclusion: (orgLogin: string, owner: string, repo: string, automation: AutomationName) =>
+      del(
+        `/orgs/${encodeURIComponent(orgLogin)}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/automation/${automation}/exclusion`,
+      ),
+    previewStaleCache: (orgLogin: string, owner: string, repo: string, idleDays: number) =>
+      get<{ count: number; bytes: number; capped: boolean; can_delete: boolean }>(
+        `/orgs/${encodeURIComponent(orgLogin)}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/automation/stale-cache-clear/preview?idle_days=${idleDays}`,
+      ),
     setStaleCacheRepo: (orgLogin: string, owner: string, repo: string, enabled: boolean, idleDays: number) =>
       put<{ enabled: boolean; idle_days: number }>(
         `/orgs/${encodeURIComponent(orgLogin)}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/automation/stale-cache-clear`,
@@ -1241,11 +1254,14 @@ export const api = {
         github_login?: string | null
         /** False for a GitHub-only account: it can't unlink GitHub until it has set a password. */
         has_password?: boolean
+        /** Two-factor is on, so sensitive actions also ask for a code. */
+        mfa_enabled?: boolean
         /** Whether a sign-in from a device this account has not used before is emailed to it. */
         notify_new_device?: boolean
       }>("/auth/me"),
     /** Start linking a GitHub account to the signed-in user; resolves with the GitHub authorize URL to open. */
-    linkGithub: () => post<{ url: string }>("/auth/github/link", {}),
+    linkGithub: (password: string, code?: string) =>
+      post<{ url: string }>("/auth/github/link", { password, ...(code && { code }) }),
     /** Remove the linked GitHub identity (needs the password). Other sessions end; the response carries a fresh token. */
     unlinkGithub: (password: string) =>
       post<{

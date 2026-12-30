@@ -46,6 +46,19 @@ jobs:
         if: ${{ github.event_name == 'pull_request' }}
         run: npx commitlint --from ${{ github.event.pull_request.base.sha }} --to ${{ github.sha }} --verbose
 
+  scripts:
+    name: Workflow Scripts Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - run: node --test .github/scripts/*.test.js
+
   ui:
     name: UI Typecheck + Test + Build
     runs-on: ubuntu-latest

@@ -27,6 +27,7 @@ def invitation(db):
     db.add(inviter)
     db.commit()
     org = org_repo.get_or_create(db, github_login="acme")
+    org_membership_repo.get_or_create(db, org_id=org.id, user_id=inviter.id, role="admin")
     return _invite(db, org.id, "new@example.com", inviter.id)
 
 
@@ -56,6 +57,14 @@ def test_an_invitation_in_its_last_day_is_reminded_exactly_once(db, invitation):
     second.assert_not_called()
     db.refresh(invitation)
     assert invitation.reminder_sent_at is not None
+
+
+def test_no_reminder_for_an_invitation_whose_sender_is_disabled(db, invitation):
+    _expires_in(db, invitation, timedelta(hours=12))
+    db.query(User).filter(User.id == invitation.invited_by_user_id).one().disabled_at = datetime.now(timezone.utc)
+    db.commit()
+
+    _run(db).assert_not_called()
 
 
 def test_an_invitation_with_more_than_a_day_left_or_already_lapsed_is_left_alone(db, invitation):
@@ -108,6 +117,20 @@ def test_a_link_the_admin_shares_privately_is_not_emailed_until_they_resend(db, 
     )
     _expires_in(db, private, timedelta(hours=12))
     assert _run(db).call_args.args[0] == private.email
+
+
+def test_a_regenerated_link_is_not_emailed(db, invitation):
+    audit_repo.write(
+        db, "admin@example.com", "invitation.create", "acme",
+        {"email": invitation.email, "email_requested": True}, tenant_id=invitation.tenant_id,
+    )
+    audit_repo.write(
+        db, "admin@example.com", "invitation.regenerate", "acme", {"email": invitation.email},
+        tenant_id=invitation.tenant_id,
+    )
+    _expires_in(db, invitation, timedelta(hours=12))
+
+    assert not _run(db).called
 
 
 def test_nothing_is_sent_or_stamped_without_smtp(db, invitation):

@@ -184,3 +184,10 @@ def test_loop_query_failure_preserves_other_metrics(http, token, db):
     assert "# TYPE clevis_jobs gauge" in response.text
     assert _value(response.text, 'clevis_destination_failures{org="still-visible"}') == 0
     assert _value(response.text, "clevis_redis_up ") == 0
+
+
+def test_the_build_info_metric_names_the_running_build(http, token, monkeypatch):
+    monkeypatch.setattr(operator_health, "BUILD_VERSION", 'v1"x')
+    monkeypatch.setattr(operator_health, "BUILD_COMMIT", "abc123")
+    body = _metrics(http, token, _fake_redis()).text
+    assert 'clevis_build_info{version="v1\\"x",commit="abc123"} 1' in body

@@ -18,6 +18,11 @@ jobs:
           refresh: "false"   # "true" runs a fresh scan first (uses the org's GitHub App/token)
 ```
 
+## Using the org's target score
+
+Set `threshold: target` to gate on the target score an org admin set in Clevis (Settings → the org), so workflows don't
+keep their own copy. If no target is set, or the API is too old to report one, the action exits 2.
+
 ## Getting a token
 
 An org admin creates one under **Settings → the org → API tokens** (or with `POST /orgs/{org}/api-tokens`); the plaintext is shown once. Tokens
@@ -53,7 +58,7 @@ toward `score`, `total_checks` and `failed_checks`; `false` for waived and infor
 |------|---------|
 | 0 | Gate passed |
 | 1 | Score below the threshold, or a named check is failing/errored/missing, or the scan is older than `max-scan-age` (or has no age while it is set) |
-| 2 | Could not obtain a score (bad config, HTTP error, unreachable API, connection/TLS error, unreadable response, or no scored checks yet: the API returns a `null` score when nothing was assessed, for example an org with no repositories) |
+| 2 | Could not obtain a score (bad config such as a `threshold` outside 0-100, `threshold: target` with no target score set, or a `refresh` that is not `true` or `false`, HTTP error, unreachable API, connection/TLS error, unreadable response, or no scored checks yet: the API returns a `null` score when nothing was assessed, for example an org with no repositories) |
 
 The script uses only the Python standard library, so it also works as a plain CLI:
 `CLEVIS_API_URL=... CLEVIS_ORG=acme CLEVIS_TOKEN=... CLEVIS_THRESHOLD=80 python3 check.py`.

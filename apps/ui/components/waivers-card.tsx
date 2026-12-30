@@ -22,17 +22,19 @@ const EXPIRING_SOON_DAYS = 14
 // Mirrors the first of WARNING_DAYS in apps/api/src/services/waivers.py: the bell and alert destinations warn from here.
 const LAST_WEEK_DAYS = 7
 
-type WaiverFilter = "all" | "active" | "expiring" | "expired"
+type WaiverFilter = "all" | "active" | "expiring" | "expired" | "revoked"
 const FILTER_LABELS: Record<WaiverFilter, string> = {
   all: "All",
   active: "Active",
   expiring: `Expiring in ${EXPIRING_SOON_DAYS} days`,
   expired: "Expired",
+  revoked: "Revoked",
 }
 
 function matchesFilter(w: CheckWaiver, filter: WaiverFilter): boolean {
   if (filter === "all") return true
-  if (filter === "expired") return !w.active
+  if (filter === "revoked") return !!w.revoked_at
+  if (filter === "expired") return !w.active && !w.revoked_at
   if (filter === "active") return w.active
   return w.active && daysRemaining(w.expires_at) <= EXPIRING_SOON_DAYS
 }
@@ -69,8 +71,9 @@ export function WaiversCard({ orgLogin }: { orgLogin: string }) {
   })
 
   const visible = (query.data ?? []).filter((w) => matchesFilter(w, filter))
-  const selection = useRowSelection(visible.map((w) => w.id))
-  const expiredIds = (query.data ?? []).filter((w) => !w.active).map((w) => w.id)
+  // A revoked waiver is a record: it cannot be selected, edited or revoked again.
+  const selection = useRowSelection(visible.filter((w) => !w.revoked_at).map((w) => w.id))
+  const expiredIds = (query.data ?? []).filter((w) => !w.active && !w.revoked_at).map((w) => w.id)
   // Bulk revokes run per waiver (each is audited on its own).
   const bulkRevoke = (id: number) => api.waivers.revoke(orgLogin, id)
   const afterBulk = (failed: number[]) => {
@@ -78,7 +81,7 @@ export function WaiversCard({ orgLogin }: { orgLogin: string }) {
     return invalidateWaivers(queryClient, orgLogin)
   }
   // A waiver revoked while its form is open (one at a time or in bulk) can't be saved any more.
-  const loadedIds = query.data?.map((w) => w.id)
+  const loadedIds = query.data?.filter((w) => !w.revoked_at).map((w) => w.id)
   useEffect(() => {
     if (loadedIds && editing && !loadedIds.includes(editing.id)) setEditing(null)
   }, [loadedIds, editing])
@@ -97,7 +100,9 @@ export function WaiversCard({ orgLogin }: { orgLogin: string }) {
       { header: "Created by", value: (w) => w.created_by },
       { header: "Created", value: (w) => w.created_at },
       { header: "Expires", value: (w) => w.expires_at },
-      { header: "Status", value: (w) => (w.active ? "active" : "expired") },
+      { header: "Status", value: (w) => (w.revoked_at ? "revoked" : w.active ? "active" : "expired") },
+      { header: "Revoked by", value: (w) => w.revoked_by ?? "" },
+      { header: "Revoked", value: (w) => w.revoked_at ?? "" },
     ])
     downloadTextFile(`clevis-waivers-${orgLogin}-${new Date().toISOString().slice(0, 10)}.csv`, csv, "text/csv")
   }
@@ -145,7 +150,7 @@ export function WaiversCard({ orgLogin }: { orgLogin: string }) {
           </label>
           <span className="text-muted-foreground">{visible.length} of {query.data.length}</span>
           <label className="flex items-center gap-1.5 text-muted-foreground">
-            <input type="checkbox" aria-label="Select all shown waivers" checked={selection.allSelected} disabled={visible.length === 0} onChange={selection.toggleAll} />
+            <input type="checkbox" aria-label="Select all shown waivers" checked={selection.allSelected} disabled={visible.every((w) => w.revoked_at)} onChange={selection.toggleAll} />
             Select all
           </label>
           <BulkActionBar
@@ -161,7 +166,7 @@ export function WaiversCard({ orgLogin }: { orgLogin: string }) {
             ids={expiredIds}
             label="Revoke all expired"
             confirmTitle={`Revoke ${expiredIds.length} expired waiver${expiredIds.length === 1 ? "" : "s"}?`}
-            confirmDescription="Expired waivers no longer affect the score; this removes them from the register. This can't be undone."
+            confirmDescription="Expired waivers no longer affect the score; this marks them revoked, and they stay in the register. This can't be undone."
             confirmLabel="Revoke"
             run={bulkRevoke}
             onDone={afterBulk}
@@ -190,7 +195,8 @@ export function WaiversCard({ orgLogin }: { orgLogin: string }) {
               >
                 <input
                   type="checkbox"
-                  className="mt-0.5 shrink-0"
+                  disabled={!!w.revoked_at}
+                  className="mt-0.5 shrink-0 disabled:opacity-40"
                   aria-label={`Select waiver for ${title}`}
                   checked={selection.isSelected(w.id)}
                   onChange={() => selection.toggle(w.id)}
@@ -202,7 +208,11 @@ export function WaiversCard({ orgLogin }: { orgLogin: string }) {
                   </p>
                   <p className="text-muted-foreground">
                     {w.reason} · owner {w.owner} ·{" "}
-                    {w.active ? (
+                    {w.revoked_at ? (
+                      <span>
+                        revoked <Time iso={w.revoked_at} /> by {w.revoked_by}
+                      </span>
+                    ) : w.active ? (
                       <>
                         expires <Time iso={w.expires_at} due /> · {days} {days === 1 ? "day" : "days"} left
                         {days <= LAST_WEEK_DAYS && <span className="ml-2 text-warning font-medium">ending this week</span>}
@@ -212,7 +222,7 @@ export function WaiversCard({ orgLogin }: { orgLogin: string }) {
                     )}
                   </p>
                 </div>
-                <div className="flex shrink-0 gap-2">
+                {!w.revoked_at && <div className="flex shrink-0 gap-2">
                   <Button
                     variant="outline"
                     size="sm"
@@ -230,7 +240,7 @@ export function WaiversCard({ orgLogin }: { orgLogin: string }) {
                   >
                     Revoke
                   </Button>
-                </div>
+                </div>}
               </li>
             )
           })}

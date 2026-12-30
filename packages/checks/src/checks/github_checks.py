@@ -220,12 +220,36 @@ def _feature_disabled(exc: httpx.HTTPStatusError) -> bool:
     return "disabled" in message or "not enabled" in message or "must be enabled" in message
 
 
+def _plan_unavailable(exc: httpx.HTTPStatusError) -> bool:
+    """A 403 saying the plan has no branch protection or rulesets for this repo (private, GitHub Free): nothing
+    protects the branch, unlike a missing-permission 403, where Clevis cannot tell."""
+    if exc.response.status_code != 403:
+        return False
+    try:
+        message = str(exc.response.json().get("message", ""))
+    except (ValueError, AttributeError):
+        return False
+    # A user's repo names GitHub Pro, an organization's GitHub Team.
+    return message.startswith(("Upgrade to GitHub Pro", "Upgrade to GitHub Team"))
+
+
+def _branch_rules(base_url: str, repo_path: str, branch: str, token: str) -> list | None:
+    """The active ruleset rules on ``branch``, every page; None where the plan has no rulesets (that answer does not
+    say the branch exists). Other errors raise."""
+    try:
+        return _get_all_pages(base_url, f"/repos/{repo_path}/rules/branches/{_q(branch)}", token)
+    except httpx.HTTPStatusError as exc:
+        if _plan_unavailable(exc):
+            return None
+        raise
+
+
 def _has_non_fast_forward_rule(base_url: str, owner: str, repo: str, branch: str, token: str) -> bool:
     """True when an active ruleset blocks force pushes on ``branch`` (rulesets don't show up
     in the classic /protection endpoint). Every page is read. A failed lookup raises -- the
     caller must treat it as unknown, not as "no rule"."""
-    rules = _get_all_pages(base_url, f"/repos/{owner}/{repo}/rules/branches/{_q(branch)}", token)
-    return any(isinstance(r, dict) and r.get("type") == "non_fast_forward" for r in rules)
+    rules = _branch_rules(base_url, f"{owner}/{repo}", branch, token)
+    return any(isinstance(r, dict) and r.get("type") == "non_fast_forward" for r in rules or [])
 
 
 def _branch_exists(base_url: str, owner: str, repo: str, branch: str, token: str) -> bool:
@@ -610,11 +634,12 @@ class DefaultBranchNoForcePushCheck(Check):
                 details = _get(f"{base_url}/repos/{repo_owner}/{repo_name}/branches/{_q(branch)}/protection", token)
                 classic_allows = bool((details.get("allow_force_pushes") or {}).get("enabled"))
             except httpx.HTTPStatusError as exc:
-                if exc.response.status_code != 404:
+                if exc.response.status_code != 404 and not _plan_unavailable(exc):
                     # 403/429: can't evaluate, so exclude from the denominator.
                     unknown += 1
                     continue
-                # 404 = no classic protection (force pushes allowed by it), or no branch at all.
+                # 404 (or a plan without protection) = no classic protection, so it allows force pushes;
+                # a 404 can also mean no branch at all.
                 no_classic_protection = True
                 classic_allows = True
             except httpx.HTTPError:

@@ -6,6 +6,7 @@ PUT  /config/{key}    Updates a config value (owner only)
 """
 
 import logging
+from zoneinfo import available_timezones
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -52,6 +53,8 @@ _BOOL_KEYS = {"registration_enabled", "score_hygiene_checks"}
 # key -> allowed values, for small closed-vocabulary settings.
 _ENUM_KEYS = {
     "digest_cadence": {"off", "weekly", "monthly"},
+    "digest_weekday": {"any", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"},
+    "digest_hour": {"any", *(str(h) for h in range(24))},
     "pr_nudge_mode": {"off", "comment", "label"},
     "scheduled_scan_cadence": {"off", "daily", "weekly"},
     "pr_nudge_cadence": {"off", "daily", "weekly"},
@@ -97,6 +100,9 @@ def update_config(
 
     if key in _BOOL_KEYS and body.value not in ("true", "false"):
         raise HTTPException(status_code=422, detail=f"{key} must be 'true' or 'false'")
+
+    if key == "digest_timezone" and body.value not in available_timezones():
+        raise HTTPException(status_code=422, detail=f"{key} must be a time zone name such as Europe/Berlin")
 
     value = body.value
     if key == "allowed_registration_domains":
