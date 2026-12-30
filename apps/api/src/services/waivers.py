@@ -236,3 +236,40 @@ def waiver_lift(scan: dict, waiver_ids: set[int] | None = None) -> int | None:
         return None
     without = score_without_waivers(scan.get("checks") or [], waiver_ids)
     return 0 if without is None else max(0, scan["score"] - without)
+
+
+def shared_expiry(waiver: CheckWaiver, active: list[CheckWaiver]) -> bool:
+    """A single check loses coverage once, even if several waivers lapse together."""
+    return any(
+        w.id != waiver.id and w.check_id == waiver.check_id and _aware(w.expires_at) == _aware(waiver.expires_at)
+        for w in active
+    )
+
+
+def expiry_score_drop(
+    scan: dict, waiver: CheckWaiver, active: list[CheckWaiver], *, score_hygiene: bool,
+    expiring_checks: set[str] | None = None,
+) -> int | None:
+    """Compare coverage at one expiry, for a single feed item or all checks warned about together."""
+    if scan.get("score") is None:
+        return None
+    checks = scan.get("checks") or []
+    score_hygiene = _scan_scores_hygiene(checks, fallback=score_hygiene)
+    expires_at = _aware(waiver.expires_at)
+    before = [w for w in active if _aware(w.expires_at) >= expires_at]
+    # Each restored failure changes the denominator, so independent drops are not additive.
+    losing = expiring_checks or {waiver.check_id}
+    after = [w for w in before if w.check_id not in losing or _aware(w.expires_at) > expires_at]
+    # Like refresh_lapsed, only revisit checks waived by the stored scan. A later
+    # waiver can replace that coverage but cannot change an unstamped check.
+    stamped, unchanged = [], []
+    for check in checks:
+        if isinstance(check.get("waived"), dict):
+            stamped.append(check)
+        else:
+            unchanged.append({**check, "scored": check.get("scored", not check.get("informational"))})
+    covered = tally(unchanged + rescored(stamped, score_hygiene=score_hygiene, waivers=before))[2]
+    expired = tally(unchanged + rescored(stamped, score_hygiene=score_hygiene, waivers=after))[2]
+    if covered is None or expired is None:
+        return 0
+    return max(0, covered - expired)

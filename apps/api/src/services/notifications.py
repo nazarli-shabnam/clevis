@@ -649,11 +649,27 @@ def notify_waiver_expiring(
     # The waivers entered different windows, so only the earliest deadline is stated for a group.
     many = len(expiring) != 1
     deadline = f"within {soonest} day{'s' if soonest != 1 else ''}"
-    # Each waiver's own lift, summed: they cover different checks, so the drop if all lapse is about this much.
+    shared = any(e.get("score_drop_shared") for e in expiring)
+    if shared:
+        # Attribute each shared loss once in the webhook as well as the text.
+        # Keep the marker only on the contributing row to bound replay size.
+        expiring = [e.copy() for e in expiring]
+        seen = set()
+        for entry in expiring:
+            if not entry.get("score_drop_shared"):
+                continue
+            key = entry["expires_at"]
+            if key in seen:
+                entry["score_drop"] = 0
+                del entry["score_drop_shared"]
+            seen.add(key)
     drop = sum(e.get("score_drop") or 0 for e in expiring)
-    cost = f" Together they add about {drop} point{'s' if drop != 1 else ''} to the score." if drop and many else (
-        f" It adds {drop} point{'s' if drop != 1 else ''} to the score." if drop else ""
-    )
+    if shared:
+        cost = f" Shared expiries count once toward an estimated {drop} point{'s' if drop != 1 else ''}."
+    else:
+        cost = f" Together they add about {drop} point{'s' if drop != 1 else ''} to the score." if drop and many else (
+            f" It adds {drop} point{'s' if drop != 1 else ''} to the score." if drop else ""
+        )
     text = (
         f"Clevis: {len(expiring)} check waiver{'s' if many else ''} for {org_login} "
         f"{'expire soon, the earliest ' + deadline if many else 'expires ' + deadline} ({names}). "
