@@ -87,6 +87,9 @@ const EMPTY_MY_VIEW = {
   review_requests: [],
   assigned_issues: [],
   identity_unresolved: false,
+  my_open_prs_total: 0,
+  review_requests_total: 0,
+  assigned_issues_total: 0,
 };
 
 describe("OverviewPage cockpit", () => {
@@ -795,6 +798,38 @@ describe("OverviewPage cockpit", () => {
     fireEvent.click(screen.getByText("Assigned Issues"));
     expect(screen.getByText("Investigate flake")).toBeInTheDocument();
     expect(screen.queryByText("Fix bug")).not.toBeInTheDocument();
+  });
+
+  it("links to the full My View lists when a tab shows fewer rows than its total (#2295)", async () => {
+    localStorage.setItem("default_org", "acme");
+    tokensResolveMock.mockResolvedValue({ token: "ghp_test" });
+    cockpitMock.mockResolvedValue(EMPTY_COCKPIT);
+    myViewMock.mockResolvedValue({
+      my_open_prs: [
+        { number: 1, title: "Fix bug", repository: "acme/api", html_url: "https://github.com/acme/api/pull/1", updated_at: "2026-07-20T00:00:00Z" },
+      ],
+      review_requests: [
+        { number: 3, title: "Review the parser", repository: "acme/api", html_url: "https://github.com/acme/api/pull/3", updated_at: "2026-07-18T00:00:00Z" },
+      ],
+      assigned_issues: [],
+      identity_unresolved: false,
+      my_open_prs_total: 12,
+      review_requests_total: 4,
+      assigned_issues_total: 0,
+    });
+
+    renderPage();
+
+    // 12 open PRs but one row: say where the other 11 are.
+    expect(await screen.findByRole("link", { name: "View all 12 →" })).toHaveAttribute("href", "/my");
+
+    fireEvent.click(screen.getByText("Review Queue"));
+    expect(await screen.findByRole("link", { name: "View all 4 →" })).toHaveAttribute("href", "/my?tab=reviews");
+
+    // Zero issues means no rows and no link; "Nothing here right now" says it all.
+    fireEvent.click(screen.getByText("Assigned Issues"));
+    expect(screen.getByText("Nothing here right now")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /View all/ })).not.toBeInTheDocument();
   });
 
   it("shows a distinct message (not 'Nothing here right now') when My View's identity is unresolved", async () => {

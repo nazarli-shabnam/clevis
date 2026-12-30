@@ -215,6 +215,10 @@ export default function OverviewPage() {
   const milestones = cockpit?.milestones ?? []
   const myViewItems: (MyViewPRSummary | MyViewIssueSummary)[] =
     myViewTab === "prs" ? myView?.my_open_prs ?? [] : myViewTab === "reviews" ? myView?.review_requests ?? [] : myView?.assigned_issues ?? []
+  // GitHub's totals count every item; the lists above stop at a handful (#2295).
+  const myViewTotal =
+    myViewTab === "prs" ? myView?.my_open_prs_total : myViewTab === "reviews" ? myView?.review_requests_total : myView?.assigned_issues_total
+  const myViewAllHref = myViewTab === "reviews" ? "/my?tab=reviews" : myViewTab === "issues" ? "/my?tab=issues" : "/my"
 
   const orgQueryError = cockpitQuery.error ?? myViewQuery.error
   // A query that failed with data already on screen is a failed refresh: keep the data, show only a hint.
@@ -567,9 +571,16 @@ export default function OverviewPage() {
           ) : myViewItems.length === 0 ? (
             <p className="p-4 text-sm text-muted-foreground">Nothing here right now</p>
           ) : (
-            <div className="divide-y divide-border">
-              {myViewItems.map((item) => <MyViewRow key={`${item.repository}-${item.number}`} item={item} />)}
-            </div>
+            <>
+              <div className="divide-y divide-border">
+                {myViewItems.map((item) => <MyViewRow key={`${item.repository}-${item.number}`} item={item} />)}
+              </div>
+              {myViewTotal !== undefined && myViewTotal > myViewItems.length && (
+                <Link href={myViewAllHref} className="block px-4 py-2 text-xs text-muted-foreground hover:text-foreground border-t border-border">
+                  View all {myViewTotal} →
+                </Link>
+              )}
+            </>
           )}
         </div>
       </div>
