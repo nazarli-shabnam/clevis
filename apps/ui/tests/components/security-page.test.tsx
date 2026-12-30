@@ -185,6 +185,15 @@ describe("SecurityPage", () => {
   it("scans the org it looked up when the name has a trailing space (#2165)", async () => {
     localStorage.setItem("active_scope", JSON.stringify({ kind: "org", login: "acme" }));
     analyticsOverviewMock.mockResolvedValue({ owner: "acme", score: 90, total_checks: 0, failed_checks: 0, repo_count: 0, checks: [] });
+    securityMatrixMock.mockResolvedValue({
+      owner: "acme",
+      repos: [{
+        repo: "acme-repo", branch_protection: true, secret_scanning: true, dependabot_enabled: true,
+        dependabot_critical_count: 0, dependabot_high_count: 0, code_scanning: true, force_push_allowed: false,
+        score: 100, unknown_dimensions: [], alerts_source: "github",
+      }],
+      summary: { fully_compliant_count: 1, critical_risk_count: 0, secret_hits_count: 0, vuln_by_severity: { critical: 0, high: 0, medium: 0, low: 0 } },
+    });
     renderPage();
     const box = screen.getByLabelText("Organization");
     fireEvent.change(box, { target: { value: "acme " } });
@@ -198,6 +207,8 @@ describe("SecurityPage", () => {
     expect(analyticsOverviewMock.mock.calls[0][0]).toBe("acme");
     await waitFor(() => expect(securityMatrixMock).toHaveBeenCalled());
     expect(securityMatrixMock.mock.calls[0][0]).toBe("acme");
+    // The matrix came back for the same (trimmed) owner, so its first repo is applied and its alerts load.
+    await waitFor(() => expect(secretScanningMock).toHaveBeenCalledWith("acme", "acme-repo", ""));
     // The results belong to the same name, so the page keeps them instead of treating them as stale.
     expect(await screen.findByText("90")).toBeInTheDocument();
   });

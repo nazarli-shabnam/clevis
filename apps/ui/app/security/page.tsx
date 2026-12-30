@@ -366,8 +366,9 @@ export default function SecurityPage() {
   const [lastMatrix, setLastMatrix] = useState<SecurityMatrixResponse | undefined>()
   // A scan for the previous owner can still finish after the box changed; its result must not be stored
   // (the bulk fixer would then act on that owner's repos under the new name). Same-owner rescans still land.
-  const currentOwner = useRef(owner)
-  currentOwner.current = owner
+  // The ref holds the trimmed name the scan is sent under, so "acme " and "acme" are the same owner.
+  const currentOwner = useRef(ownerName)
+  currentOwner.current = ownerName
   const matrixMutation = useMutation({
     mutationFn: (forOwner: string) => api.security.matrix(forOwner, token),
     onSuccess: (data, forOwner) => {
