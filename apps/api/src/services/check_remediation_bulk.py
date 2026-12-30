@@ -21,7 +21,7 @@ import httpx
 from src.services import api_job_runner, check_remediation
 from src.services.branch_protection_bulk import _REPO_NAME_RE, RepositoryArchived
 from src.services.check_remediation import RemediationConflict, _get_branch_protection, _preserving_put_body
-from src.services.github_client import GitHubClient
+from src.services.github_client import GitHubClient, rate_limit_message
 from src.services.github_paths import quote_branch
 
 Status = Literal["would_change", "unchanged", "applied", "failed"]
@@ -85,7 +85,7 @@ def _failure(exc: Exception) -> str:
     if isinstance(exc, RemediationConflict):
         return str(exc)
     if isinstance(exc, httpx.HTTPStatusError):
-        return f"GitHub API error: {exc.response.status_code}"
+        return rate_limit_message(exc.response) or f"GitHub API error: {exc.response.status_code}"
     return "GitHub API unreachable"
 
 

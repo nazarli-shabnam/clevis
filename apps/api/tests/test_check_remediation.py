@@ -243,3 +243,18 @@ def test_any_app_status_check_keeps_its_any_app_binding():
     current = {"required_status_checks": {"strict": False, "checks": [{"context": "lint", "app_id": None}]}}
     body = check_remediation._preserving_put_body(current)
     assert body["required_status_checks"]["checks"] == [{"context": "lint", "app_id": -1}]
+
+
+def test_a_rate_limited_403_names_the_reset_time_instead_of_a_permission(client, db, user):
+    _admin_org(db, user)
+    err = httpx.HTTPStatusError(
+        "403",
+        request=httpx.Request("PATCH", "https://api.github.com"),
+        response=httpx.Response(403, headers={"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1900000000"}),
+    )
+    with patch("src.routers.remediation.GitHubClient") as mock_client:
+        mock_client.return_value.request.side_effect = err
+        resp = client.post(_url(SS), json={"token": "ghp_noscope"})
+
+    assert resp.status_code == 400
+    assert resp.json()["detail"].startswith("GitHub rate limit reached")

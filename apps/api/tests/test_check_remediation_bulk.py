@@ -401,3 +401,18 @@ def test_all_archived_batch_shows_no_permission_hint(db, acme, dry_run):
     assert [i["detail"] for i in resp.json()["items"]] == ["repository is archived"] * 2
     assert resp.json()["hint"] is None
     assert gh.writes == []
+
+
+def test_a_rate_limited_batch_is_not_blamed_on_the_apps_permissions(db, acme):
+    # Every repo refused with a spent quota: the hint must be about waiting, not about App permissions (#2515).
+    limited = httpx.HTTPStatusError(
+        "403",
+        request=httpx.Request("GET", "https://api.github.com"),
+        response=httpx.Response(403, headers={"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1900000000"}),
+    )
+    gh = FakeGitHub({"a": {"error": limited}, "b": {"error": limited}})
+    resp = _run(db, acme, gh, {"check_id": SS, "repos": ["a", "b"]})
+
+    assert resp.status_code == 200
+    assert resp.json()["hint"] is None
+    assert all("GitHub rate limit reached" in i["detail"] for i in resp.json()["items"])

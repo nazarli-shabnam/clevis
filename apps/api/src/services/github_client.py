@@ -1,7 +1,7 @@
 import time
 from collections.abc import Callable
 import httpx
-from checks.github_checks import retry_delay
+from checks.github_checks import _is_secondary_rate_limit, retry_delay
 from fastapi import HTTPException
 
 from src.core.config import settings
@@ -22,6 +22,36 @@ def _retry_wait(method: str, resp: httpx.Response, attempt: int) -> float | None
     if attempt >= 2 or (resp.status_code >= 500 and method.upper() not in _RETRY_5XX_METHODS):
         return None
     return retry_delay(resp, attempt)
+
+
+def _reset_at(resp: httpx.Response) -> str | None:
+    """``HH:MM`` UTC at which GitHub says it will accept requests again, from the headers it sent."""
+    reset = resp.headers.get("X-RateLimit-Reset")
+    if reset:
+        try:
+            return time.strftime("%H:%M", time.gmtime(float(reset)))
+        except ValueError:
+            pass
+    retry_after = resp.headers.get("Retry-After")
+    if retry_after:
+        try:
+            return time.strftime("%H:%M", time.gmtime(time.time() + float(retry_after)))
+        except ValueError:
+            pass
+    return None
+
+
+def rate_limit_message(resp: httpx.Response) -> str | None:
+    """What to tell the admin when GitHub refused with a rate limit, or None for any other answer.
+
+    GitHub answers an exhausted hourly quota and most secondary limits with 403, so a bare 403 reads as a
+    missing App permission and sends the admin to change settings; waiting for the reset is what helps (#2515)."""
+    if not _is_secondary_rate_limit(resp):
+        return None
+    when = _reset_at(resp)
+    if when:
+        return f"GitHub rate limit reached; try again after {when} UTC"
+    return "GitHub rate limit reached; try again in a few minutes"
 
 
 def github_error(exc: Exception) -> HTTPException:
