@@ -238,6 +238,16 @@ docker compose exec api python -m src.cli.set_password owner@example.com
 
 It prompts for the new password twice (never taken from the command line), signs the account out everywhere and writes an `auth.password_reset` audit row marked `via: operator-cli`. Accounts created through "Sign in with GitHub" have no password to reset.
 
+## Reconnecting a recreated organization
+
+If an organization was deleted and recreated on GitHub (or renamed away and its login taken by another), connecting it answers 409: Clevis will not hand the old organization's data to the new one. An operator frees the login:
+
+```bash
+docker compose exec api python -m src.cli.release_org_login acme
+```
+
+The old row is renamed to `acme_released_<id>` and keeps its scan history, members, tokens and audit log; its badge, digest, scheduled scans and automations and alert destinations are switched off, and pending invitations to it are revoked. Former members still see it under the new name as far as they keep their membership: the usual reconciliation still applies, so a GitHub-derived membership of a deleted organization is removed at that member's next GitHub sign-in (never the last admin). Then connect the organization as usual: it starts empty.
+
 ## Security notes
 
 - **Sign-up is open by default; lock it down on a public host.** A fresh install ships with `registration_enabled = true`, so after first-run setup anyone who can reach the UI can create an account through `/register`. Without SMTP those accounts stay unverified and cannot accept org invitations, but they can still sign in, get a personal tenant and use the pasted-token features. Once you have created the accounts you need, turn off **Settings → Instance Configuration → Self-Registration** (the `registration_enabled` key, editable by the workspace admin only). With it off, `/auth/register` is refused unless the request carries a valid invitation link for that email, and "Sign in with GitHub" refuses a brand-new user unless they hold a pending invitation for their email. People can still join through an org invitation, so invite teammates rather than leaving sign-up open. Existing accounts are unaffected.

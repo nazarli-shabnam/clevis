@@ -1,13 +1,15 @@
 """Tests for src.repositories.org_repo.get_or_create."""
 
+from contextlib import nullcontext
 from unittest.mock import patch
 
 import pytest
 from sqlalchemy.orm import Query
 
 from sqlalchemy import text
-from src.core.db import Tenant
-from src.repositories import org_repo
+from src.cli import release_org_login
+from src.core.db import AuditLog, Invitation, ScanResult, Tenant, User, set_session_tenant, tenant_write
+from src.repositories import audit_repo, invitation_repo, org_repo
 
 
 def test_creates_new_org(db):
@@ -262,3 +264,100 @@ def test_a_linked_org_saved_without_a_github_id_gets_one(db):
     db.info.pop("tenant_id", None)
 
     assert org_repo.get_or_create(db, github_login="legacy-co", github_org_id=4321).github_org_id == 4321
+
+
+@pytest.mark.parametrize("role", [None, "clevis_api"])
+def test_releasing_a_login_lets_the_new_github_org_connect_without_the_old_data(db, role):
+    if role and not db.execute(text("SELECT 1 FROM pg_roles WHERE rolname = :r"), {"r": role}).scalar():
+        pytest.skip("the clevis_api role is not provisioned in this database")
+    old = org_repo.get_or_create(db, github_login="recreated", github_org_id=111)
+    old_id, old_tenant = old.id, old.tenant_id
+    with tenant_write(db, old_tenant):
+        old.badge_enabled = True
+        db.add(ScanResult(tenant_id=old_tenant, owner="recreated", score=50, total_checks=2, failed_checks=1,
+                          checks_json="[]"))
+        audit_repo.write(db, "a@e.com", "org.old_action", "recreated", {}, tenant_id=old_tenant, commit=False)
+        db.commit()
+    with pytest.raises(org_repo.OrgIdentityMismatch):
+        org_repo.get_or_create(db, github_login="recreated", github_org_id=222)
+
+    # A fresh CLI session has no tenant context.
+    db.info.pop("tenant_id", None)
+    db.execute(text("RESET app.tenant_id"))
+    if role:
+        db.execute(text(f"SET ROLE {role}"))
+    try:
+        released = org_repo.release_login(db, org_repo.get_by_id(db, old_id))
+        new = org_repo.get_or_create(db, github_login="recreated", github_org_id=222)
+        new_tenant = new.tenant_id
+    finally:
+        db.execute(text("RESET ROLE"))
+
+    assert released == f"recreated_released_{old_id}"
+    assert new.id != old_id and new_tenant != old_tenant
+    set_session_tenant(db, old_tenant)
+    stale = org_repo.get_by_id(db, old_id)
+    db.refresh(stale)
+    assert (stale.github_login, stale.badge_enabled, stale.digest_enabled) == (released, False, False)
+    assert [s.owner for s in db.query(ScanResult).filter(ScanResult.tenant_id == old_tenant)] == [released]
+    assert db.query(ScanResult).filter(ScanResult.tenant_id == new_tenant).count() == 0
+    actions = {a.action for a in db.query(AuditLog).filter(AuditLog.tenant_id == old_tenant)}
+    assert {"org.old_action", "org.login_released"} <= actions
+
+
+@pytest.mark.parametrize(("typed", "code"), [("nope", 1), ("Typed-Org", 0)])
+def test_the_cli_releases_only_after_the_login_is_typed_again(db, monkeypatch, typed, code):
+    org = org_repo.get_or_create(db, github_login="typed-org", github_org_id=5)
+    monkeypatch.setattr("src.cli.release_org_login._prepare_env", lambda: None)
+    monkeypatch.setattr("src.core.db.SessionLocal", lambda: nullcontext(db))
+    monkeypatch.setattr("builtins.input", lambda _prompt: typed)
+    assert release_org_login.main(["x", "Typed-org"]) == code
+    db.refresh(org)
+    assert org.github_login == ("typed-org" if code else f"typed-org_released_{org.id}")
+
+
+def test_the_cli_reports_a_missing_org_and_bad_usage(db, monkeypatch):
+    monkeypatch.setattr("src.cli.release_org_login._prepare_env", lambda: None)
+    monkeypatch.setattr("src.core.db.SessionLocal", lambda: nullcontext(db))
+    assert release_org_login.main(["x", "absent"]) == 1
+    assert release_org_login.main(["x"]) == 2
+
+
+def test_releasing_a_long_login_stays_routable_and_closes_invitations(db):
+    admin = User(email="rel-admin@e.com", password_hash="x")
+    db.add(admin)
+    db.commit()
+    org = org_repo.get_or_create(db, github_login="a" * 39, github_org_id=900)
+    invitation_repo.create(db, org_id=org.id, email="late@e.com", invited_by_user_id=admin.id)
+
+    released = org_repo.release_login(db, org)
+
+    assert len(released) == 39 and released.endswith(f"_released_{org.id}")
+    db.refresh(org)
+    assert (org.pr_nudge_schedule, org.dependabot_triage_schedule, org.stale_cache_clear_schedule) == (False,) * 3
+    set_session_tenant(db, org.tenant_id)
+    assert [i.status for i in db.query(Invitation).filter(Invitation.org_id == org.id)] == ["revoked"]
+
+
+def test_a_rename_during_the_confirmation_prompt_stops_the_release(db):
+    org = org_repo.get_or_create(db, github_login="moving-org", github_org_id=901)
+    db.execute(text("UPDATE orgs SET github_login = 'moved-org' WHERE id = :i"), {"i": org.id})
+
+    assert org_repo.release_login(db, org) is None
+
+
+
+def test_a_rename_that_overlaps_a_release_moves_the_scans_with_the_org(db):
+    org = org_repo.get_or_create(db, github_login="overlap-org", github_org_id=902)
+    with tenant_write(db, org.tenant_id):
+        db.add(ScanResult(tenant_id=org.tenant_id, owner="overlap_released", score=1, total_checks=1,
+                          failed_checks=0, checks_json="[]"))
+        db.commit()
+    db.refresh(org)
+    # What a release committed after the rename request had loaded the row.
+    db.execute(text("UPDATE orgs SET github_login = 'overlap_released' WHERE id = :i"), {"i": org.id})
+
+    org_repo._apply_rename(db, org, "new-name")
+
+    set_session_tenant(db, org.tenant_id)
+    assert [s.owner for s in db.query(ScanResult).filter(ScanResult.tenant_id == org.tenant_id)] == ["new-name"]
