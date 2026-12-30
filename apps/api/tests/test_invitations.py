@@ -553,6 +553,33 @@ def test_resend_reports_a_failed_send_as_502(db, acme_org):
     assert _client(db, acme_org["invitee"]).get(f"/invitations/{_token(created)}").status_code == 404
 
 
+@pytest.mark.parametrize("action", ["regenerate", "resend"])
+def test_reissue_rejects_expired_invite_after_joining_via_another_link(db, acme_org, action):
+    admin = _client(db, acme_org["admin"])
+    invitee = _client(db, acme_org["invitee"])
+    url = "/orgs/acme/invitations"
+    payload = {"email": "bob@acme.com"}
+    old_id = admin.post(url, json=payload).json()["invitation"]["id"]
+    _expire_invitation(db, old_id)
+    newer = admin.post(url, json=payload).json()
+    assert invitee.post(f"/invitations/{_token(newer)}/accept").status_code == 200
+    create = admin.post(url, json=payload)
+    assert create.status_code == 409 and "already a member" in create.json()["detail"]
+    old = db.get(Invitation, old_id)
+    before = (old.status, old.token, old.expires_at, old.invited_by_user_id)
+
+    with patch("src.services.email.is_configured", return_value=True), patch(
+        "src.services.email.send_email"
+    ) as send:
+        resp = admin.post(f"{url}/{old_id}/{action}")
+
+    assert resp.status_code == 409
+    assert resp.json()["detail"] == create.json()["detail"]
+    send.assert_not_called()
+    db.refresh(old)
+    assert (old.status, old.token, old.expires_at, old.invited_by_user_id) == before
+
+
 def test_regenerate_ignores_a_newer_pending_invitation_that_has_lapsed(db, acme_org):
     from src.core.db import Invitation
 
@@ -1061,6 +1088,25 @@ def test_an_invitation_dies_with_its_senders_admin_role(db, acme_org, left):
     resp = _client(db, acme_org["invitee"]).post(f"/invitations/{token}/accept")
     assert resp.status_code == 409 and "no longer an admin" in resp.json()["detail"]
     assert org_membership_repo.get(db, org_id, acme_org["invitee"].id) is None
+
+
+def test_an_invitation_is_unusable_while_its_sender_is_disabled(db, acme_org):
+    created = _client(db, acme_org["admin"]).post("/orgs/acme/invitations", json={"email": "new@acme.com"}).json()
+    sender = db.query(User).filter(User.id == acme_org["admin"].id).one()
+    assert [i.email for i in invitation_repo.list_usable_for_email(db, "new@acme.com")] == ["new@acme.com"]
+
+    sender.disabled_at = datetime.now(timezone.utc)
+    db.commit()
+    invitee = _make_user(db, "new@acme.com")
+    path = f"/invitations/{_token(created)}/accept"
+
+    assert invitation_repo.list_usable_for_email(db, "new@acme.com") == []  # nor does it open registration
+    assert _client(db, invitee).post(path).status_code == 409
+    assert org_membership_repo.get(db, acme_org["org"].id, invitee.id) is None
+
+    sender.disabled_at = None
+    db.commit()
+    assert _client(db, invitee).post(path).status_code == 200
 
 
 def test_a_reissued_link_belongs_to_the_admin_who_reissued_it(db, acme_org):

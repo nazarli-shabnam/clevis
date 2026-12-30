@@ -67,6 +67,16 @@ def test_pending_invitations_for_email_is_visible_with_no_tenant_context(tenant_
     assert [inv.org_id for inv in found] == [org.id]
 
 
+def test_usable_invitations_see_the_senders_membership_with_no_tenant_context(tenant_session):
+    session, user, org, tenant = tenant_session
+    tenant_repo.get_or_create_membership(session, tenant.id, user.id, role="admin")
+    invitation_repo.create(session, org_id=org.id, email="invitee@test.local", invited_by_user_id=user.id)
+    _clear_context(session)
+
+    assert [i.org_id for i in invitation_repo.list_usable_for_email(session, "invitee@test.local")] == [org.id]
+    assert session.query(Invitation).filter(Invitation.org_id == org.id).count() == 0  # context left as it was
+
+
 def test_audit_log_reads_are_instance_wide_with_no_tenant_context(tenant_session):
     session, user, _org, tenant = tenant_session
     audit_repo.write(session, actor="a", action="rls.reads.test", target="t", payload={}, tenant_id=tenant.id)

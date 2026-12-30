@@ -21,6 +21,7 @@ import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from urllib.parse import quote, urlsplit, urlunsplit
 
 import anyio
@@ -40,22 +41,26 @@ KINDS = ("slack", "teams", "generic", "email")
 EVENT_SCORE_DROP = "score_drop"
 EVENT_WAIVER_EXPIRED = "waiver_expired"
 EVENT_WAIVER_EXPIRING = "waiver_expiring"
+EVENT_WAIVER_REQUESTED = "waiver_requested"
 EVENT_NEW_CRITICAL_ALERT = "new_critical_alert"
 EVENT_STALE_PR_SUMMARY = "stale_pr_summary"
 EVENT_AUTOMATION_FAILED = "automation_failed"
 EVENT_SLA_BREACH = "sla_breach"
 EVENT_REPO_MADE_PUBLIC = "repo_made_public"
+EVENT_APP_ACCESS_LOST = "app_access_lost"
 EVENT_MEMBERSHIP_CHANGED = "membership_changed"
 EVENTS = (
     EVENT_SCORE_DROP,
     EVENT_WAIVER_EXPIRED,
     EVENT_WAIVER_EXPIRING,
+    EVENT_WAIVER_REQUESTED,
     EVENT_NEW_CRITICAL_ALERT,
     EVENT_STALE_PR_SUMMARY,
     EVENT_AUTOMATION_FAILED,
     EVENT_SLA_BREACH,
     EVENT_MEMBERSHIP_CHANGED,
     EVENT_REPO_MADE_PUBLIC,
+    EVENT_APP_ACCESS_LOST,
 )
 _TIMEOUT_SECONDS = 5
 # httpx's timeout bounds each socket operation, not the whole request: an endpoint that drips its response
@@ -174,6 +179,31 @@ def validate_destination_url(url: str) -> None:
     _resolve_public_ip(url)
 
 
+def _retry_delay(value: str | None) -> float:
+    """Retry-After allows either delta seconds or an HTTP date."""
+    if value:
+        value = value.strip()
+        if value.isascii() and value.isdecimal():
+            return float(value)
+        try:
+            until = parsedate_to_datetime(value)
+            if until.tzinfo is None:  # HTTP dates without an explicit zone use GMT.
+                until = until.replace(tzinfo=timezone.utc)
+            return max(0.0, (until - datetime.now(timezone.utc)).total_seconds())
+        except (TypeError, ValueError, OverflowError):
+            pass
+    return 0.25
+
+
+async def _wait_for_retry(delay: float) -> bool:
+    """Reserve one HTTP timeout for the next attempt, even if the scheduler wakes us late."""
+    deadline = anyio.current_effective_deadline()
+    if delay + _TIMEOUT_SECONDS >= deadline - anyio.current_time():
+        return False
+    await anyio.sleep(delay)
+    return _TIMEOUT_SECONDS < deadline - anyio.current_time()
+
+
 async def _post_async(url: str, ip: str, body: bytes, headers: dict) -> tuple[int, bool]:
     """POST to the validated `ip` instead of re-resolving the hostname, closing the DNS-rebinding
     window between validation and connect. TLS still verifies the certificate against the hostname
@@ -190,18 +220,42 @@ async def _post_async(url: str, ip: str, body: bytes, headers: dict) -> tuple[in
         host_header = f"{host_header}:{parts.port}"
     # stream(): only the status is needed, so a hostile endpoint can't make us buffer a huge body.
     async with httpx.AsyncClient(timeout=_TIMEOUT_SECONDS, follow_redirects=False) as client:
-        async with client.stream(
-            "POST",
-            pinned,
-            content=body,
-            headers={**headers, "Host": host_header},
-            extensions={"sni_hostname": hostname},
-        ) as resp:
-            return resp.status_code, resp.is_success
+        # Keep the same validated address and signed bytes. Close the response
+        # before sleeping and account for both attempts as one delivery.
+        first_status = None
+        retried = False
+        while True:
+            try:
+                async with client.stream(
+                    "POST",
+                    pinned,
+                    content=body,
+                    headers={**headers, "Host": host_header},
+                    extensions={"sni_hostname": hostname},
+                ) as resp:
+                    status = resp.status_code
+                    # A gateway failure or a server error can follow successful processing.
+                    # Only retry an explicit rate limit or service-unavailable response.
+                    if retried or status not in (429, 503):
+                        return status, resp.is_success
+                    delay = _retry_delay(resp.headers.get("Retry-After"))
+            except httpx.HTTPError as exc:
+                if first_status is not None:
+                    return first_status, False
+                # A read or write timeout can mean the POST already reached the receiver.
+                if retried or not isinstance(exc, (httpx.ConnectTimeout, httpx.PoolTimeout)):
+                    raise
+                if not await _wait_for_retry(_retry_delay(None)):
+                    raise
+            else:
+                if not await _wait_for_retry(delay):
+                    return status, False
+                first_status = status
+            retried = True
 
 
 def _post(url: str, ip: str, body: bytes, headers: dict, deadline: float | None = None) -> tuple[int, bool]:
-    """Deliver one POST within _DELIVERY_DEADLINE_SECONDS in total, raising DeliveryTimeout past it.
+    """Deliver a POST with at most one retry within _DELIVERY_DEADLINE_SECONDS in total, raising DeliveryTimeout past it.
 
     httpx's timeout bounds each socket operation, so an endpoint dripping its response a byte at a time never
     trips it. The request therefore runs as a cancellable task under a hard deadline: on expiry the task is
@@ -249,11 +303,13 @@ _EMAIL_SUBJECTS = {
     "score_drop": "Clevis: security score dropped for {org}",
     "waiver_expired": "Clevis: check waivers expired for {org}",
     "waiver_expiring": "Clevis: check waivers about to expire for {org}",
+    "waiver_requested": "Clevis: a check waiver was requested for {org}",
     "new_critical_alert": "Clevis: new critical alert for {org}",
     "stale_pr_summary": "Clevis: stale PR summary for {org}",
     "automation_failed": "Clevis: automation failed for {org}",
     "sla_breach": "Clevis: Dependabot SLA breached for {org}",
     "repo_made_public": "Clevis: repository made public in {org}",
+    "app_access_lost": "Clevis: GitHub App access lost for {org}",
     "membership_changed": "Clevis: membership changes in {org}",
     "test": "Clevis: test message for {org}",
 }
@@ -610,6 +666,34 @@ def notify_waiver_expiring(
     )
 
 
+def notify_waiver_requested(db: Session, tenant_id: int, org_login: str, request: dict, *, title: str, actor: str) -> None:
+    """A member asked for a waiver. ``request`` is its audit payload (id, check, repos, reason, requester, expiry)."""
+    url = (
+        f"{settings.cors_origins[0]}/settings/org/{quote(org_login, safe='')}/settings?waiver_request={request['request_id']}"
+        if settings.cors_origins
+        else ""
+    )
+
+    def render(safe) -> str:
+        scope = ", ".join(safe(r) for r in request["repos"][:5]) if request["repos"] else "the whole organization"
+        if request["repos"] and len(request["repos"]) > 5:
+            scope += f" and {len(request['repos']) - 5} more"
+        # The reason is free text from a member: it goes after Clevis's own link, quoted, with URL schemes broken
+        # so chat and mail clients do not turn a planted address into a second "Decide" link.
+        reason = safe(request["reason"], 300).replace("://", ": //")
+        return (
+            f"Clevis: {safe(request['requested_by'])} asked to waive {safe(title)} for {scope} in {safe(org_login)} "
+            f"until {request['requested_expires_at'][:10]}."
+            + (f" Decide: {url}" if url else "")
+            + f' Reason given by the requester: "{reason}"'
+        )
+
+    _notify_event(
+        db, tenant_id, org_login, EVENT_WAIVER_REQUESTED, render(_chat_safe), {"org": org_login, "request": request},
+        actor=actor, plain_text=render(_plain_safe),
+    )
+
+
 def notify_new_critical_alerts(
     db: Session, tenant_id: int, org_login: str, alerts: list[dict], *, actor: str = "system"
 ) -> None:
@@ -635,6 +719,22 @@ def notify_new_critical_alerts(
     )
 
 
+def notify_app_access_lost(db: Session, tenant_id: int, org_login: str, what: str, sender: str) -> None:
+    """``what`` is "suspended" or "uninstalled"."""
+    after = "until it is unsuspended on GitHub" if what == "suspended" else "until it is installed and connected again"
+
+    def render(safe) -> str:
+        return (
+            f"Clevis: the GitHub App for {safe(org_login)} was {what} by {safe(sender)}. "
+            f"Scans, automations and backfills that need it stop {after}."
+        )
+
+    _notify_event(
+        db, tenant_id, org_login, EVENT_APP_ACCESS_LOST, render(_chat_safe),
+        {"org": org_login, "what": what, "actor": sender}, actor="system:app_access", plain_text=render(_plain_safe),
+    )
+
+
 def notify_repo_made_public(db: Session, tenant_id: int, org_login: str, repo: str, sender: str) -> None:
     _notify_event(
         db, tenant_id, org_login, EVENT_REPO_MADE_PUBLIC,
@@ -649,7 +749,7 @@ def notify_membership_changes(
     db: Session, tenant_id: int, org_login: str, changes: list[dict], *, actor: str = "system"
 ) -> None:
     """``changes`` is a list of ``{"subject", "by", "detail", "action", ...}`` dicts, one per removed, demoted,
-    GitHub-revoked or refused-last-admin membership change since the last sweep tick."""
+    GitHub-revoked or refused-last-admin membership change since the last sweep tick, or one accepted invitation."""
     if not changes:
         return
 
@@ -665,7 +765,12 @@ def notify_membership_changes(
         return f" [{', '.join(bits)}]" if bits else ""
 
     def render(safe) -> str:
-        shown = "; ".join(f"{safe(c['subject'])} {c['detail']} (by {safe(c['by'])}){context(c, safe)}" for c in changes[:5])
+        def line(c: dict) -> str:
+            if c.get("action") == "invitation.accept":  # the member is the actor, and the role is the news
+                return f"{safe(c['subject'])} {c['detail']} and joined as {safe(str(c.get('role', 'member')))}"
+            return f"{safe(c['subject'])} {c['detail']} (by {safe(c['by'])}){context(c, safe)}"
+
+        shown = "; ".join(line(c) for c in changes[:5])
         more = f" and {len(changes) - 5} more" if len(changes) > 5 else ""
         return f"Clevis: {len(changes)} membership change{'s' if len(changes) != 1 else ''} in {org_login}: {shown}{more}."
 

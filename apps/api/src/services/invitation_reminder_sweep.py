@@ -74,17 +74,20 @@ def run_invitation_reminder_sweep(db: Session) -> None:
                 .with_for_update(skip_locked=True)
                 .all()
             )
-            reminders = [(i.email, i.token, i.expires_at) for i in due]
+            reminders = [(i.email, i.token, i.expires_at, i.invited_by_user_id) for i in due]
             for invitation in due:
                 invitation.reminder_sent_at = now
             db.commit()  # the markers land first (and release the advisory slot): the emails are best-effort
-            for address, token, expires_at in reminders:
+            for address, token, expires_at, sender_id in reminders:
                 if expires_at <= datetime.now(timezone.utc):
                     continue  # lapsed while the earlier emails were going out
                 try:
                     if invitation_repo.existing_member_note(db, tenant_id, address) is not None:
                         db.rollback()
                         continue  # already a member through another path
+                    if not invitation_repo.sender_still_valid(db, tenant_id, sender_id):
+                        db.rollback()
+                        continue  # the link would be refused
                     if not _email_was_asked_for(db, tenant_id, address):
                         db.rollback()
                         continue  # the admin shares this link privately

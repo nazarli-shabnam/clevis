@@ -354,7 +354,7 @@ def _holds_invitation_for(db: Session, email: str, token: str | None) -> bool:
     # Bytes, because compare_digest() raises a TypeError for a str with non-ASCII characters.
     return any(
         secrets.compare_digest(invitation.token.encode(), token.encode())
-        for invitation in invitation_repo.list_pending_for_email(db, email)
+        for invitation in invitation_repo.list_usable_for_email(db, email)
     )
 
 
@@ -844,7 +844,7 @@ def confirm_email_change(
         except account_deletion.AccountDeletionRefused:
             db.rollback()
             raise HTTPException(status_code=409, detail="An account with this email already exists") from None
-    old_email = user.email
+    old_email, was_verified = user.email, user.email_verified
     unlinked = _drop_unproven_github_link(db, user)
     user.email = new_email
     user.email_verified = True
@@ -860,6 +860,10 @@ def confirm_email_change(
     if replaced_user_id is not None:
         auth_audit.record(db, user, "auth.unverified_registration_replaced", extra={"replaced_user_id": replaced_user_id}, commit=False)
     try:
+        db.flush()
+        # Only an address the account had proved carries over: an unverified one received nothing.
+        if was_verified:
+            email_change.move_org_alerts(db, user.id, old_email, new_email)
         db.commit()
     except IntegrityError:
         db.rollback()

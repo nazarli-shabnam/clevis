@@ -16,7 +16,7 @@ from src.core.auth import UserOut, require_auth, require_workspace_admin
 from src.core.db import AuditLog, User, get_db
 from src.core.rate_limit import _account_buckets as _account_rate_limit_buckets
 from src.core.rate_limit import _buckets as _rate_limit_buckets
-from src.repositories import invitation_repo, org_repo
+from src.repositories import org_membership_repo, invitation_repo, org_repo
 from src.core.auth import SETUP_LOCK_KEY as _SETUP_LOCK_KEY
 from src.routers.auth import _pending_invitations_for
 from src.routers.auth import router as auth_router
@@ -334,6 +334,7 @@ def test_register_disabled_returns_403(auth_client, db):
 def test_an_invitation_token_opens_a_closed_registration_for_its_own_address_only(auth_client, db):
     owner = _setup_owner(auth_client)
     org = org_repo.get_or_create(db, github_login="acme")
+    org_membership_repo.get_or_create(db, org_id=org.id, user_id=owner["user"]["id"], role="admin")
     invitation = invitation_repo.create(
         db, org_id=org.id, email="newcomer@example.com", invited_by_user_id=owner["user"]["id"]
     )
@@ -357,6 +358,7 @@ def test_an_invitation_token_opens_a_closed_registration_for_its_own_address_onl
 def test_a_revoked_invitation_token_no_longer_opens_registration(auth_client, db):
     owner = _setup_owner(auth_client)
     org = org_repo.get_or_create(db, github_login="acme")
+    org_membership_repo.get_or_create(db, org_id=org.id, user_id=owner["user"]["id"], role="admin")
     invitation = invitation_repo.create(
         db, org_id=org.id, email="newcomer@example.com", invited_by_user_id=owner["user"]["id"]
     )
@@ -906,6 +908,7 @@ def test_register_never_surfaces_pending_invitation(auth_client, db):
     never expose a matching pending invitation to someone who merely knows the email."""
     owner = _setup_owner(auth_client, email="owner@example.com")
     org = org_repo.get_or_create(db, github_login="acme")
+    org_membership_repo.get_or_create(db, org_id=org.id, user_id=owner["user"]["id"], role="admin")
     invitation_repo.create(db, org_id=org.id, email="newmember@example.com", invited_by_user_id=owner["user"]["id"])
 
     # Sanity check: the invitation genuinely exists and matches — this isn't a case
@@ -928,6 +931,7 @@ def test_login_surfaces_pending_invitation_for_verified_account(auth_client, db)
     db.query(User).filter(User.email == "member@example.com").update({"email_verified": True})
     db.flush()
     org = org_repo.get_or_create(db, github_login="acme")
+    org_membership_repo.get_or_create(db, org_id=org.id, user_id=owner["user"]["id"], role="admin")
     invitation_repo.create(db, org_id=org.id, email="member@example.com", invited_by_user_id=owner["user"]["id"])
 
     resp = auth_client.post(
@@ -948,6 +952,7 @@ def test_login_never_surfaces_pending_invitation_for_unverified_account(auth_cli
         "/auth/register", json={"email": "member@example.com", "password": "supersecret1234"}
     )
     org = org_repo.get_or_create(db, github_login="acme")
+    org_membership_repo.get_or_create(db, org_id=org.id, user_id=owner["user"]["id"], role="admin")
     invitation_repo.create(db, org_id=org.id, email="member@example.com", invited_by_user_id=owner["user"]["id"])
     assert len(invitation_repo.list_pending_for_email(db, "member@example.com")) == 1
 
@@ -986,6 +991,7 @@ def test_login_omits_expired_invitation(auth_client, db):
         "/auth/register", json={"email": "member@example.com", "password": "supersecret1234"}
     )
     org = org_repo.get_or_create(db, github_login="acme")
+    org_membership_repo.get_or_create(db, org_id=org.id, user_id=owner["user"]["id"], role="admin")
     invitation = invitation_repo.create(
         db, org_id=org.id, email="member@example.com", invited_by_user_id=owner["user"]["id"]
     )
@@ -1006,6 +1012,7 @@ def test_login_omits_accepted_invitation(auth_client, db):
         "/auth/register", json={"email": "member@example.com", "password": "supersecret1234"}
     )
     org = org_repo.get_or_create(db, github_login="acme")
+    org_membership_repo.get_or_create(db, org_id=org.id, user_id=owner["user"]["id"], role="admin")
     invitation = invitation_repo.create(
         db, org_id=org.id, email="member@example.com", invited_by_user_id=owner["user"]["id"]
     )
@@ -1494,6 +1501,7 @@ def test_an_unset_or_empty_domain_list_keeps_registration_open(auth_client, db):
 def test_an_invitation_still_opens_registration_outside_the_allowed_domains(auth_client, db):
     owner = _setup_owner(auth_client)
     org = org_repo.get_or_create(db, github_login="acme")
+    org_membership_repo.get_or_create(db, org_id=org.id, user_id=owner["user"]["id"], role="admin")
     token = invitation_repo.create(
         db, org_id=org.id, email="guest@elsewhere.example", invited_by_user_id=owner["user"]["id"]
     ).token
@@ -1582,6 +1590,7 @@ def test_a_configured_smtp_also_requires_verification_without_a_domain_list(auth
 def test_an_invited_registrant_is_gated_too_and_the_workspace_admin_is_not(auth_client, db):
     owner = _setup_owner(auth_client)
     org = org_repo.get_or_create(db, github_login="acme")
+    org_membership_repo.get_or_create(db, org_id=org.id, user_id=owner["user"]["id"], role="admin")
     token = invitation_repo.create(
         db, org_id=org.id, email="guest@elsewhere.example", invited_by_user_id=owner["user"]["id"]
     ).token

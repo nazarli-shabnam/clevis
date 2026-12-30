@@ -138,6 +138,7 @@ class ClearActionsCachePayload(BaseModel):
     token: str = Field(min_length=1)
     key: str | None = None
     ref: str | None = None
+    deleted_so_far: int = Field(default=0, ge=0)
 
     @field_validator("repo")
     @classmethod
@@ -278,7 +279,8 @@ def _hand_back_unstarted(conn: psycopg.Connection, job_id: int, retry_count: int
 
 
 def _requeue_for_retry(
-    conn: psycopg.Connection, job_id: int, retry_count: int, error_text: str, wait_seconds: float | None = None
+    conn: psycopg.Connection, job_id: int, retry_count: int, error_text: str,
+    wait_seconds: float | None = None, *, deleted_so_far: int = 0,
 ) -> bool:
     """Put the job back for another attempt, consuming one retry. ``wait_seconds`` holds it back that long
     (a spent GitHub quota resetting later) instead of just the usual backoff."""
@@ -292,25 +294,28 @@ def _requeue_for_retry(
             "WHERE id=%s AND status='processing' AND retry_count=%s",
             (new_count, f"exceeded max retry attempts ({MAX_RETRIES}): {error_text}", job_id, retry_count),
         )
+    # Persist confirmed bulk deletes in the same fenced write as the retry.
+    # Patch the stored payload so credentials and any additional fields survive.
+    updates = "UPDATE jobs SET status='queued', retry_count=%s, result=%s, "
+    params = (new_count, error_text)
+    if deleted_so_far:
+        updates += "payload=jsonb_set(payload::jsonb, '{deleted_so_far}', to_jsonb(%s::bigint))::text, "
+        params += (deleted_so_far,)
     if wait_seconds is not None:
         # The claim query only takes a job once updated_at <= NOW() - backoff(retry_count), so stamp updated_at
         # ahead by the wait *minus* that backoff and the job becomes claimable exactly when the wait ends.
         backoff = min(_RETRY_BACKOFF_BASE_SECONDS * 2**new_count, _RETRY_BACKOFF_CAP_SECONDS)
-        return _fenced_update(
-            conn,
-            job_id,
-            "UPDATE jobs SET status='queued', retry_count=%s, result=%s, "
-            "updated_at=NOW() + make_interval(secs => %s) "
-            "WHERE id=%s AND status='processing' AND retry_count=%s",
-            (new_count, error_text, wait_seconds - backoff, job_id, retry_count),
-        )
+        updates += "updated_at=NOW() + make_interval(secs => %s) "
+        params += (wait_seconds - backoff,)
+    else:
+        updates += "updated_at=NOW() "
     return _fenced_update(
         conn,
         job_id,
-        "UPDATE jobs SET status='queued', retry_count=%s, result=%s, updated_at=NOW() "
-        "WHERE id=%s AND status='processing' AND retry_count=%s",
-        (new_count, error_text, job_id, retry_count),
+        updates + "WHERE id=%s AND status='processing' AND retry_count=%s",
+        (*params, job_id, retry_count),
     )
+
 
 
 def _token_expiry(payload_raw: str) -> float | None:
@@ -406,6 +411,14 @@ def _set_job_session_timeouts(conn: psycopg.Connection) -> None:
     conn.commit()
 
 
+class _CacheWriteTimeout(RuntimeError):
+    """Keep confirmed GitHub deletes until process_job can safely retry the database write."""
+
+    def __init__(self, error: psycopg.Error, deleted_so_far: int):
+        super().__init__(str(error))
+        self.deleted_so_far = deleted_so_far
+
+
 def process_job(
     conn: psycopg.Connection,
     job_id: int,
@@ -440,12 +453,13 @@ def process_job(
         finally:
             if on_handler_done is not None:
                 on_handler_done()  # the deadline's cancel must not hit the recovery statements below
-    except (psycopg.errors.QueryCanceled, psycopg.errors.LockNotAvailable) as error:
+    except (psycopg.errors.QueryCanceled, psycopg.errors.LockNotAvailable, _CacheWriteTimeout) as error:
         # statement_timeout, lock_timeout or the job deadline's cancel: likely a transient wait on another
         # session, so retry later (bounded by MAX_RETRIES). Roll back first: the transaction is aborted.
         conn.rollback()
         log.warning("job %d timed out in the database (attempt %d): %s", job_id, retry_count + 1, error)
-        _requeue_for_retry(conn, job_id, retry_count, sanitize_error(error))
+        deleted = error.deleted_so_far if isinstance(error, _CacheWriteTimeout) else 0
+        _requeue_for_retry(conn, job_id, retry_count, sanitize_error(error), deleted_so_far=deleted)
     except Exception as error:
         # Safety net for anything unhandled, so the job fails/retries now instead of
         # waiting for the reclaim sweep.
@@ -475,7 +489,8 @@ def _is_transient_github_error(resp: httpx.Response) -> bool:
 
 
 def _github_response_is_error(
-    conn: psycopg.Connection, job_id: int, retry_count: int, resp: httpx.Response, payload_raw: str | None = None
+    conn: psycopg.Connection, job_id: int, retry_count: int, resp: httpx.Response,
+    payload_raw: str | None = None, *, deleted_so_far: int = 0,
 ) -> bool:
     """Apply the transient/permanent split to one GitHub response.
 
@@ -502,6 +517,7 @@ def _github_response_is_error(
             log.warning("job %d: GitHub quota spent, holding the job %.0f s until it resets", job_id, wait)
         _requeue_for_retry(
             conn, job_id, retry_count, sanitize_error(_github_error_message(resp)),
+            deleted_so_far=deleted_so_far,
             wait_seconds=None if wait is None else min(wait + _QUOTA_RESET_SLACK_SECONDS, _MAX_QUOTA_WAIT_SECONDS),
         )
         return True
@@ -531,6 +547,18 @@ def _handle_clear_actions_cache(conn: psycopg.Connection, job_id: int, payload_r
     if token is None:
         return
 
+    try:
+        _clear_actions_cache(conn, job_id, payload_raw, retry_count, payload, token)
+    except (psycopg.errors.QueryCanceled, psycopg.errors.LockNotAvailable) as error:
+        # Let process_job stop the deadline and roll back before writing the retry.
+        if payload.deleted_so_far:
+            raise _CacheWriteTimeout(error, payload.deleted_so_far) from error
+        raise
+
+
+def _clear_actions_cache(
+    conn: psycopg.Connection, job_id: int, payload_raw: str, retry_count: int, payload: ClearActionsCachePayload, token: str
+) -> None:
     base = settings.github_api_base
     repo_path = f"{base}/repos/{payload.owner}/{payload.repo}/actions/caches"
     headers = {
@@ -573,25 +601,24 @@ def _handle_clear_actions_cache(conn: psycopg.Connection, job_id: int, payload_r
                     break
                 page += 1
 
-            deleted = 0
             for cache_id in cache_ids:
                 resp = client.delete(f"{repo_path}/{cache_id}", headers=headers)
                 if resp.status_code == 404:
                     # Already gone (retry after partial success, or a concurrent clear).
                     continue
-                if _github_response_is_error(conn, job_id, retry_count, resp, payload_raw):
+                if _github_response_is_error(conn, job_id, retry_count, resp, payload_raw, deleted_so_far=payload.deleted_so_far):
                     return
-                deleted += 1
+                payload.deleted_so_far += 1
     except httpx.RequestError as error:
         log.warning("job %d hit a network error (attempt %d): %s", job_id, retry_count + 1, error)
-        _requeue_for_retry(conn, job_id, retry_count, sanitize_error(error))
+        _requeue_for_retry(conn, job_id, retry_count, sanitize_error(error), deleted_so_far=payload.deleted_so_far)
         return
     except json.JSONDecodeError as error:
         _requeue_unreadable_body(conn, job_id, retry_count, error)
         return
 
-    if _mark_done(conn, job_id, {"ok": True, "deleted": deleted}, retry_count):
-        log.info("job %d done (%d cache entries deleted)", job_id, deleted)
+    if _mark_done(conn, job_id, {"ok": True, "deleted": payload.deleted_so_far}, retry_count):
+        log.info("job %d done (%d cache entries deleted)", job_id, payload.deleted_so_far)
 
 
 def _handle_backfill_repo_events(conn: psycopg.Connection, job_id: int, payload_raw: str, retry_count: int) -> None:
@@ -756,10 +783,32 @@ def _handle_backfill_security_alerts(conn: psycopg.Connection, job_id: int, payl
                             raise
                     except security_alerts_backfill.IncompleteListing as error:
                         log.warning("job %d: %s; not recording it as complete", job_id, error)
+                # A secret alert missing from the open list is not closed for that (generic patterns are left out),
+                # so ask which of the stored open ones GitHub reports as resolved (a missed webhook).
+                resolved: list[dict] = []
+                if "secret_scanning" in complete:
+                    missing = security_alerts_backfill.stored_open_numbers(
+                        conn, tenant_id=payload.tenant_id, repo=full_name, kind="secret_scanning"
+                    ) - {a.get("number") for a in complete["secret_scanning"]}
+                    # One lookup each: the resolved list is capped, and leaves out the same generic patterns.
+                    for number in sorted(missing):
+                        try:
+                            alert = security_alerts_backfill.fetch_secret_alert(client, base, headers, full_name, number)
+                        except httpx.HTTPStatusError as error:
+                            if not security_alerts_backfill.is_unreadable(error):
+                                raise
+                            log.warning("job %d: could not read %s secret alert %d; leaving it open", job_id, full_name, number)
+                            continue
+                        if alert.get("state") == "resolved":
+                            resolved.append(alert)
                 # One transaction per repo: its rows and its "complete" records land together, and survive a
                 # later failure of the job.
                 with conn.cursor() as cur:
                     cur.execute(f"SET app.tenant_id = {int(payload.tenant_id)}")
+                    for alert in resolved:
+                        normalized = security_alerts_backfill.normalize("secret_scanning", full_name, alert, received_at)
+                        if normalized is not None:
+                            security_alerts_store.upsert_security_alert(cur, tenant_id=payload.tenant_id, **normalized)
                     for kind, alerts in complete.items():
                         for alert in alerts:
                             normalized = security_alerts_backfill.normalize(kind, full_name, alert, received_at)
@@ -771,7 +820,7 @@ def _handle_backfill_security_alerts(conn: psycopg.Connection, job_id: int, payl
                                     security_alerts_backfill.mark_announced(
                                         cur, tenant_id=payload.tenant_id, repo=full_name, kind=kind,
                                         number=normalized["number"],
-                                        sla_days=sla_windows[kind].get(normalized["severity"]),
+                                        sla_days=sla_windows.get(kind, {}).get(normalized["severity"]),
                                     )
                                 stored += 1
                         # A complete listing is the whole truth for open alerts: close the stored ones it lacks.

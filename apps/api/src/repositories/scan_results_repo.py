@@ -16,6 +16,7 @@ def insert(
     checks: list[dict],
     tenant_id: int | None = None,
     scanned_by_user_id: int | None = None,
+    excluded_repos: list[str] | None = None,
 ) -> None:
     # scan_results RLS WITH CHECK is strict equality on app.tenant_id, which personal routes never
     # set. SET LOCAL to the value being written is safe (see audit_repo.write).
@@ -28,6 +29,7 @@ def insert(
             total_checks=total_checks,
             failed_checks=failed_checks,
             checks_json=json.dumps(checks),
+            excluded_repos=excluded_repos,
             tenant_id=tenant_id,
             scanned_by_user_id=scanned_by_user_id,
             # Stamped here, not by the column's now() default: that is the *transaction* start, and a
@@ -152,18 +154,12 @@ def _with_checks(row: ScanResult) -> dict:
         "scanned_at": row.created_at.isoformat() if row.created_at else None,
         "checks": _parse_checks(row.checks_json),
         "checks_parseable": _parse_checks_strict(row.checks_json) is not None,
+        "excluded_repos": row.excluded_repos,
     }
 
 
 def has_errored_check(checks: list[dict]) -> bool:
     return any(c.get("status") == "error" for c in checks)
-
-
-def is_clean_baseline(scan: dict) -> bool:
-    """A ``_with_checks`` scan whose stored blob parsed to a list (history has no shape guarantee: invalid or
-    non-list JSON is no baseline), of dicts only, with nothing errored."""
-    checks = scan["checks"]
-    return scan["checks_parseable"] and all(isinstance(c, dict) for c in checks) and not has_errored_check(checks)
 
 
 def _newest_with_checks(db: Session, *criteria) -> dict | None:
@@ -176,19 +172,16 @@ def latest_with_checks(db: Session, owner: str, tenant_id: int) -> dict | None:
     return _newest_with_checks(db, func.lower(ScanResult.owner) == owner.lower(), ScanResult.tenant_id == tenant_id)
 
 
-def latest_without_errors(db: Session, owner: str, tenant_id: int, scan_limit: int = 10) -> dict | None:
-    """Newest of the last ``scan_limit`` scans for ``owner`` within ``tenant_id`` that has no errored check.
-
-    An errored scan's score is depressed by a GitHub hiccup, not by the org getting worse, so it is no
-    baseline for a score-drop comparison. ``checks_json`` is plain text, so this filters in Python.
-    # ponytail: bounded lookback, widen scan_limit if orgs routinely see >10 errored scans in a row"""
+def recent_with_checks(db: Session, owner: str, tenant_id: int, limit: int = 10) -> list[dict]:
+    """The last ``limit`` scans for ``owner`` within ``tenant_id``, newest first, with per-check results.
+    # ponytail: bounded lookback, widen limit if a check can be errored for more scans in a row and then recover"""
     rows = (
         db.query(ScanResult)
         .filter(func.lower(ScanResult.owner) == owner.lower(), ScanResult.tenant_id == tenant_id)
         .order_by(ScanResult.created_at.desc(), ScanResult.id.desc())
-        .limit(scan_limit)
+        .limit(limit)
     )
-    return next((scan for scan in map(_with_checks, rows) if is_clean_baseline(scan)), None)
+    return [_with_checks(row) for row in rows]
 
 
 def latest_for_org(db: Session, owner: str, org_tenant_id: int) -> dict | None:
@@ -256,6 +249,7 @@ def list_for_export(
             "failed_checks": r.failed_checks,
             "created_at": r.created_at.isoformat() if r.created_at else None,
             "checks": _parse_checks(r.checks_json),
+            "excluded_repos": r.excluded_repos,
         }
         for r in rows
     ]

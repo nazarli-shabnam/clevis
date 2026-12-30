@@ -7,6 +7,9 @@ const setMock = vi.fn();
 const repoMock = vi.fn();
 const triageSetMock = vi.fn();
 const cacheRepoMock = vi.fn();
+const patternMock = vi.fn();
+const restoreMock = vi.fn();
+const previewMock = vi.fn();
 
 vi.mock("@/lib/api/client", () => ({
   api: {
@@ -15,6 +18,9 @@ vi.mock("@/lib/api/client", () => ({
       setAutomationSchedules: (...a: unknown[]) => setMock(...a),
       setPrNudgeRepo: (...a: unknown[]) => repoMock(...a),
       setStaleCacheRepo: (...a: unknown[]) => cacheRepoMock(...a),
+      setAutomationPattern: (...a: unknown[]) => patternMock(...a),
+      removeAutomationExclusion: (...a: unknown[]) => restoreMock(...a),
+      previewStaleCache: (...a: unknown[]) => previewMock(...a),
     },
     dependabotTriage: {
       setRepo: (...a: unknown[]) => triageSetMock(...a),
@@ -33,6 +39,9 @@ const schedules = (over: Partial<AutomationSchedules> = {}): AutomationSchedules
   pr_nudge_repos: [],
   triage_repos: ["acme/api"],
   stale_cache_repos: { "acme/web": 14 },
+  patterns: { pr_nudges: [], dependabot_triage: [], stale_cache_clear: [] },
+  excluded_repos: { pr_nudges: [], dependabot_triage: [], stale_cache_clear: [] },
+  stale_cache_patterns: {},
   ...over,
 });
 
@@ -88,7 +97,7 @@ describe("AutomationSchedulesCard", () => {
   it("says a scheduled nudge run does nothing until a repository is added, and lists the triage repos", async () => {
     renderCard();
 
-    expect(await screen.findByText(/does nothing until a repository is added/)).toBeInTheDocument();
+    expect(await screen.findByText(/does nothing until a repository or a name pattern is added/)).toBeInTheDocument();
     expect(screen.getByText("acme/api")).toBeInTheDocument();
   });
 
@@ -167,5 +176,137 @@ describe("AutomationSchedulesCard", () => {
 
     fireEvent.change(await screen.findByLabelText("Triage Dependabot pull requests automatically"), { target: { value: "on" } });
     expect(await screen.findByRole("alert")).toHaveTextContent("save failed");
+  });
+});
+
+describe("name patterns (#2097)", () => {
+  afterEach(cleanup);
+  beforeEach(() => {
+    getMock.mockReset().mockResolvedValue(
+      schedules({
+        patterns: { pr_nudges: ["acme/svc-*"], dependabot_triage: [], stale_cache_clear: ["acme/job-?"] },
+        excluded_repos: { pr_nudges: ["acme/svc-old"], dependabot_triage: [], stale_cache_clear: [] },
+        stale_cache_patterns: { "acme/job-?": 30 },
+      }),
+    );
+    for (const m of [patternMock, repoMock, cacheRepoMock, triageSetMock]) m.mockReset().mockResolvedValue({});
+  });
+
+  const submit = (automation: string, value: string, days?: string) => {
+    fireEvent.change(screen.getByLabelText("Automation for the pattern"), { target: { value: automation } });
+    fireEvent.change(screen.getByLabelText("Name pattern or repository to exclude"), { target: { value } });
+    if (days) fireEvent.change(screen.getByLabelText("Idle days for the pattern"), { target: { value: days } });
+    fireEvent.submit(screen.getByLabelText("Name pattern or repository to exclude").closest("form")!);
+  };
+
+  it("lists patterns and exclusions, and removes a pattern", async () => {
+    renderCard();
+    expect(await screen.findByText("acme/svc-old")).toBeInTheDocument();
+    expect(screen.getByText("idle for 30+ days")).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("Remove pattern acme/job-? from Idle-cache clearing"));
+    await waitFor(() =>
+      expect(patternMock).toHaveBeenCalledWith("acme", {
+        automation: "stale_cache_clear",
+        pattern: "job-?",
+        enabled: false,
+        idle_days: 30,
+      }),
+    );
+  });
+
+  it("stops excluding a repository", async () => {
+    restoreMock.mockResolvedValue(undefined);
+    renderCard();
+    fireEvent.click(await screen.findByLabelText("Stop excluding acme/svc-old from Stale-PR nudges"));
+    await waitFor(() => expect(restoreMock).toHaveBeenCalledWith("acme", "acme", "svc-old", "pr_nudges"));
+  });
+
+  it("adds a pattern, with idle days only for cache clearing", async () => {
+    renderCard();
+    await screen.findByText("acme/svc-old");
+    submit("pr_nudges", "api-*");
+    await waitFor(() =>
+      expect(patternMock).toHaveBeenCalledWith("acme", { automation: "pr_nudges", pattern: "api-*", enabled: true }),
+    );
+    submit("stale_cache_clear", "api-*", "10");
+    await waitFor(() =>
+      expect(patternMock).toHaveBeenCalledWith("acme", {
+        automation: "stale_cache_clear",
+        pattern: "api-*",
+        enabled: true,
+        idle_days: 10,
+      }),
+    );
+  });
+
+  it("excludes a plain repository name from each automation and shows a failure", async () => {
+    renderCard();
+    await screen.findByText("acme/svc-old");
+    submit("pr_nudges", "svc-a");
+    await waitFor(() => expect(repoMock).toHaveBeenCalledWith("acme", "acme", "svc-a", false));
+    submit("stale_cache_clear", "acme/svc-b");
+    await waitFor(() => expect(cacheRepoMock).toHaveBeenCalledWith("acme", "acme", "svc-b", false, 7));
+    triageSetMock.mockRejectedValue(new Error("nope"));
+    submit("dependabot_triage", "svc-c");
+    await waitFor(() => expect(triageSetMock).toHaveBeenCalledWith("acme", "acme", "svc-c", { enabled: false }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("nope");
+  });
+});
+
+describe("excluding a mistyped repository (#2097)", () => {
+  afterEach(cleanup);
+  it("refuses extra path segments instead of excluding another repository", async () => {
+    getMock.mockReset().mockResolvedValue(schedules());
+    repoMock.mockReset();
+    renderCard();
+    const input = await screen.findByLabelText("Name pattern or repository to exclude");
+    fireEvent.change(input, { target: { value: "acme/web/x" } });
+    fireEvent.submit(input.closest("form")!);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Not a repository name");
+    expect(repoMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("stale-cache preview (#2096)", () => {
+  afterEach(cleanup);
+  beforeEach(() => {
+    getMock.mockReset().mockResolvedValue(schedules());
+    previewMock.mockReset();
+  });
+
+  async function preview(repo: string) {
+    renderCard();
+    fireEvent.change(await screen.findByLabelText("Repository to clear caches of"), { target: { value: repo } });
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+  }
+
+  it("shows what would be deleted and drops it when the input changes", async () => {
+    previewMock.mockResolvedValue({ count: 2, bytes: 2048, capped: false, can_delete: true });
+    await preview("web");
+    expect(await screen.findByRole("status")).toHaveTextContent("2 caches");
+    expect(previewMock).toHaveBeenCalledWith("acme", "acme", "web", 7);
+    fireEvent.change(screen.getByLabelText("Idle days before a cache is cleared"), { target: { value: "30" } });
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it("says when nothing or a full run's worth would be deleted", async () => {
+    previewMock.mockResolvedValue({ count: 0, bytes: 0, capped: false, can_delete: true });
+    await preview("web");
+    expect(await screen.findByRole("status")).toHaveTextContent("No cache would be deleted");
+    cleanup();
+    previewMock.mockResolvedValue({ count: 500, bytes: 1, capped: true, can_delete: false });
+    await preview("web");
+    expect(await screen.findByRole("status")).toHaveTextContent("any others go on later runs");
+    cleanup();
+    previewMock.mockResolvedValue({ count: 1, bytes: 1, capped: false });
+    await preview("web");
+    expect(await screen.findByRole("status")).toHaveTextContent("1 cache (");
+    expect(await screen.findByText(/lacks the Actions write permission/)).toBeInTheDocument();
+  });
+
+  it("shows a failed preview", async () => {
+    previewMock.mockRejectedValue(new Error("GitHub API error: 404"));
+    await preview("web");
+    expect(await screen.findByRole("alert")).toHaveTextContent("GitHub API error: 404");
   });
 });
