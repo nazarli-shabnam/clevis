@@ -384,13 +384,21 @@ def test_a_redelivery_of_a_processed_entry_after_an_uninstall_purge_does_not_put
         ("organization", {"action": "member_added", "membership": {"user": {"login": "octocat", "id": 5}}}, "org_members"),
     ],
 )
-def test_a_delivery_dropped_between_the_read_and_the_write_writes_nothing(
-    pg_conn, tenant_id, monkeypatch, event_type, payload, table
+@pytest.mark.parametrize("change", ["status = 'dropped'", "tenant_id = NULL"])
+def test_a_delivery_taken_from_the_tenant_between_the_read_and_the_write_writes_nothing(
+    pg_conn, tenant_id, monkeypatch, event_type, payload, table, change
 ):
-    # The uninstall purge can drop a delivery after the consumer read it as queued (#1324); the write step
-    # re-checks under a row lock.
+    # After the consumer read a delivery as queued, the uninstall purge can drop it (#1324), or the API can hand
+    # it back because Redis failed (#2289); the write step re-checks under a row lock.
     conn, state = pg_conn
-    monkeypatch.setattr(event_consumer, "_delivery_is_live", lambda cur, row_id: False)
+    is_live = event_consumer._delivery_is_live
+
+    def change_then_check(cur, row_id, tenant):
+        cur.execute(f"UPDATE webhook_deliveries SET {change} WHERE id = %s", (row_id,))
+        conn.commit()
+        return is_live(cur, row_id, tenant)
+
+    monkeypatch.setattr(event_consumer, "_delivery_is_live", change_then_check)
     payload = {**payload, "repository": {"full_name": "acme/widgets"}, "sender": {"login": "octocat", "avatar_url": ""}}
     row_id = _make_delivery(conn, state, tenant_id=tenant_id, delivery_id=f"d-race-{event_type}", event_type=event_type, payload=payload)
     def count():
@@ -406,7 +414,7 @@ def test_a_delivery_dropped_between_the_read_and_the_write_writes_nothing(
     assert count() == before
     with conn.cursor() as cur:
         cur.execute("SELECT status FROM webhook_deliveries WHERE id = %s", (row_id,))
-        assert cur.fetchone()[0] == "queued"
+        assert cur.fetchone()[0] == ("dropped" if "dropped" in change else "queued")
 
 
 def test_processing_the_same_delivery_twice_is_idempotent(pg_conn, tenant_id):
