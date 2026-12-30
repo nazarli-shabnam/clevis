@@ -7,7 +7,7 @@ bounded pool in this process with its own DB session, and the client polls `GET 
 
 API-run jobs are inserted as ``running``, never ``queued``: the worker claims every ``queued`` row and would
 fail one with no handler. A running job touches ``heartbeat_at`` every HEARTBEAT_INTERVAL; if the API
-restarts mid-job the row stays ``running`` with a stale heartbeat, and `reap_orphans` (retention sweep) marks
+restarts mid-job the row stays ``running`` with a stale heartbeat, and `reap_orphans` marks
 it failed. A reaped job that has not started never runs, and a late outcome never overwrites the reaped
 `failed` row; but the runner cannot cancel a handler already running, so work in flight when a job is reaped can
 still apply its changes, and "run it again" may then apply them twice.
@@ -18,6 +18,7 @@ personal jobs) may hold, answering 429 straight away instead of queueing without
 in-memory limiters this is per process.
 """
 
+import asyncio
 import contextvars
 import json
 import logging
@@ -285,6 +286,14 @@ def reap_orphans(db: Session, older_than: timedelta = ORPHAN_AFTER) -> int:
     )
     db.commit()
     return reaped
+
+
+async def run_startup_reaps() -> None:
+    """Catch both long outages and restarts too quick for the last heartbeat to look stale."""
+    await asyncio.to_thread(reap_orphans_at_startup)
+    # A job interrupted just before startup still looks live. Give other replicas time to beat again.
+    await asyncio.sleep((STARTUP_ORPHAN_AFTER + HEARTBEAT_INTERVAL).total_seconds())
+    await asyncio.to_thread(reap_orphans_at_startup)
 
 
 def reap_orphans_at_startup() -> int:

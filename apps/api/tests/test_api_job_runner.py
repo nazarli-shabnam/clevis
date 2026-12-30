@@ -4,6 +4,7 @@ The runner's pool is swapped for an inline executor and its session for the test
 whole life (insert as `running`, work, `done`/`failed`) is observable through `GET /jobs/{id}`.
 """
 
+import asyncio
 import json
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -277,6 +278,49 @@ def test_a_shorter_cutoff_reaps_a_job_whose_heartbeat_stopped_minutes_ago(db):
     db.expire_all()
     assert db.get(Job, dead).status == "failed"
     assert db.get(Job, alive).status == "running"
+
+
+@pytest.mark.asyncio
+async def test_quick_restart_rechecks_recent_heartbeats_once(db, inline_jobs):
+    stale = _running_job(db, heartbeat_age=timedelta(minutes=10))
+    interrupted = _running_job(db, heartbeat_age=timedelta(seconds=30))
+    live = _running_job(db, heartbeat_age=timedelta(seconds=30))
+    waiting = _running_job(db, age=timedelta(minutes=30))
+    start = datetime.now(timezone.utc)
+
+    async def advance(seconds):
+        db.expire_all()
+        assert db.get(Job, stale).status == "failed"
+        assert db.get(Job, interrupted).status == "running"
+        clock.now.return_value = start + timedelta(seconds=seconds)
+        db.get(Job, live).heartbeat_at = clock.now.return_value
+        db.commit()
+
+    # Keep both passes on the fixture session's thread and advance only the runner's clock.
+    with (
+        patch.object(api_job_runner, "datetime") as clock,
+        patch("asyncio.to_thread", side_effect=lambda fn: fn()),
+        patch("asyncio.sleep", side_effect=advance) as sleep,
+    ):
+        clock.now.return_value = start
+        await api_job_runner.run_startup_reaps()
+
+    sleep.assert_awaited_once_with(360)
+    db.expire_all()
+    assert db.get(Job, interrupted).status == "failed"
+    assert db.get(Job, live).status == "running"
+    assert db.get(Job, waiting).status == "running"
+
+
+@pytest.mark.asyncio
+async def test_shutdown_cancels_the_pending_startup_recheck():
+    with (
+        patch.object(api_job_runner, "reap_orphans_at_startup") as reap,
+        patch("asyncio.sleep", side_effect=asyncio.CancelledError),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await api_job_runner.run_startup_reaps()
+    reap.assert_called_once_with()
 
 
 def test_a_beat_records_the_heartbeat_of_a_running_job_only(db):
