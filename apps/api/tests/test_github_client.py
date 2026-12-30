@@ -493,6 +493,18 @@ def test_an_unlabelled_secondary_limit_still_does_not_look_like_a_permission_iss
     assert message == "GitHub rate limit reached; try again in a few minutes"
 
 
+def test_unreadable_reset_headers_fall_back_to_a_vague_wait():
+    from src.services.github_client import rate_limit_message
+
+    # A header that is not a number is ignored rather than raising; with no usable time, the message stays vague.
+    assert rate_limit_message(
+        _real_response(403, headers={"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "soon"})
+    ) == "GitHub rate limit reached; try again in a few minutes"
+    assert rate_limit_message(
+        _real_response(403, headers={"Retry-After": "soon"})
+    ) == "GitHub rate limit reached; try again in a few minutes"
+
+
 @pytest.mark.parametrize("status", [401, 403, 404, 429])
 def test_other_refusals_are_not_rate_limit_messages(status):
     from src.services.github_client import rate_limit_message
