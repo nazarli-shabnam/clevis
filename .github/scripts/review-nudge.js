@@ -42,7 +42,7 @@ function threadsMessage(login, open) {
   ].join("\n\n");
 }
 
-// What to post on a PR, or null. `kind` says which of our older comments it replaces.
+// What to post on a PR, or null.
 function plan(pr, owner) {
   const open = pr.reviewThreads.nodes.filter((t) => !t.isResolved);
   const author = pr.author?.login;
@@ -50,17 +50,17 @@ function plan(pr, owner) {
     if (!author || pr.author.__typename === "Bot") return null;
     const told = new Set(said(pr).flatMap((c) => /:threads (\S+)/.exec(c.body)?.[1].split(",") || []));
     // Only a thread the author has not been told about is worth another notification.
-    return open.some((t) => !told.has(t.id)) ? { kind: ":threads", body: threadsMessage(author, open) } : null;
+    return open.some((t) => !told.has(t.id)) ? { kind: "threads", body: threadsMessage(author, open) } : null;
   }
 
-  if (pr.isDraft || author === owner || pr.mergeable === "CONFLICTING" || pr.reviewThreads.pageInfo.hasNextPage) return null;
+  if (pr.isDraft || author === owner || pr.mergeable !== "MERGEABLE" || pr.reviewThreads.pageInfo.hasNextPage) return null;
   if (pr.commits.nodes[0]?.commit.statusCheckRollup?.state !== "SUCCESS") return null;
   // A rate limited PR still has a green CodeRabbit check, so read its summary comment.
   const summary = pr.opening.nodes.find((c) => c.author?.login === RABBIT && c.body.includes("summarize by coderabbit.ai"));
   if (!summary || NOT_REVIEWED.test(summary.body)) return null;
   const marker = `${MARKER}:ready ${pr.headRefOid} -->`;
   if (said(pr).some((c) => c.body.includes(marker))) return null;
-  return { kind: ":ready", body: `@${owner}, ready for your review: CI passes and no review comments are unresolved.\n\n${marker}` };
+  return { kind: "ready", body: `@${owner}, ready for your review: CI passes and no review comments are unresolved.\n\n${marker}` };
 }
 
 async function run({ github, context, core, dryRun }) {
@@ -73,11 +73,14 @@ async function run({ github, context, core, dryRun }) {
       const next = plan(pr, owner);
       if (!next) continue;
       count += 1;
-      core.info(`${dryRun ? "Would post" : "Posting"} ${next.kind.slice(1)} on #${pr.number}`);
+      core.info(`${dryRun ? "Would post" : "Posting"} ${next.kind} on #${pr.number}`);
       if (dryRun) continue;
-      await github.rest.issues.createComment({ owner, repo, issue_number: pr.number, body: next.body });
-      for (const c of said(pr).filter((c) => c.body.includes(`${MARKER}${next.kind}`))) {
-        await github.rest.issues.deleteComment({ owner, repo, comment_id: c.databaseId });
+      try {
+        await github.rest.issues.createComment({ owner, repo, issue_number: pr.number, body: next.body });
+        for (const c of said(pr)) await github.rest.issues.deleteComment({ owner, repo, comment_id: c.databaseId });
+      } catch (error) {
+        // A locked or already cleaned up PR must not stop the others.
+        core.setFailed(`#${pr.number}: ${error.message}`);
       }
     }
     after = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;

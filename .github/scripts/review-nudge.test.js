@@ -31,6 +31,7 @@ test("is not ready without passing CI and a real CodeRabbit review", () => {
     { state: "PENDING" },
     { isDraft: true },
     { mergeable: "CONFLICTING" },
+    { mergeable: "UNKNOWN" },
     { author: { login: "boss", __typename: "User" } },
     { opening: [] },
     { opening: [rabbit("<!-- rate limited by coderabbit.ai -->")] },
@@ -58,5 +59,21 @@ test("replaces its older comment, and posts nothing on a dry run", async () => {
   assert.equal(await run({ ...args, dryRun: true }), 1);
   assert.deepEqual([posted, deleted], [[], []]);
   await run(args);
-  assert.deepEqual([posted, deleted], [[1], [7]]);
+  assert.deepEqual([posted, deleted], [[1], [7, 8]]);
+});
+
+test("one failing PR does not stop the others", async () => {
+  const posted = [];
+  const failed = [];
+  const nodes = [1, 2].map((number) => ({ ...pr({ threads: [thread("t1")] }), number }));
+  const createComment = async (a) => {
+    if (a.issue_number === 1) throw new Error("locked");
+    posted.push(a.issue_number);
+  };
+  const github = {
+    graphql: async () => ({ repository: { pullRequests: { pageInfo: { hasNextPage: false }, nodes } } }),
+    rest: { issues: { createComment } },
+  };
+  await run({ github, context: { repo: { owner: "boss", repo: "r" } }, core: { info: () => {}, setFailed: (m) => failed.push(m) } });
+  assert.deepEqual([posted, failed], [[2], ["#1: locked"]]);
 });
