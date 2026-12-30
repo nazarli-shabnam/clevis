@@ -18,7 +18,7 @@ const QUERY = `query($owner: String!, $repo: String!, $after: String) {
       nodes {
         id number isDraft mergeable headRefOid
         author { login __typename }
-        labels(first: 50) { nodes { name } }
+        labels(first: 100) { nodes { name } } # GitHub allows no more on one PR
         reviewThreads(first: 100) { ${THREADS} }
         commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
       }
@@ -37,12 +37,12 @@ const said = (pr) => pr.comments.filter((c) => c.user.login === BOT && c.body.in
 const seen = (pr) => new Set(said(pr).flatMap((c) => /:seen (\S+)/.exec(c.body)?.[1].split(",") || []));
 const marker = (pr, added) => `${MARKER}:seen ${[...new Set([...seen(pr), ...added])].join(",")} -->`;
 
-function threadsMessage(login, open, footer) {
-  const lines = open.slice(0, LISTED).map((t) => {
+function threadsMessage(login, open, listed, footer) {
+  const lines = listed.map((t) => {
     const first = t.comments.nodes[0];
     return `- [\`${t.path}\`](${first?.url}) from ${first?.author?.login || "a deleted user"}`;
   });
-  if (open.length > LISTED) lines.push(`- and ${open.length - LISTED} more`);
+  if (open.length > listed.length) lines.push(`- and ${open.length - listed.length} more`);
   return [
     `@${login}, ${open.length === 1 ? "1 review comment is" : `${open.length} review comments are`} still unresolved:`,
     lines.join("\n"),
@@ -68,8 +68,11 @@ function plan(pr, owner) {
     if (!author || pr.author.__typename === "Bot") return null;
     const told = seen(pr);
     // Only a thread the author has not been told about is worth another notification.
-    if (!open.some((t) => !told.has(t.id))) return null;
-    return { kind: "threads", body: threadsMessage(author, open, marker(pr, open.map((t) => t.id))) };
+    const fresh = open.filter((t) => !told.has(t.id));
+    if (!fresh.length) return null;
+    // New ones first, and only a linked thread counts as announced; the rest go in the next comment.
+    const listed = [...fresh, ...open.filter((t) => told.has(t.id))].slice(0, LISTED);
+    return { kind: "threads", body: threadsMessage(author, open, listed, marker(pr, listed.map((t) => t.id))) };
   }
 
   if (!isReady(pr, owner)) return null;
@@ -97,20 +100,22 @@ async function run({ github, context, core, dryRun }) {
   do {
     const page = (await github.graphql(QUERY, { owner, repo, after })).repository.pullRequests;
     for (const node of page.nodes) {
-      const pr = await load({ github, owner, repo }, node);
-      const next = plan(pr, owner);
-      const ready = isReady(pr, owner);
-      // UNKNOWN is GitHub still working it out, not a reason to take the label off.
-      const stale = pr.labels.nodes.some((l) => l.name === LABEL) ? !ready && pr.mergeable !== "UNKNOWN" : false;
-      const unlabelled = ready && !pr.labels.nodes.some((l) => l.name === LABEL);
-      if (next) count += 1;
-      const todo = [next && `post ${next.kind}`, unlabelled && "add label", stale && "remove label"].filter(Boolean);
-      // A delete that failed earlier leaves an extra comment behind.
-      const old = next ? said(pr) : said(pr).slice(0, -1);
-      if (!todo.length && !old.length) continue;
-      core.info(`${dryRun ? "Would " : ""}${todo.join(", ") || "clean up"} on #${pr.number}`);
-      if (dryRun) continue;
       try {
+        const pr = await load({ github, owner, repo }, node);
+        const next = plan(pr, owner);
+        const labelled = pr.labels.nodes.some((l) => l.name === LABEL);
+        const ready = isReady(pr, owner);
+        // UNKNOWN is GitHub still working it out: keep the label only if nothing else is wrong.
+        const pending = pr.mergeable === "UNKNOWN" && isReady({ ...pr, mergeable: "MERGEABLE" }, owner);
+        const stale = labelled && !ready && !pending;
+        const unlabelled = ready && !labelled;
+        if (next) count += 1;
+        const todo = [next && `post ${next.kind}`, unlabelled && "add label", stale && "remove label"].filter(Boolean);
+        // A delete that failed earlier leaves an extra comment behind.
+        const old = next ? said(pr) : said(pr).slice(0, -1);
+        if (!todo.length && !old.length) continue;
+        core.info(`${dryRun ? "Would " : ""}${todo.join(", ") || "clean up"} on #${pr.number}`);
+        if (dryRun) continue;
         const issue = { owner, repo, issue_number: pr.number };
         if (next) await github.rest.issues.createComment({ ...issue, body: next.body });
         for (const c of old) await github.rest.issues.deleteComment({ owner, repo, comment_id: c.id });
@@ -118,8 +123,8 @@ async function run({ github, context, core, dryRun }) {
         if (unlabelled) await github.rest.issues.addLabels({ ...issue, labels: [LABEL] });
         if (stale) await github.rest.issues.removeLabel({ ...issue, name: LABEL });
       } catch (error) {
-        // A locked or already cleaned up PR must not stop the others.
-        core.setFailed(`#${pr.number}: ${error.message}`);
+        // An unreadable, locked or already cleaned up PR must not stop the others.
+        core.setFailed(`#${node.number}: ${error.message}`);
       }
     }
     after = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;

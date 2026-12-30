@@ -76,6 +76,15 @@ test("tags the author about open threads, again only for a new one", () => {
   assert.equal(plan(pr({ threads: [thread("t1")], author: { login: "dependabot", __typename: "Bot" } }), "boss"), null);
 });
 
+test("counts only linked threads as announced, new ones first", () => {
+  const threads = Array.from({ length: 21 }, (_, i) => thread(`t${i}`));
+  const first = plan(pr({ threads }), "boss").body;
+  assert.match(first, /and 1 more/);
+  const second = plan(pr({ threads, comments: told(first) }), "boss").body;
+  assert.match(second, /seen .*t20/);
+  assert.equal(plan(pr({ threads, comments: told(second) }), "boss"), null);
+});
+
 test("remembers what it announced after replacing its comment", () => {
   const ready = plan(pr(), "boss").body;
   const first = plan(pr({ threads: [thread("t1"), thread("t2")], comments: told(ready) }), "boss").body;
@@ -110,6 +119,14 @@ test("one failing PR does not stop the others", async () => {
   const gh = fake(nodes, { fail: (a) => a.issue_number === 1 });
   await run(gh.args);
   assert.deepEqual([gh.log, gh.failed], [["post 2"], ["#1: locked"]]);
+
+  const unreadable = fake(nodes);
+  unreadable.args.github.paginate = async (_, a) => {
+    if (a.issue_number === 1) throw new Error("boom");
+    return [rabbit()];
+  };
+  await run(unreadable.args);
+  assert.deepEqual([unreadable.log, unreadable.failed], [["post 2"], ["#1: boom"]]);
 });
 
 test("labels a ready PR and unlabels one that stopped being ready", async () => {
@@ -120,7 +137,8 @@ test("labels a ready PR and unlabels one that stopped being ready", async () => 
     { ...pr({ state: "FAILURE", labels }), number: 2 },
     { ...pr({ mergeable: "UNKNOWN", labels }), number: 3 },
     { ...pr({ comments, labels }), number: 4 },
+    { ...pr({ mergeable: "UNKNOWN", state: "FAILURE", labels }), number: 5 },
   ]);
   await run(gh.args);
-  assert.deepEqual(gh.log, ["+1", "-2"]);
+  assert.deepEqual(gh.log, ["+1", "-2", "-5"]);
 });
