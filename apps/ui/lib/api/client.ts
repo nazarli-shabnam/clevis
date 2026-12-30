@@ -897,12 +897,14 @@ export const api = {
     },
   },
   installations: {
-    list: () => get<InstallationMeta[]>("/me/installations"),
+    // `selection` asks the API to read GitHub's repository_selection live (one App call per installation).
+    list: (selection = false) => get<InstallationMeta[]>(`/me/installations${selection ? "?selection=true" : ""}`),
     // Organization installations GitHub announced that nobody has connected yet, where you approved or asked for it.
     pending: () => get<PendingInstallation[]>("/me/pending-installations"),
     // Org-connected installation (list() only returns personal ones). 404 = org not connected,
     // 403 = not a member -- callers should treat either as "not installed".
-    listForOrg: (orgLogin: string) => get<InstallationMeta[]>(`/orgs/${encodeURIComponent(orgLogin)}/installations`),
+    listForOrg: (orgLogin: string, selection = false) =>
+      get<InstallationMeta[]>(`/orgs/${encodeURIComponent(orgLogin)}/installations${selection ? "?selection=true" : ""}`),
     lookup: (installationId: number) =>
       get<InstallationLookup>(`/me/installations/lookup/${installationId}`),
     sync: (

@@ -756,6 +756,8 @@ export interface InstallationMeta {
   // Optional so fixtures that omit them still typecheck; the API always includes them.
   permissions_synced_at?: string | null
   suspended_at?: string | null
+  // GitHub's repository_selection, read live only when the caller asks (null/absent = unknown, never "all").
+  repository_selection?: "all" | "selected" | null
   blocked_features?: BlockedFeature[]
   automations?: AutomationPermission[]
 }
