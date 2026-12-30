@@ -88,6 +88,18 @@ def test_lists_open_secrets_oldest_first_with_metadata_only(db, acme):
     assert oldest["url"] == "https://github.com/acme/api/security/secret-scanning/1"
 
 
+def test_a_ghes_instance_links_to_its_own_web_host(db, acme, monkeypatch):
+    from src.core.config import settings
+
+    monkeypatch.setattr(settings, "github_api_base", "https://ghe.acme.com/api/v3")
+    _secret(db, acme, 1)
+    db.execute(text(f"SET app.tenant_id = {int(acme.tenant_id)}"))
+
+    body = _client(db).get("/orgs/acme/security/secret-alerts").json()
+
+    assert body["alerts"][0]["url"] == "https://ghe.acme.com/acme/api/security/secret-scanning/1"
+
+
 def test_a_member_gets_403(db, acme):
     member = UserOut(id=777101, email="member-secrets@example.com", name=None, is_workspace_admin=False)
     db.add(User(id=member.id, email=member.email, name=None, password_hash=None, is_workspace_admin=False))

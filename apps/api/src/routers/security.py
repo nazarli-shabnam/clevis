@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from src.core.path_params import Owner, Repo
 from src.core.auth import UserOut, require_auth
+from src.core.config import settings
 from src.core.db import SecurityAlert, SecurityAlertSync, get_db
 from src.core.rbac import OrgContext, require_org_role, set_tenant_session_context
 from src.repositories import installation_repo, org_repo, tenant_repo
@@ -32,7 +33,7 @@ from src.schemas.security import (
     SecurityMatrixResponse,
     VulnCounts,
 )
-from src.services import dependabot_burndown
+from src.services import dependabot_burndown, github_paths
 from src.services.backfill_service import ALERT_SYNC_TTL
 from src.services.analytics_service import get_account_type
 from src.services.github_client import GitHubClient, github_error as _github_error, list_owner_repos
@@ -448,7 +449,7 @@ def org_secret_alerts(
                 created_at=r.created_at,
                 age_days=max(0, (now - r.created_at).days),
                 # GitHub's own alert page: a permalink, no token and no secret value.
-                url=f"https://github.com/{r.repo}/security/secret-scanning/{r.number}",
+                url=f"{github_paths.web_base(settings.github_api_base)}/{r.repo}/security/secret-scanning/{r.number}",
             )
         )
 
