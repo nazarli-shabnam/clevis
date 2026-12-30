@@ -12,7 +12,7 @@ import { useAuth } from "@/lib/auth-context"
 import type { AdminUserOut } from "@/lib/api/types"
 
 const PAGE_SIZE = 50
-type Action = "revoke" | "disable" | "enable" | "remove" | "makeAdmin" | "handOver" | "revokeAdmin"
+type Action = "revoke" | "disable" | "enable" | "remove" | "makeAdmin" | "handOver" | "revokeAdmin" | "verifyEmail"
 // Granting or taking the instance-wide role asks for the acting admin's password.
 const NEEDS_PASSWORD: Action[] = ["makeAdmin", "handOver", "revokeAdmin"]
 
@@ -24,6 +24,8 @@ const CONFIRM: Record<Action, (u: AdminUserOut) => string> = {
   makeAdmin: (u) => `Make ${u.email} a workspace admin as well? They get full control of instance settings. Enter your password to confirm.`,
   handOver: (u) => `Hand the workspace admin role over to ${u.email}? You stop being a workspace admin. Enter your password to confirm.`,
   revokeAdmin: (u) => `Remove ${u.email} as a workspace admin? Enter your password to confirm.`,
+  verifyEmail: (u) =>
+    `Mark ${u.email} as verified? Only do this after confirming they own that address: it lets them sign in (the way out on a server without email delivery).`,
 }
 
 /** Workspace-admin account list: who is registered, whether their email is verified, when they were last active,
@@ -49,6 +51,7 @@ export function AdminUsersCard() {
       else if (action === "makeAdmin") await api.adminUsers.makeAdmin(user.id, password, false)
       else if (action === "handOver") await api.adminUsers.makeAdmin(user.id, password, true)
       else if (action === "revokeAdmin") await api.adminUsers.revokeAdmin(user.id, password)
+      else if (action === "verifyEmail") await api.auth.adminVerifyEmail(user.email)
       else await api.adminUsers.remove(user.id)
     },
     onSuccess: (_data, { action }) => {
@@ -130,6 +133,11 @@ export function AdminUsersCard() {
                 {u.is_workspace_admin && u.id !== me?.id && (
                   <Button size="sm" variant="outline" aria-label={`Remove ${u.email} as workspace admin`} onClick={() => setPending({ user: u, action: "revokeAdmin" })}>
                     Remove admin
+                  </Button>
+                )}
+                {!u.email_verified && (
+                  <Button size="sm" variant="outline" aria-label={`Mark ${u.email} as verified`} onClick={() => setPending({ user: u, action: "verifyEmail" })}>
+                    Mark verified
                   </Button>
                 )}
                 {!u.is_workspace_admin && !u.email_verified && (
