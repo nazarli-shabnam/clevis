@@ -8,15 +8,16 @@
 # backup. It refuses to overwrite: if a secret volume already holds a different secret or the database already has
 # tables it stops, unless --force. It starts only the db service; start the rest afterwards with `docker compose up -d`.
 set -eu
+
+# Made absolute before the cd below, so a relative archive means the one it was typed for.
+archive=${1:-}
+case $archive in ""|/*) ;; *) archive=$PWD/$archive ;; esac
 cd "$(dirname "$0")/.."
 
-archive=${1:-}
 force=${2:-}
 [ -n "$archive" ] && [ -f "$archive" ] || { echo "usage: sh scripts/restore.sh <archive.tgz> [--force]" >&2; exit 2; }
 [ -z "$force" ] || [ "$force" = "--force" ] || { echo "restore: unknown option $force" >&2; exit 2; }
 HELPER_IMAGE=${BACKUP_HELPER_IMAGE:-busybox:1.38}
-# $archive may be relative: make it absolute before the working directory changes below.
-case "$archive" in /*) ;; *) archive="$PWD/$archive" ;; esac
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT INT TERM

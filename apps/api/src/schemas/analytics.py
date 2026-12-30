@@ -91,7 +91,7 @@ class ScoringExclusions(BaseModel):
     """Repository names or ``*``/``?`` globs left out of an org's scans. Stored lower-case, de-duplicated, in the
     order given (GitHub repository names are case-insensitive)."""
 
-    patterns: list[str] = Field(default_factory=list, max_length=50)
+    patterns: list[str] = Field(max_length=50)
 
     @field_validator("patterns")
     @classmethod
@@ -221,6 +221,8 @@ class LatestScanOut(BaseModel):
     failed_checks: int
     scanned_at: datetime
     checks: list[dict]
+    # Repositories this scan left out of scoring; None = unknown (stored before they were recorded).
+    excluded_repos: list[str] | None = None
     # The instance's ``stale_scan_days``: past this many days the UI warns the score may be out of date.
     stale_after_days: int = 7
 
@@ -232,6 +234,7 @@ class ScanExportEntry(ScanHistoryEntry):
     validation and 500 the whole export."""
 
     checks: list[dict] = []
+    excluded_repos: list[str] | None = None
 
 
 class ScanExportResponse(BaseModel):

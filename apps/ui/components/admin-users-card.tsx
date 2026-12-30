@@ -95,7 +95,10 @@ export function AdminUsersCard() {
                 <p className="text-muted-foreground">
                   {u.email_verified ? "Verified" : "Unverified"}
                   {u.github_login ? ` · GitHub @${u.github_login}` : ""} · last active{" "}
-                  {u.last_seen_at ? <Time iso={u.last_seen_at} /> : "never"}
+                  {u.last_seen_at ? <Time iso={u.last_seen_at} /> : "never"} · two-factor {u.two_factor ? "on" : "off"}
+                </p>
+                <p className="text-muted-foreground">
+                  {u.orgs.length ? u.orgs.map((o) => `${o.org} (${o.role})`).join(", ") : "No organizations"}
                 </p>
               </div>
               <div className="flex gap-2">
