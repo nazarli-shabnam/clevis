@@ -1542,7 +1542,8 @@ def test_repository_deleted_disables_opt_ins_and_closes_its_open_alerts(db, webh
     assert sorted(waiver.repos) == ["API", "other"]  # waivers: left to the maintainer's decision (#2513)
     audit = db.query(AuditLog).filter(AuditLog.action == "repository.deleted").one()
     assert audit.target == "acme/api"
-    assert audit.payload["alerts_closed"] == 2 and audit.payload["opt_ins_disabled"] == 1
+    audit_payload = json.loads(audit.payload)
+    assert audit_payload["alerts_closed"] == 2 and audit_payload["opt_ins_disabled"] == 1
 
     # A redelivery of the same signed body is a no-op.
     assert _post(webhook_client, "repository", payload).status_code == 200
