@@ -390,6 +390,9 @@ export default function SecurityPage() {
   useEffect(() => {
     scan.reset()
     matrixMutation.reset()
+    // The export and the saved-token messages name the owner they were made for, so they go with it.
+    exportCsv.reset()
+    saveTokenMutation.reset()
     setLastMatrix(undefined)
     setSelectedRepo("")
     setBulkPreselect([])

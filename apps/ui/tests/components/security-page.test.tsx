@@ -743,6 +743,30 @@ describe("SecurityPage", () => {
     await waitFor(() => expect(analyticsOverviewMock).toHaveBeenCalledWith("acme", "ghp_test", expect.any(Function)));
   });
 
+  it("drops the previous owner's export and save-token messages when the owner changes (#2522)", async () => {
+    analyticsHistoryMock.mockResolvedValue([
+      { id: 1, owner: "acme", score: 70, total_checks: 1, failed_checks: 1, created_at: "2026-07-10T00:00:00Z" },
+    ]);
+    analyticsExportMock.mockRejectedValue(new Error("Export failed for acme"));
+    tokensUpsertMock.mockRejectedValue(new Error("Token save failed for acme"));
+    renderPage();
+
+    fireEvent.change(screen.getByPlaceholderText("e.g. octocat"), { target: { value: "acme" } });
+    fireEvent.change(screen.getByPlaceholderText(/leave blank to use the connected GitHub App/i), {
+      target: { value: "ghp_test" },
+    });
+    fireEvent.click(await screen.findByText("Save token for this org"));
+    await waitFor(() => expect(screen.getByTestId("save-token-error")).toHaveTextContent("Token save failed for acme"));
+
+    fireEvent.click(await screen.findByRole("button", { name: /export history/i }));
+    await waitFor(() => expect(screen.getByText("Export failed for acme")).toBeInTheDocument());
+
+    // The next org's page must not carry the previous org's messages.
+    fireEvent.change(screen.getByPlaceholderText("e.g. octocat"), { target: { value: "globex" } });
+    await waitFor(() => expect(screen.queryByText("Export failed for acme")).toBeNull());
+    expect(screen.queryByTestId("save-token-error")).toBeNull();
+  });
+
   it("shows an error when saving the token fails", async () => {
     tokensUpsertMock.mockRejectedValue(new Error("Invalid token format"));
 
