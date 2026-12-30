@@ -58,8 +58,9 @@ function ScoreGauge({ score, failed, total, change, waivers }: { score: number |
   const r = 38
   const circumference = 2 * Math.PI * r
   const progress = ((score ?? 0) / 100) * circumference
-  // Use CSS custom property so it respects the theme's primary blue
-  const color = score === null ? "var(--muted-foreground)" : score >= 80 ? "#4ade80" : score >= 50 ? "#facc15" : "#f87171"
+  // The theme variables, not hex literals: the light theme remaps these names to shades that reach
+  // WCAG AA (#1325), a literal stays at the dark-theme colour and left the number at 1.53:1 on white (#2404).
+  const color = score === null ? "var(--muted-foreground)" : score >= 80 ? "var(--color-green-400)" : score >= 50 ? "var(--color-yellow-400)" : "var(--color-red-400)"
 
   return (
     <div className="flex items-center gap-5 px-4 py-4 border-b border-border">

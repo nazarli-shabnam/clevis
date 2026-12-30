@@ -330,6 +330,23 @@ describe("SecurityPage", () => {
     expect(screen.getByText("No checks were scored")).toBeInTheDocument();
   });
 
+  it.each([
+    { score: 90, shade: "var(--color-green-400)" },
+    { score: 72, shade: "var(--color-yellow-400)" },
+    { score: 40, shade: "var(--color-red-400)" },
+  ])("paints the score $score with $shade so the light theme can remap it (#2404)", async ({ score, shade }) => {
+    analyticsOverviewMock.mockResolvedValue({ owner: "acme", score, total_checks: 0, failed_checks: 0, repo_count: 0, checks: [] });
+    renderPage();
+    fireEvent.change(screen.getByPlaceholderText("e.g. octocat"), { target: { value: "acme" } });
+    const scanButton = screen.getByRole("button", { name: /run scan/i });
+    await waitFor(() => expect(scanButton).not.toBeDisabled());
+    fireEvent.click(scanButton);
+
+    const ring = await screen.findByLabelText(`Security score: ${score} out of 100`);
+    expect(ring.querySelector("circle:last-of-type")).toHaveAttribute("stroke", shade);
+    expect(ring.parentElement!.querySelector("span")!.style.color).toBe(shade);
+  });
+
   it("tells a member of the org which repositories the scan left out of scoring (#1276)", async () => {
     orgsMineMock.mockResolvedValue([{ org_login: "acme", role: "member" }]);
     analyticsOverviewMock.mockResolvedValue({
