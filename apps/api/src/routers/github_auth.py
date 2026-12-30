@@ -40,9 +40,10 @@ from src.core.auth import (
 )
 from src.core.config import settings
 from src.core.db import RevokedToken, User, get_db, set_session_user
-from src.core.rate_limit import rate_limit
+from src.core.rate_limit import check_account_rate_limit, rate_limit
 from src.repositories import installation_repo, invitation_repo, tenant_repo
-from src.services import account_deletion, auth_audit, github_app, github_oauth, org_provisioning, security_notice
+from src.routers.auth import _Password, _verify_password
+from src.services import account_deletion, auth_audit, github_app, github_oauth, mfa, org_provisioning, security_notice
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -155,7 +156,7 @@ def find_or_create_user(db: Session, identity: github_oauth.GitHubIdentity) -> U
     if (
         not is_workspace_admin
         and not (registration_enabled(db) and email_domain_allowed(db, identity.email))
-        and not invitation_repo.list_pending_for_email(db, identity.email)
+        and not invitation_repo.list_usable_for_email(db, identity.email)
     ):
         db.rollback()
         raise RegistrationDisabled(identity.email)
@@ -240,10 +241,34 @@ class LinkStartResponse(BaseModel):
     url: str
 
 
+class LinkStartRequest(BaseModel):
+    password: _Password
+    # An authenticator or recovery code, required when two-factor is on.
+    code: str | None = None
+
+
+def _reauthenticate(db: Session, request: Request, user_id: int, body: LinkStartRequest) -> None:
+    """A linked identity signs in on its own and outlives password changes, so a session alone must not add one."""
+    check_account_rate_limit(f"github-link:{user_id}")
+    user = db.query(User).filter(User.id == user_id).with_for_update().populate_existing().first()
+    if not user.password_hash:
+        raise HTTPException(status_code=409, detail="Set a password before linking GitHub.")
+    if not _verify_password(body.password, user.password_hash):
+        raise HTTPException(status_code=400, detail="Password is incorrect")
+    if user.totp_enabled_at is not None:
+        mfa.throttle(user_id)
+        if not body.code or not mfa.accept_code(user, body.code):
+            db.rollback()
+            auth_audit.record(db, user, "auth.mfa_failed", request=request, throttle=auth_audit.FAILED_LOGIN_WINDOW)
+            raise HTTPException(status_code=400, detail="That two-factor code is not right")
+    db.commit()  # the spent code is durable before the link can start
+
+
 @router.post("/link", response_model=LinkStartResponse, dependencies=[Depends(rate_limit())])
 def github_link_start(
     request: Request,
     response: Response,
+    body: LinkStartRequest,
     user: UserOut = Depends(require_auth),
     db: Session = Depends(get_db),
 ):
@@ -261,6 +286,7 @@ def github_link_start(
     if not row.email_verified:
         # Anyone can register someone else's address; a link on such a row would outlive the real owner's takeover.
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Verify your email address before linking GitHub.")
+    _reauthenticate(db, request, user.id, body)
     # The session that started the flow, by the id it carries (require_auth has already verified the token): the
     # callback refuses the link if that session was logged out meanwhile.
     presented = request.headers.get("authorization", "")

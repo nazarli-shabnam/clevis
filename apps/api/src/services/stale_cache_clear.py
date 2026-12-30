@@ -16,32 +16,40 @@ _PAGE = 100
 _MAX_PAGES = 20
 
 
-def clear_idle_caches(client: GitHubClient, owner: str, repo: str, idle_days: int, now: datetime | None = None) -> int:
-    """Delete caches whose ``last_accessed_at`` is older than ``idle_days``; returns how many were deleted.
+def find_stale(client: GitHubClient, owner: str, repo: str, idle_days: int, now: datetime | None = None) -> list[dict]:
+    """The caches whose ``last_accessed_at`` is older than ``idle_days``: what one run deletes (at most
+    MAX_DELETES_PER_REPO). Reads only, so it is also the preview.
 
     The list is requested oldest-access first, so reading stops at the first cache that is still in use. Caches
     with an unknown last use are skipped (never deleted) but do not end the read, so an eligible cache behind a
-    page of them is still found. The ids are collected before any delete, so deleting cannot shift the pages being
-    read. A cache that is already gone (404) is skipped. Any other GitHub error propagates to the caller."""
+    page of them is still found."""
     cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=idle_days)
     base = f"/repos/{owner}/{repo}/actions/caches"
-    stale: list = []
+    stale: list[dict] = []
     for page in range(1, _MAX_PAGES + 1):
         params = {"sort": "last_accessed_at", "direction": "asc", "per_page": _PAGE, "page": page}
         data = client.request("GET", base, params=params)
         entries = data.get("actions_caches", []) if isinstance(data, dict) else []
         in_use = False
         for entry in entries:
-            idle = _idle(entry, cutoff)
-            if idle:
-                stale.append(entry["id"])
+            if _idle(entry, cutoff):
+                stale.append(entry)
             elif _last_use_known(entry):
                 in_use = True
                 break
         if in_use or len(entries) < _PAGE or len(stale) >= MAX_DELETES_PER_REPO:
             break
+    return stale[:MAX_DELETES_PER_REPO]
+
+
+def clear_idle_caches(client: GitHubClient, owner: str, repo: str, idle_days: int, now: datetime | None = None) -> int:
+    """Delete what ``find_stale`` lists; returns how many were deleted. The ids are collected before any delete, so
+    deleting cannot shift the pages being read. A cache that is already gone (404) is skipped. Any other GitHub error
+    propagates to the caller."""
+    stale = find_stale(client, owner, repo, idle_days, now)
+    base = f"/repos/{owner}/{repo}/actions/caches"
     deleted = 0
-    for cache_id in stale[:MAX_DELETES_PER_REPO]:
+    for cache_id in [entry["id"] for entry in stale]:
         try:
             client.request("DELETE", f"{base}/{cache_id}")
         except httpx.HTTPStatusError as exc:

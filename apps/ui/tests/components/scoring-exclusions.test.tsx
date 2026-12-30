@@ -82,7 +82,7 @@ describe("ScoringExclusionsNote", () => {
     getMock.mockResolvedValue({ patterns: ["sandbox-*"] })
     wrap(<ScoringExclusionsNote orgLogin="acme" matched={["sandbox-1", "sandbox-2"]} />)
 
-    expect(await screen.findByRole("note")).toHaveTextContent(/sandbox-\*.*this scan skipped 2: sandbox-1, sandbox-2/)
+    await waitFor(() => expect(screen.getByRole("note")).toHaveTextContent(/sandbox-\*.*This scan skipped 2: sandbox-1, sandbox-2/))
     expect(screen.getByRole("link", { name: "Change in settings" })).toHaveAttribute("href", "/settings/org/acme/settings#scanning")
   })
 
@@ -91,6 +91,15 @@ describe("ScoringExclusionsNote", () => {
     wrap(<ScoringExclusionsNote orgLogin="acme" matched={Array.from({ length: 12 }, (_, i) => `r${i}`)} />)
 
     expect(await screen.findByRole("note")).toHaveTextContent(/skipped 12: r0.*r9, …/)
+  })
+
+  it("still lists what an older scan skipped after the patterns are cleared", async () => {
+    getMock.mockResolvedValue({ patterns: [] })
+    wrap(<ScoringExclusionsNote orgLogin="acme" matched={["sandbox-1"]} />)
+
+    const note = await screen.findByRole("note")
+    expect(note).toHaveTextContent(/This scan skipped 1: sandbox-1/)
+    expect(note).not.toHaveTextContent(/currently leaves/)
   })
 
   it("says nothing without exclusions, or when they cannot be read", async () => {

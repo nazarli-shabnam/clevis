@@ -7,6 +7,10 @@ const LIMIT = 5;
 const REMIND_DAYS = 7;
 const RELEASE_DAYS = 10;
 const KEEP_LABEL = "keep-claim";
+const STALE_PR_DAYS = 14;
+const STALE_GRACE_DAYS = 7;
+const HELP_LABEL = "help wanted";
+const SUGGEST = 3;
 const EXEMPT = ["OWNER", "MEMBER", "COLLABORATOR"];
 
 function clean(body) {
@@ -30,6 +34,18 @@ const PICK_UP = /(\b(i|i'll|i'm|i'd|let me)\b.*|^)\bpick(ing)? (this|it)( one)? 
 const NEGATED = /\b(not|can't|cannot|won't|don't|couldn't|unable|no longer)\b|\bwould\b.*\bbut\b/;
 const ABOUT_OTHERS = /\b(are|is) (you|anyone|someone|anybody|somebody|he|she|they)\b|\b(you|he|she|they|someone)( are| is|'re|'s)? (taking|working)\b/;
 
+// Issue bodies describe work ("fix it by..."), so only a first-person offer counts there.
+const OFFER = /\b(i'd (like|love) to|i would (like|love) to|i want to|i'll|i will|i can|can i|may i|could i|let me) (also )?(take|work on|handle|tackle|fix|pick up|contribute to) (this|it)\b|\bassign (this |it )?(to )?me\b|(^|\s)\/take\b/;
+
+function isOffer(body) {
+  return clean(body).split(/[.!?\n]+/).some((s) => OFFER.test(s) && !NEGATED.test(s) && !ABOUT_OTHERS.test(s));
+}
+
+// Design and tracker issues are decided by the maintainer before anyone takes them.
+function needsApproval({ title, labels }) {
+  return /^(design|tracker|question)(\([^)]*\))?:/i.test(title || "") || (labels || []).some((l) => l.name === "question");
+}
+
 // The fallback when Gemini is not available. When in doubt, "neither".
 function classify(body) {
   const text = clean(body);
@@ -44,21 +60,24 @@ function classify(body) {
   return "neither";
 }
 
-function decide(intent, { login, assignees, otherPR, held, exempt }) {
+function decide(intent, { login, assignees, otherPR, held, exempt, expired, approval, maintainer }) {
   const none = { action: "none", reason: "none" };
   if (intent === "release") {
     return assignees.includes(login) ? { action: "unassign", reason: "released" } : none;
   }
   if (intent !== "claim") return none;
   if (assignees.includes(login)) return { action: "none", reason: "already-yours" };
+  // Before "taken": the maintainer holding a design issue is who has to approve.
+  if (!exempt && approval && assignees.every((a) => a === maintainer)) return { action: "none", reason: "needs-approval" };
   if (assignees.length) return { action: "none", reason: "taken" };
   if (otherPR) return { action: "none", reason: "has-pr" };
+  if (!exempt && expired) return { action: "none", reason: "expired" };
   if (!exempt && held >= LIMIT) return { action: "none", reason: "limit" };
   return { action: "assign", reason: "assigned" };
 }
 
 // The fixed text for an outcome, and what a model-written replacement must and may contain.
-function wording(reason, { login, assignees, otherPR }, issueNumber) {
+function wording(reason, { login, assignees, otherPR, maintainer, suggestions }, issueNumber) {
   const rules = { mentions: [login], numbers: [issueNumber], required: [] };
   let text = "";
   if (reason === "assigned") text = `@${login}, I've assigned this to you.`;
@@ -78,6 +97,14 @@ function wording(reason, { login, assignees, otherPR }, issueNumber) {
     rules.mentions.push(otherPR.author);
     rules.numbers.push(otherPR.number);
     rules.required.push(`#${otherPR.number}`, "haven't assigned");
+  }
+  if (reason === "expired") {
+    text = `@${login}, this one was already released from you, so I haven't assigned it again. The maintainer can still assign it to you.`;
+    rules.required.push("haven't assigned");
+  }
+  if (reason === "needs-approval") {
+    text = `@${login}, this is a design or tracker issue: take it only if the maintainer (@${maintainer}) approves. I haven't assigned it.`;
+    if (suggestions?.length) text += ` These ${HELP_LABEL} issues have no PR yet: ${suggestions.map((n) => `#${n}`).join(", ")}.`;
   }
   return { text, rules };
 }
@@ -124,7 +151,7 @@ async function askGemini(apiKey, comment, outcomes, core) {
   }
 }
 
-// Pull requests in this repository that reference the issue.
+// Pull requests in this repository that reference the issue. `closes` marks those that would close it.
 async function linkedPRs(github, repo, number) {
   const query = `query($owner: String!, $repo: String!, $number: Int!, $before: String) {
       repository(owner: $owner, name: $repo) { issue(number: $number) {
@@ -135,7 +162,7 @@ async function linkedPRs(github, repo, number) {
         closedByPullRequestsReferences(first: 50, includeClosedPrs: true) { nodes { ...pr } }
       } }
     }
-    fragment pr on PullRequest { number state closedAt author { login } repository { nameWithOwner } }`;
+    fragment pr on PullRequest { number state closedAt updatedAt reviewRequests { totalCount } author { login } repository { nameWithOwner } }`;
   const referenced = [];
   let before = null;
   let issue;
@@ -146,8 +173,28 @@ async function linkedPRs(github, repo, number) {
     before = page?.hasPreviousPage ? page.startCursor : null;
   } while (before);
   const full = `${repo.owner}/${repo.repo}`.toLowerCase();
-  const all = [...referenced, ...issue.closedByPullRequestsReferences.nodes];
-  return all.filter((p) => p && p.number && p.repository.nameWithOwner.toLowerCase() === full);
+  const closing = issue.closedByPullRequestsReferences.nodes.map((p) => p && { ...p, closes: true });
+  return [...referenced, ...closing].filter((p) => p && p.number && p.repository.nameWithOwner.toLowerCase() === full);
+}
+
+// Idle, and not because a review is pending.
+const isStale = (p, now = Date.now()) => !p.reviewRequests?.totalCount && now - Date.parse(p.updatedAt) >= STALE_PR_DAYS * 864e5;
+const isLive = (p) => p.state === "OPEN" && !isStale(p);
+// An open PR that would close the issue and is still moving.
+const blocks = (p) => p.closes && isLive(p);
+
+// A few open `help wanted` issues that nobody holds and no PR is about to close.
+async function suggest(github, repo, current) {
+  const data = await github.paginate(github.rest.issues.listForRepo, { ...repo, labels: HELP_LABEL, assignee: "none", state: "open", per_page: 100 });
+  const found = [];
+  const open = data.filter((i) => !i.pull_request && i.number !== current && !needsApproval(i));
+  // ponytail: looks at 20 candidates at most, so one comment cannot burn the API quota.
+  for (const issue of open.slice(0, 20)) {
+    const prs = await linkedPRs(github, repo, issue.number);
+    if (!prs.some((p) => p.closes && (p.state === "MERGED" || blocks(p)))) found.push(issue.number);
+    if (found.length === SUGGEST) break;
+  }
+  return found;
 }
 
 const byAuthor = (prs, login) => prs.filter((p) => p.author && p.author.login === login);
@@ -168,26 +215,36 @@ async function heldWithoutPR(github, repo, login, current) {
 async function onComment({ github, context, core, apiKey }) {
   const repo = context.repo;
   const { comment } = context.payload;
-  const body = comment.body || "";
-  if (!isCandidate(body)) return;
+  const opened = !comment; // a new issue: its body is the request
+  const source = comment || context.payload.issue;
+  const body = source.body || "";
+  if (!(opened ? isOffer(body) : isCandidate(body))) return;
 
-  const login = comment.user.login;
+  const login = source.user.login;
   const issue_number = context.payload.issue.number;
   // Read again: this run may have waited behind another claim.
   const { data: issue } = await github.rest.issues.get({ ...repo, issue_number });
   if (issue.state !== "open") return;
 
-  const exempt = EXEMPT.includes(comment.author_association);
+  const exempt = EXEMPT.includes(source.author_association);
   const prs = await linkedPRs(github, repo, issue_number);
   const facts = {
     login,
     exempt,
     assignees: (issue.assignees || []).map((a) => a.login),
-    otherPR: prs.filter((p) => p.state === "OPEN" && p.author && p.author.login !== login)
+    otherPR: prs.filter((p) => blocks(p) && p.author && p.author.login !== login)
       .map((p) => ({ number: p.number, author: p.author.login }))[0] || null,
     held: 0,
+    approval: needsApproval(issue),
+    maintainer: repo.owner,
   };
   if (!exempt && !facts.assignees.length) facts.held = await heldWithoutPR(github, repo, login, issue_number);
+
+  const comments = await github.paginate(github.rest.issues.listComments, { ...repo, issue_number, per_page: 100 });
+  const said = (marker) => comments.some((c) => c.user.login === BOT && c.body.includes(marker));
+  // Dropped or expired once: only a PR that is moving, or the maintainer, brings it back.
+  facts.expired = said(`<!-- claim-released:${login} -->`) && !byAuthor(prs, login).some(isLive);
+  if (decide("claim", facts).reason === "needs-approval") facts.suggestions = await suggest(github, repo, issue_number);
 
   // Commands need no model, and neither does a comment that cannot lead anywhere.
   const command = /(^|\s)\/(take|drop)\b/.test(clean(body));
@@ -195,11 +252,13 @@ async function onComment({ github, context, core, apiKey }) {
   for (const intent of ["claim", "release"]) outcomes[intent] = wording(decide(intent, facts).reason, facts, issue_number).text || "nothing is posted";
   const answer = apiKey && !command ? await askGemini(apiKey, body, outcomes, core) : null;
 
-  const { action, reason } = decide(answer ? answer.intent : classify(body), facts);
+  const fallback = opened ? "claim" : classify(body); // a new issue only gets here with an offer
+  const { action, reason } = decide(answer ? answer.intent : fallback, facts);
   if (reason === "none" || reason === "already-yours") return;
 
   const { text, rules } = wording(reason, facts, issue_number);
-  let reply = answer && checkReply(answer.reply, rules) ? answer.reply.trim() : text;
+  // The approval rule and the suggestions are said in fixed words.
+  let reply = reason !== "needs-approval" && answer && checkReply(answer.reply, rules) ? answer.reply.trim() : text;
 
   if (action === "assign") {
     const res = await github.rest.issues.addAssignees({ ...repo, issue_number, assignees: [login] });
@@ -208,7 +267,9 @@ async function onComment({ github, context, core, apiKey }) {
       core.warning(`could not assign ${login}`);
       return;
     }
-    if (!exempt) reply += ` Please open a PR within ${RELEASE_DAYS} days, or comment /drop to release it.\n\n<!-- claim:${login} -->`;
+    if (!exempt) reply += ` Please open a PR within ${RELEASE_DAYS} days, or comment /drop to release it.`;
+    if (!/good luck/i.test(reply)) reply += " Good luck! \u{1F680}";
+    if (!exempt) reply += `\n\n<!-- claim:${login} -->`;
     try {
       await github.rest.issues.createComment({ ...repo, issue_number, body: reply });
     } catch (e) {
@@ -216,23 +277,28 @@ async function onComment({ github, context, core, apiKey }) {
       await github.rest.issues.removeAssignees({ ...repo, issue_number, assignees: [login] });
       throw e;
     }
-    await github.rest.reactions.createForIssueComment({ ...repo, comment_id: comment.id, content: "+1" });
+    if (opened) await github.rest.reactions.createForIssue({ ...repo, issue_number, content: "+1" });
+    else await github.rest.reactions.createForIssueComment({ ...repo, comment_id: comment.id, content: "+1" });
     return;
   } else if (action === "unassign") {
     await github.rest.issues.removeAssignees({ ...repo, issue_number, assignees: [login] });
+    reply += `\n\n<!-- claim-released:${login} -->`;
   } else {
     // A refusal is said once per person and reason.
     const marker = `<!-- claim-reply:${login}:${reason} -->`;
-    const comments = await github.paginate(github.rest.issues.listComments, { ...repo, issue_number, per_page: 100 });
-    if (comments.some((c) => c.user.login === BOT && c.body.includes(marker))) return;
+    if (said(marker)) return;
     reply += `\n\n${marker}`;
   }
   await github.rest.issues.createComment({ ...repo, issue_number, body: reply });
 }
 
-// What to do with a claim the workflow made: "keep", "remind" or "release".
-function expiry({ claimedAt, prs, reminded, now }) {
-  if (prs.some((p) => p.state !== "CLOSED")) return "keep";
+// What to do with a claim the workflow made: "keep", "remind", "remind-stale" or "release".
+function expiry({ claimedAt, prs, reminded, staleRemindedAt, now }) {
+  if (prs.some((p) => p.state === "MERGED" || (p.state === "OPEN" && !isStale(p, now)))) return "keep";
+  if (prs.some((p) => p.state === "OPEN")) {
+    if (!staleRemindedAt) return "remind-stale";
+    return now - Date.parse(staleRemindedAt) >= STALE_GRACE_DAYS * 864e5 ? "release" : "keep";
+  }
   const start = Math.max(Date.parse(claimedAt), ...prs.map((p) => Date.parse(p.closedAt) || 0));
   const days = (now - start) / 864e5;
   if (days >= RELEASE_DAYS) return "release";
@@ -256,15 +322,22 @@ async function sweepIssue({ github, context, core, dryRun }, issue) {
     const own = byAuthor(prs, login);
     const start = Math.max(Date.parse(claimed.created_at), ...own.map((p) => Date.parse(p.closedAt) || 0));
     const reminded = botComments(`<!-- claim-remind:${login} -->`).some((c) => Date.parse(c.created_at) > start);
-    const action = expiry({ claimedAt: claimed.created_at, prs: own, reminded, now: Date.now() });
+    // A stale-PR reminder counts only if nothing happened on the claim or a PR since.
+    const active = Math.max(Date.parse(claimed.created_at), ...own.map((p) => Date.parse(p.updatedAt) || 0));
+    const staleRemindedAt = botComments(`<!-- claim-stale:${login} -->`).filter((c) => Date.parse(c.created_at) > active).pop()?.created_at;
+    const action = expiry({ claimedAt: claimed.created_at, prs: own, reminded, staleRemindedAt, now: Date.now() });
     if (action === "keep") continue;
     core.info(`${dryRun ? "[dry run] would " : ""}${action} #${issue_number} (${login})`);
     if (dryRun) continue;
 
     let body = `@${login}, is this still yours? Without a PR it is released ${RELEASE_DAYS} days after the claim. Comment /drop to release it now.\n\n<!-- claim-remind:${login} -->`;
+    if (action === "remind-stale") {
+      body = `@${login}, your PR for this has had no activity for ${STALE_PR_DAYS} days. Push or comment on it within ${STALE_GRACE_DAYS} days, or the issue is released.\n\n<!-- claim-stale:${login} -->`;
+    }
     if (action === "release") {
       await github.rest.issues.removeAssignees({ ...repo, issue_number, assignees: [login] });
-      body = `@${login} has been unassigned after ${RELEASE_DAYS} days without a PR. This issue is free again.`;
+      const why = own.some((p) => p.state === "OPEN") ? "because the PR had no activity" : `after ${RELEASE_DAYS} days without a PR`;
+      body = `@${login} has been unassigned ${why}. This issue is free again.\n\n<!-- claim-released:${login} -->`;
     }
     await github.rest.issues.createComment({ ...repo, issue_number, body });
   }
@@ -283,4 +356,4 @@ async function sweep(env) {
   }
 }
 
-module.exports = { isCandidate, classify, decide, checkReply, expiry, onComment, sweep };
+module.exports = { isCandidate, isOffer, needsApproval, classify, decide, checkReply, expiry, onComment, sweep };
