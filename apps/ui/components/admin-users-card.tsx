@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query"
 import { Time } from "@/components/time"
 import { Button } from "@/components/ui/button"
@@ -61,6 +61,20 @@ export function AdminUsersCard() {
   })
   const rows = query.data?.pages.flat() ?? []
 
+  /** Every row button opens the panel through here: the password and the error belong to one attempt and must
+   * not carry over to the next account or action. */
+  const ask = (user: AdminUserOut, action: Action) => {
+    run.reset()
+    setPassword("")
+    setPending({ user, action })
+  }
+
+  // The panel appears at the foot of the list; move focus there so a keyboard or screen-reader user lands on it.
+  const panelRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (pending) panelRef.current?.focus()
+  }, [pending])
+
   return (
     <div className="card">
       <div className="px-4 py-3 border-b border-border">
@@ -102,7 +116,7 @@ export function AdminUsersCard() {
                 </p>
               </div>
               <div className="flex gap-2">
-                <Button size="sm" variant="outline" aria-label={`Sign out ${u.email} everywhere`} onClick={() => setPending({ user: u, action: "revoke" })}>
+                <Button size="sm" variant="outline" aria-label={`Sign out ${u.email} everywhere`} onClick={() => ask(u, "revoke")}>
                   Sign out
                 </Button>
                 {!u.is_workspace_admin && (
@@ -110,7 +124,7 @@ export function AdminUsersCard() {
                     size="sm"
                     variant="outline"
                     aria-label={`${u.disabled ? "Enable" : "Disable"} ${u.email}`}
-                    onClick={() => setPending({ user: u, action: u.disabled ? "enable" : "disable" })}
+                    onClick={() => ask(u, u.disabled ? "enable" : "disable")}
                   >
                     {u.disabled ? "Enable" : "Disable"}
                   </Button>
@@ -118,22 +132,22 @@ export function AdminUsersCard() {
                 {u.id !== me?.id && u.email_verified && !u.disabled && (
                   <>
                     {!u.is_workspace_admin && (
-                      <Button size="sm" variant="outline" aria-label={`Make ${u.email} a workspace admin`} onClick={() => setPending({ user: u, action: "makeAdmin" })}>
+                      <Button size="sm" variant="outline" aria-label={`Make ${u.email} a workspace admin`} onClick={() => ask(u, "makeAdmin")}>
                         Make admin
                       </Button>
                     )}
-                    <Button size="sm" variant="outline" aria-label={`Hand the admin role over to ${u.email}`} onClick={() => setPending({ user: u, action: "handOver" })}>
+                    <Button size="sm" variant="outline" aria-label={`Hand the admin role over to ${u.email}`} onClick={() => ask(u, "handOver")}>
                       Hand over
                     </Button>
                   </>
                 )}
                 {u.is_workspace_admin && u.id !== me?.id && (
-                  <Button size="sm" variant="outline" aria-label={`Remove ${u.email} as workspace admin`} onClick={() => setPending({ user: u, action: "revokeAdmin" })}>
+                  <Button size="sm" variant="outline" aria-label={`Remove ${u.email} as workspace admin`} onClick={() => ask(u, "revokeAdmin")}>
                     Remove admin
                   </Button>
                 )}
                 {!u.is_workspace_admin && !u.email_verified && (
-                  <Button size="sm" variant="outline" aria-label={`Delete ${u.email}`} onClick={() => setPending({ user: u, action: "remove" })}>
+                  <Button size="sm" variant="outline" aria-label={`Delete ${u.email}`} onClick={() => ask(u, "remove")}>
                     Delete
                   </Button>
                 )}
@@ -150,7 +164,7 @@ export function AdminUsersCard() {
         </div>
       )}
       {pending && (
-        <div role="alertdialog" aria-label="Confirm" className="border-t border-border px-4 py-3 flex flex-col gap-2 text-xs">
+        <div ref={panelRef} tabIndex={-1} role="alertdialog" aria-label="Confirm" className="border-t border-border px-4 py-3 flex flex-col gap-2 text-xs">
           <p>{CONFIRM[pending.action](pending.user)}</p>
           {NEEDS_PASSWORD.includes(pending.action) && (
             <Input
