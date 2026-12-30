@@ -561,16 +561,20 @@ def _repo_failed_runs(client: GitHubClient, owner: str, repo: str) -> list[Faile
     raw_runs = data.get("workflow_runs", []) if isinstance(data, dict) else []
 
     # GitHub returns runs newest-first; group by workflow so a different workflow's
-    # success doesn't break this workflow's failure streak.
+    # success doesn't break this workflow's failure streak. Runs that say nothing about
+    # whether the workflow passes (not finished, cancelled, skipped) neither end the
+    # streak nor count towards it.
     by_workflow: dict[int, list[dict]] = {}
     for run in raw_runs:
+        if run.get("status") != "completed" or run.get("conclusion") in ("cancelled", "skipped"):
+            continue
         by_workflow.setdefault(run.get("workflow_id"), []).append(run)
 
     summaries: list[FailedRunSummary] = []
     for runs in by_workflow.values():
         streak = 0
         for run in runs:
-            if run.get("status") == "completed" and run.get("conclusion") == "failure":
+            if run.get("conclusion") == "failure":
                 streak += 1
             else:
                 break

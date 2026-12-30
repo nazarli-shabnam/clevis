@@ -174,7 +174,7 @@ def test_revoking_the_approved_waiver_keeps_the_request_record(db, world):
 
     request = db.query(WaiverRequest).filter(WaiverRequest.id == rid).one()
     db.refresh(request)
-    assert request.status == "approved" and request.waiver_id is None
+    assert request.status == "approved" and request.waiver_id == waiver_id  # the revoked waiver is kept
 
 
 def test_the_feed_shows_pending_requests_to_admins_only_until_decided(db, world):

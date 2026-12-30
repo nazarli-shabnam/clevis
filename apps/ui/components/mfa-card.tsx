@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
 import { SectionError } from "@/components/section-error"
+import { ME_QUERY_KEY } from "@/hooks/use-me"
 import { api } from "@/lib/api/client"
 import { useAuth } from "@/lib/auth-context"
 import { useUnsavedGuard } from "@/lib/use-unsaved-guard"
@@ -30,6 +31,8 @@ export function MfaCard() {
     setPassword("")
     setCode("")
     queryClient.invalidateQueries({ queryKey: KEY })
+    // The GitHub link form asks for a code only when the cached profile says two-factor is on.
+    queryClient.invalidateQueries({ queryKey: ME_QUERY_KEY })
   }
   const start = useMutation({
     mutationFn: () => api.auth.mfaSetup(password),

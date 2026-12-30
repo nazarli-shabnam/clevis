@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 import httpx
 import pytest
+from checks.hygiene_checks import DefaultBranchRequiresReview, DefaultBranchRulesetRequired
 
 from checks.github_checks import (
     _MAX_PAGES,
@@ -1276,3 +1277,58 @@ def test_get_retries_a_headerless_403_whose_body_names_the_secondary_limit():
     with patch("time.sleep") as mock_sleep, patch("httpx.Client.get", side_effect=lambda url, headers: next(responses)):
         assert _get("https://x/y", "tok") == {"ok": 1}
     mock_sleep.assert_called_once_with(60)
+
+
+_PLAN_403 = "Upgrade to GitHub Pro or make this repository public to enable this feature."
+
+
+def _private_free_repo(message):
+    """A repo whose protection and rules endpoints answer 403 ``message``; the branch itself exists."""
+    def fake_get(url, headers):
+        request = httpx.Request("GET", url)
+        if "/protection" in url or "/rules/" in url:
+            return httpx.Response(403, json={"message": message}, request=request)
+        return httpx.Response(200, json={"name": "main", "protected": False}, request=request)
+
+    return patch("httpx.Client.get", side_effect=fake_get)
+
+
+def test_a_plan_without_branch_protection_means_force_pushes_are_allowed():
+    with _private_free_repo(_PLAN_403):
+        result = DefaultBranchNoForcePushCheck().run("acme", "tok", repos=[{"name": "priv", "default_branch": "main"}])
+    assert result["status"] == "fail"
+    assert result["value"]["repos"] == ["priv"] and result["value"]["unknown"] == 0
+
+
+def test_a_permission_403_on_protection_stays_unknown():
+    with _private_free_repo("Resource not accessible by integration"):
+        result = DefaultBranchNoForcePushCheck().run("acme", "tok", repos=[{"name": "priv", "default_branch": "main"}])
+    assert result["status"] == "error"
+
+
+def test_an_organization_plan_message_is_recognised_too():
+    with _private_free_repo(_PLAN_403.replace("GitHub Pro", "GitHub Team")):
+        result = DefaultBranchNoForcePushCheck().run("acme", "tok", repos=[{"name": "priv", "default_branch": "main"}])
+    assert result["status"] == "fail"
+
+
+def test_an_empty_repo_on_a_plan_without_rulesets_has_nothing_to_protect():
+    def fake_get(url, headers):
+        request = httpx.Request("GET", url)
+        if "/rules/" in url:
+            return httpx.Response(403, json={"message": _PLAN_403}, request=request)
+        return httpx.Response(404, json={"message": "Branch not found"}, request=request)
+
+    with patch("httpx.Client.get", side_effect=fake_get):
+        result = DefaultBranchRulesetRequired().run("acme", "tok", repos=[{"name": "priv", "default_branch": "main"}])
+    assert result["status"] == "pass"
+
+
+@pytest.mark.parametrize("check", [DefaultBranchRulesetRequired, DefaultBranchRequiresReview])
+def test_a_plan_without_rulesets_counts_as_missing_not_unknown(check):
+    repos = [{"name": "priv", "default_branch": "main"}]
+    with _private_free_repo(_PLAN_403):
+        result = check().run("acme", "tok", repos=repos)
+    assert result["status"] == "fail" and result["value"]["unknown"] == 0
+    with _private_free_repo("Resource not accessible by integration"):
+        assert check().run("acme", "tok", repos=repos)["status"] == "error"

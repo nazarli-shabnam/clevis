@@ -178,6 +178,8 @@ def run_triage(
             dependabot_triage.Policy.from_extra(s.extra),
         )
         for s in automation_settings_repo.list_for_feature(db, ctx.org.tenant_id, _FEATURE)
+        # Name patterns are for the scheduled run; a manual run acts on named repositories.
+        if not automation_settings_repo.is_pattern(s.repo)
     }
     # `repos: null` (omitted) means "every configured repo"; an explicit `repos: []`
     # means "none" and must not expand to all.

@@ -418,7 +418,9 @@ def test_personal_dispatch_all_mixed_results(automation_client, db):
     with patch("src.routers.automation.GitHubClient") as mock_client:
         mock_client.return_value.request.side_effect = [
             _WORKFLOWS_3,      # GET workflows
+            _file("on: workflow_dispatch"),
             {},               # workflow 1 dispatched
+            _file("on: [workflow_dispatch]"),
             _no_trigger_422(),  # workflow 2 skipped
         ]
         resp = automation_client.post(
@@ -475,6 +477,7 @@ def test_personal_dispatch_all_reports_failure_row(automation_client, db):
     with patch("src.routers.automation.GitHubClient") as mock_client:
         mock_client.return_value.request.side_effect = [
             {"workflows": [{"id": 1, "name": "CI", "path": "p", "state": "active"}]},
+            _file("on: workflow_dispatch"),
             forbidden,
         ]
         resp = automation_client.post(
@@ -521,6 +524,7 @@ def test_org_dispatch_all_admin_ok(db, acme_org):
     with patch("src.routers.automation.GitHubClient") as mock_client:
         mock_client.return_value.request.side_effect = [
             {"workflows": [{"id": 7, "name": "CI", "path": "p", "state": "active"}]},
+            _file("on: workflow_dispatch"),
             {},
         ]
         resp = client.post(
@@ -573,7 +577,9 @@ def test_personal_dispatch_all_non_json_error_body_and_connectivity_failure(auto
                 {"id": 1, "name": "CI", "path": "p", "state": "active"},
                 {"id": 2, "name": "Release", "path": "p", "state": "active"},
             ]},
+            _file("on: workflow_dispatch"),
             html_500,                              # workflow 1 -> failed, no JSON message
+            _file("on: workflow_dispatch"),
             httpx.RequestError("connection reset"),  # workflow 2 -> failed, unreachable
         ]
         resp = automation_client.post(
@@ -597,7 +603,9 @@ def test_personal_dispatch_all_paginates_past_first_page(automation_client, db):
         {"id": 101, "name": "Release", "path": "p", "state": "active"},
     ]}
     with patch("src.routers.automation.GitHubClient") as mock_client:
-        mock_client.return_value.request.side_effect = [page1, page2, {}, {}]
+        mock_client.return_value.request.side_effect = [
+            page1, page2, _file("on: workflow_dispatch"), {}, _file("on: workflow_dispatch"), {},
+        ]
         resp = automation_client.post(
             "/me/repos/acme/demo/workflows/dispatch-all",
             json={"token": "ghp_testtoken123456789012345678901234", "ref": "main"},
@@ -625,7 +633,9 @@ def test_personal_dispatch_all_paginates_beyond_ten_pages(automation_client, db)
         ],
     }
     with patch("src.routers.automation.GitHubClient") as mock_client:
-        mock_client.return_value.request.side_effect = [full_page] * 11 + [last_page, {}, {}]
+        mock_client.return_value.request.side_effect = [full_page] * 11 + [
+            last_page, _file("on: workflow_dispatch"), {}, _file("on: workflow_dispatch"), {},
+        ]
         resp = automation_client.post(
             "/me/repos/acme/demo/workflows/dispatch-all",
             json={"token": "ghp_testtoken123456789012345678901234", "ref": "main"},
@@ -693,7 +703,9 @@ def test_bulk_dispatch_failures_are_reported_to_alert_destinations(automation_cl
         patch("src.routers.automation.GitHubClient") as mock_client,
         patch("src.routers.automation.notifications.notify_automation_failed") as notify,
     ):
-        mock_client.return_value.request.side_effect = [_WORKFLOWS_3, {}, forbidden]
+        mock_client.return_value.request.side_effect = [
+            _WORKFLOWS_3, _file("on: workflow_dispatch"), {}, _file("on: workflow_dispatch"), forbidden,
+        ]
         resp = automation_client.post(
             "/me/repos/acme/demo/workflows/dispatch-all",
             json={"token": "ghp_testtoken123456789012345678901234", "ref": "main"},
@@ -715,9 +727,102 @@ def test_a_failing_failure_alert_does_not_change_the_dispatch_response(automatio
         patch("src.routers.automation.GitHubClient") as mock_client,
         patch("src.routers.automation.notifications.notify_automation_failed", side_effect=RuntimeError("x")),
     ):
-        mock_client.return_value.request.side_effect = [{"workflows": [{"id": 1, "name": "CI", "path": "p", "state": "active"}]}, forbidden]
+        mock_client.return_value.request.side_effect = [
+            {"workflows": [{"id": 1, "name": "CI", "path": "p", "state": "active"}]}, _file("on: workflow_dispatch"), forbidden,
+        ]
         resp = automation_client.post(
             "/me/repos/acme/demo/workflows/dispatch-all",
             json={"token": "ghp_testtoken123456789012345678901234", "ref": "main"},
         )
     assert resp.status_code == 200 and resp.json()["failed_count"] == 1
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_bulk_dispatch_skips_only_required_inputs_without_defaults(db, acme_org, dry_run):
+    client = _org_client(db, acme_org["admin"].id, email=acme_org["admin"].email)
+    needs_inputs = _file("""
+on:
+  workflow_dispatch:
+    inputs:
+      environment: {required: true, type: string}
+      region: {required: true, type: string}
+      on: {required: true, type: string}
+      yes: {required: true, type: string}
+      off: {required: true, type: boolean, default: false}
+      optional: {type: string}
+""")
+    has_defaults = _file("""
+"on":
+  workflow_dispatch:
+    inputs:
+      enabled: {required: true, type: boolean, default: false}
+      count: {required: true, type: number, default: 0}
+      note: {required: false, type: string}
+""")
+    with (
+        patch("src.routers.automation.GitHubClient") as github,
+        patch("src.routers.automation.notifications.notify_automation_failed") as alert,
+    ):
+        request = github.return_value.request
+        request.side_effect = [_WORKFLOWS_3, needs_inputs, has_defaults, {}]
+        resp = client.post(
+            "/orgs/acme/repos/acme/demo/workflows/dispatch-all",
+            json={"token": "ghp_testtoken123456789012345678901234", "ref": "release", "dry_run": dry_run},
+        )
+    assert resp.status_code == 200
+    body = resp.json()
+    skipped, ready = body["results"]
+    assert skipped["status"] == "skipped" and skipped["message"] == "Needs inputs: environment, region, on, yes"
+    assert ready["status"] == ("would_dispatch" if dry_run else "dispatched")
+    assert body["failed_count"] == 0 and body["skipped_count"] == 1
+    alert.assert_not_called()
+    posts = [c.args[1] for c in request.call_args_list if c.args[0] == "POST"]
+    assert posts == ([] if dry_run else ["/repos/acme/demo/actions/workflows/2/dispatches"])
+    assert request.call_args_list[1].kwargs["params"] == {"ref": "release"}
+    logs = db.query(AuditLog).filter(AuditLog.action == "automation.workflow.dispatch").all()
+    assert [row.target for row in logs] == ([] if dry_run else ["acme/demo#2"])
+
+
+def test_bulk_dispatch_still_attempts_actions_when_contents_read_is_denied(db, acme_org):
+    client = _org_client(db, acme_org["admin"].id, email=acme_org["admin"].email)
+    forbidden = httpx.HTTPStatusError(
+        "no contents access",
+        request=httpx.Request("GET", "https://api.github.com/x"),
+        response=httpx.Response(403),
+    )
+    with patch("src.routers.automation.GitHubClient") as github:
+        request = github.return_value.request
+        request.side_effect = [_WORKFLOWS_3, forbidden, {}, _file("on: push")]
+        resp = client.post(
+            "/orgs/acme/repos/acme/demo/workflows/dispatch-all",
+            json={"token": "ghp_testtoken123456789012345678901234", "ref": "main"},
+        )
+    assert resp.status_code == 200
+    assert [r["status"] for r in resp.json()["results"]] == ["dispatched", "skipped"]
+    assert [c.args[0] for c in request.call_args_list] == ["GET", "GET", "POST", "GET"]
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.parametrize(
+    "unavailable",
+    [{"encoding": "none", "content": ""}, {"size": 42}, {"size": 42, "content": ""}, _file("on: ["), _file("on: !!bool foo")],
+)
+def test_bulk_dispatch_distinguishes_unavailable_contents_from_an_empty_file(db, acme_org, dry_run, unavailable):
+    client = _org_client(db, acme_org["admin"].id, email=acme_org["admin"].email)
+    empty = {"encoding": "base64", "size": 0, "content": ""}
+    with patch("src.routers.automation.GitHubClient") as github:
+        request = github.return_value.request
+        request.side_effect = [_WORKFLOWS_3, unavailable, *([] if dry_run else [{}]), empty]
+        resp = client.post(
+            "/orgs/acme/repos/acme/demo/workflows/dispatch-all",
+            json={"token": "ghp_testtoken123456789012345678901234", "ref": "main", "dry_run": dry_run},
+        )
+    assert resp.status_code == 200
+    unreadable, blank = resp.json()["results"]
+    if dry_run:
+        assert unreadable["status"] == "failed" and unreadable["message"] == "workflow file could not be read"
+    else:
+        assert unreadable["status"] == "dispatched"
+    assert blank["status"] == "skipped" and blank["message"] == "No workflow_dispatch trigger"
+    posts = [c.args[1] for c in request.call_args_list if c.args[0] == "POST"]
+    assert posts == ([] if dry_run else ["/repos/acme/demo/actions/workflows/1/dispatches"])

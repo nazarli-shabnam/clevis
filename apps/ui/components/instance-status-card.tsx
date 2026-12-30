@@ -7,7 +7,7 @@ import { SectionError } from "@/components/section-error"
 import { api } from "@/lib/api/client"
 import type { InstanceStatusRow } from "@/lib/api/types"
 
-const DOCS_BASE = "https://github.com/nazarli-shabam/clevis/blob/main/"
+const DOCS_BASE = "https://github.com/nazarli-shabnam/clevis/blob/main/"
 const TONE: Record<InstanceStatusRow["status"], string> = {
   ok: "bg-success",
   warn: "bg-yellow-400",
@@ -34,7 +34,7 @@ export function InstanceStatusCard() {
         <>
           <ul className="divide-y divide-border">
             {query.data.rows.map((r) => (
-              <li key={r.id} className="flex items-start gap-3 px-4 py-2.5 text-xs">
+              <li key={r.id} className="flex flex-wrap items-start gap-3 px-4 py-2.5 text-xs">
                 <span className={`mt-1 size-2 shrink-0 rounded-full ${TONE[r.status]}`} aria-label={TONE_LABEL[r.status]} role="img" />
                 <span className="w-44 shrink-0 font-medium">{r.label}</span>
                 <span className="flex-1 text-muted-foreground">{r.detail}</span>

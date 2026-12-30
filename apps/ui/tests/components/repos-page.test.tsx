@@ -215,6 +215,9 @@ describe("ReposPage", () => {
 
     await waitFor(() => expect(screen.getByText("demo")).toBeInTheDocument());
     expect(reposListMock).toHaveBeenCalledWith("acme", "");
+    const filter = screen.getByLabelText("Filter repositories by name");
+    expect(filter.parentElement).toHaveClass("flex-wrap");
+    expect(filter.parentElement?.parentElement).toHaveClass("flex-wrap");
 
     // Per-visible-row lazy fetches fire once the list is loaded.
     await waitFor(() => expect(reposStatsMock).toHaveBeenCalledWith("acme", "demo", ""));
