@@ -3,7 +3,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import text
 
-from src.repositories import org_repo, scan_results_repo
+from src.repositories import org_repo, scan_results_repo, waiver_repo, waiver_request_repo
 from src.services import digest_service
 from src.services.notifications import notifications_url
 
@@ -330,3 +330,66 @@ def test_digest_uses_oldest_comparable_scan_in_period_when_previous_baseline_is_
     assert content.previous_score == 90
     assert content.newly_failing == ["MFA"]
     assert f"down 30 since {(sent + timedelta(days=2)):%Y-%m-%d}" in digest_service.render_text(content)
+
+
+def test_digest_reports_the_target_and_waivers_only_when_there_is_something(db):
+    org = org_repo.get_or_create(db, github_login="digest-waivers")
+    scan_results_repo.insert(db, owner="digest-waivers", score=70, total_checks=3, failed_checks=2, checks=CHECKS, tenant_id=org.tenant_id)
+    _set_tenant(db, org.tenant_id)
+
+    def build():
+        return digest_service.render_text(
+            digest_service.build_digest(db, tenant_id=org.tenant_id, org_login="digest-waivers", period_label="weekly")
+        )
+
+    body = build()
+    assert "Target:" not in body and "Waivers:" not in body
+
+    org.target_score = 85
+    now = datetime.now(timezone.utc)
+    for check_id, days in (("organization_members_mfa_required", 3), ("repository_secret_scanning_enabled", 30)):
+        waiver_repo.create(
+            db, tenant_id=org.tenant_id, check_id=check_id, repos=None, reason="r", owner="sec-team",
+            expires_at=now + timedelta(days=days), created_by="a@e.com", expiry_warning_stage=0,
+        )
+    waiver_request_repo.create(
+        db, tenant_id=org.tenant_id, check_id="repository_secret_scanning_enabled", repos=None, reason="secret reason",
+        requested_expires_at=now + timedelta(days=10), requested_by="dev@e.com", requested_by_user_id=None,
+    )
+    db.commit()
+    _set_tenant(db, org.tenant_id)
+
+    body = build()
+    assert "Target: 85 (15 points to go)" in body
+    assert "Expiring within 7 days (1):" in body
+    assert "owner sec-team, expires" in body
+    assert "Requests waiting for an admin: 1" in body
+    assert "dev@e.com" not in body and "secret reason" not in body
+
+    org.target_score = 70
+    db.commit()
+    _set_tenant(db, org.tenant_id)
+    assert "Target: 70 (met)" in build()
+
+
+def test_digest_uses_utc_for_both_scan_dates_in_a_non_utc_session(db):
+    org = org_repo.get_or_create(db, github_login="digest-tz")
+    for day, score in [(27, 90), (28, 60)]:
+        scan_results_repo.insert(
+            db, owner=org.github_login, score=score, total_checks=3, failed_checks=2,
+            checks=CHECKS, tenant_id=org.tenant_id,
+        )
+        _set_tenant(db, org.tenant_id)
+        db.execute(
+            text("UPDATE scan_results SET created_at = :ts WHERE owner = 'digest-tz' AND score = :score"),
+            {"ts": datetime(2026, 12, day, 23, 30, tzinfo=timezone.utc), "score": score},
+        )
+
+    db.execute(text("SET LOCAL TIME ZONE 'Asia/Baku'"))
+    content = digest_service.build_digest(
+        db, tenant_id=org.tenant_id, org_login=org.github_login, period_label="weekly",
+        last_sent=datetime(2026, 12, 26, tzinfo=timezone.utc),
+    )
+    rendered = digest_service.render_text(content)
+    assert "Last scanned: 2026-12-28 23:30 UTC" in rendered
+    assert "down 30 since 2026-12-27" in rendered

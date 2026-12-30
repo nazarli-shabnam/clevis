@@ -1,7 +1,7 @@
 "use client"
 
-import { useState } from "react"
-import { useMutation, useQuery } from "@tanstack/react-query"
+import { useEffect, useState } from "react"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { CircleNotch } from "@phosphor-icons/react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -72,6 +72,12 @@ function InstallationHealth() {
  * permissions and events to set on an App registered by hand. */
 export function GithubAppSetupCard() {
   const status = useQuery<GithubAppStatus>({ queryKey: ["github-app-status"], queryFn: () => api.githubApp.status(), retry: false })
+  // A failed App check may mean GitHub rejected it: ask again whether to still offer the install link.
+  const queryClient = useQueryClient()
+  const checkError = status.data?.app_check_error
+  useEffect(() => {
+    if (checkError) void queryClient.invalidateQueries({ queryKey: ["github-app-slug"] })
+  }, [checkError, queryClient])
   const [organization, setOrganization] = useState("")
   const [readOnly, setReadOnly] = useState(false)
   const [confirmReplace, setConfirmReplace] = useState(false)

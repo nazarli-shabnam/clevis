@@ -58,8 +58,15 @@ function ScoreGauge({ score, failed, total, change, waivers }: { score: number |
   const r = 38
   const circumference = 2 * Math.PI * r
   const progress = ((score ?? 0) / 100) * circumference
-  // Use CSS custom property so it respects the theme's primary blue
-  const color = score === null ? "var(--muted-foreground)" : score >= 80 ? "#4ade80" : score >= 50 ? "#facc15" : "#f87171"
+  // Gauge-specific tokens preserve exact dark-theme hex values while reusing globals.css light-theme AA overrides.
+  const color =
+    score === null
+      ? "var(--muted-foreground)"
+      : score >= 80
+        ? "var(--score-good)"
+        : score >= 50
+          ? "var(--score-mid)"
+          : "var(--score-low)"
 
   return (
     <div className="flex items-center gap-5 px-4 py-4 border-b border-border">

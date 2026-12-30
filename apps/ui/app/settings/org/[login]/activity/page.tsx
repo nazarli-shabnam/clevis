@@ -251,7 +251,7 @@ function JobsCard({ orgLogin }: { orgLogin: string }) {
         <EmptyStateInline noun="background jobs" />
       ) : (
         <>
-          <div className="overflow-x-auto">
+          <div className="relative overflow-x-auto">
             <table className="w-full text-xs">
               <thead>
                 <tr className="border-b border-border">

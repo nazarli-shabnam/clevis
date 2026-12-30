@@ -169,6 +169,15 @@ def _expire(db: Session, invitation) -> None:
     db.refresh(invitation)
 
 
+def _reject_existing_member(db: Session, tenant_id: int, address: str) -> None:
+    member_note = invitation_repo.existing_member_note(db, tenant_id, address)
+    if member_note is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"{address} is {member_note}, so there is nothing to invite them to",
+        )
+
+
 @router.post(
     "/orgs/{org_login}/invitations",
     response_model=InvitationCreateResponse,
@@ -184,12 +193,7 @@ def create_invitation(
     # Plain values, read before the commit below expires the ORM org: reading it afterwards would reload it and
     # check a connection out for the whole SMTP exchange.
     org_id, org_login, tenant_id = ctx.org.id, ctx.org.github_login, ctx.org.tenant_id
-    member_note = invitation_repo.existing_member_note(db, tenant_id, body.email)
-    if member_note is not None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"{body.email} is {member_note}, so there is nothing to invite them to",
-        )
+    _reject_existing_member(db, tenant_id, body.email)
     existing = invitation_repo.get_pending_for_org_and_email(db, org_id=org_id, email=body.email)
     if existing is not None:
         raise HTTPException(
@@ -361,6 +365,7 @@ def _reissue(db: Session, ctx: OrgContext, invitation_id: int):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail="Only pending or expired invitations can be reissued"
         )
+    _reject_existing_member(db, ctx.org.tenant_id, invitation.email)
     # Acceptance requires the sender to still be an admin; whoever sends the new link is the sender now.
     invitation.invited_by_user_id = ctx.membership.user_id
     try:
@@ -460,19 +465,9 @@ def preview_invitation(token: str, db: Session = Depends(get_db)):
     return {"org_login": org.github_login, "status": invitation.status, "email": _masked_email(invitation.email)}
 
 
-@router.post("/invitations/{token}/accept", response_model=InvitationAcceptResponse)
-def accept_invitation(
-    token: str,
-    user: UserOut = Depends(require_auth),
-    db: Session = Depends(get_db),
-):
-    # Row lock: a concurrent revoke either commits first (we then see "revoked" and refuse) or
-    # waits for this transaction, which creates the membership and flips the status atomically.
-    # The org's admin rows are locked before the invitation, the order account deletion takes them in (else the two
-    # deadlock). It also makes a demotion or removal of the sender wait for this accept.
-    tenant_id = invitation_repo.set_tenant_by_token(db, token)
-    if tenant_id is not None:
-        tenant_repo.count_admins_locked(db, tenant_id)
+def _lock_for_invitee(db: Session, token: str, user: UserOut, verb: str):
+    """The pending invitation behind ``token``, row-locked, for the verified address it was sent to; raises otherwise.
+    The row lock makes a concurrent accept, decline or revoke wait and then see this one's result."""
     invitation = invitation_repo.get_by_token(db, token, for_update=True)
     if invitation is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invitation not found")
@@ -487,7 +482,7 @@ def accept_invitation(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=(
                 f"This invitation was sent to {_masked_email(invitation.email)}, but you are signed in as "
-                f"{user.email}. Sign in with the invited address to accept it."
+                f"{user.email}. Sign in with the invited address to {verb} it."
             ),
         )
     # Email match alone isn't proof of ownership for a self-registered account.
@@ -496,8 +491,25 @@ def accept_invitation(
     db_user = db.query(User).filter(User.id == user.id).first()
     if db_user is None or not db_user.email_verified:
         raise CodedHTTPException(
-            status.HTTP_403_FORBIDDEN, "Verify your email before accepting this invitation", "email_unverified"
+            status.HTTP_403_FORBIDDEN, f"Verify your email before {'accepting' if verb == 'accept' else 'declining'} this invitation", "email_unverified"
         )
+    return invitation
+
+
+@router.post("/invitations/{token}/accept", response_model=InvitationAcceptResponse)
+def accept_invitation(
+    token: str,
+    user: UserOut = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
+    # Row lock: a concurrent revoke either commits first (we then see "revoked" and refuse) or
+    # waits for this transaction, which creates the membership and flips the status atomically.
+    # The org's admin rows are locked before the invitation, the order account deletion takes them in (else the two
+    # deadlock). It also makes a demotion or removal of the sender wait for this accept.
+    tenant_id = invitation_repo.set_tenant_by_token(db, token)
+    if tenant_id is not None:
+        tenant_repo.count_admins_locked(db, tenant_id)
+    invitation = _lock_for_invitee(db, token, user, "accept")
 
     # The invitation carries its sender's authority: an admin who has since been removed or demoted must not be
     # able to let anyone (their own second address included) back in with a link they made earlier.
@@ -526,3 +538,22 @@ def accept_invitation(
     )
     db.commit()
     return {"org_login": org_login, "role": role}
+
+
+@router.post("/invitations/{token}/decline", status_code=status.HTTP_204_NO_CONTENT)
+def decline_invitation(
+    token: str,
+    user: UserOut = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
+    """The invitee turns the invitation down. Stored as ``revoked`` (it can no longer be accepted and leaves the
+    pending lists); the ``invitation.decline`` audit row tells it apart from an admin's revoke."""
+    invitation_repo.set_tenant_by_token(db, token)
+    invitation = _lock_for_invitee(db, token, user, "decline")
+    invitation.status = "revoked"
+    org = db.query(Org).filter(Org.id == invitation.org_id).first()
+    audit_repo.write(
+        db, user.email, "invitation.decline", org.github_login, {"email": invitation.email},
+        tenant_id=org.tenant_id, commit=False,
+    )
+    db.commit()

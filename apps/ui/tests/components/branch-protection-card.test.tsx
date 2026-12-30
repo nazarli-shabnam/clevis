@@ -176,6 +176,19 @@ describe("BranchProtectionCard", () => {
     )
   })
 
+  it("says what 0 approvals does, next to the input and before writing", async () => {
+    mockBulk.mockResolvedValueOnce(DRY_RUN_RESP)
+    renderCard()
+    fireEvent.click(screen.getByLabelText("api"))
+    fireEvent.change(screen.getByLabelText(/Required approvals/), { target: { value: "0" } })
+    expect(screen.getByText("0 = no new pull-request requirement")).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole("button", { name: /Preview changes/ }))
+    await waitFor(() => expect(screen.getByRole("button", { name: /Apply to 1 repo/ })).toBeEnabled())
+    fireEvent.click(screen.getByRole("button", { name: /Apply to 1 repo/ }))
+    expect(screen.getByRole("alertdialog")).toHaveTextContent("no new pull-request requirement")
+  })
+
   it("drops a selected repo that disappears from the list", () => {
     const { rerender } = renderCard([repo("api"), repo("web")])
     fireEvent.click(screen.getByLabelText("web"))

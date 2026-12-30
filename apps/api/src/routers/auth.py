@@ -248,6 +248,9 @@ class SetupRequiredResponse(BaseModel):
     # told apart from an App that was never set up.
     github_app_configured: bool = False
     github_app_slug: str | None = None
+    # GitHub refused the App's credentials (deleted App or revoked key), so there is nothing to install.
+    github_app_rejected: bool = False
+    github_app_checking: bool = False
 
 
 class VerifyEmailRequest(BaseModel):
@@ -287,6 +290,7 @@ def _pending_invitations_for(db: Session, email: str) -> list[PendingInvitationS
 def setup_required(db: Session = Depends(get_db)):
     """No auth required — used by the UI before any redirect decision."""
     count = db.query(User).count()
+    app_slug, app_rejected, app_checking = github_app.get_app_slug_state()
     try:
         signup_open = registration_enabled(db)
     except SQLAlchemyError:
@@ -298,7 +302,9 @@ def setup_required(db: Session = Depends(get_db)):
         "registration_enabled": signup_open,
         "github_oauth_enabled": github_oauth.is_configured(),
         "github_app_configured": github_app.credentials_configured(),
-        "github_app_slug": github_app.get_app_slug(),
+        "github_app_slug": app_slug,
+        "github_app_rejected": app_rejected,
+        "github_app_checking": app_checking,
     }
 
 
@@ -842,7 +848,7 @@ def confirm_email_change(
         except account_deletion.AccountDeletionRefused:
             db.rollback()
             raise HTTPException(status_code=409, detail="An account with this email already exists") from None
-    old_email = user.email
+    old_email, was_verified = user.email, user.email_verified
     unlinked = _drop_unproven_github_link(db, user)
     user.email = new_email
     user.email_verified = True
@@ -858,6 +864,10 @@ def confirm_email_change(
     if replaced_user_id is not None:
         auth_audit.record(db, user, "auth.unverified_registration_replaced", extra={"replaced_user_id": replaced_user_id}, commit=False)
     try:
+        db.flush()
+        # Only an address the account had proved carries over: an unverified one received nothing.
+        if was_verified:
+            email_change.move_org_alerts(db, user.id, old_email, new_email)
         db.commit()
     except IntegrityError:
         db.rollback()

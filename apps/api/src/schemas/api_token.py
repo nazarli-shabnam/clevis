@@ -69,4 +69,6 @@ class ScoreOut(BaseModel):
     # so a CI gate or reviewer can see how much of the published score rests on accepted risk.
     score_without_waivers: int | None = None
     waivers_add: int | None = None
+    # The score the org wants to stay at or above (set by an org admin), or None; lets a CI gate use it as its threshold.
+    target_score: int | None = None
     checks: list[ScoreCheck]

@@ -38,7 +38,7 @@ function missingPermissions(install: InstallationMeta): string[] {
 // Shown after a re-check that still finds permissions missing. GitHub's "Accept new permissions"
 // button only exists once the App itself requests them, so the App owner must enable them first.
 function StillMissing({ install }: { install: InstallationMeta }) {
-  const { slug: fallbackSlug } = useGithubAppSlug()
+  const { slug: fallbackSlug, rejected } = useGithubAppSlug()
   const isWorkspaceAdmin = !!useOptionalAuth()?.user?.is_workspace_admin
   // The App's owner decides which settings page holds its permissions (an organization-owned App is
   // opened through that organization). Only workspace admins can read the status.
@@ -48,7 +48,8 @@ function StillMissing({ install }: { install: InstallationMeta }) {
     enabled: isWorkspaceAdmin,
     retry: false,
   })
-  const slug = app?.slug || fallbackSlug
+  // A rejected (deleted) App has no settings page to link to, whatever slug is stored for it.
+  const slug = rejected ? null : app?.slug || fallbackSlug
   const appSettings = `settings/apps/${slug ? encodeURIComponent(slug) : ""}/permissions`
   const permissionsPath =
     app?.app_owner_type === "Organization" && app.app_owner_login

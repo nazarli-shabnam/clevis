@@ -53,6 +53,14 @@ Thanks for helping improve clevis. This document describes how to work in the re
    # in .env: DATABASE_URL=postgresql+psycopg://clevis:clevis@127.0.0.1:5432/clevis
    ```
 
+   They also need a Redis it can reach. The compose `redis` service publishes no port either, so start a
+   throwaway one (the tests **flush it**, so never point them at a Redis whose data you care about):
+
+   ```bash
+   docker run --rm -d --name clevis-test-redis -p 127.0.0.1:6379:6379 redis:8-alpine
+   # in .env: REDIS_URL=redis://127.0.0.1:6379/0
+   ```
+
    Migrate once, then check it:
 
    ```bash
@@ -129,7 +137,7 @@ CI enforces two coverage gates, both self-hosted (no external service):
 Check both locally before opening a PR:
 
 ```bash
-# Python — from repo root, with the local Postgres db running (see `docker compose up db`)
+# Python — from repo root, with a migrated Postgres and a Redis running (see "set up" above)
 pytest -q --cov=apps/api/src --cov=apps/worker/src --cov=packages/checks/src --cov-report=xml --cov-report=term
 diff-cover coverage.xml --compare-branch=origin/main --fail-under=90
 

@@ -11,9 +11,9 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from src.core.db import ScanResult, SecurityAlert
-from src.repositories import scan_results_repo
-from src.services import dependabot_burndown
+from src.core.db import Org, ScanResult, SecurityAlert
+from src.repositories import scan_results_repo, waiver_repo, waiver_request_repo
+from src.services import dependabot_burndown, waivers
 from src.services.notifications import notifications_url
 from src.services.scan_service import classify_check_change, comparable_scans
 from src.services.sla_breach_sweep import breached_condition
@@ -46,6 +46,14 @@ class DigestContent:
     sla_breaches: list[str] = field(default_factory=list)
 
     comparison_label: str | None = "the previous scan"
+
+    # The score the org wants to stay at or above (None = none set).
+    target_score: int | None = None
+    # Waivers lapsing within the first expiry-warning window: how many, and the soonest few as display lines.
+    waivers_expiring_total: int = 0
+    waivers_expiring: list[str] = field(default_factory=list)
+    # Only a count: a recipient need not be an admin, and members may not see other people's requests.
+    waiver_requests_pending: int = 0
 
     @property
     def score_delta(self) -> int | None:
@@ -103,7 +111,7 @@ def build_digest(
             if previous is None:
                 previous = baseline(within.order_by(None).order_by(ScanResult.created_at, ScanResult.id))
                 if previous is not None:
-                    comparison_label = f"{previous.created_at:%Y-%m-%d}"
+                    comparison_label = f"{previous.created_at.astimezone(timezone.utc):%Y-%m-%d}"
 
     failing: list[str] = []
     if latest is not None and latest.checks_json:
@@ -151,7 +159,19 @@ def build_digest(
         .order_by(SecurityAlert.created_at, SecurityAlert.id).limit(_MAX_RISK_ITEMS).all()
     )
 
+    window = max(waivers.WARNING_DAYS)
+    expiring = waiver_repo.candidates_for_expiry_warning(db, tenant_id, now, window)
+    titles = {c["id"]: c["title"] for c in waivers.waivable_checks()} if expiring else {}
+
     return DigestContent(
+        target_score=db.query(Org.target_score).filter(Org.tenant_id == tenant_id).scalar(),
+        waivers_expiring_total=len(expiring),
+        waivers_expiring=[
+            f"{titles.get(w.check_id, w.check_id)} ({', '.join(w.repos) if w.repos else 'whole organization'}), "
+            f"owner {w.owner}, expires {w.expires_at.astimezone(timezone.utc):%Y-%m-%d}"
+            for w in expiring[:_MAX_RISK_ITEMS]
+        ],
+        waiver_requests_pending=waiver_request_repo.count_pending(db, tenant_id),
         org_login=org_login,
         period_label=period_label,
         latest_score=latest.score if latest else None,
@@ -226,7 +246,11 @@ def render_text(content: DigestContent) -> str:
             trend = f" (no change since {content.comparison_label})"
         lines.append(f"Security score: {content.latest_score}/100{trend}")
         if content.scanned_at is not None:
-            lines.append(f"Last scanned: {content.scanned_at:%Y-%m-%d %H:%M UTC}")
+            lines.append(f"Last scanned: {content.scanned_at.astimezone(timezone.utc):%Y-%m-%d %H:%M UTC}")
+    if content.target_score is not None:
+        gap = 0 if content.latest_score is None else content.target_score - content.latest_score
+        status = "" if content.latest_score is None else f" ({gap} point{'s' if gap != 1 else ''} to go)" if gap > 0 else " (met)"
+        lines.append(f"Target: {content.target_score}{status}")
 
     lines.append("")
     if content.failing_checks:
@@ -248,6 +272,16 @@ def render_text(content: DigestContent) -> str:
         sla_link = notifications_url(content.org_login, kind="sla_breach")
         if sla_link:
             lines.append(f"Review them: {sla_link}")
+
+    if content.waivers_expiring_total or content.waiver_requests_pending:
+        lines += ["", "Waivers:"]
+        if content.waivers_expiring_total:
+            lines.append(f"  Expiring within {max(waivers.WARNING_DAYS)} days ({content.waivers_expiring_total}):")
+            lines.extend(f"  - {item}" for item in content.waivers_expiring)
+            if content.waivers_expiring_total > len(content.waivers_expiring):
+                lines.append(f"  … and {content.waivers_expiring_total - len(content.waivers_expiring)} more")
+        if content.waiver_requests_pending:
+            lines.append(f"  Requests waiting for an admin: {content.waiver_requests_pending}")
 
     lines += [
         "",

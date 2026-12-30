@@ -15,7 +15,7 @@ from sqlalchemy.exc import IntegrityError
 from src.core.coded_errors import CodedHTTPException, coded_http_exception_handler
 from src.core.auth import UserOut, require_auth
 from src.core.rate_limit import _buckets as _rate_limit_buckets
-from src.core.db import Invitation, User, get_db
+from src.core.db import AuditLog, Invitation, User, get_db
 from src.repositories import invitation_repo, org_membership_repo, org_repo
 from src.routers.invitations import router as invitations_router
 
@@ -551,6 +551,33 @@ def test_resend_reports_a_failed_send_as_502(db, acme_org):
     assert resp.status_code == 502 and "Regenerate" in resp.json()["detail"]
     # The token was rotated before the send, so the old link is already dead (the 502 says so).
     assert _client(db, acme_org["invitee"]).get(f"/invitations/{_token(created)}").status_code == 404
+
+
+@pytest.mark.parametrize("action", ["regenerate", "resend"])
+def test_reissue_rejects_expired_invite_after_joining_via_another_link(db, acme_org, action):
+    admin = _client(db, acme_org["admin"])
+    invitee = _client(db, acme_org["invitee"])
+    url = "/orgs/acme/invitations"
+    payload = {"email": "bob@acme.com"}
+    old_id = admin.post(url, json=payload).json()["invitation"]["id"]
+    _expire_invitation(db, old_id)
+    newer = admin.post(url, json=payload).json()
+    assert invitee.post(f"/invitations/{_token(newer)}/accept").status_code == 200
+    create = admin.post(url, json=payload)
+    assert create.status_code == 409 and "already a member" in create.json()["detail"]
+    old = db.get(Invitation, old_id)
+    before = (old.status, old.token, old.expires_at, old.invited_by_user_id)
+
+    with patch("src.services.email.is_configured", return_value=True), patch(
+        "src.services.email.send_email"
+    ) as send:
+        resp = admin.post(f"{url}/{old_id}/{action}")
+
+    assert resp.status_code == 409
+    assert resp.json()["detail"] == create.json()["detail"]
+    send.assert_not_called()
+    db.refresh(old)
+    assert (old.status, old.token, old.expires_at, old.invited_by_user_id) == before
 
 
 def test_regenerate_ignores_a_newer_pending_invitation_that_has_lapsed(db, acme_org):
@@ -1105,3 +1132,25 @@ def test_an_invitee_with_no_tenant_context_can_accept(db, acme_org):
 
     assert _client(db, acme_org["invitee"]).post(f"/invitations/{_token(created)}/accept").status_code == 200
 
+
+def test_only_the_verified_invitee_can_decline_and_it_cannot_then_be_accepted(db, acme_org):
+    admin = _client(db, acme_org["admin"])
+    token = admin.post("/orgs/acme/invitations", json={"email": "shy@example.com"}).json()["invite_link"].rsplit("/", 1)[-1]
+
+    other = _client(db, _make_user(db, "someone-else@example.com"))
+    assert other.post(f"/invitations/{token}/decline").status_code == 403
+    invitee = _make_user(db, "shy@example.com", email_verified=False)
+    unverified = _client(db, invitee).post(f"/invitations/{token}/decline")
+    assert unverified.status_code == 403 and unverified.json()["code"] == "email_unverified"
+
+    db.query(User).filter(User.id == invitee.id).update({"email_verified": True})
+    db.commit()
+    client = _client(db, invitee)
+    assert client.get("/invitations/mine").json() != []
+    assert client.post(f"/invitations/{token}/decline").status_code == 204
+    assert client.get("/invitations/mine").json() == []
+    assert client.post(f"/invitations/{token}/accept").status_code == 409
+    assert client.post(f"/invitations/{token}/decline").status_code == 409
+    assert client.post("/invitations/nope/decline").status_code == 404
+    row = db.query(AuditLog).filter(AuditLog.action == "invitation.decline").one()
+    assert row.actor == "shy@example.com"

@@ -486,7 +486,7 @@ def test_workflow_token_check_is_error_when_unreadable_and_not_applicable_for_a_
     check = h.OrgWorkflowTokenPermissions()
     for code in (403, 404):
         out = _run(check, [], lambda u, t, code=code: (_ for _ in ()).throw(_status_error(code)))
-        assert out["status"] == "error"
+        assert out["status"] == "error" and "organization Administration (read)" in out["value"]
     assert _run(check, [], lambda u, t: {})["status"] == "error"  # no default reported
     with patch("checks.github_checks._get", side_effect=AssertionError("no call for a personal account")):
         assert check.run("octocat", "t", account_type="User")["status"] == "not_applicable"
@@ -515,3 +515,19 @@ def test_invalid_base64_in_a_workflow_file_makes_one_repo_unknown():
 
     out = _run(h.UnpinnedActions(), [_repo()], get)
     assert out["status"] == "error" and out["value"]["unknown"] == 1
+
+
+def test_a_ruleset_gates_changes_only_when_it_asks_for_a_review_or_a_check():
+    """A pull_request rule that requires no approving review reviews nothing, and a status-checks rule that
+    names no check gates nothing: `_gates_changes` is what tells those from a rule that really gates."""
+    assert h._gates_changes({"type": "pull_request", "parameters": {"required_approving_review_count": 0}}) is False
+    assert h._gates_changes({"type": "pull_request", "parameters": {"required_approving_review_count": 1}}) is True
+    assert h._gates_changes({"type": "required_status_checks", "parameters": {"required_status_checks": []}}) is False
+    assert h._gates_changes(
+        {"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "ci"}]}}
+    ) is True
+
+
+def test_a_ruleset_rule_that_is_not_a_dict_gates_nothing():
+    for rule in (None, "pull_request", 3, ["pull_request"]):
+        assert h._gates_changes(rule) is False
