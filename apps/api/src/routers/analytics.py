@@ -567,10 +567,11 @@ async def personal_analytics_overview(
         raise HTTPException(status_code=403, detail=str(exc))
     except NoGitHubTokenAvailable as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    # Read before anything looked up by login: a release in between then ends in a 409, not in mixed data.
+    member_tenant_id = await anyio.to_thread.run_sync(lambda: _member_org_tenant_id(db, user, payload.owner))
     score_hygiene = await anyio.to_thread.run_sync(lambda: _hygiene_setting_for_member(db, user, payload.owner))
     stored_identity = await anyio.to_thread.run_sync(lambda: _stored_identity_for_member(db, user, payload.owner))
     exclude_repos = await anyio.to_thread.run_sync(lambda: _exclusions_for_member(db, user, payload.owner))
-    member_tenant_id = await anyio.to_thread.run_sync(lambda: _member_org_tenant_id(db, user, payload.owner))
     slot_key = f"org:{member_tenant_id}" if member_tenant_id is not None else f"user:{user.id}"
     # No DB connection is held across the GitHub calls below (see release_connection).
     release_connection(db)
