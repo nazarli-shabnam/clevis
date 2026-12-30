@@ -5,7 +5,6 @@ the token in the body and requires org-admin (no dry-run mode exists for dispatc
 """
 
 import base64
-import binascii
 import logging
 from datetime import datetime
 
@@ -195,25 +194,49 @@ def _list_all_workflows(client: GitHubClient, owner: str, repo: str) -> list[dic
     return workflows
 
 
-def _declares_workflow_dispatch(client: GitHubClient, owner: str, repo: str, path: str, ref: str) -> bool:
-    """Whether the workflow file at ``path`` on ``ref`` has a ``workflow_dispatch`` trigger. Raises on a file that
-    cannot be fetched or read, so the caller reports that workflow as failed rather than guessing."""
+class _WorkflowLoader(yaml.SafeLoader):
+    """Use YAML 1.2 boolean spelling without changing PyYAML's global resolvers."""
+
+    def resolve(self, kind, value, implicit):
+        tag = super().resolve(kind, value, implicit)
+        # Otherwise distinct input names such as on and yes collapse to the same key.
+        if tag == "tag:yaml.org,2002:bool" and value.lower() not in ("true", "false"):
+            return self.DEFAULT_SCALAR_TAG
+        return tag
+
+
+def _dispatch_skip_reason(client: GitHubClient, owner: str, repo: str, path: str, ref: str) -> str | None:
+    """Why this workflow cannot run with the empty inputs sent by bulk dispatch."""
     blob = client.request("GET", f"/repos/{owner}/{repo}/contents/{quote_path(path)}", params={"ref": ref})
     if not isinstance(blob, dict):  # a directory on this ref comes back as a list
         raise ValueError("workflow file could not be read")
+    # The Contents API can return metadata without the file bytes. Only a
+    # genuinely empty file is evidence that there is no dispatch trigger.
+    content = blob.get("content")
+    if blob.get("encoding") == "none" or not isinstance(content, str) or (not content and blob.get("size") != 0):
+        raise ValueError("workflow file could not be read")
     try:
-        doc = yaml.safe_load(base64.b64decode(blob.get("content", "")).decode("utf-8"))
-    except (binascii.Error, UnicodeDecodeError, yaml.YAMLError) as exc:
+        doc = yaml.load(base64.b64decode(content).decode("utf-8"), Loader=_WorkflowLoader)
+    except Exception as exc:
+        # PyYAML constructors can raise non-YAMLError exceptions (e.g. KeyError for !!bool foo).
+        # Keep unreadable files local to this workflow, even after other dispatches have started.
         raise ValueError("workflow file could not be read") from exc
-    if not isinstance(doc, dict):
-        return False
-    # YAML 1.1 reads a bare `on:` key as the boolean True.
-    triggers = doc.get("on", doc.get(True))
-    if isinstance(triggers, str):
-        return triggers == "workflow_dispatch"
-    if isinstance(triggers, list):
-        return "workflow_dispatch" in triggers
-    return isinstance(triggers, dict) and "workflow_dispatch" in triggers
+    triggers = doc.get("on") if isinstance(doc, dict) else None
+    if triggers == "workflow_dispatch" or isinstance(triggers, list) and "workflow_dispatch" in triggers:
+        return None
+    if not isinstance(triggers, dict) or "workflow_dispatch" not in triggers:
+        return "No workflow_dispatch trigger"
+
+    dispatch = triggers["workflow_dispatch"]
+    inputs = dispatch.get("inputs") if isinstance(dispatch, dict) else None
+    if not isinstance(inputs, dict):
+        return None
+    # False and zero are valid defaults for boolean and number inputs.
+    missing = [
+        str(name) for name, spec in inputs.items()
+        if isinstance(spec, dict) and spec.get("required") is True and spec.get("default") is None
+    ]
+    return f"Needs inputs: {', '.join(missing)}" if missing else None
 
 
 def _preview_dispatch_all(
@@ -225,12 +248,11 @@ def _preview_dispatch_all(
     for w in active:
         wf_id, name = w["id"], w["name"]
         try:
-            if _declares_workflow_dispatch(client, owner, repo, w.get("path", ""), payload.ref):
-                results.append(DispatchAllResult(workflow_id=wf_id, name=name, status="would_dispatch"))
+            reason = _dispatch_skip_reason(client, owner, repo, w.get("path", ""), payload.ref)
+            if reason:
+                results.append(DispatchAllResult(workflow_id=wf_id, name=name, status="skipped", message=reason))
             else:
-                results.append(
-                    DispatchAllResult(workflow_id=wf_id, name=name, status="skipped", message="No workflow_dispatch trigger")
-                )
+                results.append(DispatchAllResult(workflow_id=wf_id, name=name, status="would_dispatch"))
         except httpx.HTTPStatusError as exc:
             message = _github_message(exc) or f"GitHub API error: {exc.response.status_code}"
             results.append(DispatchAllResult(workflow_id=wf_id, name=name, status="failed", message=message))
@@ -282,6 +304,16 @@ def _dispatch_all(
     results: list[DispatchAllResult] = []
     for w in active:
         wf_id, name = w["id"], w["name"]
+        try:
+            reason = _dispatch_skip_reason(client, owner, repo, w.get("path", ""), payload.ref)
+        except (httpx.HTTPError, ValueError):
+            # A token with Actions write access may lack Contents read access.
+            # Preserve dispatch in that case and let GitHub validate the request.
+            reason = None
+        if reason:
+            results.append(DispatchAllResult(workflow_id=wf_id, name=name, status="skipped", message=reason))
+            continue
+
         # One audit row per attempted workflow, written before the call, so a rejected
         # dispatch still leaves a record.
         audit_repo.write(
