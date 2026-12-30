@@ -942,3 +942,11 @@ def test_every_entry_needs_its_own_version_line_and_the_metadata_outranks_it():
     assert _decide(both, allow_dev_minor=True)[0] == "skipped"
     assert _decide(_message(new="1.2.1", level="minor", kind="direct:production")) == ("skipped", "not a patch-level bump")
 
+
+
+def test_a_minor_line_must_name_only_minor_development_dependencies():
+    """A production package's patch trailer must not ride in on a minor text line."""
+    assert _decide(_message(level="patch", kind="direct:production"), allow_dev_minor=True)[0] == "skipped"
+    assert _decide(_message(level="patch"), allow_dev_minor=True)[0] == "skipped"
+    unnamed = _message() + "\nUpdates `other` from 2.0.0 to 2.1.0."
+    assert _decide(unnamed, allow_dev_minor=True)[0] == "skipped"

@@ -61,6 +61,15 @@ export function DependabotTriageCard({ org, owner, repo, token }: Props) {
   // Lower-cased and sorted, as the API stores it, so an unchanged list does not read as an edit.
   const blockedList = [...new Set(blocked.toLowerCase().split(/[\s,]+/).filter(Boolean))].sort()
 
+  // The API's limits (SettingRequest), checked here so a bad entry is named before saving.
+  const badPattern = blockedList.find((p) => !/^[@a-z0-9._/:*?-]{1,214}$/.test(p))
+  const blockedError =
+    badPattern !== undefined
+      ? `Not a package name or pattern: ${badPattern.slice(0, 60)}`
+      : blockedList.length > 100
+        ? "At most 100 blocked packages."
+        : null
+
   const save = useMutation({
     mutationFn: () =>
       api.dependabotTriage.setRepo(org.trim(), owner.trim(), repo.trim(), {
@@ -161,7 +170,7 @@ export function DependabotTriageCard({ org, owner, repo, token }: Props) {
               </select>
             </label>
           )}
-          <Button size="sm" variant="outline" disabled={!ready || save.isPending} onClick={() => save.mutate()}>
+          <Button size="sm" variant="outline" disabled={!ready || save.isPending || !!blockedError} onClick={() => save.mutate()}>
             {save.isPending ? "Saving…" : "Save settings"}
           </Button>
         </div>
@@ -173,9 +182,11 @@ export function DependabotTriageCard({ org, owner, repo, token }: Props) {
               value={blocked}
               onChange={(e) => setBlocked(e.target.value)}
               placeholder="react, @types/*"
+              aria-invalid={!!blockedError}
               className="h-7 max-w-md rounded-md border border-input bg-transparent px-2 text-xs"
             />
           </label>
+          {blockedError && <p role="alert" className="text-xs text-red-500">{blockedError}</p>}
           <label className="flex items-center gap-1.5">
             <input type="checkbox" checked={allowDevMinor} onChange={(e) => setAllowDevMinor(e.target.checked)} />
             Also allow minor bumps of development dependencies

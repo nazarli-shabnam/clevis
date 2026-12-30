@@ -192,16 +192,26 @@ def _is_dev_minor(messages: str, entries: list[dict] | None) -> bool:
         bumps = _BUMP_RE.findall(line)
         if not bumps:
             return False
+        minor = False
         for old_s, new_s in bumps:
             old, new = old_s.split("."), new_s.split(".")
             if old[0] != new[0] or (old[0] == "0" and old[1] != new[1]) or [int(n) for n in new] < [int(n) for n in old]:
                 return False
+            minor = minor or old[1] != new[1]
+        if minor:
+            # The trailer must agree with the text: what a minor line names is a minor development dependency.
+            named = [e for e in entries if _names(line, e)]
+            if not named or any(e.get("dependency-type") != _DEV_TYPE for e in named):
+                return False
+            if not any(e["update-type"] == "version-update:semver-minor" for e in named):
+                return False
     # An entry without its own line has versions nobody checked.
-    return all(
-        any(re.search(rf"(?<![\w./@-]){re.escape(str(e['dependency-name']))}(?![\w/@-])", line, re.IGNORECASE)
-            for line in lines)
-        for e in entries
-    )
+    return all(any(_names(line, e) for line in lines) for e in entries)
+
+
+def _names(line: str, entry: dict) -> bool:
+    name = re.escape(str(entry["dependency-name"]))
+    return re.search(rf"(?<![\w./@-]){name}(?![\w/@-])", line, re.IGNORECASE) is not None
 
 
 # GitHub lists at most this many commits of a PR, so a list this long may be cut off.

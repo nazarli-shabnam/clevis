@@ -9,6 +9,7 @@ from typing import Annotated, NamedTuple
 import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field, SecretStr, StringConstraints, field_validator
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from src.core.path_params import OWNER_RE, REPO_NAME_RE, Owner, Repo
@@ -118,6 +119,12 @@ def set_triage_setting(
     db: Session = Depends(get_db),
 ):
     assert_owner_matches_org(owner, ctx)
+    # Omitted fields are copied from the saved row, so saves of one repository must not interleave. An advisory
+    # lock, not FOR UPDATE: the first save has no row to lock. Held until the commit below.
+    db.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
+        {"key": f"{_FEATURE}:{ctx.org.tenant_id}:{owner}/{repo}".lower()},
+    )
     saved = automation_settings_repo.get(db, ctx.org.tenant_id, f"{owner}/{repo}", _FEATURE)
     mode = body.mode or (saved.mode if saved and saved.mode else dependabot_triage.MODE_APPROVE_ONLY)
     merge_method = body.merge_method or ((saved.extra or {}).get("merge_method", "squash") if saved else "squash")

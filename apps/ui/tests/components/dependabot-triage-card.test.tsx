@@ -95,6 +95,21 @@ describe("DependabotTriageCard", () => {
     )
   })
 
+  it("names an invalid blocked-package pattern and blocks saving it", async () => {
+    renderCard()
+    const blocked = await screen.findByLabelText(/Blocked packages/)
+    fireEvent.change(blocked, { target: { value: "react!" } })
+    expect(screen.getByRole("alert")).toHaveTextContent("Not a package name or pattern: react!")
+    expect(screen.getByRole("button", { name: "Save settings" })).toBeDisabled()
+
+    fireEvent.change(blocked, { target: { value: Array.from({ length: 101 }, (_, i) => `p${i}`).join(",") } })
+    expect(screen.getByRole("alert")).toHaveTextContent("At most 100")
+
+    fireEvent.change(blocked, { target: { value: "react, @types/*" } })
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Save settings" })).toBeEnabled()
+  })
+
   it("treats a changed merge method or minor-bump option as unsaved", async () => {
     mockGetRepo.mockResolvedValue({ enabled: true, mode: "approve_and_merge", merge_method: "squash" })
     renderCard()
