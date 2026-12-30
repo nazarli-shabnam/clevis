@@ -1,0 +1,41 @@
+name: Review nudge
+
+# Resolving a review thread raises no workflow event, so this polls.
+on:
+  schedule:
+    - cron: "11,26,41,56 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Log which PRs would get a comment and post nothing
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: review-nudge
+
+jobs:
+  nudge:
+    # A manual run from another branch would run that branch's script.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read # the script
+      checks: read
+      statuses: read
+      pull-requests: write # the comment
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          DRY_RUN: ${{ inputs.dry_run }} # empty on the schedule
+        with:
+          script: |
+            const nudge = require("./.github/scripts/review-nudge.js");
+            await nudge.run({ github, context, core, dryRun: process.env.DRY_RUN === "true" });

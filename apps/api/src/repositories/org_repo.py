@@ -4,9 +4,9 @@ from sqlalchemy import func, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from src.core.db import ActivitySyncCursor, GitHubInstallation, Org, OrgMembershipSyncCursor, SavedToken, ScanResult, tenant_write
+from src.core.db import ActivitySyncCursor, GitHubInstallation, Invitation, NotificationDestination, Org, OrgMembershipSyncCursor, SavedToken, ScanResult, set_session_tenant, tenant_write
 from src.repositories import (
-    automation_settings_repo, notification_repo, notification_snooze_repo, security_alert_repo, tenant_repo,
+    audit_repo, automation_settings_repo, notification_repo, notification_snooze_repo, security_alert_repo, tenant_repo,
 )
 
 logger = logging.getLogger(__name__)
@@ -67,12 +67,16 @@ def _apply_rename(db: Session, org: Org, new_login: str) -> None:
     them after a rename. The sync cursors cache the login too, and the gap-heal and membership-reconcile
     sweeps resolve a token from it. The PAT saved for the org is keyed by login too (``saved_tokens.org``);
     for a PAT-only org it is the only token source. Automation opt-ins (``automation_repo_settings.repo``, ``owner/name``) follow too. Scans an org member ran from their personal tenant keep the old owner."""
-    old_login = org.github_login
-    org.github_login = new_login
     if org.tenant_id is not None:
         # These tables' RLS WITH CHECK needs app.tenant_id = the org's tenant. SET LOCAL so the
         # context ends with this commit (same pattern as ensure_tenant_linked).
         db.execute(text(f"SET LOCAL app.tenant_id = {int(org.tenant_id)}"))
+    # Locked and re-read: a release or another rename may have committed since `org` was loaded, and the rows
+    # to move are keyed by the login the org has now.
+    db.refresh(org, with_for_update=True)
+    old_login = org.github_login
+    org.github_login = new_login
+    if org.tenant_id is not None:
         db.query(GitHubInstallation).filter(GitHubInstallation.org_id == org.id).update(
             {GitHubInstallation.account_login: new_login, GitHubInstallation.token_ref: f"tok_{new_login}"},
             synchronize_session=False,
@@ -104,6 +108,41 @@ def _apply_rename(db: Session, org: Org, new_login: str) -> None:
             logger.warning("saved token for %r not moved: a token already exists under %r", old_login, new_login)
     db.commit()
     db.refresh(org)
+
+
+def release_login(db: Session, org: Org) -> str | None:
+    """Rename a stale org row so its login can be connected by the GitHub organization that now has it, and switch
+    off what would keep publishing or sending from it. Everything keyed by the login moves with the row; nothing is
+    deleted. Returns the placeholder login ("_" cannot occur in a GitHub login, so it never collides), or None,
+    having changed nothing, when the row was renamed after `org` was loaded (the operator confirmed that login)."""
+    confirmed = org.github_login
+    org = ensure_tenant_linked(db, org)
+    # The tenant context comes first: under RLS, FOR UPDATE finds no row without it.
+    set_session_tenant(db, org.tenant_id)
+    # Locked and re-read: a rename or a settings change may have committed while the operator was typing.
+    db.refresh(org, with_for_update=True)
+    old_login = org.github_login
+    if old_login != confirmed:
+        db.rollback()
+        return None
+    suffix = f"_released_{org.id}"
+    released = old_login[: 39 - len(suffix)] + suffix  # 39: the longest owner the API and UI routes accept
+    org.badge_enabled, org.digest_enabled, org.scheduled_scans = False, False, False
+    org.pr_nudge_schedule, org.dependabot_triage_schedule, org.stale_cache_clear_schedule = False, False, False
+    # An old "join <login>" link would still admit people to the old organization's data.
+    db.query(Invitation).filter(Invitation.org_id == org.id, Invitation.status == "pending").update(
+        {Invitation.status: "revoked"}, synchronize_session=False
+    )
+    db.query(NotificationDestination).filter(NotificationDestination.tenant_id == org.tenant_id).update(
+        {NotificationDestination.enabled: False}, synchronize_session=False
+    )
+    audit_repo.write(
+        db, actor="operator-cli", action="org.login_released", target=old_login,
+        payload={"released_as": released, "github_org_id": org.github_org_id}, tenant_id=org.tenant_id, commit=False,
+    )
+    db.flush()
+    _apply_rename(db, org, released)  # commits all of the above with the rename
+    return released
 
 
 def get_or_create(db: Session, github_login: str, github_org_id: int | None = None) -> Org:

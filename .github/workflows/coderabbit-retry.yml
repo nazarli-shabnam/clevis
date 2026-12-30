@@ -1,0 +1,41 @@
+name: CodeRabbit retry
+
+# CodeRabbit refuses reviews over the free plan's limit and does not come back on its own.
+on:
+  schedule:
+    - cron: "7,22,37,52 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Log which PR would be asked about and post nothing
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: coderabbit-retry
+
+jobs:
+  retry:
+    # A manual run from another branch would run that branch's script.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read # the script
+      pull-requests: write # the comment
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          DRY_RUN: ${{ inputs.dry_run }} # empty on the schedule
+        with:
+          # Set this secret (a token of yours) only if CodeRabbit ignores github-actions[bot].
+          github-token: ${{ secrets.CODERABBIT_RETRY_TOKEN || github.token }}
+          script: |
+            const retry = require("./.github/scripts/coderabbit-retry.js");
+            await retry.run({ github, context, core, dryRun: process.env.DRY_RUN === "true" });

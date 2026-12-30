@@ -209,6 +209,74 @@ def test_notifications_url_filters_by_kind_and_scopes_the_org():
         assert notifications_url("acme") == ""
 
 
+def test_retry_keeps_the_first_legacy_recipient_cutoff_after_an_upgrade(db):
+    from src.core.db import AuditLog, SecurityAlert
+
+    org = org_repo.get_or_create(db, github_login="digest-upgrade")
+    tenant = org.tenant_id
+    _set_tenant(db, tenant)
+    delivered = datetime.now(timezone.utc) - timedelta(hours=2)
+    db.add(AuditLog(
+        tenant_id=tenant, actor="system:digest", action="digest.recipient_sent", target=org.github_login,
+        created_at=delivered, payload='{"to":"first@example.org"}',
+    ))
+    # A fix at the first send belongs to this period. One during the retry delay belongs to the next.
+    for number, offset in enumerate((0, 1), start=1):
+        db.add(SecurityAlert(
+            tenant_id=tenant, repo="digest-upgrade/api", kind="dependabot", number=number,
+            state="fixed", severity="high", created_at=delivered - timedelta(days=1),
+            updated_at=delivered + timedelta(hours=offset),
+        ))
+    db.flush()
+    retry = digest_service.build_digest(
+        db, tenant_id=tenant, org_login=org.github_login, period_label="weekly",
+        last_sent=delivered - timedelta(days=7),
+    )
+    assert retry.fixed_count == 1
+    assert retry.fixes_through == delivered
+
+
+def test_digest_counts_only_confirmed_fixes_since_last_delivery(db):
+    from src.core.db import SecurityAlert
+
+    org = org_repo.get_or_create(db, github_login="digest-fixes")
+    tenant = org.tenant_id
+    _set_tenant(db, tenant)
+    scan_results_repo.insert(db, owner="digest-fixes", score=80, total_checks=1, failed_checks=0, checks=[], tenant_id=tenant)
+    sent = datetime.now(timezone.utc) - timedelta(days=10)
+
+    def alert(number, *, days=1, hours=24, severity="high", kind="dependabot", state="fixed", details=None):
+        updated = sent + timedelta(days=days)
+        db.add(SecurityAlert(
+            tenant_id=tenant, repo="digest-fixes/api", number=number, kind=kind, severity=severity,
+            state=state, details=details or {}, created_at=updated - timedelta(hours=hours), updated_at=updated,
+        ))
+
+    def render(last_sent):
+        return digest_service.render_text(digest_service.build_digest(
+            db, tenant_id=tenant, org_login="digest-fixes", period_label="weekly", last_sent=last_sent, interval_days=7,
+        ))
+
+    alert(1, days=0)  # Already covered by the previous digest.
+    alert(2, state="dismissed")
+    alert(3, details={"closed_by_sync": True})
+    alert(4, state="open")
+    alert(5, days=11)  # Future timestamp.
+    db.flush()
+    assert "Fixed since" not in render(sent)
+
+    alert(6, severity="critical", hours=60)
+    db.flush()
+    assert "Fixed since" not in render(None)
+    assert "Fixed since the last digest: 1 alert (1 critical), mean time to remediate 2.5 days" in render(sent)
+
+    alert(7, kind="code_scanning", hours=24)
+    alert(8, days=9, hours=12)
+    db.flush()
+    # Average the three lifetimes, not the two severity averages.
+    assert "Fixed since the last digest: 3 alerts (1 critical), mean time to remediate 1.3 days" in render(sent)
+
+
 def test_the_digest_links_its_sla_section_to_the_filtered_notifications(db):
     from unittest.mock import patch as _patch
 

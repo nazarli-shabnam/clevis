@@ -1172,3 +1172,15 @@ def test_personal_sync_without_an_installation_id_matches_the_login_case_insensi
         "/me/installations/sync", json={"account_login": "Alice", "account_type": "User", "auth_mode": "pat"}
     )
     assert resp.status_code == 200
+
+
+def test_resyncing_after_a_personal_rename_leaves_one_row(db):
+    user = _make_user(db, "me@e.com", github_login="oldname", github_user_id=4242)
+    client = _client(db, user)
+    body = {"account_type": "User", "auth_mode": "app", "installation_id": 93}
+    with _mock_installation("oldname", "User"):
+        assert client.post("/me/installations/sync", json={**body, "account_login": "oldname"}).status_code == 200
+    with _mock_installation("newname", "User"):
+        assert client.post("/me/installations/sync", json={**body, "account_login": "newname"}).status_code == 200
+
+    assert [r["account_login"] for r in client.get("/me/installations").json()] == ["newname"]

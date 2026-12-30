@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 
 from src.core.auth import UserOut, require_auth
-from src.core.db import tenant_write, AuditLog, OrgMember, RepoCollaborator, ScanResult, SecurityAlert, User, get_db
+from src.core.db import tenant_write, AuditLog, OrgMember, RepoCollaborator, ScanResult, SecurityAlert, User, get_db, set_session_tenant
 from src.repositories import audit_repo, org_membership_repo, org_repo, scan_results_repo
 from src.routers.evidence import router
 from src.services import evidence_bundle
@@ -199,6 +199,37 @@ def test_it_contains_only_this_orgs_data(db, world):
     blob = b"".join(z.read(n) for n in z.namelist())
     assert b"stranger" not in blob and b"other.secret" not in blob
     assert [r["score"] for r in _rows(z, "scan_history.csv")] == ["90"]
+
+
+def test_the_manifest_records_the_defaults_of_an_org_that_set_no_scoring_policy(db, world):
+    _, manifest = _bundle(_client(db, world["users"]["admin"]).get("/orgs/acme-ev/evidence"))
+    assert manifest["scoring_policy"] == {"excluded_repos": [], "score_hygiene_checks": False, "target_score": None}
+    assert any(n.startswith("scoring_policy is the org's policy at generated_at") for n in manifest["notes"])
+
+
+def test_the_manifest_records_the_scoring_policy_the_org_set(db, world):
+    acme = world["acme"]
+    set_session_tenant(db, acme.tenant_id)  # RLS: an org row is only updatable under its own tenant
+    acme.scoring_excluded_repos = ["sandbox-*", "docs"]
+    acme.score_hygiene_checks = True
+    acme.target_score = 85
+    db.commit()
+    _, manifest = _bundle(_client(db, world["users"]["admin"]).get("/orgs/acme-ev/evidence"))
+    assert manifest["scoring_policy"] == {
+        "excluded_repos": ["sandbox-*", "docs"], "score_hygiene_checks": True, "target_score": 85,
+    }
+
+
+def test_the_scoring_policy_follows_the_instance_hygiene_setting_unless_the_org_overrides_it(db, world, monkeypatch):
+    monkeypatch.setattr("src.services.analytics_service.instance_scores_hygiene", lambda: True)
+    client = _client(db, world["users"]["admin"])
+    _, manifest = _bundle(client.get("/orgs/acme-ev/evidence"))
+    assert manifest["scoring_policy"]["score_hygiene_checks"] is True
+
+    world["acme"].score_hygiene_checks = False
+    db.commit()
+    _, manifest = _bundle(client.get("/orgs/acme-ev/evidence"))
+    assert manifest["scoring_policy"]["score_hygiene_checks"] is False
 
 
 def _alert(db, org, repo, number, *, age_days, kind="dependabot", severity="critical", state="open"):
