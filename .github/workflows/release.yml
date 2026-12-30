@@ -81,6 +81,9 @@ jobs:
           context: .
           file: apps/api/Dockerfile
           push: true
+          build-args: |
+            CLEVIS_BUILD_VERSION=${{ github.ref_name }}
+            CLEVIS_BUILD_COMMIT=${{ github.sha }}
           tags: |
             ghcr.io/${{ github.repository }}-api:${{ github.ref_name }}
             ${{ steps.gate.outputs.latest == 'true' && format('ghcr.io/{0}-api:latest', github.repository) || '' }}

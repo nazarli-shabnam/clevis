@@ -18,6 +18,7 @@ from src.core.auth import UserOut, require_workspace_admin
 from src.core.config import settings
 from src.core.db import get_db
 from src.core.redis_client import get_redis_client
+from src.core.version import BUILD_COMMIT, BUILD_VERSION
 from src.routers.operator_health import HEARTBEAT_KEY
 from src.services import github_app_credentials
 from src.services.email import is_configured as smtp_configured
@@ -169,4 +170,7 @@ def instance_status(_admin: UserOut = Depends(require_workspace_admin), db: Sess
     now = time.time()
     rows, failures = _db_rows(db, now)
     rows += [_redis_row(now), _smtp_row(), *_github_rows()]
+    rows.append(
+        StatusRow(id="build", label="Running build", status="ok", detail=f"Version {BUILD_VERSION}, commit {BUILD_COMMIT[:12]}")
+    )
     return InstanceStatus(checked_at=now, rows=rows, recent_failures=failures)
