@@ -222,6 +222,79 @@ def test_workflow_inputs_note_a_workflow_without_dispatch(automation_client):
     assert body["inputs"] == [] and "no workflow_dispatch trigger" in body["note"]
 
 
+def test_workflow_inputs_note_a_contents_answer_that_is_a_directory(automation_client):
+    resp = _inputs(automation_client, workflow={"id": 7, "path": ".github/workflows/ci.yml"}, blob=[])
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["inputs"] == [] and "could not be read" in body["note"]
+
+
+def test_workflow_inputs_note_a_file_whose_bytes_were_not_returned(automation_client):
+    resp = _inputs(
+        automation_client,
+        workflow={"id": 7, "path": ".github/workflows/ci.yml"},
+        blob={"encoding": "none", "content": ""},
+    )
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["inputs"] == [] and "could not be read" in body["note"]
+
+
+def test_workflow_inputs_note_a_file_that_is_not_a_mapping(automation_client):
+    resp = _inputs(
+        automation_client,
+        workflow={"id": 7, "path": ".github/workflows/ci.yml"},
+        blob=_yaml_blob("- not a mapping\n"),
+    )
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["inputs"] == [] and "could not be read" in body["note"]
+
+
+def test_workflow_inputs_note_a_workflow_without_a_path(automation_client):
+    resp = _inputs(automation_client, workflow={"id": 7}, blob=_yaml_blob("on: [push]\n"))
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["inputs"] == [] and "did not say where" in body["note"]
+
+
+def test_workflow_inputs_400_when_the_workflow_lookup_fails(automation_client):
+    error = httpx.HTTPStatusError(
+        "boom", request=httpx.Request("GET", "https://api.github.com/x"),
+        response=httpx.Response(500, request=httpx.Request("GET", "https://api.github.com/x")),
+    )
+    with patch("src.routers.automation.GitHubClient") as mock_client:
+        mock_client.return_value.request.side_effect = error
+        resp = automation_client.get(
+            "/me/repos/acme/demo/workflows/7/inputs?ref=main", headers=_TOKEN_HEADER
+        )
+
+    assert resp.status_code == 400
+
+
+def test_workflow_inputs_400_when_the_file_call_is_unreachable(automation_client):
+    with patch("src.routers.automation.GitHubClient") as mock_client:
+        mock_client.return_value.request.side_effect = [
+            {"id": 7, "path": ".github/workflows/ci.yml"},
+            httpx.RequestError("boom"),
+        ]
+        resp = automation_client.get(
+            "/me/repos/acme/demo/workflows/7/inputs?ref=main", headers=_TOKEN_HEADER
+        )
+
+    assert resp.status_code == 400
+
+
+def test_workflow_inputs_without_a_token_returns_400(automation_client):
+    resp = automation_client.get("/me/repos/acme/demo/workflows/7/inputs?ref=main")
+
+    assert resp.status_code == 400
+
+
 def test_workflow_inputs_empty_when_dispatch_is_the_bare_mapping_key(automation_client):
     # A bare `workflow_dispatch:` trigger with no inputs is dispatchable; it must not get the "no trigger" note.
     resp = _inputs(

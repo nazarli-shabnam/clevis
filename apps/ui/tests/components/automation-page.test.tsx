@@ -412,6 +412,71 @@ describe("AutomationPage", () => {
     });
   });
 
+  it("renders a text and a boolean input, and sends what was typed (#2537)", async () => {
+    workflowsMock.mockResolvedValue({
+      repository: "acme/demo",
+      workflows: [{ id: 1, name: "Deploy", path: ".github/workflows/deploy.yml", state: "active", last_run_status: null, last_run_conclusion: null, last_run_at: null }],
+    });
+    runsMock.mockResolvedValue({ repository: "acme/demo", runs: [] });
+    inputsMock.mockResolvedValue({
+      repository: "acme/demo",
+      workflow_id: 1,
+      ref: "main",
+      note: null,
+      inputs: [
+        { name: "version", description: "Tag to deploy", type: "string", required: true, default: "1.0.0", options: [] },
+        { name: "dryRun", description: "", type: "boolean", required: false, default: null, options: [] },
+      ],
+    });
+    dispatchMock.mockResolvedValue({ dispatched: true, message: "Workflow dispatched." });
+    renderPage();
+    await enterOwnerAndSelectRepo("acme", "demo");
+    fireEvent.click(screen.getByText("Load workflows"));
+    await waitFor(() => expect(screen.getByText("Deploy")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: /Dispatch/i }));
+
+    expect(await screen.findByText("Tag to deploy")).toBeInTheDocument();
+    const version = screen.getByLabelText(/^version/) as HTMLInputElement;
+    expect(version.value).toBe("1.0.0");
+    fireEvent.change(version, { target: { value: "2.0.0" } });
+    fireEvent.change(screen.getByLabelText(/^dryRun/), { target: { value: "true" } });
+
+    await armDispatch();
+    fireEvent.click(screen.getByText("Confirm dispatch"));
+
+    await waitFor(() => {
+      expect(dispatchMock).toHaveBeenCalledWith("acme", "demo", 1, {
+        token: "",
+        ref: "main",
+        inputs: { version: "2.0.0", dryRun: "true" },
+      });
+    });
+  });
+
+  it("shows the API's note and still lets the dispatch through (#2537)", async () => {
+    workflowsMock.mockResolvedValue({
+      repository: "acme/demo",
+      workflows: [{ id: 1, name: "Deploy", path: ".github/workflows/deploy.yml", state: "active", last_run_status: null, last_run_conclusion: null, last_run_at: null }],
+    });
+    runsMock.mockResolvedValue({ repository: "acme/demo", runs: [] });
+    inputsMock.mockResolvedValue({
+      repository: "acme/demo",
+      workflow_id: 1,
+      ref: "main",
+      note: "The workflow file could not be read at this ref, so its inputs are not shown.",
+      inputs: [],
+    });
+    renderPage();
+    await enterOwnerAndSelectRepo("acme", "demo");
+    fireEvent.click(screen.getByText("Load workflows"));
+    await waitFor(() => expect(screen.getByText("Deploy")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: /Dispatch/i }));
+
+    expect(await screen.findByText(/could not be read at this ref/)).toBeInTheDocument();
+    await armDispatch();
+    expect(screen.getByText("Confirm dispatch")).toBeInTheDocument();
+  });
+
   it("disables dispatch until the inputs arrive (#2537)", async () => {
     workflowsMock.mockResolvedValue({
       repository: "acme/demo",
