@@ -1378,6 +1378,46 @@ def test_alert_summary_keeps_ambiguous_or_stale_names_in_coverage(db, acme, case
     assert all(not result["synced"] for result in response.json()["kinds"].values())
 
 
+def test_alert_summary_after_an_org_rename_requires_both_new_owner_listings(db, acme):
+    tenant = org_repo.get_or_create(db, github_login="acme", github_org_id=81).tenant_id
+    token = _new_token(db, acme)
+    client = _client(db)
+
+    def coverage():
+        response = client.get("/api/v1/orgs/newco/alerts/summary", headers=_bearer(token))
+        assert response.status_code == 200
+        return {k for k, result in response.json()["kinds"].items() if result["synced"]}
+
+    for kind in ("dependabot", "code_scanning"):
+        _alert_sync(db, tenant, kind)
+    db.commit()
+    org_repo.get_or_create(db, github_login="newco", github_org_id=81)
+    assert coverage() == set()
+    for kind in ("dependabot", "code_scanning"):
+        db.execute(text(f"SET app.tenant_id = {int(tenant)}"))
+        db.execute(text(
+            "INSERT INTO security_alert_syncs (tenant_id, repo, kind) VALUES (:t, 'newco/private', :kind) "
+            "ON CONFLICT (tenant_id, repo, kind) DO UPDATE SET synced_at = now()"
+        ), {"t": tenant, "kind": kind})
+        db.commit()
+        assert coverage() == ({"dependabot"} if kind == "dependabot" else {"dependabot", "code_scanning"})
+
+
+@pytest.mark.parametrize("existing", ["ACME/private", "newco/private"])
+def test_org_rename_sync_key_collision_does_not_abort_or_certify_the_move(db, acme, existing):
+    tenant = org_repo.get_or_create(db, github_login="acme", github_org_id=81).tenant_id
+    token = _new_token(db, acme)
+    _alert_sync(db, tenant, "dependabot")
+    _alert_sync(db, tenant, "dependabot", repo=existing)
+    db.commit()
+
+    renamed = org_repo.get_or_create(db, github_login="newco", github_org_id=81)
+    assert renamed.tenant_id == tenant
+    response = _client(db).get("/api/v1/orgs/newco/alerts/summary", headers=_bearer(token))
+    assert response.status_code == 200
+    assert not response.json()["kinds"]["dependabot"]["synced"]
+
+
 def test_alert_summary_fails_closed_while_the_org_installation_is_suspended(db, acme):
     from datetime import datetime, timezone
 

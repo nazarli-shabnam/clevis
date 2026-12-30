@@ -63,6 +63,7 @@ has a complete listing for that kind within the last 30 days. This covers stored
 Clevis cannot infer repositories it has never seen. A missing or expired listing, including a stale
 record for a removed repository, makes the kind's `severities` null and the action exits with code 2.
 After a verified rename within the same owner, the gate requires fresh listings under the new name.
+On an organization login change, Clevis expires the listings and moves unambiguous keys to the new owner.
 An ambiguous move or an open alert still under the old name keeps that name in scope.
 A suspended GitHub App makes both kinds unavailable even if the last listings are recent.
 Check the alert backfill and GitHub App permissions. Setting `refresh` runs a score scan only.

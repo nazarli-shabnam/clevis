@@ -120,6 +120,54 @@ def test_secret_scanning_only_stops_repeat_jobs_but_not_a_new_gap(db, gap):
     assert len(_alert_jobs(db)) == (2 if gap else 1)
 
 
+@pytest.mark.parametrize("old_alert, listed", [(False, False), (True, False), (False, True)])
+def test_rename_needs_a_post_move_backfill_even_when_another_repo_is_fresh(db, old_alert, listed):
+    from src.repositories import repo_move_repo, security_alert_repo
+
+    org = org_repo.get_or_create(db, github_login="acme")
+    tenant = org.tenant_id
+    _enqueue(db, org)
+    db.execute(text(
+        "UPDATE jobs SET status = 'done', created_at = now() - interval '4 days', "
+        "updated_at = now() - interval '3 days' WHERE job_type = :job"
+    ), {"job": JOB})
+    db.execute(text(f"SET app.tenant_id = {int(tenant)}"))
+    db.execute(text(
+        "INSERT INTO security_alert_syncs (tenant_id, repo, kind) "
+        "VALUES (:t, 'acme/other', 'dependabot'), (:t, 'Acme/Old', 'dependabot')"
+    ), {"t": tenant})
+    if old_alert:
+        db.execute(text(
+            "INSERT INTO security_alerts (tenant_id, repo, kind, number, state, created_at, updated_at, ingested_at) "
+            "VALUES (:t, 'acme/old', 'dependabot', 1, 'open', now(), now(), now() - interval '5 days')"
+        ), {"t": tenant})
+    repo_move_repo.record(db, tenant, 7, "acme/old", "acme/new")
+    security_alert_repo.rename_repo(db, tenant, "acme/old", "acme/new")
+    if listed:
+        db.execute(text(
+            "INSERT INTO security_alert_syncs (tenant_id, repo, kind) "
+            "VALUES (:t, 'acme/new', 'dependabot'), (:t, 'acme/new', 'code_scanning')"
+        ), {"t": tenant})
+        db.commit()
+        _enqueue(db, org)
+        assert len(_alert_jobs(db)) == 1
+        return
+    db.commit()
+
+    _enqueue(db, org)
+    _enqueue(db, org)
+    assert len(_alert_jobs(db)) == 2  # pre-rename run plus a single pending retry
+    db.execute(text(f"SET app.tenant_id = {int(tenant)}"))
+    db.execute(text("UPDATE repo_move_edges SET created_at = now() - interval '3 days' WHERE tenant_id = :t"), {"t": tenant})
+    db.execute(text(
+        "UPDATE jobs SET status = 'done', created_at = now() - interval '2 days', "
+        "updated_at = now() - interval '2 days' WHERE job_type = :job AND status = 'queued'"
+    ), {"job": JOB})
+    db.commit()
+    _enqueue(db, org)
+    assert len(_alert_jobs(db)) == 2  # the old key is still expired, but a post-move attempt completed
+
+
 def test_enqueued_again_once_the_sync_record_has_aged_out(db):
     org = org_repo.get_or_create(db, github_login="acme")
     db.execute(text(f"SET app.tenant_id = {int(org.tenant_id)}"))

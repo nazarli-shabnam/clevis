@@ -64,18 +64,26 @@ def _enqueue_security_alerts_if_needed(
             WITH fresh AS (
                 SELECT lower(repo) AS repo, kind FROM security_alert_syncs
                 WHERE tenant_id = :t AND synced_at >= :fresh
+            ), attempted AS (
+                SELECT COALESCE(max(created_at), '-infinity') AS at FROM jobs
+                WHERE tenant_id = :t AND job_type = :job_type AND status = 'done'
+                  AND created_at >= :fresh
+                  AND created_at >= COALESCE(CAST(:installed_at AS timestamptz), '-infinity')
             )
-            SELECT 1 WHERE EXISTS (SELECT 1 FROM fresh) AND NOT EXISTS (
+            SELECT 1 FROM attempted WHERE EXISTS (SELECT 1 FROM fresh) AND NOT EXISTS (
                 SELECT lower(repo), kind FROM security_alerts
                 WHERE tenant_id = :t AND state = 'open' AND kind IN ('dependabot', 'code_scanning')
                 GROUP BY lower(repo), kind
-                HAVING min(ingested_at) > COALESCE((
-                    SELECT max(created_at) FROM jobs
-                    WHERE tenant_id = :t AND job_type = :job_type AND status = 'done'
-                    AND created_at >= :fresh
-                    AND created_at >= COALESCE(CAST(:installed_at AS timestamptz), '-infinity')
-                ), '-infinity')
+                HAVING min(ingested_at) > attempted.at
                 EXCEPT SELECT repo, kind FROM fresh
+            ) AND NOT EXISTS (
+                -- A rename expires the old listing even for an empty repository. A job
+                -- queued before the move could only have attempted the old name.
+                SELECT 1 FROM repo_move_edges m JOIN security_alert_syncs s
+                  ON s.tenant_id = m.tenant_id AND lower(s.repo) = m.old_name
+                WHERE m.tenant_id = :t AND m.created_at > attempted.at
+                  AND s.synced_at = 'epoch' AND s.kind IN ('dependabot', 'code_scanning')
+                  AND NOT EXISTS (SELECT 1 FROM fresh f WHERE f.repo = m.new_name AND f.kind = s.kind)
             )
         """),
         {"t": tenant_id, "fresh": datetime.now(timezone.utc) - ALERT_SYNC_TTL,
