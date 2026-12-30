@@ -357,8 +357,10 @@ def _holds_invitation_for(db: Session, email: str, token: str | None) -> bool:
     caller was invited, so it opens a closed registration for that one address."""
     if not token:
         return False
+    # Bytes, because compare_digest() raises a TypeError for a str with non-ASCII characters.
     return any(
-        secrets.compare_digest(invitation.token, token) for invitation in invitation_repo.list_usable_for_email(db, email)
+        secrets.compare_digest(invitation.token.encode(), token.encode())
+        for invitation in invitation_repo.list_usable_for_email(db, email)
     )
 
 

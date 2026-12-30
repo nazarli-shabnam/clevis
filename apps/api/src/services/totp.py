@@ -49,7 +49,8 @@ def verify(secret: str, code: str, *, after_step: int | None = None, now: float 
     """The step ``code`` is valid for (this one or one either side, for clock drift), or None. A step at or
     before ``after_step`` (the newest already accepted) is refused, so a code works once."""
     code = "".join(code.split())
-    if len(code) != DIGITS or not code.isdigit():
+    # isdigit() alone also accepts digits of other scripts, which compare_digest() raises a TypeError for.
+    if len(code) != DIGITS or not (code.isascii() and code.isdigit()):
         return None
     here = current_step(now)
     for step in (here, here - 1, here + 1):
