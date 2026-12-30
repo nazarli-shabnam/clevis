@@ -617,6 +617,20 @@ def test_admin_sets_exclusions_normalised_and_audited_and_a_member_can_read_them
     assert org.scoring_excluded_repos is None
 
 
+def test_a_put_without_patterns_keeps_the_stored_exclusions(http, db, mock_user):
+    # A body that lost the field -- {} or a misspelt key -- must not read as the default empty list and
+    # wipe what the org excluded; only an explicit [] clears it (#2534).
+    org = _org_with_role(db, mock_user, "admin")
+    http.put("/orgs/acme/scoring-exclusions", json={"patterns": ["legacy-*"]})
+
+    for body in ({}, {"excluded_repos": ["typo"]}):
+        assert http.put("/orgs/acme/scoring-exclusions", json=body).status_code == 422
+
+    db.refresh(org)
+    assert org.scoring_excluded_repos == ["legacy-*"]
+    assert http.get("/orgs/acme/scoring-exclusions").json() == {"patterns": ["legacy-*"]}
+
+
 @pytest.mark.parametrize(
     "patterns", [["owner/repo"], ["has space"], [""], ["x" * 101], [f"r{i}" for i in range(51)], ["*"], ["?*"], ["ok", "**"]]
 )
