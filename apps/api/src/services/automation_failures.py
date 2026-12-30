@@ -28,7 +28,8 @@ ALERT_INTERVAL = timedelta(days=1)
 class AutomationFailure:
     name: str
     label: str
-    audit_id: int  # newest failed run's audit row
+    audit_id: int  # first failure in the current streak
+    latest_id: int
     at: datetime
     consecutive: int
     reason: str | None
@@ -48,28 +49,31 @@ def _reason(payload: str) -> str | None:
 
 def current_failure(db: Session, tenant_id: int, name: str) -> AutomationFailure | None:
     """The automation's failing streak, or None when its newest run did not fail (or it never failed)."""
-    failed = (
-        db.query(AuditLog)
-        .filter(AuditLog.tenant_id == tenant_id, AuditLog.action == f"{name}.scheduled_failed")
+    last_ok = (
+        db.query(func.coalesce(func.max(AuditLog.id), 0))
+        .filter(AuditLog.tenant_id == tenant_id, AuditLog.action == f"{name}.scheduled")
+        .scalar_subquery()
+    )
+    # Read both ends in one snapshot. The first failure keys and dates the item, while the
+    # latest explains what went wrong on the most recent attempt.
+    streak = (
+        db.query(
+            func.first_value(AuditLog.id).over(order_by=AuditLog.id),
+            AuditLog.id,
+            func.first_value(AuditLog.created_at).over(order_by=AuditLog.id),
+            func.count().over(),
+            AuditLog.payload,
+        )
+        .filter(AuditLog.tenant_id == tenant_id, AuditLog.action == f"{name}.scheduled_failed", AuditLog.id > last_ok)
         .order_by(AuditLog.id.desc())
         .first()
     )
-    if failed is None:
+    if streak is None:
         return None
-    last_ok = (
-        db.query(func.max(AuditLog.id))
-        .filter(AuditLog.tenant_id == tenant_id, AuditLog.action == f"{name}.scheduled")
-        .scalar()
+    first_id, latest_id, started_at, count, payload = streak
+    return AutomationFailure(
+        name, AUTOMATION_LABELS.get(name, name), first_id, latest_id, _aware(started_at), count, _reason(payload)
     )
-    if last_ok is not None and last_ok > failed.id:
-        return None
-    since = last_ok or 0
-    count = (
-        db.query(func.count(AuditLog.id))
-        .filter(AuditLog.tenant_id == tenant_id, AuditLog.action == f"{name}.scheduled_failed", AuditLog.id > since)
-        .scalar()
-    )
-    return AutomationFailure(name, AUTOMATION_LABELS.get(name, name), failed.id, _aware(failed.created_at), count, _reason(failed.payload))
 
 
 def alert_due(db: Session, tenant_id: int, name: str, now: datetime) -> bool:

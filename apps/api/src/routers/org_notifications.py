@@ -23,7 +23,10 @@ from sqlalchemy.orm import Bundle, Session
 
 from src.core._sanitize import sanitize_error
 from src.core.auth import UserOut, require_auth
-from src.core.db import ApiToken, AuditLog, NotificationDestination, CheckWaiver, Job, SavedToken, ScanResult, SecurityAlert, WaiverRequest, get_db
+from src.core.db import (
+    ApiToken, AuditLog, AutomationRepoSetting, NotificationDestination, CheckWaiver, Job, SavedToken, ScanResult,
+    SecurityAlert, WaiverRequest, get_db,
+)
 from src.core.rbac import OrgContext, require_org_role
 from src.repositories import (
     repo_move_repo,
@@ -45,7 +48,7 @@ from src.schemas.notification_feed import (
     SnoozeIn,
     SnoozeOut,
 )
-from src.services import app_permissions, automation_failures, dependabot_burndown
+from src.services import app_permissions, automation_failures, automation_sweep, dependabot_burndown
 from src.services import waivers as waiver_service
 from src.services.analytics_service import org_scores_hygiene
 from src.services.scan_service import alert_scores
@@ -574,18 +577,55 @@ def _api_token_expiring_items(db: Session, org_login: str, tenant_id: int) -> li
     return items
 
 
-def _automation_failed_items(db: Session, org_login: str, tenant_id: int) -> list[dict]:
-    """One standing item per unattended automation whose newest scheduled run failed, dated at that failure and
-    keyed by its audit row, so a dismissal holds for the streak and a later failure after a success is new."""
+def _dismissed_retry(
+    db: Session, tenant_id: int, failure: automation_failures.AutomationFailure, marks: dict[int, datetime]
+) -> datetime | None:
+    """Older versions keyed dismissals by the latest attempt. Other automations can fail between retries."""
+    candidates = [row_id for row_id in marks if failure.audit_id < row_id <= failure.latest_id]
+    if not candidates:
+        return None
+    matches = db.query(AuditLog.id).filter(
+        AuditLog.tenant_id == tenant_id,
+        AuditLog.action == f"{failure.name}.scheduled_failed",
+        AuditLog.id.in_(candidates),
+    )
+    return max((marks[row_id] for (row_id,) in matches), default=None)
+
+
+def _automation_failed_items(db: Session, ctx: OrgContext, dismissed: dict[str, datetime]) -> list[dict]:
+    """One item per failing schedule, keyed and dated by its first failure until a success clears it."""
     items: list[dict] = []
-    for name in automation_failures.AUTOMATION_LABELS:
-        f = automation_failures.current_failure(db, tenant_id, name)
-        if f is None:
+    tenant_id = ctx.org.tenant_id
+    marks = {
+        int(key.split(":")[1]): at
+        for key, at in dismissed.items()
+        if key.startswith("automation_failed:") and _ITEM_ID.fullmatch(key)
+    }
+    for auto in automation_sweep.AUTOMATIONS:
+        f = automation_failures.current_failure(db, tenant_id, auto.name)
+        if f is None or not auto.available():
             continue
+        override = getattr(ctx.org, auto.override_column)
+        if automation_sweep.effective_cadence(override, automation_sweep.instance_cadence(auto.config_key)) is None:
+            continue
+        # Match the sweep's opt-ins, including owner/glob patterns, without loading every saved repo.
+        enabled = db.query(AutomationRepoSetting.repo).filter(
+            AutomationRepoSetting.tenant_id == tenant_id,
+            AutomationRepoSetting.feature == auto.feature,
+            AutomationRepoSetting.enabled.is_(True),
+            AutomationRepoSetting.repo.contains("/"),
+        ).first()
+        if enabled is None:
+            continue
+        item_id = f"automation_failed:{f.audit_id}"
+        if item_id not in dismissed and f.consecutive > 1:
+            dismissed_at = _dismissed_retry(db, tenant_id, f, marks)
+            if dismissed_at is not None:
+                dismissed[item_id] = dismissed_at  # This response only. No write on a feed read.
         reason = f": {f.reason}" if f.reason else ""
         items.append(
             {
-                "id": f"automation_failed:{f.audit_id}",
+                "id": item_id,
                 "kind": "automation_failed",
                 "at": f.at,
                 "title": f"{f.label} has failed {f.consecutive} time{'s' if f.consecutive != 1 else ''}{reason}",
@@ -855,7 +895,7 @@ def get_notifications(
     if is_admin and "saved_token_health" not in muted:
         raw += _saved_token_health_items(db, tenant_id)
     if is_admin and "automation_failed" not in muted:
-        raw += _automation_failed_items(db, org_login, tenant_id)
+        raw += _automation_failed_items(db, ctx, dismissed)
     if is_admin and "destination_paused" not in muted:
         raw += _destination_paused_items(db, org_login, tenant_id)
     if "below_target" not in muted:
