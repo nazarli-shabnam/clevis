@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { filterMembers, NO_MEMBER_ACCESS_FILTERS } from "@/lib/member-access-filter"
+import { filterMembers, memberAccessKind, NO_MEMBER_ACCESS_FILTERS } from "@/lib/member-access-filter"
 import type { OrgMembership } from "@/lib/api/types"
 
 const member = (over: Partial<OrgMembership> = {}): OrgMembership => ({
@@ -36,6 +36,14 @@ describe("filterMembers (#2321)", () => {
     expect(emails(filterMembers(all, { ...NO_MEMBER_ACCESS_FILTERS, role: "member" }))).toEqual(["contractor@example.com"])
     expect(emails(filterMembers(all, { ...NO_MEMBER_ACCESS_FILTERS, source: "github" }))).toEqual(["gh@example.com"])
     expect(emails(filterMembers(all, { ...NO_MEMBER_ACCESS_FILTERS, source: "invite" }))).toEqual(["contractor@example.com"])
+  })
+
+  it("keeps token-connected members out of the invited filter", () => {
+    const token = { ...all[0], email: "pat@example.com", source: "pat" as const, editable: true }
+    const invited = filterMembers([...all, token], { ...NO_MEMBER_ACCESS_FILTERS, source: "invite" })
+    expect(emails(invited)).toEqual(["contractor@example.com"])
+    expect(emails(filterMembers([...all, token], { ...NO_MEMBER_ACCESS_FILTERS, source: "pat" }))).toEqual(["pat@example.com"])
+    expect(memberAccessKind({ ...token, editable: false })).toBe("github")
   })
 
   it("combines filters and can match nobody", () => {

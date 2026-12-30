@@ -36,4 +36,14 @@ describe("light theme status colours", () => {
       expect(contrast(token(name), token(surface)), `${name} on ${surface}`).toBeGreaterThanOrEqual(4.5)
     }
   })
+
+  it("keeps exact dark-theme score gauge hex values and maps light theme to AA overrides (#2404)", () => {
+    const darkBlock = css.slice(css.indexOf(":root,"), css.indexOf('[data-theme="light"] {'))
+    expect(darkBlock).toMatch(/--score-good:\s*#4ade80;/)
+    expect(darkBlock).toMatch(/--score-mid:\s*#facc15;/)
+    expect(darkBlock).toMatch(/--score-low:\s*#f87171;/)
+    expect(lightBlock).toMatch(/--score-good:\s*var\(--color-green-400\);/)
+    expect(lightBlock).toMatch(/--score-mid:\s*var\(--color-yellow-400\);/)
+    expect(lightBlock).toMatch(/--score-low:\s*var\(--color-red-400\);/)
+  })
 })

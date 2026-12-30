@@ -265,3 +265,51 @@ def test_repo_made_public_shutdown_during_cursor_insert_leaves_event_pending(db,
         run_repository_alert_sweep(db)
     successor.assert_called_once()
     assert successor.call_args.args[3] == "acme-m/api"
+
+
+def test_each_accepted_invitation_is_announced_once_and_old_ones_are_not_replayed(db, org):
+    _row(db, org, "invitation.accept", actor="old@m.com", payload={"role": "member"})
+    assert not _sweep(db).called
+    _row(db, org, "invitation.accept", actor="a@m.com", payload={"role": "member"})
+    _row(db, org, "invitation.accept", actor="b@m.com", payload={"role": "admin"})
+
+    notify = _sweep(db)
+
+    assert [[(c["subject"], c["role"]) for c in call.args[3]] for call in notify.call_args_list] == [
+        [("a@m.com", "member"), ("b@m.com", "admin")],
+    ]
+    assert not _sweep(db).called
+
+
+def test_the_accepted_invitation_message_names_the_email_and_role(db, org):
+    notification_repo.create(
+        db, tenant_id=org.tenant_id, kind="slack", name="on", encrypted_url="v2:x", events=["membership_changed"],
+        min_score_drop=10, enabled=True,
+    )
+    with patch("src.services.notifications.send", return_value=(True, "ok")) as send, patch(
+        "src.services.notifications.allowed_emails_for", return_value=set()
+    ):
+        run_membership_alert_sweep(db)
+        _row(db, org, "invitation.accept", actor="new@m.com", payload={"role": "admin"})
+        run_membership_alert_sweep(db)
+    assert send.call_count == 1
+    assert "new@m.com accepted an invitation and joined as admin." in send.call_args.args[2]
+
+
+def test_a_burst_of_accepted_invitations_is_sent_a_few_per_tick_under_the_members_own_name(db, org):
+    assert not _sweep(db).called
+    for i in range(7):
+        _row(db, org, "invitation.accept", actor=f"m{i}@m.com", target="the-old-name", payload={"role": "member"})
+
+    first = _sweep(db)
+    assert [[c["subject"] for c in call.args[3]] for call in first.call_args_list] == [[f"m{i}@m.com" for i in range(5)]]
+    assert [c["subject"] for c in _sweep(db).call_args.args[3]] == ["m5@m.com", "m6@m.com"]
+
+
+def test_a_failed_read_while_describing_leaves_the_change_for_the_next_tick(db, org):
+    assert not _sweep(db).called
+    _row(db, org, "invitation.accept", actor="a@m.com", payload={"role": "member"})
+
+    with patch("src.services.membership_alert_sweep._describe", side_effect=RuntimeError("db")):
+        assert not _sweep(db).called
+    assert [c["subject"] for c in _sweep(db).call_args.args[3]] == ["a@m.com"]

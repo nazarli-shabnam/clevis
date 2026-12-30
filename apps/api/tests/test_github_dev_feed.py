@@ -87,6 +87,52 @@ def test_failed_runs_dedups_to_one_entry_per_streak(client):
     assert runs[0]["consecutive_failures"] == 3
 
 
+@pytest.mark.parametrize(
+    ("status", "conclusion"),
+    [("queued", None), ("in_progress", None), ("completed", "cancelled"), ("completed", "skipped")],
+)
+def test_failed_runs_streak_ignores_runs_without_a_result(client, status, conclusion):
+    with patch("src.routers.github.GitHubClient") as mock_client:
+        mock_client.return_value.request_paginated.return_value = [{"name": "api"}]
+        mock_client.return_value.request.return_value = {
+            "workflow_runs": [
+                _run(6, 1, status, conclusion, "2026-07-23T00:00:00Z"),
+                _run(5, 1, "completed", "failure", "2026-07-22T00:00:00Z"),
+                _run(4, 1, status, conclusion, "2026-07-21T00:00:00Z"),
+                _run(3, 1, "completed", "failure", "2026-07-20T00:00:00Z"),
+                _run(2, 1, "completed", "failure", "2026-07-19T00:00:00Z"),
+                _run(1, 1, "completed", "success", "2026-07-18T00:00:00Z"),
+            ]
+        }
+        resp = client.post("/github/orgs/acme/failed-runs", json={"token": "ghp_testtoken123456789012345678901234"})
+
+    assert resp.status_code == 200
+    runs = resp.json()["runs"]
+    assert len(runs) == 1
+    assert runs[0]["run_id"] == 5
+    assert runs[0]["url"].endswith("/runs/5")
+    assert runs[0]["duration_seconds"] == 0
+    assert runs[0]["consecutive_failures"] == 3
+
+
+def test_failed_runs_newer_success_ends_the_streak(client):
+    with patch("src.routers.github.GitHubClient") as mock_client:
+        mock_client.return_value.request_paginated.return_value = [{"name": "api"}]
+        mock_client.return_value.request.return_value = {
+            "workflow_runs": [
+                _run(5, 1, "in_progress", None, "2026-07-22T00:00:00Z"),
+                _run(4, 1, "completed", "success", "2026-07-21T00:00:00Z"),
+                _run(3, 1, "completed", "failure", "2026-07-20T00:00:00Z"),
+                _run(2, 1, "completed", "failure", "2026-07-19T00:00:00Z"),
+                _run(1, 1, "completed", "failure", "2026-07-18T00:00:00Z"),
+            ]
+        }
+        resp = client.post("/github/orgs/acme/failed-runs", json={"token": "ghp_testtoken123456789012345678901234"})
+
+    assert resp.status_code == 200
+    assert resp.json()["runs"] == []
+
+
 def test_failed_runs_one_bad_repo_does_not_blank_others(client):
     def _paginated_side_effect(path, params=None, **_kwargs):
         return [{"name": "repo-bad"}, {"name": "repo-good"}]

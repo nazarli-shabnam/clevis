@@ -217,6 +217,7 @@ def _normalize_security_alert(event_type: str, payload: dict, received_at: datet
         return None
 
     kind = _ALERT_KIND_BY_EVENT_TYPE[event_type]
+    state = alert.get("state", "")
     if kind == "dependabot":
         severity = (alert.get("security_advisory") or {}).get("severity")
         details = {
@@ -236,6 +237,8 @@ def _normalize_security_alert(event_type: str, payload: dict, received_at: datet
         }
     else:  # secret_scanning -- no severity in GitHub's payload for this alert type
         severity = None
+        # GitHub's webhook alert carries no `state`, only a `resolution` once it is closed.
+        state = "resolved" if alert.get("resolution") else "open"
         details = {
             "action": payload.get("action"),
             "secret_type": alert.get("secret_type"),
@@ -248,7 +251,7 @@ def _normalize_security_alert(event_type: str, payload: dict, received_at: datet
         "repo": repo_full_name,
         "kind": kind,
         "number": number,
-        "state": alert.get("state", ""),
+        "state": state,
         "severity": severity,
         "details": details,
         "created_at": _parse_alert_timestamp(alert.get("created_at"), received_at),
@@ -645,7 +648,10 @@ def _process_entry(
             cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
             if not _delivery_is_live(cur, delivery_row_id):
                 return _skip_dropped(pg_conn, redis_client, entry_id, delivery_row_id)
-            security_alerts_store.upsert_security_alert(cur, tenant_id=tenant_id, **alert_normalized)
+            # GitHub sends state null for a code scanning alert found outside the default branch (a pull
+            # request, say). It isn't an alert on the repo, so nothing is stored or changed (#2142).
+            if alert_normalized["state"] is not None:
+                security_alerts_store.upsert_security_alert(cur, tenant_id=tenant_id, **alert_normalized)
             cur.execute("UPDATE webhook_deliveries SET status = 'processed' WHERE id = %s", (delivery_row_id,))
         pg_conn.commit()
         redis_client.xack(_STREAM_KEY, _GROUP_NAME, entry_id)

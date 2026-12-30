@@ -1472,6 +1472,8 @@ def _search_with_total(
     params: dict = {"q": query, "per_page": per_page}
     if sort_oldest:
         params.update(sort="created", order="asc")
+    else:
+        params.update(sort="updated", order="desc")
     try:
         result = client.request("GET", "/search/issues", params=params)
     except (httpx.HTTPStatusError, httpx.RequestError):
@@ -1613,6 +1615,8 @@ def _search_items_page(
     params: dict = {"q": query, "per_page": per_page, "page": page}
     if sort_oldest:
         params.update(sort="created", order="asc")
+    else:
+        params.update(sort="updated", order="desc")
     # A failed search (rate limit, 403, 5xx, network) raises: answering an empty page would tell the user
     # their review queue is empty. The caller turns it into an HTTP error the UI shows with a retry.
     result = client.request("GET", "/search/issues", params=params)
