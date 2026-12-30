@@ -21,6 +21,7 @@ import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from urllib.parse import quote, urlsplit, urlunsplit
 
 import anyio
@@ -178,6 +179,31 @@ def validate_destination_url(url: str) -> None:
     _resolve_public_ip(url)
 
 
+def _retry_delay(value: str | None) -> float:
+    """Retry-After allows either delta seconds or an HTTP date."""
+    if value:
+        value = value.strip()
+        if value.isascii() and value.isdecimal():
+            return float(value)
+        try:
+            until = parsedate_to_datetime(value)
+            if until.tzinfo is None:  # HTTP dates without an explicit zone use GMT.
+                until = until.replace(tzinfo=timezone.utc)
+            return max(0.0, (until - datetime.now(timezone.utc)).total_seconds())
+        except (TypeError, ValueError, OverflowError):
+            pass
+    return 0.25
+
+
+async def _wait_for_retry(delay: float) -> bool:
+    """Reserve one HTTP timeout for the next attempt, even if the scheduler wakes us late."""
+    deadline = anyio.current_effective_deadline()
+    if delay + _TIMEOUT_SECONDS >= deadline - anyio.current_time():
+        return False
+    await anyio.sleep(delay)
+    return _TIMEOUT_SECONDS < deadline - anyio.current_time()
+
+
 async def _post_async(url: str, ip: str, body: bytes, headers: dict) -> tuple[int, bool]:
     """POST to the validated `ip` instead of re-resolving the hostname, closing the DNS-rebinding
     window between validation and connect. TLS still verifies the certificate against the hostname
@@ -194,18 +220,42 @@ async def _post_async(url: str, ip: str, body: bytes, headers: dict) -> tuple[in
         host_header = f"{host_header}:{parts.port}"
     # stream(): only the status is needed, so a hostile endpoint can't make us buffer a huge body.
     async with httpx.AsyncClient(timeout=_TIMEOUT_SECONDS, follow_redirects=False) as client:
-        async with client.stream(
-            "POST",
-            pinned,
-            content=body,
-            headers={**headers, "Host": host_header},
-            extensions={"sni_hostname": hostname},
-        ) as resp:
-            return resp.status_code, resp.is_success
+        # Keep the same validated address and signed bytes. Close the response
+        # before sleeping and account for both attempts as one delivery.
+        first_status = None
+        retried = False
+        while True:
+            try:
+                async with client.stream(
+                    "POST",
+                    pinned,
+                    content=body,
+                    headers={**headers, "Host": host_header},
+                    extensions={"sni_hostname": hostname},
+                ) as resp:
+                    status = resp.status_code
+                    # A gateway failure or a server error can follow successful processing.
+                    # Only retry an explicit rate limit or service-unavailable response.
+                    if retried or status not in (429, 503):
+                        return status, resp.is_success
+                    delay = _retry_delay(resp.headers.get("Retry-After"))
+            except httpx.HTTPError as exc:
+                if first_status is not None:
+                    return first_status, False
+                # A read or write timeout can mean the POST already reached the receiver.
+                if retried or not isinstance(exc, (httpx.ConnectTimeout, httpx.PoolTimeout)):
+                    raise
+                if not await _wait_for_retry(_retry_delay(None)):
+                    raise
+            else:
+                if not await _wait_for_retry(delay):
+                    return status, False
+                first_status = status
+            retried = True
 
 
 def _post(url: str, ip: str, body: bytes, headers: dict, deadline: float | None = None) -> tuple[int, bool]:
-    """Deliver one POST within _DELIVERY_DEADLINE_SECONDS in total, raising DeliveryTimeout past it.
+    """Deliver a POST with at most one retry within _DELIVERY_DEADLINE_SECONDS in total, raising DeliveryTimeout past it.
 
     httpx's timeout bounds each socket operation, so an endpoint dripping its response a byte at a time never
     trips it. The request therefore runs as a cancellable task under a hard deadline: on expiry the task is
