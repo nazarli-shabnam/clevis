@@ -1558,10 +1558,13 @@ def test_a_domain_restricted_instance_gives_no_session_until_the_email_is_verifi
     with patch("src.routers.auth.smtp_configured", return_value=False):
         resp = _register(auth_client, "ann@corp.example")
         assert resp.status_code == 201
-        assert resp.json() == {"verification_required": True, "email": "ann@corp.example"}
+        assert resp.json() == {"verification_required": True, "email": "ann@corp.example", "email_sent": False}
         assert "access_token" not in resp.json()
 
-        assert _login(auth_client, "ann@corp.example").status_code == 403
+        login = _login(auth_client, "ann@corp.example")
+        assert login.status_code == 403
+        # No SMTP, so no link exists to follow: the message points at an admin instead.
+        assert login.json()["detail"] == "Ask a workspace admin to verify your account"
         user = db.query(User).filter(User.email == "ann@corp.example").one()
         user.email_verified = True
         db.commit()
@@ -1583,7 +1586,10 @@ def test_a_configured_smtp_also_requires_verification_without_a_domain_list(auth
     ):
         resp = _register(auth_client, "anyone@example.org")
         assert resp.status_code == 201 and resp.json()["verification_required"] is True
-        assert _login(auth_client, "anyone@example.org").status_code == 403
+        assert resp.json()["email_sent"] is True
+        login = _login(auth_client, "anyone@example.org")
+        assert login.status_code == 403
+        assert login.json()["detail"] == "Verify your email first: follow the link we sent you"
 
 
 def test_an_invited_registrant_is_gated_too_and_the_workspace_admin_is_not(auth_client, db):

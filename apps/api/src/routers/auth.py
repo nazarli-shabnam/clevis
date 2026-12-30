@@ -201,6 +201,8 @@ class VerificationPendingResponse(BaseModel):
 
     verification_required: bool = True
     email: str
+    # False without SMTP: nothing was (or could be) sent, so the UI must not say a link is on its way.
+    email_sent: bool = False
 
 
 class MeResponse(BaseModel):
@@ -421,7 +423,7 @@ def register(body: RegisterRequest, request: Request, db: Session = Depends(get_
     if email_verification_required(db):
         # No session: the address is not proven yet, and the domain list (or the verification email) is only
         # worth anything if the account is unusable until the mailbox owner follows the emailed link.
-        return {"verification_required": True, "email": user.email}
+        return {"verification_required": True, "email": user.email, "email_sent": smtp_configured()}
     token = start_session(db, request, user)
     auth_audit.record(db, user, "auth.login", request=request, extra={"method": "register"})
     return {
@@ -987,8 +989,14 @@ def login(body: LoginRequest, request: Request, background: BackgroundTasks, db:
             auth_audit.record(db, user, "auth.login_failed", request=request, throttle=auth_audit.FAILED_LOGIN_WINDOW)
         raise HTTPException(status_code=401, detail="Invalid credentials")
     if not user.email_verified and email_verification_required(db):
-        # Only reached with the right password, so this tells nobody anything they could not already do.
-        raise HTTPException(status_code=403, detail="Verify your email first: follow the link we sent you")
+        # Only reached with the right password, so this tells nobody anything they could not already do. Without
+        # SMTP nothing was sent: point at an admin instead of at a link that does not exist.
+        detail = (
+            "Verify your email first: follow the link we sent you"
+            if smtp_configured()
+            else "Ask a workspace admin to verify your account"
+        )
+        raise HTTPException(status_code=403, detail=detail)
     if user.totp_enabled_at is not None:
         # Only reached with the right password. A password reset or email change never gets around this: both
         # leave the second factor in place and neither starts a session.

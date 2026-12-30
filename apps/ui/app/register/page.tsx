@@ -25,7 +25,7 @@ function RegisterForm() {
   const [error, setError] = useState("")
   const [isSubmitting, setIsSubmitting] = useState(false)
   // Set when the server wants the address verified before the account can sign in (no session was issued).
-  const [verifyEmail, setVerifyEmail] = useState<string | null>(null)
+  const [verifyEmail, setVerifyEmail] = useState<{ email: string; sent: boolean } | null>(null)
   // Unknown until the server answers (the form shows meanwhile); false when an admin turned sign-ups off.
   const [registrationEnabled, setRegistrationEnabled] = useState(true)
 
@@ -64,7 +64,7 @@ function RegisterForm() {
     try {
       const result = await api.auth.register(email, password, name || undefined, inviteToken ?? undefined)
       if ("verification_required" in result) {
-        setVerifyEmail(result.email)
+        setVerifyEmail({ email: result.email, sent: result.email_sent })
         return
       }
       setSession(result.access_token, result.user, result.pending_invitations)
@@ -88,7 +88,9 @@ function RegisterForm() {
 
         {verifyEmail ? (
           <p role="status" className="text-sm text-foreground">
-            Check your inbox: we sent a verification link to {verifyEmail}. Follow it before signing in.
+            {verifyEmail.sent
+              ? `Check your inbox: we sent a verification link to ${verifyEmail.email}. Follow it before signing in.`
+              : `Ask a workspace admin to verify ${verifyEmail.email} before signing in. This server has no email delivery set up, so no link was sent.`}
           </p>
         ) : !registrationEnabled && !inviteToken ? (
           <p role="status" className="text-sm text-muted-foreground">
