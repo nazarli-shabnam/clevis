@@ -111,6 +111,8 @@ def test_failed_runs_one_bad_repo_does_not_blank_others(client):
     runs = resp.json()["runs"]
     assert len(runs) == 1
     assert runs[0]["repo"] == "acme/repo-good"
+    # The unreadable repo is counted, so an empty list beside it is not an all-clear (#2519).
+    assert resp.json()["repos_failed"] == 1 and resp.json()["repos_truncated"] is False
 
 
 def test_failed_runs_no_token_returns_400(client):
@@ -168,15 +170,66 @@ def test_release_timeline_no_token_returns_400(client):
 
 
 @pytest.mark.parametrize("route", ["failed-runs", "release-timeline"])
-def test_org_feeds_stop_paging_repos_at_the_ones_they_read(client, route):
+def test_org_feeds_read_one_repo_past_the_limit_and_say_there_are_more(client, route):
     with patch("src.routers.github.GitHubClient") as mock_client:
-        mock_client.return_value.request_paginated.return_value = [{"name": "api"}]
+        mock_client.return_value.request_paginated.return_value = [{"name": f"r{i}"} for i in range(21)]
         mock_client.return_value.request.return_value = {"workflow_runs": []}
         mock_client.return_value.request.side_effect = None
         resp = client.post(f"/github/orgs/acme/{route}", json={"token": "ghp_testtoken123456789012345678901234"})
 
     assert resp.status_code == 200
+    assert resp.json()["repos_truncated"] is True
     repo_calls = [
         c for c in mock_client.return_value.request_paginated.call_args_list if c.args[0] == "/orgs/acme/repos"
     ]
-    assert repo_calls and all(c.kwargs.get("max_items") == 20 for c in repo_calls)
+    # 21 asked for: one more than read, so "there are more" is exact rather than guessed at exactly 20.
+    assert repo_calls and all(c.kwargs.get("max_items") == 21 for c in repo_calls)
+    # Only the 20 most recently pushed are read.
+    assert len(mock_client.return_value.request.call_args_list) == 20
+
+
+def test_failed_runs_reports_the_repositories_it_could_not_read(client):
+    def _paginated_side_effect(path, params=None, **_kwargs):
+        return [{"name": "a"}, {"name": "b"}]
+
+    def _request(_method, _path, params=None):
+        raise httpx.HTTPStatusError(
+            "403", request=httpx.Request("GET", "https://api.github.com"), response=httpx.Response(403)
+        )
+
+    with patch("src.routers.github.GitHubClient") as mock_client:
+        mock_client.return_value.request_paginated.side_effect = _paginated_side_effect
+        mock_client.return_value.request.side_effect = _request
+        resp = client.post("/github/orgs/acme/failed-runs", json={"token": "ghp_testtoken123456789012345678901234"})
+
+    assert resp.status_code == 200
+    assert resp.json()["runs"] == []
+    assert resp.json()["repos_failed"] == 2
+
+
+def test_release_timeline_reports_the_repositories_it_could_not_read(client):
+    def _paginated_side_effect(path, params=None, **_kwargs):
+        return [{"name": "bad"}, {"name": "good"}]
+
+    def _request(_method, path, params=None):
+        if "bad" in path:
+            raise httpx.HTTPStatusError(
+                "403", request=httpx.Request("GET", "https://api.github.com"), response=httpx.Response(403)
+            )
+        return [{
+            "tag_name": "v1.0.0",
+            "name": "v1.0.0",
+            "published_at": (datetime.now(timezone.utc) - timedelta(days=2)).isoformat().replace("+00:00", "Z"),
+            "html_url": "https://github.com/acme/good/releases/v1.0.0",
+            "body": "",
+            "prerelease": False,
+        }]
+
+    with patch("src.routers.github.GitHubClient") as mock_client:
+        mock_client.return_value.request_paginated.side_effect = _paginated_side_effect
+        mock_client.return_value.request.side_effect = _request
+        resp = client.post("/github/orgs/acme/release-timeline", json={"token": "ghp_testtoken123456789012345678901234"})
+
+    assert resp.status_code == 200
+    assert [r["repo"] for r in resp.json()["releases"]] == ["acme/good"]
+    assert resp.json()["repos_failed"] == 1

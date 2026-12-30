@@ -77,6 +77,10 @@ class FailedRunSummary(BaseModel):
 class FailedRunsResponse(BaseModel):
     org: str
     runs: list[FailedRunSummary]
+    # Repositories whose runs could not be read (a rate limit, or a token without Actions read), and whether
+    # the org has more repositories than the feed reads. Either makes an empty list weak evidence (#2519).
+    repos_failed: int = 0
+    repos_truncated: bool = False
 
 
 class ReleaseTimelineInput(BaseModel):
@@ -97,6 +101,9 @@ class ReleaseSummary(BaseModel):
 class ReleaseTimelineResponse(BaseModel):
     org: str
     releases: list[ReleaseSummary]
+    # As in FailedRunsResponse: an empty list is not "no releases" when repositories could not be read (#2519).
+    repos_failed: int = 0
+    repos_truncated: bool = False
 
 
 class ActivitySummaryEntry(BaseModel):

@@ -219,6 +219,52 @@ describe("ActivityPage", () => {
     expect(screen.queryByText("502 Bad Gateway")).not.toBeInTheDocument();
   });
 
+  it("does not show an all-clear when none of the repositories' runs could be read (#2519)", async () => {
+    localStorage.setItem("default_org", "acme");
+    tokensResolveMock.mockResolvedValue({ token: "ghp_test" });
+    githubFailedRunsMock.mockResolvedValue({ org: "acme", runs: [], repos_failed: 3 });
+
+    renderPage();
+
+    expect(await screen.findByText("Couldn't read 3 repositories.")).toBeInTheDocument();
+    expect(screen.queryByText("No repeated CI failures")).not.toBeInTheDocument();
+  });
+
+  it("keeps the rows it could read and notes the repositories it could not (#2519)", async () => {
+    localStorage.setItem("default_org", "acme");
+    tokensResolveMock.mockResolvedValue({ token: "ghp_test" });
+    githubFailedRunsMock.mockResolvedValue({
+      org: "acme",
+      runs: [{
+        repo: "acme/api", workflow_name: "CI", branch: "main", run_id: 7,
+        started_at: "2026-07-20T00:00:00Z", duration_seconds: 60,
+        url: "https://github.com/acme/api/actions/runs/7", actor: "alice", consecutive_failures: 3,
+      }],
+      repos_failed: 1,
+    });
+
+    renderPage();
+
+    expect(await screen.findByText("acme/api · CI")).toBeInTheDocument();
+    expect(screen.getByText("Couldn't read 1 repository.")).toBeInTheDocument();
+  });
+
+  it("says the feed covers only the 20 most recently pushed repositories (#2519)", async () => {
+    localStorage.setItem("default_org", "acme");
+    tokensResolveMock.mockResolvedValue({ token: "ghp_test" });
+    githubFailedRunsMock.mockResolvedValue({ org: "acme", runs: [], repos_truncated: true });
+    githubReleaseTimelineMock.mockResolvedValue({ org: "acme", releases: [], repos_failed: 2 });
+
+    renderPage();
+
+    // The empty state also renders while the query is loading, so wait for a note that needs data.
+    expect(await screen.findByText("Covers the 20 most recently pushed repositories.")).toBeInTheDocument();
+    expect(screen.getByText("No repeated CI failures")).toBeInTheDocument();
+    // The release card gets the same read-failure note.
+    expect(screen.getByText("Nothing to show from the repositories that could be read.")).toBeInTheDocument();
+    expect(screen.getByText("Couldn't read 2 repositories.")).toBeInTheDocument();
+  });
+
   it("shows retryable errors, not empty states, when the CI, release and heatmap queries fail", async () => {
     localStorage.setItem("default_org", "acme");
     tokensResolveMock.mockResolvedValue({ token: "ghp_test" });
