@@ -471,11 +471,14 @@ function ConnectedOrgsSection() {
     queryFn: () => api.installations.list(),
   })
   const membershipsQuery = useMyOrgMemberships()
-  const adminOrgLogins = (membershipsQuery.data ?? []).filter((m) => m.role === "admin").map((m) => m.org_login)
+  const memberships = membershipsQuery.data ?? []
+  const orgLogins = memberships.map((m) => m.org_login)
+  // list_org_installations needs only `member`, so a plain member can see their org's connection too; it is
+  // read-only for them, which is what tells the rows below to drop the Disconnect action (#2287).
+  const adminOrgLogins = new Set(memberships.filter((m) => m.role === "admin").map((m) => m.org_login))
 
-  // Only orgs the caller admins -- listForOrg is 403 for a plain member.
   const orgInstallQueries = useQueries({
-    queries: adminOrgLogins.map((orgLogin) => ({
+    queries: orgLogins.map((orgLogin) => ({
       queryKey: ["installations.org", orgLogin],
       queryFn: () => api.installations.listForOrg(orgLogin),
       enabled: !membershipsQuery.isLoading,
@@ -493,10 +496,12 @@ function ConnectedOrgsSection() {
 
   const rows: ConnectedInstallation[] = [
     ...(personalQuery.data ?? []).map((i) => ({ ...i, scope: "me" as const })),
-    ...adminOrgLogins.flatMap((orgLogin, idx) =>
+    ...orgLogins.flatMap((orgLogin, idx) =>
       (orgInstallQueries[idx]?.data ?? []).map((i) => ({ ...i, scope: "org" as const, orgLogin })),
     ),
   ]
+  /** A member sees their organization's connection but cannot act on it: its admins manage it. */
+  const readOnly = (row: ConnectedInstallation) => row.scope === "org" && !adminOrgLogins.has(row.orgLogin ?? "")
 
   const disconnect = useMutation({
     mutationFn: (row: ConnectedInstallation) => {
@@ -563,26 +568,34 @@ function ConnectedOrgsSection() {
                   <tr key={key} className="hover:bg-elevated transition-colors">
                     <td className="px-4 py-2.5 font-mono text-foreground/80">
                       {row.account_login}
-                      {row.scope === "org" && <span className="ml-1.5 text-muted-foreground">(org)</span>}
+                      {row.scope === "org" && (
+                        <span className="ml-1.5 text-muted-foreground">
+                          (org{readOnly(row) ? ", managed by its admins" : ""})
+                        </span>
+                      )}
                     </td>
                     <td className="px-4 py-2.5 text-muted-foreground">{row.account_type}</td>
                     <td className="px-4 py-2.5 text-muted-foreground whitespace-nowrap">
                       {new Date(row.created_at).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}
                     </td>
                     <td className="px-4 py-2.5 text-right whitespace-nowrap">
-                      <Button
-                        variant="destructive"
-                        size="sm"
-                        disabled={disconnect.isPending}
-                        aria-label={`Disconnect ${row.account_login}`}
-                        onClick={() => setConfirmRow(row)}
-                      >
-                        {isThisRowMutating ? (
-                          <CircleNotch className="size-3 animate-spin" />
-                        ) : (
-                          <><Trash className="size-3" />Disconnect</>
-                        )}
-                      </Button>
+                      {readOnly(row) ? (
+                        <span className="text-muted-foreground">Managed by the organization&apos;s admins</span>
+                      ) : (
+                        <Button
+                          variant="destructive"
+                          size="sm"
+                          disabled={disconnect.isPending}
+                          aria-label={`Disconnect ${row.account_login}`}
+                          onClick={() => setConfirmRow(row)}
+                        >
+                          {isThisRowMutating ? (
+                            <CircleNotch className="size-3 animate-spin" />
+                          ) : (
+                            <><Trash className="size-3" />Disconnect</>
+                          )}
+                        </Button>
+                      )}
                     </td>
                   </tr>
                 )
@@ -593,9 +606,9 @@ function ConnectedOrgsSection() {
       )}
 
       {/* Outside the scrolling table so the notice wraps to the card width on narrow screens. */}
-      {rows.some(needsPermissionCheck) && (
+      {rows.some((row) => !readOnly(row) && needsPermissionCheck(row)) && (
         <div className="px-4 py-3 space-y-2 border-t border-border">
-          {rows.filter(needsPermissionCheck).map((row) => (
+          {rows.filter((row) => !readOnly(row) && needsPermissionCheck(row)).map((row) => (
             <PermissionDriftNotice key={rowKey(row)} install={row} />
           ))}
         </div>
