@@ -47,8 +47,25 @@ def test_a_quiet_instance_is_all_green_apart_from_optional_smtp(db, calm):
     db.query(Job).delete()
     db.query(WebhookDelivery).delete()
     rows = _rows(_client(db).get("/internal/status"))
-    assert [rows[k]["status"] for k in ("database", "queue", "worker", "failed_jobs", "webhooks", "redis", "github_api")] == ["ok"] * 7
+    assert [rows[k]["status"] for k in ("database", "queue", "worker", "api_jobs", "failed_jobs", "webhooks", "redis", "github_api")] == ["ok"] * 8
     assert rows["smtp"]["status"] in ("ok", "info")
+
+
+def test_a_running_api_job_is_its_own_row_and_leaves_the_worker_green(db, calm):
+    # API jobs (async scans, bulk fixes, triage) are inserted as "running"; the Worker row only speaks
+    # for worker-processed jobs, so a stuck API job must not turn it yellow (#2524).
+    db.query(Job).delete()
+    db.query(WebhookDelivery).delete()
+    now = datetime.now(timezone.utc)
+    job = Job(job_type="analytics.scan", payload="{}", status="running")
+    db.add(job)
+    db.flush()
+    job.heartbeat_at = now - timedelta(minutes=5)
+    db.commit()
+
+    rows = _rows(_client(db).get("/internal/status"))
+    assert rows["api_jobs"]["status"] == "warn" and "1 running" in rows["api_jobs"]["detail"]
+    assert rows["worker"]["status"] == "ok" and "0 running" in rows["worker"]["detail"]
 
 
 def test_a_stuck_queue_failed_jobs_and_a_webhook_backlog_are_flagged(db, calm):

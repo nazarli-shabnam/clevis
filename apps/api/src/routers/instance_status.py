@@ -88,6 +88,21 @@ def _db_rows(db: Session, now: float) -> tuple[list[StatusRow], list[str]]:
             + (f". Last job finished {_age(max(0.0, now - float(last_done)))} ago." if last_done else ". No job has finished yet."),
         )
     )
+    api_running, api_stalest = db.execute(
+        text("SELECT count(*), extract(epoch FROM min(coalesce(heartbeat_at, updated_at))) FROM jobs WHERE status = 'running'")
+    ).one()
+    api_stale = max(0.0, now - float(api_stalest)) if api_stalest else 0.0
+    rows.append(
+        StatusRow(
+            id="api_jobs",
+            label="API jobs",
+            status="warn" if api_stale >= _HEARTBEAT_WARN_S else "ok",
+            detail=(
+                f"{api_running} running" + (f", stalest heartbeat {_age(api_stale)} ago" if api_running else "")
+                + ". Async scans, bulk fixes and triage run here, in the API process; the Worker row covers worker jobs."
+            ),
+        )
+    )
     failed = db.execute(
         text("SELECT job_type, result FROM jobs WHERE status = 'failed' AND updated_at >= now() - interval '24 hours' ORDER BY updated_at DESC")
     ).all()
