@@ -9,6 +9,7 @@ to" time (``notification_reads``) and the individual items they dismissed (``not
 read status follows them across devices.
 """
 
+import json
 import re
 from urllib.parse import quote
 from collections.abc import Sequence
@@ -17,7 +18,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import and_, func, or_, true, tuple_
+from sqlalchemy import and_, case, func, or_, true, tuple_
 from sqlalchemy.orm import Bundle, Session
 
 from src.core._sanitize import sanitize_error
@@ -436,20 +437,59 @@ def _waiver_request_items(db: Session, org_login: str, tenant_id: int) -> list[d
 
 
 def _below_target_run(db: Session, org_login: str, tenant_id: int, target: int):
-    """``(latest, start)`` of the current stretch of scored scans under ``target``, or None when the newest scored
-    scan has reached it (or there is none). ``start`` is the oldest scan of that stretch: it dates and keys the
-    item, so daily scans that stay under the target are one standing item, not a new unread one each day."""
-    scans = db.query(ScanResult.id, ScanResult.score, ScanResult.created_at).filter(
+    """``(latest, start, at)`` of the current stretch of scored scans under ``target``, or None when the newest
+    scored scan has reached it (or there is none). ``start`` is the oldest scan of that stretch: it keys the item,
+    so daily scans that stay under the target are one standing item, not a new unread one each day. ``at`` dates
+    it: ``start``'s time, or when the target was last set or raised if that came later."""
+    # The most recent set/raise dates the warning. At most 99 consecutive
+    # reductions can follow it (targets range from 1 to 100).
+    changes = (
+        db.query(AuditLog.created_at, AuditLog.payload)
+        .filter(AuditLog.tenant_id == tenant_id, AuditLog.action == "target_score.updated")
+        .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
+        .limit(100)
+        .all()
+    )
+    raised_at = None
+    reductions = []  # (changed_at, target before it), newest first
+    for changed_at, payload in changes:
+        change = json.loads(payload)
+        if change.get("target") is None:
+            break  # A clear ends the prior target history.
+        previous = change.get("previous")
+        if previous is None or change["target"] > previous:
+            raised_at = _aware(changed_at)
+            break
+        reductions.append((_aware(changed_at), previous))
+
+    filters = (
         func.lower(ScanResult.owner) == org_login.lower(),
         ScanResult.tenant_id == tenant_id,
         ScanResult.score.isnot(None),
     )
+    scans = db.query(ScanResult.id, ScanResult.score, ScanResult.created_at).filter(*filters)
     newest = scans.order_by(ScanResult.created_at.desc(), ScanResult.id.desc())
     # One statement gives both ends the same snapshot, even if a backdated scan arrives.
     # The lateral lookup only needs the oldest scored scan after the last recovery
     # (or the first ever if there was none), and only when the latest score is low.
     latest = newest.limit(1).subquery()
-    last_met = newest.filter(ScanResult.score >= target).limit(1).subquery()
+    # A scan recovers the stretch if it met the target in force until the next scan replaced it: a reduction
+    # made since then does not turn an older scan into a recovery.
+    ranked = scans.add_columns(
+        func.lead(ScanResult.created_at).over(order_by=(ScanResult.created_at, ScanResult.id)).label("next_at")
+    ).subquery()
+    in_force = (
+        case(*[(ranked.c.next_at <= at, previous) for at, previous in reversed(reductions)], else_=target)
+        if reductions
+        else target
+    )
+    last_met = (
+        db.query(ranked.c.id, ranked.c.created_at)
+        .filter(ranked.c.score >= in_force)
+        .order_by(ranked.c.created_at.desc(), ranked.c.id.desc())
+        .limit(1)
+        .subquery()
+    )
     start = (
         scans.outerjoin(last_met, true())
         .filter(
@@ -465,32 +505,34 @@ def _below_target_run(db: Session, org_login: str, tenant_id: int, target: int):
         .subquery()
         .lateral()
     )
-    return (
+    run = (
         db.query(Bundle("latest", *latest.c), Bundle("start", *start.c))
         .select_from(latest)
         .join(start, true())
         .first()
     )
+    if run is None:
+        return None
+    at = _aware(run.start.created_at)
+    return run.latest, run.start, max(at, raised_at) if raised_at else at
 
 
 def _below_target_items(db: Session, org_login: str, org, tenant_id: int) -> list[dict]:
-    """A standing item while the org's newest scored scan is under its target score. Dated and keyed by the first
-    scan of the current stretch under the target, so dismissing it holds for as long as the score stays under;
-    it is gone the moment a scan reaches the target (or the target is cleared or lowered), and a later dip is a
-    fresh, unread item."""
+    """Key the item by the start of the current below-target stretch so dismissals survive later low scans.
+    A newly configured target can make an old scan actionable after the member marked the feed read."""
     target = org.target_score
     if target is None:
         return []
     run = _below_target_run(db, org_login, tenant_id, target)
     if run is None:
         return []
-    latest, start = run
+    latest, start, at = run
     gap = target - latest.score
     return [
         {
             "id": f"below_target:{start.id}",
             "kind": "below_target",
-            "at": _aware(start.created_at),
+            "at": at,
             "title": f"Security score {latest.score} is below the target of {target}",
             "detail": f"{gap} point{'s' if gap != 1 else ''} to go.",
             "href": "/security",
@@ -943,7 +985,7 @@ def _item_exists(db: Session, ctx: OrgContext, org_login: str, kind: str, row_id
             SecurityAlert.tenant_id == tenant_id,
             SecurityAlert.kind.in_(dependabot_burndown.KINDS),
         ).first() is not None
-    elif kind == "below_target":  # shown to every member; the item is keyed by the newest scored scan
+    elif kind == "below_target":  # shown to every member; the item is keyed by the first scan of the current stretch
         target = ctx.org.target_score
         run = None if target is None else _below_target_run(db, org_login, tenant_id, target)
         return run is not None and run[1].id == row_id
