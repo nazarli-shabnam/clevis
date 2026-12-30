@@ -824,6 +824,35 @@ describe("SecurityPage", () => {
     expect(await screen.findByText(/Score trend \(90 days, last scan of each day\)/)).toBeInTheDocument();
   });
 
+  it("shows the trend error with Retry when the range request fails (#2293)", async () => {
+    const history = [
+      { id: 2, owner: "acme", score: 90, total_checks: 3, failed_checks: 0, created_at: "2026-07-17T00:00:00Z" },
+      { id: 1, owner: "acme", score: 70, total_checks: 3, failed_checks: 1, created_at: "2026-07-10T00:00:00Z" },
+    ];
+    analyticsHistoryMock.mockResolvedValueOnce(history);
+    analyticsHistoryMock.mockRejectedValueOnce(new Error("gateway timeout"));
+    analyticsOverviewMock.mockResolvedValue({ owner: "acme", score: 90, total_checks: 0, failed_checks: 0, repo_count: 0, checks: [] });
+
+    renderPage();
+    fireEvent.change(screen.getByPlaceholderText("e.g. octocat"), { target: { value: "acme" } });
+    const scanButton = screen.getByRole("button", { name: /run scan/i });
+    await waitFor(() => expect(scanButton).not.toBeDisabled());
+    fireEvent.click(scanButton);
+
+    fireEvent.change(await screen.findByLabelText("Score trend range"), { target: { value: "90d" } });
+    await waitFor(() => expect(analyticsHistoryMock).toHaveBeenCalledWith("acme", "90d"));
+
+    expect(await screen.findByText(/Couldn't load the score trend: gateway timeout/)).toBeInTheDocument();
+    expect(screen.queryByText(/Not enough scans in this range/)).not.toBeInTheDocument();
+
+    analyticsHistoryMock.mockResolvedValueOnce(history);
+    // The page has more than one retry affordance; the trend's is the last one rendered.
+    fireEvent.click(screen.getAllByRole("button", { name: "Retry" }).at(-1)!);
+    await waitFor(() => expect(analyticsHistoryMock).toHaveBeenCalledTimes(3));
+    expect(await screen.findByText(/Score trend \(90 days/)).toBeInTheDocument();
+    expect(screen.queryByText(/Couldn't load the score trend/)).not.toBeInTheDocument();
+  });
+
   it("opens a stored scan from the history list and from a score-trend point, keeping it in the URL", async () => {
     const history = [
       { id: 2, owner: "acme", score: 90, total_checks: 3, failed_checks: 0, created_at: "2026-07-17T00:00:00Z" },

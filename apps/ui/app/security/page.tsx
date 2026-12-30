@@ -432,6 +432,8 @@ export default function SecurityPage() {
     />
   ) : null
 
+  // A failed range request must not read as "not enough scans": same reason as the history error above.
+  const trendFailed = trendQuery.isError && !trendQuery.data
   const trendRows = trendRange === null ? (historyQuery.data ?? []).slice(0, 10) : (trendQuery.data ?? [])
   const trendData = [...trendRows]
     .reverse()
@@ -800,7 +802,13 @@ export default function SecurityPage() {
                     </select>
                   </label>
                 </div>
-                {trendData.length > 1 ? (
+                {trendFailed ? (
+                  <SectionError
+                    message={`Couldn't load the score trend: ${trendQuery.error?.message}`}
+                    onRetry={() => trendQuery.refetch()}
+                    retrying={trendQuery.isFetching}
+                  />
+                ) : trendData.length > 1 ? (
                   <AreaTimeChart
                     data={trendData}
                     label="score"
