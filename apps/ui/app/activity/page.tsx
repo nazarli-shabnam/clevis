@@ -96,12 +96,13 @@ function ActivityView() {
   // /jobs is workspace-admin only; don't poll a 403 for everyone else.
   const { user } = useAuth()
   const isWorkspaceAdmin = !!user?.is_workspace_admin
-  const { data: jobs = [], isLoading: jobsLoading } = useQuery({
+  const jobsQuery = useQuery({
     queryKey: ["jobs"],
     queryFn: api.jobs.list,
     refetchInterval: 15_000,
     enabled: isWorkspaceAdmin,
   })
+  const jobs = jobsQuery.data ?? []
 
   const org = scope?.login ?? ""
   // Events, failed runs and releases are org endpoints; a personal account would 404.
@@ -221,7 +222,15 @@ function ActivityView() {
               <span className="section-label">Jobs</span>
               <span className="stat-chip">auto-refreshes every 15s</span>
             </div>
-            <ActivityList jobs={jobs} isLoading={jobsLoading} limit={JOBS_SHOWN} />
+            {jobsQuery.isError && !jobsQuery.data ? (
+              <SectionError
+                message={queryErrorMessage(jobsQuery.error, "Failed to load jobs.")}
+                onRetry={() => jobsQuery.refetch()}
+                retrying={jobsQuery.isFetching}
+              />
+            ) : (
+              <ActivityList jobs={jobs} isLoading={jobsQuery.isLoading} limit={JOBS_SHOWN} />
+            )}
           </div>
         )}
       </div>
