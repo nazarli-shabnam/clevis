@@ -52,6 +52,18 @@ it("lists the open secrets oldest first, each linking to its GitHub alert", asyn
   expect(orgSecretAlertsMock).toHaveBeenCalledWith("acme")
 })
 
+it("falls back to the raw secret type when GitHub sent no display name", async () => {
+  orgSecretAlertsMock.mockResolvedValue({
+    org: "acme",
+    alerts: [alert(3, { secret_type: "github_pat", secret_type_display: "" })],
+    total: 1,
+    unsynced_repos: [],
+  })
+  renderCard()
+
+  expect(await screen.findByText("github_pat")).toBeInTheDocument()
+})
+
 it("says there are none in the synced repositories", async () => {
   orgSecretAlertsMock.mockResolvedValue({ org: "acme", alerts: [], total: 0, unsynced_repos: [] })
   renderCard()
