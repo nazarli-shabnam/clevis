@@ -14,7 +14,7 @@ from pydantic import SecretStr
 from sqlalchemy.orm import Query
 
 from src.core.config import settings
-from src.core.db import User, get_db
+from src.core.db import User, get_db, set_session_user
 from src.core.rate_limit import _buckets as _rate_limit_buckets
 from src.repositories import org_membership_repo, tenant_repo
 from src.routers.github_auth import EmailAlreadyRegistered, RegistrationDisabled, find_or_create_user
@@ -868,3 +868,96 @@ def test_a_link_is_refused_if_the_account_is_no_longer_verified_at_the_callback(
     db.refresh(user)
     assert user.github_user_id is None
     sync.assert_not_called()
+
+
+def _installation_of(account_id):
+    return patch("src.services.github_app.get_installation", return_value={"account": {"id": account_id}})
+
+
+def _personal_installation(db, user, login="oldname"):
+    from src.repositories import installation_repo
+
+    installation_repo.create(
+        db, account_login=login, account_type="User", auth_mode="app", installation_id=91, owner_user_id=user.id
+    )
+
+
+def _installation_logins(db, user):
+    from src.repositories import installation_repo
+
+    return [r.account_login for r in installation_repo.list_for_user(db, user.id)]
+
+
+def test_signing_in_under_a_new_login_moves_the_personal_installation(db):
+    from src.services.token_resolution import resolve_personal_token
+
+    user = find_or_create_user(db, _identity(login="oldname"))
+    _personal_installation(db, user)
+
+    with _installation_of(1001):
+        find_or_create_user(db, _identity(login="newname"))
+
+    assert _installation_logins(db, user) == ["newname"]
+    with patch("src.services.token_resolution._github_app_configured", return_value=True), patch(
+        "src.services.token_resolution._from_installation", side_effect=lambda row, *a: "tok" if row else None
+    ):
+        assert resolve_personal_token(db, owner_user_id=user.id, account_login="newname", client_token=None) == "tok"
+
+
+def test_a_failed_move_is_retried_at_the_next_sign_in(db):
+    user = find_or_create_user(db, _identity(login="oldname"))
+    _personal_installation(db, user)
+
+    with patch("src.services.github_app.get_installation", side_effect=RuntimeError):
+        assert find_or_create_user(db, _identity(login="newname")).id == user.id
+    assert _installation_logins(db, user) == ["oldname"]
+
+    with _installation_of(1001):
+        find_or_create_user(db, _identity(login="newname"))
+    assert _installation_logins(db, user) == ["newname"]
+
+
+def test_another_accounts_installation_is_not_renamed_at_sign_in(db):
+    user = find_or_create_user(db, _identity(login="newname"))
+    _personal_installation(db, user, login="earlier-account")
+
+    with _installation_of(555):
+        find_or_create_user(db, _identity(login="newname"))
+
+    assert _installation_logins(db, user) == ["earlier-account"]
+
+
+def test_the_rename_is_followed_under_the_api_role_past_an_installation_github_cannot_read(db):
+    from sqlalchemy import text
+
+    from src.repositories import installation_repo
+
+    if not db.execute(text("SELECT 1 FROM pg_roles WHERE rolname = 'clevis_api'")).scalar():
+        pytest.skip("the clevis_api role is not provisioned in this database")
+    user = find_or_create_user(db, _identity(login="oldname"))
+    _personal_installation(db, user)
+    installation_repo.create(
+        db, account_login="gone", account_type="User", auth_mode="app", installation_id=92, owner_user_id=user.id
+    )
+    # A sync without an installation id already made the row for the new name.
+    installation_repo.create(
+        db, account_login="newname", account_type="User", auth_mode="app", installation_id=None, owner_user_id=user.id
+    )
+
+    def get_installation(installation_id):
+        if installation_id == 92:
+            raise RuntimeError("deleted on GitHub")
+        return {"account": {"id": 1001}}
+
+    db.execute(text("RESET app.user_id"))
+    db.execute(text("SET ROLE clevis_api"))
+    try:
+        with patch("src.services.github_app.get_installation", side_effect=get_installation):
+            find_or_create_user(db, _identity(login="newname"))
+    finally:
+        db.execute(text("RESET ROLE"))
+
+    set_session_user(db, user.id)
+    rows = {r.account_login: r.installation_id for r in installation_repo.list_for_user(db, user.id)}
+    assert rows == {"newname": 91, "gone": 92}
+
