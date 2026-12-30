@@ -94,8 +94,10 @@ export function AdminUsersCard() {
                 </p>
                 <p className="text-muted-foreground">
                   {u.email_verified ? "Verified" : "Unverified"}
-                  {u.github_login ? ` · GitHub @${u.github_login}` : ""} · last active{" "}
-                  {u.last_seen_at ? <Time iso={u.last_seen_at} /> : "never"} · two-factor {u.two_factor ? "on" : "off"}
+                  {u.github_login ? ` · GitHub @${u.github_login}` : ""} ·{" "}
+                  {/* Only surviving sessions are counted, so null means no session is open, not that the
+                      account has never been used. */}
+                  {u.last_seen_at ? <>newest active session <Time iso={u.last_seen_at} /></> : "no active session"} · two-factor {u.two_factor ? "on" : "off"}
                 </p>
                 <p className="text-muted-foreground">
                   {u.orgs.length ? u.orgs.map((o) => `${o.org} (${o.role})`).join(", ") : "No organizations"}

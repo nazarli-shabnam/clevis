@@ -66,6 +66,19 @@ describe("AdminUsersCard (#1510)", () => {
     expect(screen.getByRole("button", { name: "Enable u3@x.com" })).toBeInTheDocument()
   })
 
+  it("says no active session instead of claiming a signed-out account was never seen (#2517)", async () => {
+    // A user active for months who signs out has every session row deleted, so last_seen_at is null.
+    listMock.mockResolvedValue([user(4, { last_seen_at: null }), user(5, { last_seen_at: "2026-12-28T09:00:00Z" })])
+    renderCard()
+
+    expect(await screen.findByText("u4@x.com")).toBeInTheDocument()
+    expect(screen.getByText(/no active session/)).toBeInTheDocument()
+    // The old label read "last active never", which is a claim about the account, not the session.
+    expect(screen.queryByText(/last active/)).toBeNull()
+    // A timestamp is labelled as the newest active session, not as the last time the account was seen.
+    expect(screen.getByText(/newest active session/)).toBeInTheDocument()
+  })
+
   it("asks for confirmation, then calls the action and refreshes the list", async () => {
     listMock.mockResolvedValue([user(2, { email_verified: false })])
     renderCard()
@@ -186,6 +199,6 @@ it("shows each account's organizations, roles and two-factor state", async () =>
 
   expect(await screen.findByText("acme (admin), beta (member)")).toBeInTheDocument()
   expect(screen.getByText(/two-factor on/)).toBeInTheDocument()
-  expect(screen.getByText(/last active never · two-factor off/)).toBeInTheDocument()
+  expect(screen.getByText(/no active session · two-factor off/)).toBeInTheDocument()
   expect(screen.getByText("No organizations")).toBeInTheDocument()
 })
