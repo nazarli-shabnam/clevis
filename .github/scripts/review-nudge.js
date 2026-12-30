@@ -4,6 +4,7 @@ const BOT = "github-actions"; // GraphQL logins carry no "[bot]"
 const RABBIT = "coderabbitai";
 const MARKER = "<!-- review-nudge";
 const LISTED = 20;
+const LABEL = "ready for review";
 // CodeRabbit rewrites its summary comment; these states mean the current code has not been reviewed.
 const NOT_REVIEWED = /(rate limited|review in progress|skip review) by coderabbit\.ai/;
 
@@ -14,6 +15,7 @@ const QUERY = `query($owner: String!, $repo: String!, $after: String) {
       nodes {
         number isDraft mergeable headRefOid
         author { login __typename }
+        labels(first: 50) { nodes { name } }
         reviewThreads(first: 100) {
           pageInfo { hasNextPage }
           nodes { id isResolved path comments(first: 1) { nodes { url author { login } } } }
@@ -42,6 +44,15 @@ function threadsMessage(login, open) {
   ].join("\n\n");
 }
 
+function isReady(pr, owner) {
+  if (pr.isDraft || pr.author?.login === owner || pr.mergeable !== "MERGEABLE" || pr.reviewThreads.pageInfo.hasNextPage) return false;
+  if (pr.reviewThreads.nodes.some((t) => !t.isResolved)) return false;
+  if (pr.commits.nodes[0]?.commit.statusCheckRollup?.state !== "SUCCESS") return false;
+  // A rate limited PR still has a green CodeRabbit check, so read its summary comment.
+  const summary = pr.opening.nodes.find((c) => c.author?.login === RABBIT && c.body.includes("summarize by coderabbit.ai"));
+  return Boolean(summary) && !NOT_REVIEWED.test(summary.body);
+}
+
 // What to post on a PR, or null.
 function plan(pr, owner) {
   const open = pr.reviewThreads.nodes.filter((t) => !t.isResolved);
@@ -53,11 +64,7 @@ function plan(pr, owner) {
     return open.some((t) => !told.has(t.id)) ? { kind: "threads", body: threadsMessage(author, open) } : null;
   }
 
-  if (pr.isDraft || author === owner || pr.mergeable !== "MERGEABLE" || pr.reviewThreads.pageInfo.hasNextPage) return null;
-  if (pr.commits.nodes[0]?.commit.statusCheckRollup?.state !== "SUCCESS") return null;
-  // A rate limited PR still has a green CodeRabbit check, so read its summary comment.
-  const summary = pr.opening.nodes.find((c) => c.author?.login === RABBIT && c.body.includes("summarize by coderabbit.ai"));
-  if (!summary || NOT_REVIEWED.test(summary.body)) return null;
+  if (!isReady(pr, owner)) return null;
   const marker = `${MARKER}:ready ${pr.headRefOid} -->`;
   if (said(pr).some((c) => c.body.includes(marker))) return null;
   return { kind: "ready", body: `@${owner}, ready for your review: CI passes and no review comments are unresolved.\n\n${marker}` };
@@ -71,13 +78,24 @@ async function run({ github, context, core, dryRun }) {
     const page = (await github.graphql(QUERY, { owner, repo, after })).repository.pullRequests;
     for (const pr of page.nodes) {
       const next = plan(pr, owner);
-      if (!next) continue;
-      count += 1;
-      core.info(`${dryRun ? "Would post" : "Posting"} ${next.kind} on #${pr.number}`);
+      const ready = isReady(pr, owner);
+      // UNKNOWN is GitHub still working it out, not a reason to take the label off.
+      const stale = pr.labels.nodes.some((l) => l.name === LABEL) ? !ready && pr.mergeable !== "UNKNOWN" : false;
+      const unlabelled = ready && !pr.labels.nodes.some((l) => l.name === LABEL);
+      if (next) count += 1;
+      const todo = [next && `post ${next.kind}`, unlabelled && "add label", stale && "remove label"].filter(Boolean);
+      if (!todo.length) continue;
+      core.info(`${dryRun ? "Would " : ""}${todo.join(", ")} on #${pr.number}`);
       if (dryRun) continue;
       try {
-        await github.rest.issues.createComment({ owner, repo, issue_number: pr.number, body: next.body });
-        for (const c of said(pr)) await github.rest.issues.deleteComment({ owner, repo, comment_id: c.databaseId });
+        const issue = { owner, repo, issue_number: pr.number };
+        if (next) {
+          await github.rest.issues.createComment({ ...issue, body: next.body });
+          for (const c of said(pr)) await github.rest.issues.deleteComment({ owner, repo, comment_id: c.databaseId });
+        }
+        // After the comment, so the label never shows up before the tag.
+        if (unlabelled) await github.rest.issues.addLabels({ ...issue, labels: [LABEL] });
+        if (stale) await github.rest.issues.removeLabel({ ...issue, name: LABEL });
       } catch (error) {
         // A locked or already cleaned up PR must not stop the others.
         core.setFailed(`#${pr.number}: ${error.message}`);

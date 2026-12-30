@@ -11,6 +11,7 @@ const pr = ({ threads = [], opening = [rabbit()], latest = [], state = "SUCCESS"
   mergeable: "MERGEABLE",
   headRefOid: "sha1",
   author: { login: "dev", __typename: "User" },
+  labels: { nodes: [] },
   reviewThreads: { pageInfo: { hasNextPage: false }, nodes: threads },
   opening: { nodes: opening },
   latest: { nodes: latest },
@@ -76,4 +77,27 @@ test("one failing PR does not stop the others", async () => {
   };
   await run({ github, context: { repo: { owner: "boss", repo: "r" } }, core: { info: () => {}, setFailed: (m) => failed.push(m) } });
   assert.deepEqual([posted, failed], [[2], ["#1: locked"]]);
+});
+
+test("labels a ready PR and unlabels one that stopped being ready", async () => {
+  const labelled = { nodes: [{ name: "ready for review" }] };
+  const marker = bot("<!-- review-nudge:ready sha1 -->");
+  const nodes = [
+    { ...pr({ latest: [marker] }), number: 1 },
+    { ...pr({ state: "FAILURE" }), number: 2, labels: labelled },
+    { ...pr({ mergeable: "UNKNOWN" }), number: 3, labels: labelled },
+    { ...pr({ latest: [marker] }), number: 4, labels: labelled },
+  ];
+  const changes = [];
+  const github = {
+    graphql: async () => ({ repository: { pullRequests: { pageInfo: { hasNextPage: false }, nodes } } }),
+    rest: {
+      issues: {
+        addLabels: async (a) => changes.push(`+${a.issue_number}`),
+        removeLabel: async (a) => changes.push(`-${a.issue_number}`),
+      },
+    },
+  };
+  await run({ github, context: { repo: { owner: "boss", repo: "r" } }, core: { info: () => {} } });
+  assert.deepEqual(changes, ["+1", "-2"]);
 });
