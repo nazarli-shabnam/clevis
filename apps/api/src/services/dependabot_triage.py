@@ -211,7 +211,7 @@ def _is_dev_minor(messages: str, entries: list[dict] | None) -> bool:
 
 def _names(line: str, entry: dict) -> bool:
     name = re.escape(str(entry["dependency-name"]))
-    return re.search(rf"(?<![\w./@-]){name}(?![\w/@-])", line, re.IGNORECASE) is not None
+    return re.search(rf"(?<![\w./@-]){name}(?![\w/@-]|\.\w)", line, re.IGNORECASE) is not None
 
 
 # GitHub lists at most this many commits of a PR, so a list this long may be cut off.

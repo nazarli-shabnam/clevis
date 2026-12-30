@@ -950,3 +950,11 @@ def test_a_minor_line_must_name_only_minor_development_dependencies():
     assert _decide(_message(level="patch"), allow_dev_minor=True)[0] == "skipped"
     unnamed = _message() + "\nUpdates `other` from 2.0.0 to 2.1.0."
     assert _decide(unnamed, allow_dev_minor=True)[0] == "skipped"
+
+
+def test_a_package_is_not_named_by_a_line_about_a_dotted_one_that_starts_with_it():
+    block = "- dependency-name: foo\n  dependency-type: direct:production\n  update-type: version-update:semver-patch\n"
+    group = _message(name="foo.bar").replace("...\n", block + "...\n")
+    assert _decide(group, allow_dev_minor=True)[0] == "skipped"  # `foo` has no line of its own
+    with_line = group + "\nUpdates `foo` from 1.2.0 to 1.2.1."
+    assert _decide(with_line, allow_dev_minor=True)[0] == "would_approve"
