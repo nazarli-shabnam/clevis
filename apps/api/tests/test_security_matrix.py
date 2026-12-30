@@ -190,7 +190,8 @@ def test_security_matrix_ruleset_only_branch_settles_force_push_from_the_rules(c
     assert row["branch_protection"] is True
     assert row["force_push_allowed"] is True
     assert "force_push" not in row["unknown_dimensions"]
-    assert [c.args[1] for c in mock_client.return_value.request_paginated.call_args_list if "/rules/branches/" in c.args[1]]
+    consulted = [str(c.args[0] if c.args else c.kwargs.get("path", "")) for c in mock_client.return_value.request_paginated.call_args_list]
+    assert any("/rules/branches/" in path for path in consulted)
 
 
 def test_security_matrix_reports_when_it_scanned_only_part_of_the_org(client):
