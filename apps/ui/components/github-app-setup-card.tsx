@@ -172,6 +172,12 @@ export function GithubAppSetupCard() {
                     placeholder="your personal account"
                     aria-label="Organization to own the App"
                   />
+                  {/* The App is created private and GitHub installs a private App only on its owner (#2288). */}
+                  <span className="text-muted-foreground">
+                    {organization.trim()
+                      ? "The App is private, so GitHub lets only this organization install it. Make it public later from its Advanced page to install it elsewhere."
+                      : "The App is private and created under your personal account, and GitHub lets a private App be installed only on its owner: no organization could install it. Enter an organization to give it that owner."}
+                  </span>
                 </label>
                 <label className="flex items-start gap-2 pt-5">
                   <input type="checkbox" checked={readOnly} onChange={(e) => setReadOnly(e.target.checked)} className="mt-0.5" />

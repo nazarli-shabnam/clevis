@@ -216,6 +216,18 @@ describe("GithubAppSetupCard", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Create GitHub App" }))
     expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't start the GitHub App setup.")
   })
+
+  it("states under the organization field that a private App is installed only by its owner (#2288)", async () => {
+    statusMock.mockResolvedValue(status())
+    renderCard()
+
+    // The manifest makes the App private, so leaving the field empty rules organizations out.
+    expect(await screen.findByText(/no organization could install it/)).toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText("Organization to own the App"), { target: { value: "acme" } })
+    expect(screen.getByText(/only this organization install it/)).toBeInTheDocument()
+    expect(screen.queryByText(/no organization could install it/)).not.toBeInTheDocument()
+  })
 })
 
 describe("GithubAppCallbackPage", () => {
@@ -266,6 +278,36 @@ describe("GithubAppCallbackPage", () => {
     expect(convertMock).toHaveBeenCalledWith({ code: "abc", state: "S" })
     fireEvent.click(screen.getByRole("button", { name: "Back to Settings" }))
     expect(replaceMock).toHaveBeenCalledWith("/settings")
+  })
+
+  it("does not promise an organization install for an App owned by a personal account (#2288)", async () => {
+    search = new URLSearchParams({ code: "abc", state: "S" })
+    convertMock.mockResolvedValue({ ...pendingApp, slug: "clevis-octocat", owner_login: "octocat", owner_type: "User" })
+    confirmMock.mockResolvedValue({ slug: "clevis-octocat", app_id: "4242" })
+    render(<GithubAppCallbackPage />)
+
+    fireEvent.click(await screen.findByRole("button", { name: "Use this App" }))
+
+    expect(await screen.findByText(/install it on your personal account/)).toBeInTheDocument()
+    expect(screen.getByText(/an organization cannot install it/)).toBeInTheDocument()
+    expect(screen.getByRole("link", { name: /make it public on its Advanced page/ })).toHaveAttribute(
+      "href",
+      "https://github.com/settings/apps/clevis-octocat/advanced",
+    )
+  })
+
+  it("sends an organization-owned App to installation on that organization", async () => {
+    search = new URLSearchParams({ code: "abc", state: "S" })
+    convertMock.mockResolvedValue({ ...pendingApp, owner_type: "Organization" })
+    confirmMock.mockResolvedValue({ slug: "clevis-acme", app_id: "4242" })
+    render(<GithubAppCallbackPage />)
+
+    fireEvent.click(await screen.findByRole("button", { name: "Use this App" }))
+
+    const next = await screen.findByText(/Next, install it on/)
+    expect(next).toHaveTextContent("Next, install it on acme from Settings.")
+    expect(screen.queryByText(/personal account/)).not.toBeInTheDocument()
+    expect(screen.queryByRole("link", { name: /make it public/ })).not.toBeInTheDocument()
   })
 
   it("stores nothing when the admin cancels, and reports a failed confirm", async () => {
