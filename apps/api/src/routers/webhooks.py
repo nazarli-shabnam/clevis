@@ -451,9 +451,13 @@ def _handle_repository_publicized(db: Session, payload: dict) -> bool:
         return False
     sender = _as_login((payload.get("sender") or {}).get("login"))
     lock_repository_alert_writer(db, tenant_id)
+    # `event_at` is when GitHub made it public, so readers can compare it with the repository-move times on the
+    # same clock; the row's own created_at is when we processed the delivery, which can be much later.
+    event_at = repository.get("updated_at")
     audit_repo.write(
         db, tenant_id=tenant_id, actor=sender or "unknown", action="repository.made_public",
-        target=repo, payload={"installation_id": installation_id},
+        target=repo,
+        payload={"installation_id": installation_id, **({"event_at": event_at} if isinstance(event_at, str) else {})},
     )
     return True
 

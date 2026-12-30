@@ -13,7 +13,11 @@ def record(db: Session, tenant_id: int, repo_id: int, old: str, new: str, moved_
     ``moved_at`` is when GitHub moved it (the event's ``repository.updated_at``). With it, moves are ordered by
     when they happened, so a move back to an earlier name wins over the stale edges its chain loops through
     (``api -> service -> core -> api`` ends at ``api``, not at ``service``). Without it the edges carry only
-    their insert time, which says nothing about an out-of-order delivery, so the walk follows names alone."""
+    their insert time, which says nothing about an out-of-order delivery, so the walk follows names alone.
+
+    The same ``old`` name can be the start of two moves (``api -> service`` at t1, ``api -> core`` at t3): only a
+    newer dated delivery replaces the edge, so a late (or redelivered) t1 cannot pull the walk back to t1's
+    target. A delivery without a GitHub time never replaces a dated edge, since it cannot be ordered against it."""
     # Serialise moves per tenant until the caller commits, so a concurrent delivery reads this edge.
     db.execute(text("SELECT pg_advisory_xact_lock(hashtext('repo_move_edges'), :t)"), {"t": tenant_id})
     db.execute(
@@ -23,6 +27,8 @@ def record(db: Session, tenant_id: int, repo_id: int, old: str, new: str, moved_
             VALUES (:t, :r, :old, :new, COALESCE(CAST(:moved_at AS timestamptz), clock_timestamp()))
             ON CONFLICT (tenant_id, github_repo_id, old_name)
             DO UPDATE SET new_name = EXCLUDED.new_name, created_at = EXCLUDED.created_at
+            WHERE CAST(:moved_at AS timestamptz) IS NOT NULL
+              AND repo_move_edges.created_at < EXCLUDED.created_at
             """
         ),
         {"t": tenant_id, "r": repo_id, "old": old, "new": new, "moved_at": moved_at},

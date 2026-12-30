@@ -240,6 +240,29 @@ def test_repo_made_public_delivery_does_not_run_inside_membership_sweep(db, org)
     notify.assert_not_called()
 
 
+def test_repo_made_public_maps_a_rename_by_event_time_not_insert_time(db, org):
+    from sqlalchemy import text
+
+    from src.repositories import repo_move_repo
+
+    now = datetime.now(timezone.utc)
+    # Publicized at t1; renamed at t2 > t1; the row was processed (inserted) after both. The event times say the
+    # rename happened later, so the notification must use the new name.
+    _row(
+        db, org, "repository.made_public", target="acme-m/api",
+        payload={"event_at": (now - timedelta(minutes=30)).isoformat()}, created_at=now - timedelta(minutes=10),
+    )
+    db.execute(text(f"SET LOCAL app.tenant_id = {int(org.tenant_id)}"))
+    repo_move_repo.record(db, org.tenant_id, 77, "acme-m/api", "acme-m/service", moved_at=now - timedelta(minutes=20))
+    db.commit()
+
+    with patch.object(notifications, "notify_repo_made_public") as notify:
+        run_repository_alert_sweep(db)
+
+    notify.assert_called_once()
+    assert notify.call_args.args[3] == "acme-m/service"
+
+
 @pytest.mark.asyncio
 async def test_repo_made_public_cancelled_loop_leaves_later_claims_to_successor(db, org):
     import asyncio

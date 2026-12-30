@@ -1069,6 +1069,33 @@ def test_repo_made_public_snooze_ignores_case_in_list_and_count(db, world):
     assert [item["title"] for item in feed["items"]] == ["acme/worker was made public"]
 
 
+def test_repo_made_public_snooze_compares_a_renames_times_on_the_event_clock(db, world):
+    """The move edge is dated by when GitHub made the move, so a row's own GitHub time decides whether it is
+    about the (snoozed) repo before it moved or about a different repo that later reused the name."""
+    from src.core.db import set_session_tenant
+    from src.repositories import repo_move_repo
+
+    tenant = world["acme"].tenant_id
+    now = datetime.now(timezone.utc)
+    set_session_tenant(db, tenant)
+    repo_move_repo.record(db, tenant, 91, "acme/api", "acme/service", moved_at=now - timedelta(minutes=5))
+    for event_at in (now - timedelta(minutes=10), now - timedelta(minutes=1)):
+        db.add(AuditLog(
+            tenant_id=tenant, actor="alice", action="repository.made_public", target="acme/api",
+            payload=json.dumps({"event_at": event_at.isoformat()}), created_at=now - timedelta(minutes=1),
+        ))
+    db.commit()
+    admin = _client(db, world["users"]["admin"])
+    url = "/orgs/acme/notifications"
+
+    assert admin.put(f"{url}/snoozes", json={"scope": "repo", "target": "acme/service", "days": 7}).is_success
+
+    feed = admin.get(url).json()
+    # Both rows were inserted at the same time; only the one GitHub dated after the move is a different repo.
+    assert feed["unread_count"] == 1
+    assert [item["title"] for item in feed["items"]] == ["acme/api was made public"]
+
+
 @pytest.mark.parametrize("case", ["padded", "clock_skew", "activity_link"])
 def test_repo_made_public_admin_actions(db, world, case):
     from src.core.db import set_session_tenant

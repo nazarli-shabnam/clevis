@@ -975,6 +975,38 @@ def test_repo_move_edges_follow_github_times_not_delivery_order(db):
     assert repo_move_repo.last_known_name(db, org.tenant_id, 3) == "o/a"
 
 
+def test_an_older_move_delivered_late_cannot_replace_a_newer_target(db):
+    from datetime import datetime, timezone
+
+    from src.repositories import repo_move_repo
+
+    org = org_repo.get_or_create(db, github_login="late-org")
+    db.execute(text(f"SET LOCAL app.tenant_id = {int(org.tenant_id)}"))
+    at = lambda day: datetime(2026, 12, day, 10, tzinfo=timezone.utc)
+    # GitHub's order: api -> service (t1), service -> api (t2), api -> core (t3); deliveries arrive t3, t2, t1.
+    assert repo_move_repo.record(db, org.tenant_id, 4, "o/api", "o/core", moved_at=at(3)) == "o/core"
+    assert repo_move_repo.record(db, org.tenant_id, 4, "o/service", "o/api", moved_at=at(2)) == "o/core"
+    # The t1 redelivery must not pull the api edge back to "service": the repository really is at "core".
+    assert repo_move_repo.record(db, org.tenant_id, 4, "o/api", "o/service", moved_at=at(1)) == "o/core"
+    assert repo_move_repo.last_known_name(db, org.tenant_id, 4) == "o/core"
+
+
+def test_a_move_without_a_github_time_never_replaces_a_dated_edge(db):
+    from datetime import datetime, timezone
+
+    from src.repositories import repo_move_repo
+
+    org = org_repo.get_or_create(db, github_login="undated-org")
+    db.execute(text(f"SET LOCAL app.tenant_id = {int(org.tenant_id)}"))
+    assert repo_move_repo.record(
+        db, org.tenant_id, 5, "o/api", "o/core", moved_at=datetime(2026, 12, 3, 10, tzinfo=timezone.utc)
+    ) == "o/core"
+
+    # An unparseable event time says nothing about the order, so it leaves the dated edge alone.
+    assert repo_move_repo.record(db, org.tenant_id, 5, "o/api", "o/service") == "o/core"
+    assert repo_move_repo.current_name(db, org.tenant_id, "o/api", datetime(2026, 12, 1, tzinfo=timezone.utc)) == "o/core"
+
+
 def test_repo_move_chain_longer_than_twenty_hops_and_rename_back_loop_resolve(db):
     from src.repositories import repo_move_repo
 
