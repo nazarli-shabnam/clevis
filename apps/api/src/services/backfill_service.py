@@ -56,14 +56,14 @@ def _enqueue_security_alerts_if_needed(
     installed_at = db.execute(
         text("SELECT max(created_at) FROM github_installations WHERE tenant_id = :t"), {"t": tenant_id}
     ).scalar()
-    # A webhook-only repo needs a listing even while other repos are fresh.
+    # Any completed kind can suppress repeat work, but only the same (repo, kind) fills a webhook gap.
     # Count a completed run queued after the earliest still-open alert as an attempt.
     # Suppress repeated tenant-wide work for that gap, without claiming coverage.
     already = db.execute(
         text("""
             WITH fresh AS (
                 SELECT lower(repo) AS repo, kind FROM security_alert_syncs
-                WHERE tenant_id = :t AND synced_at >= :fresh AND kind IN ('dependabot', 'code_scanning')
+                WHERE tenant_id = :t AND synced_at >= :fresh
             )
             SELECT 1 WHERE EXISTS (SELECT 1 FROM fresh) AND NOT EXISTS (
                 SELECT lower(repo), kind FROM security_alerts

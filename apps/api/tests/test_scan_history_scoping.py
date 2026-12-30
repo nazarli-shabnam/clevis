@@ -259,3 +259,20 @@ def test_the_digest_ignores_a_newer_scan_by_a_non_member(db, org, member, outsid
 
     assert content.latest_score == 85
     assert content.previous_score is None
+
+
+def test_a_login_released_and_reconnected_while_a_scan_starts_stores_nothing(db, org, member):
+    def release_and_reconnect(*_):
+        org_repo.release_login(db, org_repo.get_by_login(db, "acme"))
+        new = org_repo.get_or_create(db, github_login="acme")
+        org_membership_repo.get_or_create(db, org_id=new.id, user_id=member.id, role="admin")
+
+    with (
+        patch("src.routers.analytics._stored_identity_for_member", side_effect=release_and_reconnect),
+        patch("src.routers.analytics.get_account_type", return_value="Organization"),
+        patch("src.routers.analytics.get_overview", return_value={**OVERVIEW, "owner": "acme", "score": 40}),
+    ):
+        resp = _client(db, member).post("/me/analytics/overview", json={"owner": "acme", "token": "ghp_test"})
+
+    assert resp.status_code == 409
+    assert db.query(ScanResult).count() == 0

@@ -3,10 +3,14 @@
 import io
 import os
 import subprocess
+import sys
 import tarfile
 from pathlib import Path
 
 import pytest
+
+# The stub ``docker`` and the script under test need POSIX paths; CI runs these on Linux.
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="restore.sh tests need POSIX paths")
 
 _SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "restore.sh"
 
@@ -58,7 +62,7 @@ def restore(tmp_path):
         for name, content in files.items():
             (root / volume / name).write_bytes(content)
 
-    def run(job: dict[str, bytes | str], *args: str):
+    def run(job: dict[str, bytes | str], *args: str, typed: str | None = None, cwd: Path | None = None):
         _tar(tmp_path / "job.tar", job)
         _tar(tmp_path / "auth.tar", _AUTH)
         archive = tmp_path / "backup.tgz"
@@ -70,7 +74,8 @@ def restore(tmp_path):
         }
         _tar(archive, members, "w:gz")
         env = {**os.environ, "PATH": f"{docker.parent}:{os.environ['PATH']}", "STUB_ROOT": str(root)}
-        done = subprocess.run(["sh", str(script), str(archive), *args], env=env, capture_output=True, text=True)
+        command = ["sh", str(script), typed or str(archive), *args]
+        done = subprocess.run(command, env=env, cwd=cwd, capture_output=True, text=True)
         volume = {f.name: f.read_bytes() for f in (root / "stub_job-secret").iterdir()}
         return done, volume
 
@@ -107,3 +112,19 @@ def test_force_replaces_different_secrets(restore):
     done, volume = restore(job, "--force")
     assert done.returncode == 0, done.stderr
     assert volume == job
+
+
+@pytest.mark.parametrize(("folder", "typed"), [(".", "backup.tgz"), ("volumes/stub_job-secret", "../../backup.tgz")])
+def test_a_relative_archive_is_found_from_the_callers_directory(restore, tmp_path, folder, typed):
+    # A file with the same name in the repo must not be restored instead.
+    (tmp_path / "repo" / "backup.tgz").write_bytes(b"not an archive")
+    done, _ = restore(_JOB, typed=typed, cwd=tmp_path / folder)
+    assert done.returncode == 0, done.stderr
+    assert "database loaded" in done.stdout
+
+
+def test_a_missing_archive_prints_the_usage(restore, tmp_path):
+    done, volume = restore(_JOB, typed="missing.tgz", cwd=tmp_path)
+    assert done.returncode == 2
+    assert "usage:" in done.stderr
+    assert volume == _JOB

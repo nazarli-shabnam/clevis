@@ -36,7 +36,12 @@ export function BarGroupChart({ data, bars, height = 240 }: BarGroupChartProps) 
           labelStyle={{ color: CHART_COLORS.axis }}
           cursor={{ fill: "rgba(255,255,255,0.04)" }}
         />
-        {bars.length > 1 && <Legend wrapperStyle={{ fontSize: "11px" }} />}
+        {bars.length > 1 && (
+          <Legend
+            wrapperStyle={{ fontSize: "11px" }}
+            formatter={(value) => <span className="text-foreground">{value}</span>}
+          />
+        )}
         {bars.map((b) => (
           <Bar key={b.key} dataKey={b.key} fill={b.color} radius={[2, 2, 0, 0]} />
         ))}

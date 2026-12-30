@@ -98,6 +98,28 @@ def test_unreadable_webhook_repo_does_not_force_daily_tenant_backfills(db, statu
     assert len(_alert_jobs(db)) == expected
 
 
+@pytest.mark.parametrize("gap", [None, "dependabot", "code_scanning"])
+def test_secret_scanning_only_stops_repeat_jobs_but_not_a_new_gap(db, gap):
+    org = org_repo.get_or_create(db, github_login="acme")
+    _enqueue(db, org)
+    db.execute(text(
+        "UPDATE jobs SET status = 'done', created_at = now() - interval '3 days', "
+        "updated_at = now() - interval '2 days' WHERE job_type = :job"
+    ), {"job": JOB})
+    db.execute(text(f"SET app.tenant_id = {int(org.tenant_id)}"))
+    db.execute(text(
+        "INSERT INTO security_alert_syncs (tenant_id, repo, kind) VALUES (:t, 'acme/api', 'secret_scanning')"
+    ), {"t": org.tenant_id})
+    if gap:
+        db.execute(text(
+            "INSERT INTO security_alerts (tenant_id, repo, kind, number, state, created_at, updated_at) "
+            "VALUES (:t, 'acme/api', :kind, 1, 'open', now(), now())"
+        ), {"t": org.tenant_id, "kind": gap})
+    db.commit()
+    _enqueue(db, org)
+    assert len(_alert_jobs(db)) == (2 if gap else 1)
+
+
 def test_enqueued_again_once_the_sync_record_has_aged_out(db):
     org = org_repo.get_or_create(db, github_login="acme")
     db.execute(text(f"SET app.tenant_id = {int(org.tenant_id)}"))

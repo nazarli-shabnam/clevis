@@ -4,6 +4,13 @@ import { useEffect, useState } from "react"
 import { api } from "@/lib/api/client"
 import type { MyInvitation } from "@/lib/api/types"
 
+const GONE = "clevis:invitation-gone"
+
+/** Drop an org's invitation from the loaded list at once, without waiting for the next re-read. */
+export function forgetMyInvitation(orgLogin: string) {
+  window.dispatchEvent(new CustomEvent(GONE, { detail: orgLogin.toLowerCase() }))
+}
+
 /**
  * The signed-in user's pending invitations, read from the server so they survive a reload and a new tab
  * (the login response only carries a token-less summary in memory). `refetchKey` re-reads, e.g. on navigation,
@@ -27,5 +34,14 @@ export function useMyInvitations(enabled: boolean, refetchKey?: string, ownerId?
       cancelled = true
     }
   }, [enabled, refetchKey, ownerId])
+  useEffect(() => {
+    const drop = (e: Event) =>
+      setLoaded((prev) => ({
+        ...prev,
+        rows: prev.rows.filter((r) => r.org_login.toLowerCase() !== (e as CustomEvent<string>).detail),
+      }))
+    window.addEventListener(GONE, drop)
+    return () => window.removeEventListener(GONE, drop)
+  }, [])
   return loaded.ownerId === ownerId ? loaded.rows : []
 }

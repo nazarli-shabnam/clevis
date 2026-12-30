@@ -137,10 +137,12 @@ def main(env: dict[str, str] | None = None) -> int:
     if not (api_url and org and token):
         print("CLEVIS_API_URL, CLEVIS_ORG and CLEVIS_TOKEN are required", file=sys.stderr)
         return 2
+    # "target" means the org's own target score, which only the API knows: resolved after the fetch.
+    use_target = (env.get("CLEVIS_THRESHOLD") or "").strip().lower() == "target"
     try:
-        threshold = int(env.get("CLEVIS_THRESHOLD") or 0)
+        threshold = 0 if use_target else int(env.get("CLEVIS_THRESHOLD") or 0)
     except ValueError:
-        print("threshold must be an integer", file=sys.stderr)
+        print('threshold must be an integer or "target"', file=sys.stderr)
         return 2
     if not 0 <= threshold <= 100:
         print("threshold must be from 0 to 100", file=sys.stderr)
@@ -185,6 +187,12 @@ def main(env: dict[str, str] | None = None) -> int:
         # Not a gate failure: nothing was assessed (e.g. an org with no repositories), so there is no score to gate on.
         print(f"Clevis has no score for {_workflow_command_text(org)}: no scored checks yet", file=sys.stderr)
         return 2
+
+    if use_target:
+        threshold = data.get("target_score")
+        if not isinstance(threshold, int):  # an unset target must not turn into a gate that passes everything
+            print(f'threshold is "target" but {_workflow_command_text(org)} has no target score set in Clevis', file=sys.stderr)
+            return 2
 
     problems = evaluate(data, threshold, required, max_scan_age)
     print(f"Clevis score for {_workflow_command_text(org)}: {_workflow_command_text(data.get('score'))} (threshold {threshold})")

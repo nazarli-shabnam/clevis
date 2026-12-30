@@ -1,13 +1,39 @@
 """Aggregate the stored alert inventory for machine callers, without exposing individual alerts."""
 
-from datetime import datetime, timedelta
+from collections import defaultdict
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
-from src.core.db import GitHubInstallation, SecurityAlert, SecurityAlertSync
+from src.core.db import GitHubInstallation, RepoMoveEdge, SecurityAlert, SecurityAlertSync
 from src.services import dependabot_burndown as burndown
 from src.services.backfill_service import ALERT_SYNC_TTL
+
+
+def _rename_targets(db: Session, tenant_id: int, expired: set[str]) -> set[str]:
+    """Follow only unambiguous, same-owner renames of one GitHub repository."""
+    ids = defaultdict(set)
+    moves = {}
+    for edge in db.query(RepoMoveEdge).filter(RepoMoveEdge.tenant_id == tenant_id):
+        ids[edge.old_name].add(edge.github_repo_id)
+        ids[edge.new_name].add(edge.github_repo_id)
+        moves[edge.old_name] = edge.new_name
+
+    targets = set()
+    for original in expired:
+        current = original
+        seen = set()
+        while current in moves:
+            target = moves[current]
+            if (current in seen or len(ids[current]) != 1 or len(ids[target]) != 1
+                    or current.partition("/")[0] != target.partition("/")[0]):
+                current = original  # Reused names, cycles and transfers still need their own coverage.
+                break
+            seen.add(current)
+            current = target
+        targets.add(current)
+    return targets
 
 
 def by_kind(db: Session, tenant_id: int, now: datetime) -> dict:
@@ -21,14 +47,23 @@ def by_kind(db: Session, tenant_id: int, now: datetime) -> dict:
     # A completed listing for one repo or kind says nothing about the rest. Include
     # webhook-only repos in the expected set, even if their listing never succeeded.
     repos = set()
+    expired = set()
     fresh = {kind: set() for kind in burndown.KINDS}
     for sync in db.query(SecurityAlertSync).filter(
         SecurityAlertSync.tenant_id == tenant_id, SecurityAlertSync.kind.in_(burndown.KINDS),
     ):
         repo = sync.repo.lower()
+        # rename_repo expires both names at epoch. Ordinary stale listings and any
+        # open alerts under the old name must still count, even when a move exists.
+        if sync.synced_at == datetime.fromtimestamp(0, timezone.utc):
+            expired.add(repo)
+            continue
         repos.add(repo)
         if sync.synced_at >= now - ALERT_SYNC_TTL:
             fresh[sync.kind].add(repo)
+
+    if expired:
+        repos.update(_rename_targets(db, tenant_id, expired))
 
     windows = burndown.sla_by_kind()
     counts = {

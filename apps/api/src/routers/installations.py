@@ -67,6 +67,12 @@ def _fetch_installation(installation_id: int) -> dict:
         raise HTTPException(status_code=503, detail="GitHub API unreachable")
 
 
+_OTHER_ORG_LOGIN = (
+    "This organization login is already connected to a different GitHub organization. The instance operator can "
+    "free it with: python -m src.cli.release_org_login (see docs/self-hosting.md)."
+)
+
+
 def _verify_installation(installation_id: int | None, account_login: str, account_type: str) -> dict | None:
     """Confirm a client-supplied installation_id genuinely belongs to the claimed
     account before it's persisted as trusted data. Returns the GitHub installation
@@ -370,7 +376,7 @@ def _bootstrap_org_admin_from_installation(
     except org_repo.OrgIdentityMismatch:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="This organization login is already connected to a different GitHub organization",
+            detail=_OTHER_ORG_LOGIN,
         )
     org_membership_repo.get_or_create(db, org_id=org.id, user_id=db_user.id, role="admin")
     return org
@@ -423,7 +429,7 @@ def sync_org_installation(
         # login now; the bootstrap path enforces the same identity inside get_or_create.
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="This installation belongs to a different GitHub organization than the one connected under this login",
+            detail=_OTHER_ORG_LOGIN,
         )
     elif github_org_id is not None and org.github_org_id is None:
         # Legacy row from before ids were recorded. Bind the id GitHub verified for this login only when
@@ -602,10 +608,14 @@ def sync_personal_installation(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="account_login must match your own GitHub account",
         )
+    # GitHub's canonical login from the verified installation, else the linked account's login.
+    login = ((installation or {}).get("account") or {}).get("login") or db_user.github_login
+    if installation is not None:
+        # A re-sync after the account was renamed updates the row of this installation instead of adding one.
+        installation_repo.rename_personal_account(db, user.id, login, installation_id=payload.installation_id)
     row = installation_repo.create(
         db,
-        # GitHub's canonical login from the verified installation, else the linked account's login.
-        account_login=((installation or {}).get("account") or {}).get("login") or db_user.github_login,
+        account_login=login,
         account_type=payload.account_type,
         auth_mode=payload.auth_mode,
         installation_id=payload.installation_id,

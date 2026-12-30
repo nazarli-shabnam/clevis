@@ -519,6 +519,35 @@ def test_action_main_exit_codes(tmp_path):
     assert check.main({**env, "CLEVIS_THRESHOLD": "abc"}) == 2
 
 
+def test_action_threshold_target_uses_the_orgs_target_score(capsys):
+    check = _load_check()
+    env = {"CLEVIS_API_URL": "https://c.example", "CLEVIS_ORG": "acme", "CLEVIS_TOKEN": "clv_x", "CLEVIS_THRESHOLD": "target"}
+    with patch.object(check, "fetch_score", return_value={"score": 80, "checks": [], "target_score": 80}):
+        assert check.main(env) == 0
+        assert "(threshold 80)" in capsys.readouterr().out
+    with patch.object(check, "fetch_score", return_value={"score": 80, "checks": [], "target_score": 81}):
+        assert check.main(env) == 1
+        assert "below the threshold 81" in capsys.readouterr().out
+    for unset in ({"score": 80, "checks": [], "target_score": None}, {"score": 80, "checks": []}):
+        with patch.object(check, "fetch_score", return_value=unset):
+            assert check.main(env) == 2
+            assert "has no target score" in capsys.readouterr().err
+
+
+def test_score_reports_the_orgs_target_score(db, acme):
+    token = _new_token(db, acme)
+    _scan(db, acme["org"])
+    client = _client(db)
+    assert client.get("/api/v1/orgs/acme/score", headers=_bearer(token)).json()["target_score"] is None
+
+    acme["org"].target_score = 90
+    db.commit()
+    assert client.get("/api/v1/orgs/acme/score", headers=_bearer(token)).json()["target_score"] == 90
+    # The reused-scan answer of POST /scan carries it too.
+    reused = client.post("/api/v1/orgs/acme/scan", headers=_bearer(token)).json()
+    assert (reused["reused"], reused["target_score"]) == (True, 90)
+
+
 def test_action_null_score_is_exit_2_not_a_failed_gate(capsys):
     check = _load_check()
     env = {"CLEVIS_API_URL": "https://c.example", "CLEVIS_ORG": "acme", "CLEVIS_TOKEN": "clv_x", "CLEVIS_THRESHOLD": "0"}
@@ -1036,8 +1065,8 @@ def test_only_org_admins_can_read_or_change_the_policy(db, acme):
 
 # --- a waiver that has lapsed since the scan stops lifting the published score (#1385) ---
 
-def _waived_scan(db, org):
-    """A stored scan whose failing check is waived (score 100), as persist_scan stores it, plus that waiver."""
+def _waived_scan(db, org, *, extra_failure=False):
+    """Persist a scan with secret scanning waived and optionally another, unwaived failure."""
     from datetime import datetime, timedelta, timezone
 
     from src.core.db import CheckWaiver
@@ -1052,13 +1081,152 @@ def _waived_scan(db, org):
     result = {
         "owner": "acme", "score": None, "total_checks": 0, "failed_checks": 0,
         "checks": [
-            {"id": "repository_secret_scanning_enabled", "title": "Secret scanning", "status": "fail", "value": {}, "scored": True},
+            {"id": "repository_secret_scanning_enabled", "title": "Secret scanning", "status": "fail",
+             "value": {"repos": ["legacy", "payments"]}, "scored": True},
+            {"id": "organization_members_mfa_required", "title": "MFA", "status": "pass", "value": True, "scored": True},
+        ],
+    }
+    if extra_failure:
+        result["checks"].append(
+            {"id": "repository_default_branch_protection_enabled", "title": "Branch protection",
+             "status": "fail", "value": {}, "scored": True}
+        )
+    scan_service.persist_scan(db, result, tenant_id=org.tenant_id)
+    assert result["score"] == (50 if extra_failure else 100)
+    return w
+
+
+@pytest.mark.parametrize("edit", ["narrow", "move", "metadata"])
+def test_score_and_badge_recheck_coverage_after_waiver_edits(db, acme, edit):
+    token = _new_token(db, acme)
+    waiver = _waived_scan(db, acme["org"])
+    _client(db, acme["admin"]).put("/orgs/acme/badge", json={"enabled": True})
+    if edit == "narrow":
+        waiver.repos = ["legacy"]  # payments still fails
+    elif edit == "move":
+        waiver.check_id = "repository_default_branch_protection_enabled"
+    else:
+        waiver.reason, waiver.owner = "updated reason", "new owner"
+    db.commit()
+
+    body = _client(db).get("/api/v1/orgs/acme/score", headers=_bearer(token)).json()
+    expected = (100, 0, 1) if edit == "metadata" else (50, 1, 2)
+    assert (body["score"], body["failed_checks"], body["total_checks"]) == expected
+    secret = next(c for c in body["checks"] if c["id"] == "repository_secret_scanning_enabled")
+    assert secret["waived"] == (edit == "metadata")
+    assert secret["scored"] == (edit != "metadata")
+    assert f'aria-label="security score: {expected[0]}"' in _client(db).get("/badges/acme/score.svg").text
+
+
+def test_moving_a_waiver_does_not_waive_another_failure_until_rescan(db, acme):
+    token = _new_token(db, acme)
+    waiver = _waived_scan(db, acme["org"], extra_failure=True)
+    waiver.check_id = "repository_default_branch_protection_enabled"
+    db.commit()
+
+    body = _client(db).get("/api/v1/orgs/acme/score", headers=_bearer(token)).json()
+    assert (body["score"], body["failed_checks"], body["total_checks"]) == (33, 2, 3)
+    assert all(c["scored"] and not c["waived"] for c in body["checks"])
+
+
+def test_new_waiver_does_not_apply_to_an_unwaived_failure_until_rescan(db, acme):
+    from src.core.db import CheckWaiver
+
+    token = _new_token(db, acme)
+    waiver = _waived_scan(db, acme["org"], extra_failure=True)
+    db.add(CheckWaiver(
+        tenant_id=waiver.tenant_id, check_id="repository_default_branch_protection_enabled", repos=None,
+        reason="new", owner="o", created_by="t@e.com", expires_at=waiver.expires_at,
+    ))
+    db.commit()
+
+    body = _client(db).get("/api/v1/orgs/acme/score", headers=_bearer(token)).json()
+    assert (body["score"], body["failed_checks"], body["total_checks"]) == (50, 1, 2)
+    assert [c["id"] for c in body["checks"] if c["waived"]] == ["repository_secret_scanning_enabled"]
+
+
+@pytest.mark.parametrize("scored_at_scan", [False, True])
+def test_edited_waiver_uses_scan_policy_even_when_all_informational_checks_were_waived(db, acme, scored_at_scan):
+    from datetime import datetime, timedelta, timezone
+
+    from src.core.db import CheckWaiver
+    from src.services import scan_service
+
+    token = _new_token(db, acme)
+    org = acme["org"]
+    org.score_hygiene_checks = scored_at_scan
+    waiver = CheckWaiver(
+        tenant_id=org.tenant_id, check_id="organization_members_2fa_enabled", repos=None, reason="r", owner="o",
+        created_by="t@e.com", expires_at=datetime.now(timezone.utc) + timedelta(days=5),
+    )
+    db.add(waiver)
+    db.commit()
+    result = {
+        "owner": "acme", "score": None, "total_checks": 0, "failed_checks": 0,
+        "checks": [
+            {"id": waiver.check_id, "title": "Member 2FA", "status": "fail", "informational": True,
+             "value": {}, "scored": scored_at_scan},
             {"id": "organization_members_mfa_required", "title": "MFA", "status": "pass", "value": True, "scored": True},
         ],
     }
     scan_service.persist_scan(db, result, tenant_id=org.tenant_id)
     assert result["score"] == 100
-    return w
+
+    org.score_hygiene_checks = not scored_at_scan
+    db.commit()
+    before = _client(db).get("/api/v1/orgs/acme/score", headers=_bearer(token)).json()
+    assert before["score_without_waivers"] == (50 if scored_at_scan else 100)
+
+    waiver.check_id = "repository_secret_scanning_enabled"
+    db.commit()
+    body = _client(db).get("/api/v1/orgs/acme/score", headers=_bearer(token)).json()
+    assert body["score"] == (50 if scored_at_scan else 100)
+    member = next(c for c in body["checks"] if c["id"] == "organization_members_2fa_enabled")
+    assert not member["waived"] and member["scored"] is scored_at_scan
+
+
+@pytest.mark.parametrize("scored_at_scan", [False, True])
+def test_legacy_waiver_uses_an_unwaived_informational_check_for_the_scan_policy(db, acme, scored_at_scan):
+    token = _new_token(db, acme)
+    org = acme["org"]
+    org.score_hygiene_checks = not scored_at_scan
+    db.commit()
+    _scan(db, org, score=100, checks=[
+        {"id": "organization_members_2fa_enabled", "title": "Member 2FA", "status": "fail", "informational": True,
+         "scored": False, "waived": {"waiver_ids": [1]}},
+        {"id": "repository_no_outside_collaborator_admins", "title": "Admins", "status": "pass",
+         "informational": True, "scored": scored_at_scan},
+        {"id": "organization_members_mfa_required", "title": "MFA", "status": "pass", "scored": True},
+    ])
+    body = _client(db).get("/api/v1/orgs/acme/score", headers=_bearer(token)).json()
+    assert body["score"] == (66 if scored_at_scan else 100)
+
+
+def test_legacy_stamp_does_not_inherit_a_later_hygiene_setting(db, acme):
+    from datetime import datetime, timezone
+
+    from src.core.db import CheckWaiver
+
+    token = _new_token(db, acme)
+    org = acme["org"]
+    org.score_hygiene_checks = False
+    waiver = CheckWaiver(
+        tenant_id=org.tenant_id, check_id="organization_members_2fa_enabled", repos=None, reason="r", owner="o",
+        created_by="t@e.com", expires_at=datetime.now(timezone.utc) + timedelta(days=5),
+    )
+    db.add(waiver)
+    db.commit()
+    _scan(db, org, score=100, checks=[
+        {"id": waiver.check_id, "title": "Member 2FA", "status": "fail", "informational": True,
+         "scored": False, "waived": {"waiver_ids": [waiver.id]}},
+        {"id": "organization_members_mfa_required", "title": "MFA", "status": "pass", "scored": True},
+    ])
+    client = _client(db)
+    for enabled in (False, True):
+        org.score_hygiene_checks = enabled
+        db.commit()
+        body = client.get("/api/v1/orgs/acme/score", headers=_bearer(token)).json()
+        assert (body["score"], body["score_without_waivers"]) == (100, 100)
 
 
 def test_score_api_stops_counting_a_waiver_that_expired_after_the_scan(db, acme):
@@ -1149,6 +1317,65 @@ def test_alert_summary_treats_a_webhook_only_repo_as_incomplete(db, acme):
     response = _client(db).get("/api/v1/orgs/acme/alerts/summary", headers=_bearer(token))
     assert response.status_code == 200
     assert all(not kind["synced"] and kind["severities"] is None for kind in response.json()["kinds"].values())
+
+
+@pytest.mark.parametrize("chained", [False, True])
+def test_alert_summary_requires_fresh_listings_after_a_verified_rename(db, acme, chained):
+    from src.repositories import repo_move_repo, security_alert_repo
+
+    tenant = acme["org"].tenant_id
+    token = _new_token(db, acme)
+    client = _client(db)
+
+    def coverage():
+        response = client.get("/api/v1/orgs/acme/alerts/summary", headers=_bearer(token))
+        assert response.status_code == 200
+        return {k for k, result in response.json()["kinds"].items() if result["synced"]}
+
+    for kind in ("dependabot", "code_scanning"):
+        _alert_sync(db, tenant, kind, repo="Acme/Old")
+    if chained:
+        repo_move_repo.record(db, tenant, 11, "acme/middle", "acme/new")
+    target = repo_move_repo.record(db, tenant, 11, "acme/old", "acme/middle" if chained else "acme/new")
+    security_alert_repo.rename_repo(db, tenant, "acme/old", target)
+    db.commit()
+    assert coverage() == set()
+    _alert_sync(db, tenant, "dependabot", repo="acme/new")
+    assert coverage() == {"dependabot"}
+    _alert_sync(db, tenant, "code_scanning", repo="acme/new")
+    assert coverage() == {"dependabot", "code_scanning"}
+
+    # A new alert at the old name could be a different repository. Require its own listing.
+    db.execute(text(
+        "INSERT INTO security_alerts (tenant_id, repo, kind, number, state, severity, created_at, updated_at) "
+        "VALUES (:t, 'acme/old', 'dependabot', 1, 'open', 'critical', now(), now())"
+    ), {"t": tenant})
+    assert coverage() == set()
+
+
+@pytest.mark.parametrize("case", ["unverified", "stale", "reused", "collision", "cycle", "transfer"])
+def test_alert_summary_keeps_ambiguous_or_stale_names_in_coverage(db, acme, case):
+    from src.repositories import repo_move_repo, security_alert_repo
+
+    tenant = acme["org"].tenant_id
+    token = _new_token(db, acme)
+    target = "other/new" if case == "transfer" else "acme/new"
+    _alert_sync(db, tenant, "dependabot", days=31, repo="acme/old")
+    if case != "unverified":
+        repo_move_repo.record(db, tenant, 11, "acme/old", target)
+    if case == "reused":
+        repo_move_repo.record(db, tenant, 22, "acme/old", "acme/elsewhere")
+    if case == "collision":
+        repo_move_repo.record(db, tenant, 22, "acme/other", target)
+    if case == "cycle":
+        repo_move_repo.record(db, tenant, 11, target, "acme/old")
+    if case != "stale":
+        security_alert_repo.rename_repo(db, tenant, "acme/old", target)
+    for kind in ("dependabot", "code_scanning"):
+        _alert_sync(db, tenant, kind, repo=target)
+    response = _client(db).get("/api/v1/orgs/acme/alerts/summary", headers=_bearer(token))
+    assert response.status_code == 200
+    assert all(not result["synced"] for result in response.json()["kinds"].values())
 
 
 def test_alert_summary_fails_closed_while_the_org_installation_is_suspended(db, acme):

@@ -471,7 +471,11 @@ class OrgWorkflowTokenPermissions(Check):
             settings = _gh._get(f"{base_url}/orgs/{owner}/actions/permissions/workflow", token)
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code in (403, 404):
-                return {"status": "error", "value": "Token cannot read the organization's Actions workflow permissions"}
+                return {
+                    "status": "error",
+                    "value": "Token cannot read the organization's Actions workflow permissions. A GitHub App needs "
+                    "organization Administration (read).",
+                }
             raise
         default = settings.get("default_workflow_permissions")
         can_approve = bool(settings.get("can_approve_pull_request_reviews"))

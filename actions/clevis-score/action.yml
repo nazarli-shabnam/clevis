@@ -16,7 +16,7 @@ inputs:
     description: Clevis API token (create one in the org's API tokens). Pass it from a repository secret.
     required: true
   threshold:
-    description: Minimum acceptable score (0-100). The job fails below it.
+    description: Minimum acceptable score (0-100), or "target" to use the org's target score set in Clevis. The job fails below it.
     required: false
     default: "0"
   fail-on-checks:
