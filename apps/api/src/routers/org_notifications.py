@@ -1,7 +1,8 @@
 """In-app notification center for one org: what changed that a person opening Clevis should see.
 
 Nothing is stored per notification. The feed is derived on demand, tenant-scoped, from data Clevis
-already keeps: new critical Dependabot alerts (``security_alerts``), score drops between comparable
+already keeps: new critical Dependabot and code-scanning alerts (``security_alerts``; secret-scanning ones for
+org admins), score drops between comparable
 scans (``scan_results``), and, for org admins only, failed background jobs (``jobs``) and GitHub App
 permission drift (``github_installations``). The one piece of stored state is each user's "read up
 to" time (``notification_reads``) and the individual items they dismissed (``notification_dismissals``), so
@@ -11,21 +12,21 @@ read status follows them across devices.
 import json
 import re
 from urllib.parse import quote
-from collections import deque
 from collections.abc import Sequence
 from typing import Literal, get_args
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import and_, func, or_
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, case, func, or_, true, tuple_
+from sqlalchemy.orm import Bundle, Session
 
 from src.core._sanitize import sanitize_error
 from src.core.auth import UserOut, require_auth
 from src.core.db import ApiToken, AuditLog, NotificationDestination, CheckWaiver, Job, SavedToken, ScanResult, SecurityAlert, WaiverRequest, get_db
 from src.core.rbac import OrgContext, require_org_role
 from src.repositories import (
+    repo_move_repo,
     api_token_repo,
     installation_repo,
     notification_dismissal_repo,
@@ -46,7 +47,7 @@ from src.schemas.notification_feed import (
 )
 from src.services import app_permissions, automation_failures, dependabot_burndown
 from src.services import waivers as waiver_service
-from src.services.scan_service import comparable_scans
+from src.services.scan_service import alert_scores
 
 router = APIRouter()
 
@@ -59,9 +60,9 @@ MAX_LIMIT = 200
 _PER_SOURCE = 40
 # The stable ids the feed hands out: a kind plus the source row's integer id.
 _MAX_SCANS_IN_WINDOW = 1000
-# How many scans back the alert looks for a clean baseline (scan_results_repo.latest_without_errors).
+# How many scans back the alert looks (scan_results_repo.recent_with_checks).
 _BASELINE_LOOKBACK = 10
-_ITEM_ID = re.compile(r"^(critical_alert|score_drop|job_failed|permission_drift|waiver_expired|waiver_expiring|waiver_request|below_target|sla_breach|api_token_expiring|saved_token_health|automation_failed|destination_paused|repo_made_public):[0-9]{1,18}$")
+_ITEM_ID = re.compile(r"^(critical_alert|score_drop|job_failed|permission_drift|waiver_expired|waiver_expiring|waiver_request|below_target|sla_breach|api_token_expiring|saved_token_health|automation_failed|destination_paused|repo_made_public|app_access):[0-9]{1,18}$")
 
 
 def _aware(value: datetime) -> datetime:
@@ -91,15 +92,19 @@ def _after_cursor(at_col, id_col, kind: str, cursor: Cursor | None) -> list:
 
 
 def _repo_not_snoozed(skip_repos: Sequence[str]) -> list:
-    return [SecurityAlert.repo.notin_(list(skip_repos))] if skip_repos else []
+    # Case-insensitive, as GitHub names are: a snooze moved by a rename may not carry GitHub's casing.
+    return [func.lower(SecurityAlert.repo).notin_([r.lower() for r in skip_repos])] if skip_repos else []
 
 
-def _critical_alert_filters(tenant_id: int, since: datetime, skip_repos: Sequence[str] = ()) -> list:
+def _critical_alert_filters(
+    tenant_id: int, since: datetime, skip_repos: Sequence[str] = (), secrets: bool = False
+) -> list:
+    """``secrets`` adds secret-scanning alerts, which carry no severity and are an org-admin read."""
+    critical = and_(SecurityAlert.kind.in_(dependabot_burndown.KINDS), SecurityAlert.severity == "critical")
     return [
         *_repo_not_snoozed(skip_repos),
         SecurityAlert.tenant_id == tenant_id,
-        SecurityAlert.kind.in_(dependabot_burndown.KINDS),
-        SecurityAlert.severity == "critical",
+        or_(critical, SecurityAlert.kind == "secret_scanning") if secrets else critical,
         SecurityAlert.state == "open",
         SecurityAlert.ingested_at >= since,
     ]
@@ -113,6 +118,8 @@ def _alert_detail(row) -> str:
     """One line on what the alert is. The worker stores GitHub's advisory under ``security_advisory`` for
     Dependabot and the rule under ``rule`` for code scanning (event_consumer._normalize_security_alert)."""
     details = row.details or {}
+    if row.kind == "secret_scanning":
+        return str(details.get("secret_type_display_name") or details.get("secret_type") or "")
     if row.kind == "code_scanning":
         return str((details.get("rule") or {}).get("description") or "")
     return str((details.get("security_advisory") or {}).get("summary") or "")
@@ -125,11 +132,17 @@ def _burndown_href(repo: str, kind: str) -> str:
 
 
 def _critical_alert_items(
-    db: Session, tenant_id: int, since: datetime, per_source: int, cursor: Cursor | None = None, skip_repos: Sequence[str] = ()
+    db: Session,
+    tenant_id: int,
+    since: datetime,
+    per_source: int,
+    cursor: Cursor | None = None,
+    skip_repos: Sequence[str] = (),
+    secrets: bool = False,
 ) -> list[dict]:
-    """New critical Dependabot and code-scanning alerts after the cursor, newest first."""
+    """New critical Dependabot and code-scanning (and, with ``secrets``, secret-scanning) alerts, newest first."""
     q = db.query(SecurityAlert).filter(
-        *_critical_alert_filters(tenant_id, since, skip_repos),
+        *_critical_alert_filters(tenant_id, since, skip_repos, secrets),
         *_after_cursor(SecurityAlert.ingested_at, SecurityAlert.id, "critical_alert", cursor),
     )
     rows = q.order_by(SecurityAlert.ingested_at.desc(), SecurityAlert.id.desc()).limit(per_source).all()
@@ -138,9 +151,18 @@ def _critical_alert_items(
             "id": f"critical_alert:{r.id}",
             "kind": "critical_alert",
             "at": r.ingested_at,
-            "title": f"New critical {dependabot_burndown.KIND_LABELS[r.kind]} alert in {r.repo}",
+            **(
+                {
+                    "title": f"New secret-scanning alert in {r.repo}",
+                    "href": f"/security?secrets={quote(r.repo, safe='')}",
+                }
+                if r.kind == "secret_scanning"
+                else {
+                    "title": f"New critical {dependabot_burndown.KIND_LABELS[r.kind]} alert in {r.repo}",
+                    "href": _burndown_href(r.repo, r.kind),
+                }
+            ),
             "detail": _alert_detail(r),
-            "href": _burndown_href(r.repo, r.kind),
         }
         for r in rows
     ]
@@ -153,7 +175,8 @@ def _score_drop_items(
     # actually dropped, since that is the only place it is needed.
     """Score drops between comparable scans in the window, newest first, after the cursor."""
     q = db.query(
-        ScanResult.id, ScanResult.score, ScanResult.created_at, ScanResult.failed_checks, ScanResult.total_checks
+        ScanResult.id, ScanResult.score, ScanResult.created_at, ScanResult.failed_checks, ScanResult.total_checks,
+        ScanResult.checks_json.contains('"error"').label("errored"),
     ).filter(func.lower(ScanResult.owner) == org_login.lower(), ScanResult.tenant_id == tenant_id)
     if cursor is not None:
         # Ties on the cursor's instant are settled on the drops below; a drop is dated by its newer scan,
@@ -168,8 +191,9 @@ def _score_drop_items(
     if len(rows) < _MAX_SCANS_IN_WINDOW + _BASELINE_LOOKBACK:
         rows += ordered.filter(ScanResult.created_at < since).limit(_BASELINE_LOOKBACK).all()
     # rows are newest first. Like the alert (scan_service.persist_scan_and_alert), a scan is compared with the
-    # scan before it, or with the newest clean one among the last _BASELINE_LOOKBACK when that one errored.
-    # A drop needs a higher score somewhere in that lookback, so checks_json is only read for those scans.
+    # scan before it, errored checks filled from the last _BASELINE_LOOKBACK (scan_service.alert_scores).
+    # A drop needs a higher score somewhere in that lookback, or an errored check in this scan or the one before
+    # (which makes the stored scores incomparable), so checks_json is only read for those scans.
     suspects = [
         (i, newer)
         for i, newer in enumerate(rows)
@@ -177,35 +201,52 @@ def _score_drop_items(
         and _aware(newer.created_at) >= since
         and newer.score is not None
         and (cursor is None or (_aware(newer.created_at), "score_drop", newer.id) < cursor)
-        and any(o.score is not None and o.score > newer.score for o in rows[i + 1 : i + 1 + _BASELINE_LOOKBACK])
+        and (
+            any(o.score is not None and o.score > newer.score for o in rows[i + 1 : i + 1 + _BASELINE_LOOKBACK])
+            or newer.errored
+            or any(o.errored for o in rows[i + 1 : i + 2])
+        )
     ]
     if not suspects:
         return []
     ids = {r.id for i, newer in suspects for r in (newer, *rows[i + 1 : i + 1 + _BASELINE_LOOKBACK])}
     checks = dict(db.query(ScanResult.id, ScanResult.checks_json).filter(ScanResult.id.in_(ids)).all())
 
+    parsed: dict[int, dict] = {}  # lookbacks overlap: each row is parsed once
+
     def stored(r) -> dict:
-        return {"score": r.score, "checks": scan_results_repo._parse_checks(checks[r.id]),
-                "checks_parseable": scan_results_repo._parse_checks_strict(checks[r.id]) is not None}
+        if r.id not in parsed:
+            parsed[r.id] = {"score": r.score, "checks": scan_results_repo._parse_checks(checks[r.id]),
+                            "checks_parseable": scan_results_repo._parse_checks_strict(checks[r.id]) is not None}
+        return parsed[r.id]
 
     items: list[dict] = []
     for i, newer in suspects:
         older = rows[i + 1 : i + 1 + _BASELINE_LOOKBACK]
-        baseline = next((r for r in older if scan_results_repo.is_clean_baseline(stored(r))), None)
-        # Same rule as the score-drop alert: an errored check or a different scored set is not a real drop.
-        if baseline is None or baseline.score is None or newer.score >= baseline.score:
-            continue
         newer_stored = stored(newer)
-        if not all(isinstance(c, dict) for c in newer_stored["checks"]):  # same shape rule as the baseline's
+        if not all(isinstance(c, dict) for c in newer_stored["checks"]):  # same shape rule as the older scans'
             continue
-        if not comparable_scans(stored(baseline), newer_stored):
+        # Same rule as the score-drop alert.
+        scores = alert_scores([stored(r) for r in older], newer_stored)
+        if not scores or None in scores or scores[1] >= scores[0]:
             continue
+        # Compare with the newest earlier scan that actually evaluated what fails now: against one where it
+        # errored, the Security page would show nothing newly failing.
+        failing = {c.get("id") for c in newer_stored["checks"] if c.get("status") == "fail"}
+        baseline = next(
+            (
+                o for o in older
+                if stored(o)["checks_parseable"]
+                and not any(c.get("id") in failing and c.get("status") == "error" for c in stored(o)["checks"] if isinstance(c, dict))
+            ),
+            older[0],
+        )
         items.append(
             {
                 "id": f"score_drop:{newer.id}",
                 "kind": "score_drop",
                 "at": newer.created_at,
-                "title": f"Security score dropped from {baseline.score} to {newer.score}",
+                "title": f"Security score dropped from {scores[0]} to {scores[1]}",
                 "detail": f"{newer.failed_checks} of {newer.total_checks} checks failing",
                 # The Security page opens a stored scan from ?scan, compared with ?compare; ?owner names the org.
                 "href": f"/security?scan={newer.id}&owner={quote(org_login, safe='')}&compare={baseline.id}",
@@ -281,6 +322,56 @@ def _permission_drift_items(db: Session, ctx: OrgContext, org_login: str, since:
     ]
 
 
+_APP_ACCESS_ACTIONS = ("installation.suspended", "installation.unsuspended", "installation.deleted")
+
+
+def _app_access_items(db: Session, ctx: OrgContext, org_login: str, since: datetime) -> list[dict]:
+    """The App is suspended (stands until unsuspended), or was uninstalled within the window and nothing has been
+    connected since. Keyed by the audit row of that change."""
+    row = (
+        db.query(AuditLog)
+        .filter(AuditLog.tenant_id == ctx.org.tenant_id, AuditLog.action.in_(_APP_ACCESS_ACTIONS))
+        .order_by(AuditLog.id.desc())
+        .first()
+    )
+    if row is None or row.action == "installation.unsuspended":
+        return []
+    installs = installation_repo.list_for_org(db, org_id=ctx.org.id)
+    if row.action == "installation.suspended":
+        if not any(i.suspended_at for i in installs):
+            return []
+        title = "The GitHub App is suspended"
+    else:
+        if installs or _aware(row.created_at) < since:
+            return []
+        # Reconnected, or deliberately disconnected, since that uninstall: nothing left to tell.
+        # The disconnect route and the uninstall webhook write their rows in either order, so a deliberate
+        # disconnect is matched by installation id, not by which row came later.
+        later = db.query(AuditLog.id).filter(
+            AuditLog.tenant_id == ctx.org.tenant_id,
+            or_(
+                and_(AuditLog.action == "installation.connected", AuditLog.id > row.id),
+                and_(
+                    AuditLog.action == "installation.disconnected",
+                    or_(AuditLog.id > row.id, AuditLog.payload.like(f'%"installation_id": {int(row.target)},%')),
+                ),
+            ),
+        )
+        if later.first() is not None:
+            return []
+        title = "The GitHub App was uninstalled"
+    return [
+        {
+            "id": f"app_access:{row.id}",
+            "kind": "app_access",
+            "at": _aware(row.created_at),
+            "title": title,
+            "detail": "Scans, automations and backfills that need it have stopped.",
+            "href": "/settings",
+        }
+    ]
+
+
 def _waiver_expired_items(db: Session, org_login: str, tenant_id: int, since: datetime) -> list[dict]:
     """Waivers that lapsed inside the window: the check counts toward the score again from the next scan."""
     now = datetime.now(timezone.utc)
@@ -295,7 +386,7 @@ def _waiver_expired_items(db: Session, org_login: str, tenant_id: int, since: da
             "href": f"/settings/org/{quote(org_login, safe='')}/members?waiver={w.id}",
         }
         for w in waiver_repo.list_for_tenant(db, tenant_id)
-        if since <= _aware(w.expires_at) <= now
+        if w.revoked_at is None and since <= _aware(w.expires_at) <= now
     ]
 
 
@@ -346,17 +437,10 @@ def _waiver_request_items(db: Session, org_login: str, tenant_id: int) -> list[d
 
 
 def _below_target_run(db: Session, org_login: str, tenant_id: int, target: int):
-    """Return the latest scan, first scan and notification date of the current below-target stretch."""
-    rows = (
-        db.query(ScanResult.id, ScanResult.score, ScanResult.created_at)
-        .filter(func.lower(ScanResult.owner) == org_login.lower(), ScanResult.tenant_id == tenant_id, ScanResult.score.isnot(None))
-        .order_by(ScanResult.created_at.desc(), ScanResult.id.desc())
-        .limit(_MAX_SCANS_IN_WINDOW)
-        .all()
-    )
-    if not rows or rows[0].score >= target:
-        return None
-
+    """``(latest, start, at)`` of the current stretch of scored scans under ``target``, or None when the newest
+    scored scan has reached it (or there is none). ``start`` is the oldest scan of that stretch: it keys the item,
+    so daily scans that stay under the target are one standing item, not a new unread one each day. ``at`` dates
+    it: ``start``'s time, or when the target was last set or raised if that came later."""
     # The most recent set/raise dates the warning. At most 99 consecutive
     # reductions can follow it (targets range from 1 to 100).
     changes = (
@@ -367,7 +451,7 @@ def _below_target_run(db: Session, org_login: str, tenant_id: int, target: int):
         .all()
     )
     raised_at = None
-    reductions = deque()
+    reductions = []  # (changed_at, target before it), newest first
     for changed_at, payload in changes:
         change = json.loads(payload)
         if change.get("target") is None:
@@ -378,18 +462,59 @@ def _below_target_run(db: Session, org_login: str, tenant_id: int, target: int):
             break
         reductions.append((_aware(changed_at), previous))
 
-    start = rows[0]
-    for row in rows:
-        # A reduction ends the stretch if the score current at that point met
-        # the lower target. Otherwise keep the original ID by testing older
-        # scans against the target in effect before the reduction.
-        if row.score >= target:
-            break
-        start = row
-        while reductions and reductions[0][0] >= _aware(row.created_at):
-            _, target = reductions.popleft()
-    at = _aware(start.created_at)
-    return rows[0], start, max(at, raised_at) if raised_at else at
+    filters = (
+        func.lower(ScanResult.owner) == org_login.lower(),
+        ScanResult.tenant_id == tenant_id,
+        ScanResult.score.isnot(None),
+    )
+    scans = db.query(ScanResult.id, ScanResult.score, ScanResult.created_at).filter(*filters)
+    newest = scans.order_by(ScanResult.created_at.desc(), ScanResult.id.desc())
+    # One statement gives both ends the same snapshot, even if a backdated scan arrives.
+    # The lateral lookup only needs the oldest scored scan after the last recovery
+    # (or the first ever if there was none), and only when the latest score is low.
+    latest = newest.limit(1).subquery()
+    # A scan recovers the stretch if it met the target in force until the next scan replaced it: a reduction
+    # made since then does not turn an older scan into a recovery.
+    ranked = scans.add_columns(
+        func.lead(ScanResult.created_at).over(order_by=(ScanResult.created_at, ScanResult.id)).label("next_at")
+    ).subquery()
+    in_force = (
+        case(*[(ranked.c.next_at <= at, previous) for at, previous in reversed(reductions)], else_=target)
+        if reductions
+        else target
+    )
+    last_met = (
+        db.query(ranked.c.id, ranked.c.created_at)
+        .filter(ranked.c.score >= in_force)
+        .order_by(ranked.c.created_at.desc(), ranked.c.id.desc())
+        .limit(1)
+        .subquery()
+    )
+    start = (
+        scans.outerjoin(last_met, true())
+        .filter(
+            latest.c.score < target,
+            or_(
+                last_met.c.id.is_(None),
+                tuple_(ScanResult.created_at, ScanResult.id) > tuple_(last_met.c.created_at, last_met.c.id),
+            ),
+        )
+        .order_by(ScanResult.created_at, ScanResult.id)
+        .limit(1)
+        .correlate(latest)
+        .subquery()
+        .lateral()
+    )
+    run = (
+        db.query(Bundle("latest", *latest.c), Bundle("start", *start.c))
+        .select_from(latest)
+        .join(start, true())
+        .first()
+    )
+    if run is None:
+        return None
+    at = _aware(run.start.created_at)
+    return run.latest, run.start, max(at, raised_at) if raised_at else at
 
 
 def _below_target_items(db: Session, org_login: str, org, tenant_id: int) -> list[dict]:
@@ -692,18 +817,28 @@ def get_notifications(
 
     raw: list[dict] = []
     if "critical_alert" not in muted:
-        raw += _critical_alert_items(db, tenant_id, since, per_source, cursor, snoozed_repos)
+        raw += _critical_alert_items(db, tenant_id, since, per_source, cursor, snoozed_repos, secrets=is_admin)
     if "score_drop" not in muted:
         raw += _score_drop_items(db, org_login, tenant_id, since, per_source, cursor)
     if is_admin and "job_failed" not in muted:
         raw += _failed_job_items(db, org_login, tenant_id, since, per_source, cursor)
     public_filters = [AuditLog.tenant_id == tenant_id, AuditLog.action == "repository.made_public", AuditLog.created_at >= since]
     if snoozed_repos:
-        public_filters.append(func.lower(AuditLog.target).notin_([repo.lower() for repo in snoozed_repos]))
+        # The audit row keeps the name of the day: match it by repo name alone (an org rename changes the owner),
+        # and by the names a snoozed repo had before it was renamed.
+        public_filters.append(
+            func.lower(func.split_part(AuditLog.target, "/", 2)).notin_([r.split("/")[-1].lower() for r in snoozed_repos])
+        )
+        public_filters += [
+            or_(func.lower(AuditLog.target) != old, AuditLog.created_at >= moved_at)
+            for old, moved_at in repo_move_repo.former_names(db, tenant_id, snoozed_repos)
+        ]
     if is_admin and "repo_made_public" not in muted:
         raw += _public_repo_items(db, org_login, public_filters, per_source, cursor)
     if is_admin and "permission_drift" not in muted:
         raw += _permission_drift_items(db, ctx, org_login, since)
+    if is_admin and "app_access" not in muted:
+        raw += _app_access_items(db, ctx, org_login, since)
     if is_admin and "waiver_expired" not in muted:
         raw += _waiver_expired_items(db, org_login, tenant_id, since)
     if is_admin and "waiver_expiring" not in muted:
@@ -745,7 +880,7 @@ def get_notifications(
         # A later page lists older items only; the unread badge is the first page's job.
         return NotificationFeed(org=org_login, unread_count=0, items=items[:limit], last_read_at=last_read)
     if "critical_alert" not in muted:
-        unread_count += _unread_beyond_limit(db, _critical_alert_filters(tenant_id, since, snoozed_repos), SecurityAlert.ingested_at, last_read, items, "critical_alert", dismissed)
+        unread_count += _unread_beyond_limit(db, _critical_alert_filters(tenant_id, since, snoozed_repos, is_admin), SecurityAlert.ingested_at, last_read, items, "critical_alert", dismissed)
     if is_admin and "job_failed" not in muted:
         unread_count += _unread_beyond_limit(db, _failed_job_filters(tenant_id, since), Job.updated_at, last_read, items, "job_failed", dismissed)
     if is_admin and "repo_made_public" not in muted:
@@ -837,8 +972,11 @@ def _item_exists(db: Session, ctx: OrgContext, org_login: str, kind: str, row_id
         return False
     tenant_id = ctx.org.tenant_id
     is_admin = ctx.membership.role == "admin"
-    if kind == "critical_alert":
-        model = SecurityAlert
+    if kind == "critical_alert":  # shown to members, except the secret-scanning ones (an admin read)
+        readable = [] if is_admin else [SecurityAlert.kind != "secret_scanning"]
+        return db.query(SecurityAlert.id).filter(
+            SecurityAlert.id == row_id, SecurityAlert.tenant_id == tenant_id, *readable
+        ).first() is not None
     elif kind == "score_drop":
         model = ScanResult
     elif kind == "sla_breach":  # shown to every member; the feed only builds these from SLA-tracked alert kinds
@@ -858,6 +996,10 @@ def _item_exists(db: Session, ctx: OrgContext, org_login: str, kind: str, row_id
     elif kind == "repo_made_public":
         return db.query(AuditLog.id).filter(
             AuditLog.id == row_id, AuditLog.tenant_id == tenant_id, AuditLog.action == "repository.made_public",
+        ).first() is not None
+    elif kind == "app_access":
+        return db.query(AuditLog.id).filter(
+            AuditLog.id == row_id, AuditLog.tenant_id == tenant_id, AuditLog.action.in_(_APP_ACCESS_ACTIONS),
         ).first() is not None
     elif kind == "permission_drift":
         install = installation_repo.get_for_org(db, org_id=ctx.org.id, account_login=org_login)

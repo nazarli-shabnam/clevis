@@ -23,8 +23,7 @@ vi.mock("@/lib/auth-context", () => ({ useAuth: () => ({ setSession: (...a: unkn
 
 import { MfaCard } from "@/components/mfa-card"
 
-function renderCard() {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+function renderCard(qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })) {
   return render(
     <QueryClientProvider client={qc}>
       <MfaCard />
@@ -81,7 +80,9 @@ describe("MfaCard (#1509)", () => {
   it("turns off with the password and a code", async () => {
     statusMock.mockResolvedValue({ enabled: true, recovery_codes_remaining: 1 })
     disableMock.mockResolvedValue({ ok: true })
-    renderCard()
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+    const invalidate = vi.spyOn(qc, "invalidateQueries")
+    renderCard(qc)
 
     expect(await screen.findByText(/1 recovery code left/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole("button", { name: "Turn off" }))
@@ -90,6 +91,8 @@ describe("MfaCard (#1509)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Turn off" }))
 
     await waitFor(() => expect(disableMock).toHaveBeenCalledWith("pw-123456789", "654321"))
+    // Other forms read mfa_enabled off the profile.
+    await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ["auth", "me"] }))
   })
 
   it("shows a wrong confirmation code and lets the user cancel the enrolment", async () => {

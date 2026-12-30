@@ -18,6 +18,7 @@ const NOUN: Record<NotificationItem["kind"], [string, string]> = {
   saved_token_health: ["saved-token warning", "saved-token warnings"],
   automation_failed: ["failed automation", "failed automations"],
   repo_made_public: ["repository made public", "repositories made public"],
+  app_access: ["GitHub App notice", "GitHub App notices"],
   destination_paused: ["paused destination", "paused destinations"],
 }
 

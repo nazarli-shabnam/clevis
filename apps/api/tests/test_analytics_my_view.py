@@ -172,6 +172,8 @@ def test_my_view_success(http):
         "updated_at": "2026-07-19T00:00:00Z",
     }
 
+    searches = {}
+
     def _request_side_effect(method, path, params=None):
         if path == "/user":
             return {"login": "octocat"}
@@ -179,6 +181,7 @@ def test_my_view_success(http):
             return {"total_count": 0}
         if path == "/search/issues":
             q = params["q"]
+            searches[q] = (params.get("sort"), params.get("order"))
             if "author:octocat" in q:
                 return {"items": [pr_item]}
             if "review-requested:octocat" in q:
@@ -197,6 +200,11 @@ def test_my_view_success(http):
         resp = http.get("/me/github/my-view?owner=acme")
 
     assert resp.status_code == 200
+    assert searches == {
+        "is:pr is:open author:octocat": ("updated", "desc"),
+        "is:pr is:open review-requested:octocat": ("created", "asc"),
+        "is:issue is:open assignee:octocat": ("updated", "desc"),
+    }
     body = resp.json()
     assert len(body["my_open_prs"]) == 1
     assert body["my_open_prs"][0]["repository"] == "acme/api"

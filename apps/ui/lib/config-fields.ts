@@ -38,6 +38,27 @@ export const CONFIG_FIELDS: ConfigField[] = [
     ],
   },
   {
+    key: "digest_weekday",
+    label: "Digest Weekday",
+    description: "The day the digest goes out: the first such day once it is due.",
+    defaultValue: "any", type: "select",
+    options: [
+      { value: "any", label: "Any day" },
+      ...["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"].map((d) => ({ value: d.toLowerCase(), label: d })),
+    ],
+  },
+  {
+    key: "digest_hour",
+    label: "Digest Hour",
+    description: "The hour (in the digest time zone) from which a due digest is sent, within one check interval.",
+    defaultValue: "any", type: "select",
+    options: [
+      { value: "any", label: "Any time (from midnight)" },
+      ...Array.from({ length: 24 }, (_, h) => ({ value: String(h), label: `${String(h).padStart(2, "0")}:00` })),
+    ],
+  },
+  { key: "digest_timezone", label: "Digest Time Zone", description: "IANA name the digest day and hour are read in, e.g. Europe/Berlin.", defaultValue: "UTC", type: "text" },
+  {
     key: "scheduled_scan_cadence",
     label: "Scheduled Security Scans",
     description: "Re-scan every connected organization automatically so scores, alerts and \"changed since last scan\" stay current without anyone clicking Scan. Uses each org's GitHub App installation, never a pasted token. Org admins can switch it on or off per organization. Off by default.",
@@ -171,6 +192,9 @@ export const CONFIG_GROUPS: ConfigGroup[] = [
       "scheduled_scan_cadence",
       "scheduled_scan_poll_seconds",
       "digest_cadence",
+      "digest_weekday",
+      "digest_hour",
+      "digest_timezone",
       "digest_poll_seconds",
       "pr_nudge_cadence",
       "dependabot_triage_cadence",

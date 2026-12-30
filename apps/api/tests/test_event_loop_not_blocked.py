@@ -116,7 +116,7 @@ def test_org_overview_reads_and_persists_the_scan_off_the_event_loop(db):
     org = org_repo.get_or_create(db, github_login="acme")
     user = _user(db, "member@example.com")
     org_membership_repo.get_or_create(db, org_id=org.id, user_id=user.id, role="member")
-    baseline = _Recorder(scan_results_repo.latest_with_checks)
+    baseline = _Recorder(scan_results_repo.recent_with_checks)
     persist = _Recorder(lambda *a, **k: None)
     app = FastAPI()
     app.dependency_overrides[require_auth] = lambda: user
@@ -126,7 +126,7 @@ def test_org_overview_reads_and_persists_the_scan_off_the_event_loop(db):
     with (
         patch("src.routers.analytics.resolve_org_token", return_value="ghp"),
         patch("src.routers.analytics.get_overview", return_value=OVERVIEW),
-        patch("src.routers.analytics.scan_results_repo.latest_with_checks", baseline),
+        patch("src.routers.analytics.scan_results_repo.recent_with_checks", baseline),
         patch("src.services.scan_service.persist_scan", persist),
     ):
         resp = TestClient(app).post("/orgs/acme/analytics/overview", json={"owner": "acme", "token": "ghp_test"})

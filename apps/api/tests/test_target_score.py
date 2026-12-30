@@ -6,13 +6,13 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import text
+from sqlalchemy import event, text
 
 from src.core.auth import UserOut, require_auth
-from src.core.db import AuditLog, User, get_db
+from src.core.db import AuditLog, ScanResult, User, get_db
 from src.repositories import org_membership_repo, org_repo, scan_results_repo
 from src.routers.analytics import router as analytics_router
-from src.routers.org_notifications import router as notifications_router
+from src.routers.org_notifications import _below_target_run, router as notifications_router
 
 NOW = datetime.now(timezone.utc)
 
@@ -48,8 +48,6 @@ def _scan(db, org, score, age_hours=1):
         db, owner=org.github_login, score=score, total_checks=6, failed_checks=0 if score is None else 1,
         checks=[{"id": "a", "status": "pass", "scored": True}], tenant_id=org.tenant_id,
     )
-    from src.core.db import ScanResult
-
     row = db.query(ScanResult).order_by(ScanResult.id.desc()).first()
     row.created_at = NOW - timedelta(hours=age_hours)
     db.commit()
@@ -137,6 +135,68 @@ def test_a_muted_kind_is_left_out(db, world):
     member = _client(db, world["users"]["member"])
     assert member.put("/orgs/acme-ts/notifications/preferences", json={"muted_kinds": ["below_target"]}).status_code == 200
     assert _below(member) == []
+
+
+def test_below_target_run_does_not_mix_scan_snapshots(db, world):
+    org = world["org"]
+    first = _scan(db, org, 60, age_hours=3)
+    latest = _scan(db, org, 65, age_hours=1)
+    tenant_id = org.tenant_id
+    conn = db.connection()
+
+    # Simulate two scans becoming visible together just after the first read:
+    # a backdated recovery and a new low. Only the next lookup should see them.
+    added = []
+
+    def add_scans(connection, cursor, statement, parameters, context, executemany):
+        if added or "scan_results" not in statement:
+            return
+        added.append(True)
+        connection.execute(ScanResult.__table__.insert(), [
+            dict(owner="acme-ts", tenant_id=tenant_id, score=score, total_checks=1, failed_checks=1,
+                 checks_json="[]", created_at=NOW - timedelta(hours=hours))
+            for score, hours in [(90, 2), (55, 0)]
+        ])
+
+    event.listen(conn, "after_cursor_execute", add_scans)
+    try:
+        end, start, _ = _below_target_run(db, "acme-ts", tenant_id, 85)
+    finally:
+        event.remove(conn, "after_cursor_execute", add_scans)
+    assert (end.id, start.id) == (latest, first)
+    end, start, _ = _below_target_run(db, "acme-ts", tenant_id, 85)
+    assert (end.score, start.id) == (55, latest)
+
+
+@pytest.mark.parametrize("recovered", [False, True])
+def test_long_below_target_run_keeps_its_first_scan_and_dismissal(db, world, recovered):
+    org = world["org"]
+    org.target_score = 85
+    db.commit()
+    if recovered:
+        _scan(db, org, 60, age_hours=4)
+        _scan(db, org, 85, age_hours=3)
+    # Tied timestamps must follow scan id, and unscored scans do not start a run.
+    _scan(db, org, None, age_hours=3)
+    first = _scan(db, org, 65, age_hours=3)
+    member = _client(db, world["users"]["member"])
+    (original,) = _below(member)
+    assert original["id"] == f"below_target:{first}"
+
+    db.execute(ScanResult.__table__.insert(), [
+        dict(owner=org.github_login, tenant_id=org.tenant_id, score=70, total_checks=1, failed_checks=1,
+             checks_json="[]", created_at=NOW - timedelta(hours=2))
+        for _ in range(1000)
+    ])
+    db.commit()
+
+    path = f"/orgs/acme-ts/notifications/below_target:{first}/dismiss"
+    assert member.post(path).status_code == 204
+    _scan(db, org, 75)
+    (item,) = _below(member)
+    assert (item["id"], item["at"]) == (original["id"], original["at"])
+    assert item["read"] is True
+    assert "75 is below" in item["title"]
 
 
 def test_one_standing_item_while_the_score_stays_under_and_a_fresh_one_after_a_recovery(db, world):
