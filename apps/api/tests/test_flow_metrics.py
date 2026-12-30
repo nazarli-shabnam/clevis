@@ -192,6 +192,68 @@ def test_workflow_runs_flag_truncation_when_page_cap_is_hit():
     assert truncated is True
 
 
+def test_compute_returns_both_sections_with_their_own_truncation_flags():
+    full_page = [_run(i, "CI", f"s{i}", "success", 1, 10) for i in range(100)]
+
+    class Client(FakeClient):
+        def request(self, method, path, params=None):
+            if path.endswith("/actions/runs"):
+                return {"workflow_runs": full_page}  # every page is full: the run cap truncates
+            if path.endswith("/pulls"):
+                return []  # no closed pull requests at all
+            raise AssertionError(path)
+
+    payload = flow_metrics.compute(Client(), "acme", "api", NOW)
+
+    assert payload["repository"] == "acme/api"
+    assert payload["window_days"] == flow_metrics.WINDOW_DAYS
+    assert payload["prs"]["merged_count"] == 0 and payload["prs_truncated"] is False
+    assert payload["workflows"] == [
+        {"name": "CI", "runs": 300, "failure_rate": 0.0, "avg_duration_seconds": 10, "flaky_commits": 0}
+    ]
+    assert payload["workflows_truncated"] is True
+
+
+def test_a_non_list_pulls_response_ends_the_read_without_raising():
+    class Odd(FakeClient):
+        def request(self, method, path, params=None):
+            if path.endswith("/pulls"):
+                return {"message": "Not Found"}
+            return super().request(method, path, params)
+
+    out, truncated = flow_metrics.pr_metrics(Odd(), "acme", "api", NOW - timedelta(days=30))
+    assert out["merged_count"] == 0
+    assert truncated is False
+
+
+def test_a_non_list_reviews_response_is_unknown_not_merged_without_review():
+    class Odd(FakeClient):
+        def request(self, method, path, params=None):
+            if path.endswith("/reviews"):
+                return {"message": "Bad credentials"}
+            return super().request(method, path, params)
+
+    out, _ = flow_metrics.pr_metrics(Odd(pulls=[_pr(1, 10, 5)]), "acme", "api", NOW - timedelta(days=30))
+    assert out["review_lookup_failed"] == 1
+    assert out["merged_without_review"] == 0  # nothing was fetched and empty: the answer is unknown
+
+
+def test_a_bad_timestamp_does_not_raise_and_is_not_a_review_time():
+    client = FakeClient(
+        pulls=[
+            {**_pr(1, 10, 5), "created_at": "not-a-date"},  # unusable creation time: the lookup cannot answer
+            _pr(2, 10, 5),  # a review with an unusable submitted_at is simply not a review time
+        ],
+        reviews={1: [], 2: [{"user": {"login": "rev"}, "submitted_at": "yesterday"}]},
+    )
+    out, _ = flow_metrics.pr_metrics(client, "acme", "api", NOW - timedelta(days=30))
+
+    assert out["merged_count"] == 2
+    assert out["median_cycle_hours"] == 5.0  # only PR 2 has both timestamps
+    assert out["review_lookup_failed"] == 1
+    assert out["merged_without_review"] == 1
+
+
 # --- endpoint ---
 
 _ADMIN = UserOut(id=1, email="flow-admin@example.com", name=None, is_workspace_admin=False)
