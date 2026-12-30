@@ -968,8 +968,8 @@ def _protection_stub(protection, rules=()):
         ({"allow_force_pushes": {"enabled": True}}, [], True, False),
         ({"allow_force_pushes": {"enabled": False}}, [], False, False),
         ({"allow_force_pushes": {"enabled": True}}, [{"type": "non_fast_forward"}], False, False),
-        (_branch_error(404), [], True, False),  # no classic protection: force pushes allowed
-        (_branch_error(404), [{"type": "non_fast_forward"}], False, False),  # a ruleset can still block
+        (_branch_error(404), [], False, True),  # protected branch, rules unreadable: unknown
+        (_branch_error(404), [{"type": "non_fast_forward"}], False, False),  # a ruleset can still settle it
         (_branch_error(403), [], False, True),
         (httpx.RequestError("boom"), [], False, True),
     ],

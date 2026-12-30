@@ -135,12 +135,15 @@ def _code_scanning_clear_from_aggregate(code_scanning_rows: list) -> bool:
     return not any(r.state == "open" for r in code_scanning_rows)
 
 
-def _force_push_allowed(client: GitHubClient, owner: str, name: str, branch: str) -> bool:
-    """Whether the default branch accepts force pushes. Mirrors ``DefaultBranchNoForcePushCheck``.
+def _force_push_allowed(client: GitHubClient, owner: str, name: str, branch: str, protected: bool) -> bool | None:
+    """Whether the default branch accepts force pushes; None when this token cannot tell.
+    Mirrors ``DefaultBranchNoForcePushCheck``.
 
     ``GET /branches/{branch}`` never carries ``allow_force_pushes``, so ask the protection
-    sub-resource (404 = no classic protection, which allows them) and, where classic protection
-    does not already forbid them, let an active ruleset's ``non_fast_forward`` rule veto it.
+    sub-resource and, where classic protection does not already forbid them, let an active ruleset's
+    ``non_fast_forward`` rule veto it. A 404 on that sub-resource means "not protected" only when the
+    branch payload says it is unprotected: GitHub also answers 404 to a token that may not read the
+    rules of a protected branch, and then only a ruleset that blocks them can settle the answer.
     Any other failure raises: the caller must treat it as unknown, not as compliant."""
     try:
         protection = client.request("GET", f"/repos/{owner}/{name}/branches/{quote_branch(branch)}/protection")
@@ -149,6 +152,10 @@ def _force_push_allowed(client: GitHubClient, owner: str, name: str, branch: str
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code != 404:
             raise
+        if protected:
+            rules = client.request_paginated(f"/repos/{owner}/{name}/rules/branches/{quote_branch(branch)}")
+            blocks = any(isinstance(r, dict) and r.get("type") == "non_fast_forward" for r in rules)
+            return False if blocks else None
     rules = client.request_paginated(f"/repos/{owner}/{name}/rules/branches/{quote_branch(branch)}")
     return not any(isinstance(r, dict) and r.get("type") == "non_fast_forward" for r in rules)
 
@@ -182,7 +189,12 @@ def _repo_row(client: GitHubClient, owner: str, repo: dict, alerts_by_repo: dict
             unknown.extend(["branch_protection", "force_push"])
         if branch_found:
             try:
-                force_push_allowed = _force_push_allowed(client, owner, name, branch)
+                allowed = _force_push_allowed(client, owner, name, branch, branch_protection)
+                if allowed is None:
+                    # Protected, but the token cannot read the rule and no ruleset settles it.
+                    unknown.append("force_push")
+                else:
+                    force_push_allowed = allowed
             except (httpx.HTTPStatusError, httpx.RequestError):
                 unknown.append("force_push")
 

@@ -820,6 +820,45 @@ def test_force_push_unprotected_branch_404_means_force_push_is_allowed():
     assert result["value"] == {"repos_checked": 1, "force_push_allowed": 1, "unknown": 0, "repos": ["api"]}
 
 
+def test_force_push_protected_branch_with_unreadable_rules_is_unknown():
+    # A non-admin token gets a 404 from /protection even when the branch is protected, so whether
+    # force pushes are allowed is unknown, not a failure.
+    check = DefaultBranchNoForcePushCheck()
+    repos = [{"name": "api", "default_branch": "main"}]
+
+    def fake_get(url, token):
+        if url.endswith("/protection"):
+            response = httpx.Response(404, request=httpx.Request("GET", url))
+            raise httpx.HTTPStatusError("not found", request=response.request, response=response)
+        return {"name": "main", "protection": {"enabled": True}}
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("checks.github_checks._get", fake_get)
+        mp.setattr("checks.github_checks._get_all_pages", lambda base, path, token: [])  # no rulesets
+        result = check.run(owner="acme", token="tok", repos=repos)
+    assert result["status"] == "error"
+    assert result["value"] == {"repos_checked": 0, "force_push_allowed": 0, "unknown": 1}
+
+
+def test_force_push_protected_branch_passes_when_a_ruleset_blocks_it():
+    # The rules are unreadable, but a ruleset still says force pushes are blocked: a real pass.
+    check = DefaultBranchNoForcePushCheck()
+    repos = [{"name": "api", "default_branch": "main"}]
+
+    def fake_get(url, token):
+        if url.endswith("/protection"):
+            response = httpx.Response(404, request=httpx.Request("GET", url))
+            raise httpx.HTTPStatusError("not found", request=response.request, response=response)
+        return {"name": "main", "protection": {"enabled": True}}
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("checks.github_checks._get", fake_get)
+        mp.setattr("checks.github_checks._get_all_pages", lambda base, path, token: [{"type": "non_fast_forward"}])
+        result = check.run(owner="acme", token="tok", repos=repos)
+    assert result["status"] == "pass"
+    assert result["value"] == {"repos_checked": 1, "force_push_allowed": 0, "unknown": 0}
+
+
 def test_force_push_rate_limited_branch_excluded_from_denominator():
     # A 403/429 can't be evaluated, so it's excluded from the denominator.
     check = DefaultBranchNoForcePushCheck()
