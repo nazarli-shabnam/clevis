@@ -276,7 +276,7 @@ def test_workflow_inputs_400_when_the_workflow_lookup_fails(automation_client):
     assert resp.status_code == 400
 
 
-def test_workflow_inputs_400_when_the_file_call_is_unreachable(automation_client):
+def test_workflow_inputs_503_when_the_file_call_is_unreachable(automation_client):
     with patch("src.routers.automation.GitHubClient") as mock_client:
         mock_client.return_value.request.side_effect = [
             {"id": 7, "path": ".github/workflows/ci.yml"},
@@ -286,7 +286,7 @@ def test_workflow_inputs_400_when_the_file_call_is_unreachable(automation_client
             "/me/repos/acme/demo/workflows/7/inputs?ref=main", headers=_TOKEN_HEADER
         )
 
-    assert resp.status_code == 400
+    assert resp.status_code == 503
 
 
 def test_workflow_inputs_without_a_token_returns_400(automation_client):
