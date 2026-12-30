@@ -52,8 +52,11 @@ export function CompareCard({
   // Collapsed until asked for: it repeats numbers the cards above already show.
   const [open, setOpen] = useState(false)
   const [mode, setMode] = useState<"periods" | "orgs">("periods")
-  const [other, setOther] = useState("")
+  const [picked, setPicked] = useState("")
   const candidates = memberships.map((m) => m.org_login).filter((l) => l.toLowerCase() !== login.toLowerCase())
+  // The comparison belongs to the account it was picked for: after switching to the compared org the old pick is
+  // the new login itself, which would show that org beside itself with every change at zero.
+  const other = candidates.includes(picked) ? picked : ""
 
   // No token is sent, like the Overview's own cockpit query: the API resolves the installation server-side.
   const otherQuery = useQuery({
@@ -104,7 +107,7 @@ export function CompareCard({
               Compare {login} with
               <select
                 value={other}
-                onChange={(e) => setOther(e.target.value)}
+                onChange={(e) => setPicked(e.target.value)}
                 className="text-xs card text-foreground px-2 py-1.5 focus:outline-none focus:ring-1 focus:ring-ring"
               >
                 <option value="">Choose an organization…</option>
