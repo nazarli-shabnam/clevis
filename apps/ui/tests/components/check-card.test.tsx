@@ -541,6 +541,23 @@ describe("CheckCard — fix this (#287)", () => {
     expect(onRemediated).toHaveBeenCalled();
   });
 
+  it("says the repository already complied instead of 'Applied' when nothing was written (#2356)", async () => {
+    remediateMock.mockResolvedValue({
+      check_id: remediable.id,
+      repo: "api",
+      remediated: false,
+      detail: "Secret scanning is already enabled.",
+    });
+    renderWithClient(<CheckCard check={remediable} owner="acme" token="ghp_x" />);
+
+    fireEvent.change(screen.getByLabelText("Repository to fix"), { target: { value: "api" } });
+    fireEvent.click(screen.getByRole("button", { name: /fix this/i }));
+    fireEvent.click(screen.getByRole("button", { name: /confirm — apply the fix/i }));
+
+    await waitFor(() => expect(screen.getByText("Secret scanning is already enabled.")).toBeInTheDocument());
+    expect(screen.queryByText(/Applied/)).not.toBeInTheDocument();
+  });
+
   it("lets the admin fix another repository after a fix succeeded", async () => {
     remediateMock.mockResolvedValue({ check_id: remediable.id, repo: "api", remediated: true });
     renderWithClient(<CheckCard check={remediable} owner="acme" token="ghp_x" />);

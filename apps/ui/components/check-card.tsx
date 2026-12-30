@@ -367,10 +367,18 @@ function FixThisButton({
 
   if (mutation.isSuccess) {
     // The card survives a rescan (same key), and a multi-repo check usually still fails after one fix, so
-    // offer the form again rather than leaving the card stuck on the success text.
+    // offer the form again rather than leaving the card stuck on the success text. A repo that already
+    // complied gets no write, and the card says so instead of "Applied" (#2356).
+    const alreadyCompliant = mutation.data?.remediated === false
     return (
       <div className="mt-2 flex items-center gap-3 text-xs">
-        <p className="text-accent">{onRemediated ? "Applied — re-scanning to confirm…" : "Applied — re-run the scan to confirm."}</p>
+        <p className="text-accent">
+          {alreadyCompliant
+            ? mutation.data?.detail || "Already compliant — nothing to change."
+            : onRemediated
+              ? "Applied — re-scanning to confirm…"
+              : "Applied — re-run the scan to confirm."}
+        </p>
         <button
           type="button"
           onClick={() => { mutation.reset(); setRepo(""); setArmed(false) }}

@@ -677,7 +677,7 @@ export const api = {
     // Needs a write-scoped token; a GitHub 403 comes back as a 400 with a permission hint.
     // Admin-gated when `owner` is a connected Clevis org.
     remediate: (owner: string, repo: string, checkId: string, token?: string) =>
-      post<{ check_id: string; repo: string; remediated: boolean }>(
+      post<{ check_id: string; repo: string; remediated: boolean; detail?: string }>(
         `/me/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/security/checks/${encodeURIComponent(checkId)}/remediate`,
         { token: token || undefined },
       ),
