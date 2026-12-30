@@ -62,6 +62,7 @@ describe("NotificationsPage", () => {
     renderPage();
 
     expect(await screen.findByText(/You are not a member of acme/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "More" })).not.toBeInTheDocument();
     expect(feedMock).not.toHaveBeenCalled();
   });
 
@@ -294,14 +295,30 @@ describe("NotificationsPage", () => {
   });
 
   it("shows a retryable error when the feed fails, not an empty state", async () => {
+    window.history.replaceState(null, "", "/notifications?org=acme&kind=score_drop");
     feedMock.mockRejectedValueOnce(new Error("feed down"));
     feedMock.mockResolvedValue(feed([item("a", "score_drop")]));
     renderPage();
 
     expect(await screen.findByText("feed down")).toBeInTheDocument();
     expect(screen.queryByText(/Nothing in the last/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Score drop", pressed: true })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "More" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("title a")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Score drop (1)" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "More" })).toBeInTheDocument();
+  });
+
+  it("keeps loaded filter counts when a background refresh fails", async () => {
+    feedMock.mockResolvedValueOnce(feed([item("a", "score_drop")])).mockRejectedValue(new Error("offline"));
+    renderPage();
+    await screen.findByText("title a");
+
+    fireEvent.click(screen.getByRole("button", { name: "Mark all read" }));
+    expect(await screen.findByText(/Couldn't refresh notifications/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Score drop (1)" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "More" })).toBeInTheDocument();
   });
 
   it("loads older notifications with the last item's time as the cursor, and stops on a short page", async () => {
@@ -410,6 +427,7 @@ describe("NotificationsPage", () => {
     renderPage();
 
     expect(await screen.findByText(/belong to an organization/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "More" })).not.toBeInTheDocument();
     expect(feedMock).not.toHaveBeenCalled();
   });
 

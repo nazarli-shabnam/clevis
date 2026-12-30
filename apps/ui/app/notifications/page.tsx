@@ -56,6 +56,7 @@ function NotificationsView() {
   }
   const primaryKinds = KIND_ORDER.filter((kind) => countByKind.has(kind) || pinnedKinds.includes(kind))
   const hasEmptyKinds = primaryKinds.length < KIND_ORDER.length
+  const hasLoadedFeed = query.dataUpdatedAt > 0
   // Unread loaded items per shown kind, for the "mark this kind read" buttons.
   const unreadByKind = KIND_ORDER.filter((k) => shown.has(k)).map((kind) => ({ kind, count: items.filter((n) => n.kind === kind && !n.read).length })).filter((k) => k.count > 0)
 
@@ -88,13 +89,13 @@ function NotificationsView() {
                 }`}
               >
                 {KIND_LABEL[kind]}
-                {!query.isLoading && ` (${countByKind.get(kind) ?? 0}${hasMore ? " loaded" : ""})`}
+                {hasLoadedFeed && ` (${countByKind.get(kind) ?? 0}${hasMore ? " loaded" : ""})`}
               </button>
             ))}
             {query.isLoading && (
               <span role="status" className="text-xs text-muted-foreground">Loading filters…</span>
             )}
-            {hasEmptyKinds && !query.isLoading && (
+            {hasEmptyKinds && hasLoadedFeed && (
               <Button size="sm" variant="ghost" aria-expanded={showEmptyKinds} onClick={() => setShowEmptyKinds((value) => !value)}>
                 {showEmptyKinds ? "Less" : "More"}
               </Button>
