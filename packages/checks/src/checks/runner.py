@@ -78,6 +78,10 @@ def run_all_checks(
 ) -> dict:
     """Run every check and return the per-check results.
 
+    ``repo_list_failed`` is True when the repository list could not be read: the checks that need it errored, and
+    any that passed say nothing about the repositories. ``repo_reads_failed`` is True when it was read but the
+    per-repository security checks could then read no repository (hygiene checks are not consulted).
+
     ``on_progress(done, total, label)`` is called on the calling thread once the repository list is fetched
     (``done`` 0) and after each check finishes (``label`` is that check's title). A callback that raises is
     ignored: reporting progress must never fail a scan.
@@ -149,6 +153,7 @@ def _run_checks(
             repos = [r for r in repos if not is_excluded(r["name"], exclude_repos)]
 
     results = []
+    unread: list[bool | None] = []  # one per check that asked GitHub about each repo
     report(0, "Repositories listed")
     for check in checks:
         if prefetch_failed and check.requires_repos:
@@ -161,7 +166,10 @@ def _run_checks(
                 output = {
                     "status": "error",
                     "value": f"Check failed: {check.metadata.check_id}",
+                    "unread": True,
                 }
+        if check.reads_each_repo and repos:
+            unread.append(output.get("unread", False))
         results.append({
             "id": check.metadata.check_id,
             "title": check.metadata.title,
@@ -173,4 +181,8 @@ def _run_checks(
             "value": output["value"],
         })
         report(len(results), check.metadata.title)
-    return {"checks": results, "repo_count": len(repos), "excluded_repos": excluded}
+    return {
+        "checks": results, "repo_count": len(repos), "excluded_repos": excluded, "repo_list_failed": prefetch_failed,
+        # At least one check was refused every read, and none of the others got one.
+        "repo_reads_failed": True in unread and False not in unread,
+    }

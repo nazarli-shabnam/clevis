@@ -8,12 +8,12 @@ import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import text
+from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 
-from src.core.db import ScanResult, SecurityAlert
-from src.repositories import scan_results_repo
-from src.services import dependabot_burndown
+from src.core.db import Org, ScanResult, SecurityAlert
+from src.repositories import scan_results_repo, waiver_repo, waiver_request_repo
+from src.services import dependabot_burndown, waivers
 from src.services.notifications import notifications_url
 from src.services.scan_service import classify_check_change, comparable_scans
 from src.services.sla_breach_sweep import breached_condition
@@ -46,6 +46,18 @@ class DigestContent:
     sla_breaches: list[str] = field(default_factory=list)
 
     comparison_label: str | None = "the previous scan"
+    fixed_count: int = 0
+    fixed_critical: int = 0
+    mttr_days: float = 0.0
+    fixes_through: datetime | None = None
+
+    # The score the org wants to stay at or above (None = none set).
+    target_score: int | None = None
+    # Waivers lapsing within the first expiry-warning window: how many, and the soonest few as display lines.
+    waivers_expiring_total: int = 0
+    waivers_expiring: list[str] = field(default_factory=list)
+    # Only a count: a recipient need not be an admin, and members may not see other people's requests.
+    waiver_requests_pending: int = 0
 
     @property
     def score_delta(self) -> int | None:
@@ -57,6 +69,18 @@ class DigestContent:
     def is_empty(self) -> bool:
         """No scan has ever run for this org -- nothing worth emailing."""
         return self.latest_score is None
+
+
+def _fixes_through(payload: str | None, fallback: datetime) -> datetime:
+    """Older audit rows have no generation cutoff. Keep their original delivery boundary."""
+    if payload:
+        try:
+            cutoff = datetime.fromisoformat(json.loads(payload)["fixes_through"])
+            if cutoff.tzinfo is not None:
+                return cutoff
+        except (KeyError, TypeError, ValueError):
+            pass
+    return fallback
 
 
 def build_digest(
@@ -140,6 +164,44 @@ def build_digest(
     ).one()
 
     now = datetime.now(timezone.utc)
+    # Once a recipient has received this period's digest, retries must not advance
+    # its cutoff. Otherwise fixes during delivery disappear for earlier recipients.
+    first = db.execute(
+        text(
+            "SELECT payload, created_at FROM audit_logs WHERE tenant_id = :t AND action = 'digest.recipient_sent' "
+            "AND (CAST(:sent AS timestamptz) IS NULL OR created_at > :sent) ORDER BY created_at, id LIMIT 1"
+        ),
+        {"t": tenant_id, "sent": last_sent},
+    ).first()
+    fixes_through = _fixes_through(first.payload, first.created_at) if first is not None else now
+    fixed_count = fixed_critical = 0
+    mttr_days = 0.0
+    if last_sent is not None:
+        previous_payload = db.execute(
+            text(
+                "SELECT payload FROM audit_logs WHERE tenant_id = :t AND action = 'digest.sent' "
+                "AND created_at = :sent ORDER BY id DESC LIMIT 1"
+            ),
+            {"t": tenant_id, "sent": last_sent},
+        ).scalar()
+        fixes_since = _fixes_through(previous_payload, last_sent)
+        # As in the burn-down, updated_at stands in for the fix time. Average individual
+        # lifetimes in SQL so a large backlog does not have to be loaded into the digest.
+        lifetime = func.extract("epoch", SecurityAlert.updated_at - SecurityAlert.created_at)
+        fixed_count, fixed_critical, mean_seconds = db.query(
+            func.count(),
+            func.count().filter(SecurityAlert.severity == "critical"),
+            func.avg(func.greatest(lifetime, 0)),
+        ).filter(
+            SecurityAlert.tenant_id == tenant_id,
+            SecurityAlert.kind.in_(dependabot_burndown.KINDS),
+            SecurityAlert.state == "fixed",
+            SecurityAlert.details["closed_by_sync"].as_boolean().isnot(True),
+            SecurityAlert.updated_at > fixes_since,
+            SecurityAlert.updated_at <= fixes_through,
+        ).one()
+        mttr_days = float(mean_seconds or 0) / 86400
+
     breach_filter = (
         SecurityAlert.tenant_id == tenant_id,
         SecurityAlert.state == "open",
@@ -151,7 +213,19 @@ def build_digest(
         .order_by(SecurityAlert.created_at, SecurityAlert.id).limit(_MAX_RISK_ITEMS).all()
     )
 
+    window = max(waivers.WARNING_DAYS)
+    expiring = waiver_repo.candidates_for_expiry_warning(db, tenant_id, now, window)
+    titles = {c["id"]: c["title"] for c in waivers.waivable_checks()} if expiring else {}
+
     return DigestContent(
+        target_score=db.query(Org.target_score).filter(Org.tenant_id == tenant_id).scalar(),
+        waivers_expiring_total=len(expiring),
+        waivers_expiring=[
+            f"{titles.get(w.check_id, w.check_id)} ({', '.join(w.repos) if w.repos else 'whole organization'}), "
+            f"owner {w.owner}, expires {w.expires_at.astimezone(timezone.utc):%Y-%m-%d}"
+            for w in expiring[:_MAX_RISK_ITEMS]
+        ],
+        waiver_requests_pending=waiver_request_repo.count_pending(db, tenant_id),
         org_login=org_login,
         period_label=period_label,
         latest_score=latest.score if latest else None,
@@ -164,6 +238,10 @@ def build_digest(
         recovered=recovered,
         push_events_7d=int(push_count or 0),
         push_events_7d_bots=int(bot_push_count or 0),
+        fixes_through=fixes_through,
+        fixed_count=fixed_count,
+        fixed_critical=fixed_critical,
+        mttr_days=mttr_days,
         sla_breach_total=breach_total,
         sla_breaches=[
             f"{r.repo} #{r.number} ({r.severity}, "
@@ -227,6 +305,10 @@ def render_text(content: DigestContent) -> str:
         lines.append(f"Security score: {content.latest_score}/100{trend}")
         if content.scanned_at is not None:
             lines.append(f"Last scanned: {content.scanned_at.astimezone(timezone.utc):%Y-%m-%d %H:%M UTC}")
+    if content.target_score is not None:
+        gap = 0 if content.latest_score is None else content.target_score - content.latest_score
+        status = "" if content.latest_score is None else f" ({gap} point{'s' if gap != 1 else ''} to go)" if gap > 0 else " (met)"
+        lines.append(f"Target: {content.target_score}{status}")
 
     lines.append("")
     if content.failing_checks:
@@ -240,6 +322,14 @@ def render_text(content: DigestContent) -> str:
         lines.extend(f"  - newly failing: {title}" for title in content.newly_failing)
         lines.extend(f"  - recovered: {title}" for title in content.recovered)
 
+    if content.fixed_count:
+        noun = "alert" if content.fixed_count == 1 else "alerts"
+        lines += [
+            "",
+            f"Fixed since the last digest: {content.fixed_count} {noun} ({content.fixed_critical} critical), "
+            f"mean time to remediate {content.mttr_days:.1f} days.",
+        ]
+
     if content.sla_breach_total:
         lines += ["", f"Security alerts past their SLA ({content.sla_breach_total}):"]
         lines.extend(f"  - {item}" for item in content.sla_breaches)
@@ -248,6 +338,16 @@ def render_text(content: DigestContent) -> str:
         sla_link = notifications_url(content.org_login, kind="sla_breach")
         if sla_link:
             lines.append(f"Review them: {sla_link}")
+
+    if content.waivers_expiring_total or content.waiver_requests_pending:
+        lines += ["", "Waivers:"]
+        if content.waivers_expiring_total:
+            lines.append(f"  Expiring within {max(waivers.WARNING_DAYS)} days ({content.waivers_expiring_total}):")
+            lines.extend(f"  - {item}" for item in content.waivers_expiring)
+            if content.waivers_expiring_total > len(content.waivers_expiring):
+                lines.append(f"  … and {content.waivers_expiring_total - len(content.waivers_expiring)} more")
+        if content.waiver_requests_pending:
+            lines.append(f"  Requests waiting for an admin: {content.waiver_requests_pending}")
 
     lines += [
         "",

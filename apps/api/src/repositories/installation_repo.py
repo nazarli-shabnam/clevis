@@ -4,7 +4,7 @@ from sqlalchemy import func, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from src.core.db import GitHubInstallation, set_session_tenant, tenant_write
+from src.core.db import ActivitySyncCursor, GitHubInstallation, ScanResult, set_session_tenant, tenant_write
 from src.repositories import audit_repo, tenant_repo
 from src.services.sweep_lock import INSTALLATION_REMOVED_MESSAGE
 
@@ -108,6 +108,40 @@ def upsert(
             return existing
         db.refresh(row)
         return row
+
+
+def rename_personal_account(db: Session, user_id: int, new_login: str, *, installation_id: int) -> None:
+    """Follow a renamed personal GitHub account: the user's installation row(s) for ``installation_id``, the backfill
+    cursor and the personal scan history, all of which are matched by login. The caller vouches that this
+    installation belongs to the account now called ``new_login``. Commits."""
+    tenant_id = tenant_repo.ensure_personal_tenant(db, user_id).id
+    with tenant_write(db, tenant_id):
+        _lock_tenant_installs(db, tenant_id)
+        mine = db.query(GitHubInstallation).filter(
+            GitHubInstallation.owner_user_id == user_id, GitHubInstallation.account_type == "User"
+        )
+        rows = mine.filter(GitHubInstallation.installation_id == installation_id).all()
+        stale = [row for row in rows if row.account_login != new_login]
+        if not stale:
+            return
+        old_logins = {row.account_login.lower() for row in stale}
+        # A row already under the new name (a re-sync made it) stays; otherwise one stale row becomes it.
+        current = mine.filter(GitHubInstallation.account_login == new_login).first()
+        if current is None:
+            current = stale.pop(0)
+            current.account_login, current.token_ref = new_login, f"tok_{new_login}"
+        elif current.installation_id is None:  # a sync without an id made it: keep what only the old row has
+            current.installation_id, current.auth_mode = installation_id, stale[0].auth_mode
+            current.granted_permissions = stale[0].granted_permissions
+        for row in stale:
+            db.delete(row)
+        db.query(ActivitySyncCursor).filter(
+            ActivitySyncCursor.tenant_id == tenant_id, func.lower(ActivitySyncCursor.account_login).in_(old_logins)
+        ).update({ActivitySyncCursor.account_login: new_login}, synchronize_session=False)
+        db.query(ScanResult).filter(
+            ScanResult.tenant_id == tenant_id, func.lower(ScanResult.owner).in_(old_logins)
+        ).update({ScanResult.owner: new_login}, synchronize_session=False)
+        db.commit()
 
 
 # Deliveries that arrived before the installation was synced (installation.created is a no-op) are adopted

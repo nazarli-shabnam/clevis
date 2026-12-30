@@ -146,20 +146,25 @@ def test_below_target_run_does_not_mix_scan_snapshots(db, world):
 
     # Simulate two scans becoming visible together just after the first read:
     # a backdated recovery and a new low. Only the next lookup should see them.
+    added = []
+
     def add_scans(connection, cursor, statement, parameters, context, executemany):
+        if added or "scan_results" not in statement:
+            return
+        added.append(True)
         connection.execute(ScanResult.__table__.insert(), [
             dict(owner="acme-ts", tenant_id=tenant_id, score=score, total_checks=1, failed_checks=1,
                  checks_json="[]", created_at=NOW - timedelta(hours=hours))
             for score, hours in [(90, 2), (55, 0)]
         ])
 
-    event.listen(conn, "after_cursor_execute", add_scans, once=True)
+    event.listen(conn, "after_cursor_execute", add_scans)
     try:
-        end, start = _below_target_run(db, "acme-ts", tenant_id, 85)
+        end, start, _ = _below_target_run(db, "acme-ts", tenant_id, 85)
     finally:
         event.remove(conn, "after_cursor_execute", add_scans)
     assert (end.id, start.id) == (latest, first)
-    end, start = _below_target_run(db, "acme-ts", tenant_id, 85)
+    end, start, _ = _below_target_run(db, "acme-ts", tenant_id, 85)
     assert (end.score, start.id) == (55, latest)
 
 
@@ -223,3 +228,102 @@ def test_one_standing_item_while_the_score_stays_under_and_a_fresh_one_after_a_r
     org.target_score = 50
     db.commit()
     assert member.post(f"/orgs/acme-ts/notifications/below_target:{dip}/dismiss").status_code == 404
+
+
+def _historical_target(db, org, target, age_hours=4):
+    # The fixture shares a transaction timestamp across requests and the audit log is append-only.
+    db.add(AuditLog(
+        tenant_id=org.tenant_id, actor="admin@ts.com", action="target_score.updated", target=org.github_login,
+        payload=json.dumps({"target": target, "previous": org.target_score}), created_at=NOW - timedelta(hours=age_hours),
+    ))
+    org.target_score = target
+    db.commit()
+
+
+@pytest.mark.parametrize("previous", [None, 40, 70])
+def test_target_change_after_mark_read_alerts_once_for_an_existing_low_score(db, world, previous):
+    org = world["org"]
+    first = _scan(db, org, 50, age_hours=240)
+    _scan(db, org, 50, age_hours=24)
+    if previous is not None:
+        _historical_target(db, org, previous)
+
+    member = _client(db, world["users"]["member"])
+    # Only the raise (or first set) should be newer than this read.
+    marker = (NOW - timedelta(hours=2)).isoformat()
+    assert member.post("/orgs/acme-ts/notifications/read", json={"up_to": marker}).status_code == 204
+    if previous == 70:
+        assert _below(member)[0]["read"] is True
+    admin = _client(db, world["users"]["admin"])
+    assert admin.put("/orgs/acme-ts/target-score", json={"target": 90}).status_code == 200
+
+    member = _client(db, world["users"]["member"])
+    feed = member.get("/orgs/acme-ts/notifications").json()
+    (item,) = [i for i in feed["items"] if i["kind"] == "below_target"]
+    assert item["id"] == f"below_target:{first}"
+    assert item["read"] is False
+    assert feed["unread_count"] == 1
+
+    assert member.post("/orgs/acme-ts/notifications/read").status_code == 204
+    _scan(db, org, 55, age_hours=0)
+    (again,) = _below(member)
+    assert again["id"] == item["id"] and again["at"] == item["at"]
+    assert again["read"] is True
+
+
+@pytest.mark.parametrize("first_score", [50, 80])
+def test_lowering_target_keeps_an_existing_low_score_dismissed(db, world, first_score):
+    from src.core.db import NotificationDismissal
+
+    org = world["org"]
+    org.target_score = 90
+    db.commit()
+    first = _scan(db, org, first_score, age_hours=24)
+    _scan(db, org, 50, age_hours=12)
+    member = _client(db, world["users"]["member"])
+    (before,) = _below(member)
+    assert member.post(f"/orgs/acme-ts/notifications/below_target:{first}/dismiss").status_code == 204
+    # Place the dismissal between the scan and the fixture's shared transaction timestamp.
+    db.query(NotificationDismissal).one().dismissed_at = NOW - timedelta(hours=2)
+    db.commit()
+
+    admin = _client(db, world["users"]["admin"])
+    assert admin.put("/orgs/acme-ts/target-score", json={"target": 80}).status_code == 200
+    member = _client(db, world["users"]["member"])
+    (after,) = _below(member)
+    assert after["read"] is True
+    assert (after["id"], after["at"]) == (before["id"], before["at"])
+    assert member.post(f"/orgs/acme-ts/notifications/below_target:{first}/dismiss").status_code == 204
+
+
+def test_reaching_a_lowered_target_ends_the_dismissed_stretch(db, world):
+    org = world["org"]
+    org.target_score = 90
+    db.commit()
+    first = _scan(db, org, 75, age_hours=24)
+    member = _client(db, world["users"]["member"])
+    assert member.post(f"/orgs/acme-ts/notifications/below_target:{first}/dismiss").status_code == 204
+    _historical_target(db, org, 75)
+    assert _below(member) == []
+    dip = _scan(db, org, 50, age_hours=1)
+    (item,) = _below(member)
+    assert item["id"] == f"below_target:{dip}"
+    assert item["read"] is False
+
+
+def test_successive_reductions_preserve_the_original_warning_until_recovery(db, world):
+    org = world["org"]
+    first = _scan(db, org, 85, age_hours=24)
+    _historical_target(db, org, 90, age_hours=20)
+    _scan(db, org, 75, age_hours=16)
+    _historical_target(db, org, 80, age_hours=12)
+    _scan(db, org, 65, age_hours=8)
+    _historical_target(db, org, 70, age_hours=4)
+    member = _client(db, world["users"]["member"])
+    (item,) = _below(member)
+    assert item["id"] == f"below_target:{first}"
+    assert datetime.fromisoformat(item["at"]) == NOW - timedelta(hours=20)
+
+    _scan(db, org, 72, age_hours=2)
+    dip = _scan(db, org, 60, age_hours=1)
+    assert _below(member)[0]["id"] == f"below_target:{dip}"

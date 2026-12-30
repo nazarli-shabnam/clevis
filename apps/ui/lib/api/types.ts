@@ -134,6 +134,8 @@ export interface HygieneScoringSettings {
 
 /** An active accepted-risk exception that kept a failing check out of the score for this scan. */
 export interface CheckWaivedStamp {
+  /** Scan-time policy for informational checks. Absent on older scans. */
+  scored_before_waiver?: boolean
   waiver_ids: number[]
   until: string
   reason: string

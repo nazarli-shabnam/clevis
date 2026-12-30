@@ -3,7 +3,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import text
 
-from src.repositories import org_repo, scan_results_repo
+from src.repositories import org_repo, scan_results_repo, waiver_repo, waiver_request_repo
 from src.services import digest_service
 from src.services.notifications import notifications_url
 
@@ -209,6 +209,74 @@ def test_notifications_url_filters_by_kind_and_scopes_the_org():
         assert notifications_url("acme") == ""
 
 
+def test_retry_keeps_the_first_legacy_recipient_cutoff_after_an_upgrade(db):
+    from src.core.db import AuditLog, SecurityAlert
+
+    org = org_repo.get_or_create(db, github_login="digest-upgrade")
+    tenant = org.tenant_id
+    _set_tenant(db, tenant)
+    delivered = datetime.now(timezone.utc) - timedelta(hours=2)
+    db.add(AuditLog(
+        tenant_id=tenant, actor="system:digest", action="digest.recipient_sent", target=org.github_login,
+        created_at=delivered, payload='{"to":"first@example.org"}',
+    ))
+    # A fix at the first send belongs to this period. One during the retry delay belongs to the next.
+    for number, offset in enumerate((0, 1), start=1):
+        db.add(SecurityAlert(
+            tenant_id=tenant, repo="digest-upgrade/api", kind="dependabot", number=number,
+            state="fixed", severity="high", created_at=delivered - timedelta(days=1),
+            updated_at=delivered + timedelta(hours=offset),
+        ))
+    db.flush()
+    retry = digest_service.build_digest(
+        db, tenant_id=tenant, org_login=org.github_login, period_label="weekly",
+        last_sent=delivered - timedelta(days=7),
+    )
+    assert retry.fixed_count == 1
+    assert retry.fixes_through == delivered
+
+
+def test_digest_counts_only_confirmed_fixes_since_last_delivery(db):
+    from src.core.db import SecurityAlert
+
+    org = org_repo.get_or_create(db, github_login="digest-fixes")
+    tenant = org.tenant_id
+    _set_tenant(db, tenant)
+    scan_results_repo.insert(db, owner="digest-fixes", score=80, total_checks=1, failed_checks=0, checks=[], tenant_id=tenant)
+    sent = datetime.now(timezone.utc) - timedelta(days=10)
+
+    def alert(number, *, days=1, hours=24, severity="high", kind="dependabot", state="fixed", details=None):
+        updated = sent + timedelta(days=days)
+        db.add(SecurityAlert(
+            tenant_id=tenant, repo="digest-fixes/api", number=number, kind=kind, severity=severity,
+            state=state, details=details or {}, created_at=updated - timedelta(hours=hours), updated_at=updated,
+        ))
+
+    def render(last_sent):
+        return digest_service.render_text(digest_service.build_digest(
+            db, tenant_id=tenant, org_login="digest-fixes", period_label="weekly", last_sent=last_sent, interval_days=7,
+        ))
+
+    alert(1, days=0)  # Already covered by the previous digest.
+    alert(2, state="dismissed")
+    alert(3, details={"closed_by_sync": True})
+    alert(4, state="open")
+    alert(5, days=11)  # Future timestamp.
+    db.flush()
+    assert "Fixed since" not in render(sent)
+
+    alert(6, severity="critical", hours=60)
+    db.flush()
+    assert "Fixed since" not in render(None)
+    assert "Fixed since the last digest: 1 alert (1 critical), mean time to remediate 2.5 days" in render(sent)
+
+    alert(7, kind="code_scanning", hours=24)
+    alert(8, days=9, hours=12)
+    db.flush()
+    # Average the three lifetimes, not the two severity averages.
+    assert "Fixed since the last digest: 3 alerts (1 critical), mean time to remediate 1.3 days" in render(sent)
+
+
 def test_the_digest_links_its_sla_section_to_the_filtered_notifications(db):
     from unittest.mock import patch as _patch
 
@@ -330,6 +398,46 @@ def test_digest_uses_oldest_comparable_scan_in_period_when_previous_baseline_is_
     assert content.previous_score == 90
     assert content.newly_failing == ["MFA"]
     assert f"down 30 since {(sent + timedelta(days=2)):%Y-%m-%d}" in digest_service.render_text(content)
+
+
+def test_digest_reports_the_target_and_waivers_only_when_there_is_something(db):
+    org = org_repo.get_or_create(db, github_login="digest-waivers")
+    scan_results_repo.insert(db, owner="digest-waivers", score=70, total_checks=3, failed_checks=2, checks=CHECKS, tenant_id=org.tenant_id)
+    _set_tenant(db, org.tenant_id)
+
+    def build():
+        return digest_service.render_text(
+            digest_service.build_digest(db, tenant_id=org.tenant_id, org_login="digest-waivers", period_label="weekly")
+        )
+
+    body = build()
+    assert "Target:" not in body and "Waivers:" not in body
+
+    org.target_score = 85
+    now = datetime.now(timezone.utc)
+    for check_id, days in (("organization_members_mfa_required", 3), ("repository_secret_scanning_enabled", 30)):
+        waiver_repo.create(
+            db, tenant_id=org.tenant_id, check_id=check_id, repos=None, reason="r", owner="sec-team",
+            expires_at=now + timedelta(days=days), created_by="a@e.com", expiry_warning_stage=0,
+        )
+    waiver_request_repo.create(
+        db, tenant_id=org.tenant_id, check_id="repository_secret_scanning_enabled", repos=None, reason="secret reason",
+        requested_expires_at=now + timedelta(days=10), requested_by="dev@e.com", requested_by_user_id=None,
+    )
+    db.commit()
+    _set_tenant(db, org.tenant_id)
+
+    body = build()
+    assert "Target: 85 (15 points to go)" in body
+    assert "Expiring within 7 days (1):" in body
+    assert "owner sec-team, expires" in body
+    assert "Requests waiting for an admin: 1" in body
+    assert "dev@e.com" not in body and "secret reason" not in body
+
+    org.target_score = 70
+    db.commit()
+    _set_tenant(db, org.tenant_id)
+    assert "Target: 70 (met)" in build()
 
 
 def test_digest_uses_utc_for_both_scan_dates_in_a_non_utc_session(db):

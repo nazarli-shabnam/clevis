@@ -59,6 +59,23 @@ describe("ScopeDeepLink (#1520)", () => {
     await new Promise((r) => setTimeout(r, 20))
     expect(setScopeMock).not.toHaveBeenCalled()
   })
+
+  it("rewrites a kept ?org= once the scope changes, so a copied link names the org on screen (#2202)", () => {
+    window.history.replaceState(null, "", "/security/burndown?org=alpha&kind=all")
+    const qc = new QueryClient()
+    const ui = () => (
+      <QueryClientProvider client={qc}>
+        <ScopeDeepLink />
+      </QueryClientProvider>
+    )
+    const view = render(ui())
+    scope = { kind: "org", login: "Beta" }
+    view.rerender(ui())
+    expect(window.location.search).toBe("?org=Beta&kind=all")
+    scope = { kind: "personal", login: "octocat" }
+    view.rerender(ui())
+    expect(window.location.search).toBe("?kind=all")
+  })
 })
 
 describe("OrgScopePrompt (#1520)", () => {

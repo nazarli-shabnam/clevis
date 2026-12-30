@@ -14,6 +14,7 @@ from src.core.rate_limit import check_account_rate_limit
 from src.core.rbac import OrgContext, require_org_role
 from src.repositories import audit_repo
 from src.services import evidence_bundle
+from src.services.analytics_service import org_scores_hygiene, org_scoring_exclusions
 
 router = APIRouter()
 
@@ -48,6 +49,11 @@ def export_evidence(
         generated_by=user.email,
         since=since_dt,
         until=until_dt,
+        scoring_policy={
+            "excluded_repos": org_scoring_exclusions(ctx.org),
+            "score_hygiene_checks": org_scores_hygiene(ctx.org),
+            "target_score": ctx.org.target_score,
+        },
     )
     audit_repo.write(
         db,
