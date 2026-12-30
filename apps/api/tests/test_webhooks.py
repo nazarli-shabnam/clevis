@@ -800,6 +800,23 @@ def test_repository_renamed_rewrites_waivers_and_automation_opt_ins(db, webhook_
     assert [r.repo for r in db.query(AutomationRepoSetting)] == ["acme/service"]
 
 
+def test_a_rename_whose_github_time_is_unparseable_still_applies(db, webhook_client):
+    from src.core.db import AutomationRepoSetting
+
+    org, _ = _tenant_with_repo_rows(db)
+
+    # An unparseable updated_at gives the move no event time; it is applied by name, without a time-ordered walk.
+    resp = _post(
+        webhook_client, "repository",
+        _repo_event("renamed", name="service", old_name="api", repo_id=13, updated_at="not-a-date"),
+    )
+
+    assert resp.status_code == 200
+    db.expire_all()
+    db.execute(text(f"SET LOCAL app.tenant_id = {int(org.tenant_id)}"))
+    assert [r.repo for r in db.query(AutomationRepoSetting)] == ["acme/service"]
+
+
 def _alert_filters(db, tenant_id):
     """A destination filtered on the repo and two users' snoozes of it; one has already snoozed the new name."""
     from datetime import datetime, timedelta, timezone

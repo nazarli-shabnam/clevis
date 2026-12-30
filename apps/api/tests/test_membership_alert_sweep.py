@@ -9,8 +9,18 @@ from sqlalchemy import event
 
 from src.core.db import AuditLog, User
 from src.repositories import notification_repo, org_repo
-from src.services import notifications
+from src.services import membership_alert_sweep, notifications
 from src.services.membership_alert_sweep import CURSOR_ACTION, run_membership_alert_sweep, run_repository_alert_sweep
+
+
+def test_event_at_ignores_an_unusable_saved_time():
+    event_at = membership_alert_sweep._event_at
+
+    assert event_at(None) is None
+    assert event_at("not json") is None
+    assert event_at('{"event_at": 5}') is None
+    assert event_at('{"event_at": "yesterday"}') is None
+    assert event_at('{"event_at": "2026-12-30T10:00:00Z"}') == datetime(2026, 12, 30, 10, tzinfo=timezone.utc)
 
 OLD = datetime.now(timezone.utc) - timedelta(minutes=10)
 
