@@ -94,6 +94,7 @@ import type {
   RunsResponse,
   SavedTokenMeta,
   ScanExportResponse,
+  OrgSecretAlertsResponse,
   SecretScanningResponse,
   RepoSecurityRow,
   SecurityMatrixResponse,
@@ -663,6 +664,11 @@ export const api = {
       get<SecretScanningResponse>(
         `/me/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/secret-scanning`,
         githubTokenHeader(token),
+      ),
+    // Org admin only, like the alerts themselves on GitHub: a member gets a 403. Oldest first, metadata only.
+    orgSecretAlerts: (orgLogin: string, limit = 50, offset = 0) =>
+      get<OrgSecretAlertsResponse>(
+        `/orgs/${encodeURIComponent(orgLogin)}/security/secret-alerts?limit=${limit}&offset=${offset}`,
       ),
     // Org-admin only; needs `Administration: write`. dry_run (the default server-side) previews what
     // each repo would get and writes nothing; a 400 with a docs pointer means the App lacks the permission.
