@@ -1,3 +1,4 @@
+import logging
 from datetime import datetime, timezone
 
 from sqlalchemy import func, text
@@ -5,8 +6,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from src.core.db import ActivitySyncCursor, GitHubInstallation, ScanResult, set_session_tenant, tenant_write
+from src.core.redis_client import get_redis_client
 from src.repositories import audit_repo, tenant_repo
+from src.services import webhook_requeue_sweep
 from src.services.sweep_lock import INSTALLATION_REMOVED_MESSAGE
+
+logger = logging.getLogger(__name__)
 
 # pg_advisory_xact_lock(namespace, tenant_id): serializes installation writes for a tenant
 # with the uninstall purge, so a new installation can't commit between the purge's
@@ -151,8 +156,9 @@ ORPHAN_DELIVERY_ADOPT_DAYS = 7
 
 def adopt_orphan_deliveries(db: Session, installation_id: int, tenant_id: int) -> int:
     """Give still-queued ``webhook_deliveries`` that arrived for this installation before it was linked
-    to a tenant that tenant. They stay ``queued``, so the requeue sweep (which needs a tenant_id) puts
-    them on the stream and the consumer normalizes them like any other delivery.
+    to a tenant that tenant, and put them on the stream so the consumer normalizes them like any other
+    delivery. The requeue sweep can't be left to do that: it ignores ``queued`` rows older than its own
+    age limit, which is shorter than ORPHAN_DELIVERY_ADOPT_DAYS.
 
     Takes the tenant lock first so it serializes with an uninstall that has deleted the row but not yet
     committed (the EXISTS below alone would still see the row and adopt)."""
@@ -165,12 +171,38 @@ def adopt_orphan_deliveries(db: Session, installation_id: int, tenant_id: int) -
             # An uninstall can commit between upsert() and this statement; adopting then would bind
             # deliveries to a tenant whose installation is already gone (and whose data was purged).
             "AND EXISTS (SELECT 1 FROM github_installations "
-            "WHERE installation_id = :installation_id AND tenant_id = :tenant_id)"
+            "WHERE installation_id = :installation_id AND tenant_id = :tenant_id) "
+            "RETURNING id, event_type"
         ),
         {"tenant_id": tenant_id, "installation_id": installation_id, "days": ORPHAN_DELIVERY_ADOPT_DAYS},
-    ).rowcount
+    ).fetchall()
+    # Commit first: the consumer acks and forgets an entry whose row has no tenant_id yet.
     db.commit()
-    return adopted
+    _enqueue_adopted(db, tenant_id, sorted((row.id, row.event_type) for row in adopted))
+    return len(adopted)
+
+
+def _enqueue_adopted(db: Session, tenant_id: int, deliveries: list[tuple[int, str]]) -> None:
+    """Best effort: connecting the installation must not fail because Redis is down."""
+    pending = [d for d in deliveries if d[1] not in webhook_requeue_sweep.NOT_YET_NORMALIZED_EVENT_TYPES]
+    for position, (row_id, event_type) in enumerate(pending):
+        try:
+            webhook_requeue_sweep.enqueue_delivery(get_redis_client(), row_id, event_type, tenant_id)
+        except Exception:
+            unsent = [d[0] for d in pending[position:]]
+            logger.exception("could not enqueue %d adopted webhook deliveries of tenant %d", len(unsent), tenant_id)
+            # The requeue sweep retries the recent ones. It would never look at the older ones, so hand
+            # those back: the next sync of the installation adopts them again.
+            db.execute(
+                text(
+                    "UPDATE webhook_deliveries SET tenant_id = NULL WHERE id = ANY(:ids) "
+                    "AND tenant_id = :tenant_id AND status = 'queued' "
+                    "AND received_at < now() - make_interval(hours => :hours)"
+                ),
+                {"ids": unsent, "tenant_id": tenant_id, "hours": webhook_requeue_sweep.MAX_AGE_HOURS},
+            )
+            db.commit()
+            return
 
 
 def create(

@@ -24,7 +24,7 @@ _STREAM_KEY = "webhook_events"
 _STREAM_MAXLEN = 50_000
 # A row this old is treated as permanently lost rather than retried forever -- an outage
 # lasting longer than this needs an operator, not an indefinite silent background retry.
-_MAX_AGE_HOURS = 24
+MAX_AGE_HOURS = 24
 # A row still 'queued' this long after receipt is well past any normal XREADGROUP pickup
 # latency -- either its stream entry was trimmed by _WEBHOOK_STREAM_MAXLEN before the
 # consumer group read it, or the original XADD's success was never actually durable. We
@@ -45,7 +45,7 @@ _MAX_AGE_HOURS = 24
 # failed attempts) is marked 'dropped' there, so it leaves this query for good instead of
 # being re-queued each tick and crowding out genuinely stuck rows within the batch limit.
 _STUCK_QUEUED_MINUTES = 30
-_NOT_YET_NORMALIZED_EVENT_TYPES = ("membership", "team")
+NOT_YET_NORMALIZED_EVENT_TYPES = ("membership", "team")
 # Cap per tick so a large backlog can't block the loop indefinitely; the next tick picks
 # up whatever's left.
 _BATCH_LIMIT = 200
@@ -66,7 +66,7 @@ def enqueue_delivery(client, row_id: int, event_type: str, tenant_id: int | None
 
 
 def run_webhook_requeue_sweep(db: Session) -> None:
-    cutoff = datetime.now(timezone.utc) - timedelta(hours=_MAX_AGE_HOURS)
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=MAX_AGE_HOURS)
     stuck_queued_cutoff = datetime.now(timezone.utc) - timedelta(minutes=_STUCK_QUEUED_MINUTES)
     # FOR UPDATE SKIP LOCKED so concurrent API replicas each claim a disjoint set of rows
     # instead of racing to re-XADD the same one. Held for the whole batch (single commit
@@ -75,7 +75,7 @@ def run_webhook_requeue_sweep(db: Session) -> None:
     # queue_failed rows first: a stuck 'queued' row stays 'queued' after its re-XADD, so it matches again on
     # every tick, and with plain id order a few hundred of them would fill every batch and starve the
     # queue_failed rows (which never reached the stream at all). Stuck 'queued' rows are also only retried
-    # within _MAX_AGE_HOURS of receipt, so one the consumer never settles is not re-added forever; it keeps
+    # within MAX_AGE_HOURS of receipt, so one the consumer never settles is not re-added forever; it keeps
     # its status (it may still be in the stream) for the retention sweep.
     rows = db.execute(
         text(
@@ -91,7 +91,7 @@ def run_webhook_requeue_sweep(db: Session) -> None:
             "limit": _BATCH_LIMIT,
             "stuck_queued_cutoff": stuck_queued_cutoff,
             "max_age_cutoff": cutoff,
-            "not_yet_normalized": list(_NOT_YET_NORMALIZED_EVENT_TYPES),
+            "not_yet_normalized": list(NOT_YET_NORMALIZED_EVENT_TYPES),
         },
     ).fetchall()
     if not rows:
@@ -106,7 +106,7 @@ def run_webhook_requeue_sweep(db: Session) -> None:
         logger.error(
             "webhook requeue sweep abandoning %d row(s) older than %dh -- never made it onto "
             "the queue and won't be retried again: ids=%s",
-            len(stale_ids), _MAX_AGE_HOURS, stale_ids,
+            len(stale_ids), MAX_AGE_HOURS, stale_ids,
         )
         db.execute(
             text("UPDATE webhook_deliveries SET status = 'queue_abandoned' WHERE id = ANY(:ids)"),
