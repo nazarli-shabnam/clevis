@@ -306,7 +306,7 @@ class _FakeClient:
         self._prs = prs
         self.writes = []
 
-    def request_paginated(self, path, params=None):
+    def request_paginated(self, path, params=None, *, stop_when=None):
         if path.endswith("/pulls"):
             return self._prs
         return []
@@ -314,6 +314,27 @@ class _FakeClient:
     def request(self, method, path, params=None, json=None):
         self.writes.append((method, path, json))
         return {"id": 1}
+
+
+@pytest.mark.parametrize(
+    ("updated_at", "activity"),
+    [
+        ("2026-01-27T00:00:00Z", " and was last updated 4 days ago"),
+        ("2026-01-30T00:00:00Z", " and was last updated 1 day ago"),
+        (None, ""),
+        ("invalid", ""),
+    ],
+)
+def test_nudge_reports_last_activity_separately_from_pr_age(updated_at, activity):
+    now = datetime(2026, 1, 31, tzinfo=timezone.utc)
+    pr = {"number": 1, "created_at": (now - timedelta(days=90)).isoformat(), "updated_at": updated_at}
+    client = _FakeClient([pr])
+
+    pr_nudge.run_nudge_sweep(client, "o", "r", stale_days=1, mode="comment", now=now)
+
+    body = client.writes[0][2]["body"]
+    assert f"open for 90 days{activity}." in body
+    assert body.endswith("<!-- clevis:pr-nudge -->")
 
 
 def test_run_nudge_sweep_rejects_an_unknown_mode():

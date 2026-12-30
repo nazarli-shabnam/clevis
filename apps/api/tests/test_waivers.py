@@ -725,12 +725,13 @@ def test_replacement_waiver_warns_of_its_own_expiry_without_a_rescan(db, world):
 
 
 @pytest.mark.parametrize("enabled", [True, False])
-def test_expiry_uses_org_policy_when_every_hygiene_check_is_waived(db, world, enabled):
+def test_expiry_uses_org_policy_when_legacy_scan_has_no_hygiene_policy(db, world, enabled):
     org = world["org"]
     org.score_hygiene_checks = enabled
     db.commit()
     _waiver(db, org, BP, days=3)
     scan = _result({"id": BP, "status": "fail", "informational": True}, {"id": MFA, "status": "pass"})
+    del scan["checks"][0]["scored"]  # Older scans did not record the policy before applying a waiver.
     scan_service.persist_scan(db, scan, tenant_id=org.tenant_id)
     assert scan["score"] == 100
 
@@ -828,6 +829,60 @@ def test_different_checks_expiring_together_use_one_rescored_total(db, world):
     assert {w["waiver_id"] for w in data["waivers"]} == {first.id, second.id}
     assert sum(w["score_drop"] for w in data["waivers"]) == 67
     assert "67 points" in message
+
+
+@pytest.mark.parametrize("edit", ["narrow", "move"])
+def test_edited_waiver_loses_coverage_before_its_expiry(db, world, edit):
+    org = world["org"]
+    waiver = _waiver(db, org, BP, days=3)
+    scan = _result({"id": BP, "status": "fail", "value": {"repos": ["a", "b"]}}, {"id": MFA, "status": "pass"})
+    scan_service.persist_scan(db, scan, tenant_id=org.tenant_id)
+    assert scan["score"] == 100
+    if edit == "narrow":
+        waiver.repos = ["a"]
+    else:
+        waiver.check_id = SECRETS
+    db.commit()
+
+    current = waiver_service.refresh_lapsed(db, org.tenant_id, scan, score_hygiene=False)
+    expired = waiver_service.refresh_lapsed(db, org.tenant_id, scan, score_hygiene=False, now=waiver.expires_at)
+    assert current["score"] == expired["score"] == 50
+    admin = _client(db, world["users"]["admin"], notifications_router)
+    [item] = [i for i in admin.get("/orgs/acme-w/notifications").json()["items"] if i["kind"] == "waiver_expiring"]
+    assert "score -" not in item["title"]
+    with patch("src.services.waiver_expiry_sweep.notifications.notify_waiver_expiring") as notify:
+        run_waiver_expiry_sweep(db)
+    [alert] = notify.call_args.args[3]
+    assert alert["score_drop"] == 0
+
+
+@pytest.mark.parametrize("scored_at_scan", [False, True])
+def test_expiry_warning_matches_published_score_after_policy_change(db, world, scored_at_scan):
+    org = world["org"]
+    org.score_hygiene_checks = scored_at_scan
+    identity = "organization_members_2fa_enabled"
+    waiver = _waiver(db, org, identity, days=3)
+    scan = _result(
+        {"id": identity, "status": "fail", "informational": True, "scored": scored_at_scan},
+        {"id": MFA, "status": "pass"},
+    )
+    scan_service.persist_scan(db, scan, tenant_id=org.tenant_id)
+    assert scan["score"] == 100
+
+    org.score_hygiene_checks = not scored_at_scan
+    db.commit()
+    admin = _client(db, world["users"]["admin"], notifications_router)
+    feed = admin.get("/orgs/acme-w/notifications").json()
+    [item] = [i for i in feed["items"] if i["kind"] == "waiver_expiring"]
+    with patch("src.services.waiver_expiry_sweep.notifications.notify_waiver_expiring") as notify:
+        run_waiver_expiry_sweep(db)
+    [alert] = notify.call_args.args[3]
+    at_expiry = waiver_service.refresh_lapsed(
+        db, org.tenant_id, scan, score_hygiene=org.score_hygiene_checks, now=waiver.expires_at
+    )
+    drop = scan["score"] - at_expiry["score"]
+    assert drop == (50 if scored_at_scan else 0)
+    assert (alert["score_drop"], "score -50" in item["title"]) == (drop, bool(drop))
 
 
 def test_a_revoked_waiver_stops_applying_and_frees_its_cap_slot(db, world):

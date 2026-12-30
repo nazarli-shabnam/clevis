@@ -648,7 +648,10 @@ def _process_entry(
             cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
             if not _delivery_is_live(cur, delivery_row_id):
                 return _skip_dropped(pg_conn, redis_client, entry_id, delivery_row_id)
-            security_alerts_store.upsert_security_alert(cur, tenant_id=tenant_id, **alert_normalized)
+            # GitHub sends state null for a code scanning alert found outside the default branch (a pull
+            # request, say). It isn't an alert on the repo, so nothing is stored or changed (#2142).
+            if alert_normalized["state"] is not None:
+                security_alerts_store.upsert_security_alert(cur, tenant_id=tenant_id, **alert_normalized)
             cur.execute("UPDATE webhook_deliveries SET status = 'processed' WHERE id = %s", (delivery_row_id,))
         pg_conn.commit()
         redis_client.xack(_STREAM_KEY, _GROUP_NAME, entry_id)

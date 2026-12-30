@@ -10,8 +10,9 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from src.core.db import User, set_session_user
+from src.core.db import User, set_session_user, session_user_id
 from src.core.rbac import set_tenant_session_context
+from src.routers import admin_users
 from src.repositories import org_membership_repo, org_repo, tenant_repo
 from src.services import account_deletion
 
@@ -70,3 +71,13 @@ def test_the_only_admin_is_still_blocked(two_admin_org):
     assert account_deletion.blockers(session, a) == [
         "You are the only admin of rls-del-org; make someone else an admin first"
     ]
+
+
+def test_the_workspace_user_list_reads_other_accounts_memberships_under_rls(two_admin_org):
+    session, a, b, org, _tenant = two_admin_org
+    _as_require_auth(session, a)
+
+    orgs = admin_users._orgs_by_user(session, [b.id], a.id)
+
+    assert [(o.org, o.role) for o in orgs[b.id]] == [("rls-del-org", "admin")]
+    assert session_user_id(session) == a.id

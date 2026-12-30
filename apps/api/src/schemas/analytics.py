@@ -91,7 +91,7 @@ class ScoringExclusions(BaseModel):
     """Repository names or ``*``/``?`` globs left out of an org's scans. Stored lower-case, de-duplicated, in the
     order given (GitHub repository names are case-insensitive)."""
 
-    patterns: list[str] = Field(default_factory=list, max_length=50)
+    patterns: list[str] = Field(max_length=50)
 
     @field_validator("patterns")
     @classmethod
