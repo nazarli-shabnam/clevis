@@ -75,6 +75,13 @@ test("decide: the maintainer's design issue needs approval, someone else's is ta
   assert.equal(d(["other"]), "taken");
 });
 
+test("decide: an index issue is never assigned", () => {
+  const d = (over) => claim.decide("claim", { ...base, ...over }).reason;
+  assert.equal(d({ tracker: true }), "tracker");
+  // Even with an empty queue and an admin's approval, nobody is assigned the index.
+  assert.equal(d({ tracker: true, exempt: true, approval: true, maintainer: "o" }), "tracker");
+});
+
 test("decide: release only by the assignee", () => {
   assert.equal(claim.decide("release", { ...base, assignees: ["new"] }).reason, "released");
   assert.equal(claim.decide("release", { ...base, assignees: ["other"] }).reason, "none");
@@ -170,6 +177,23 @@ test("onComment assigns, reacts and replies without a key", async () => {
   assert.deepEqual(f.names(), ["assign", "comment", "react"]);
   assert.match(f.calls[1][1].body, /<!-- claim:new -->/);
   assert.match(f.calls[1][1].body, /10 days, or comment \/drop to release it\. Good luck! \u{1F680}\n\n<!--/u);
+});
+
+test("onComment on a tracker issue assigns nobody and points at the listed issues", async () => {
+  const f = fake({ labels: [{ name: "tracker" }] });
+  await claim.onComment({ ...f, apiKey: "" });
+  assert.deepEqual(f.names(), ["comment"]);
+  assert.match(f.calls[0][1].body, /Pick one of the listed issues and comment there/);
+  assert.match(f.calls[0][1].body, /<!-- claim-reply:new:tracker -->/);
+});
+
+test("the tracker refusal is said once per person", async () => {
+  const f = fake({
+    labels: [{ name: "tracker" }],
+    comments: [{ user: { login: "github-actions[bot]" }, body: "<!-- claim-reply:new:tracker -->" }],
+  });
+  await claim.onComment({ ...f, apiKey: "" });
+  assert.deepEqual(f.names(), []);
 });
 
 test("onComment links another person's PR and assigns nobody", async () => {
