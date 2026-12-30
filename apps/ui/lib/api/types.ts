@@ -28,6 +28,8 @@ export interface AdminUserOut {
   is_workspace_admin: boolean
   disabled: boolean
   last_seen_at: string | null
+  two_factor: boolean
+  orgs: { org: string; role: string }[]
 }
 
 export interface UserSessionOut {
