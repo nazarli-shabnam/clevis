@@ -8,6 +8,8 @@
 # backup. It refuses to overwrite: if a secret volume already holds a different secret or the database already has
 # tables it stops, unless --force. It starts only the db service; start the rest afterwards with `docker compose up -d`.
 set -eu
+# Git Bash on Windows would rewrite container paths such as /v into V:/ before docker sees them.
+export MSYS_NO_PATHCONV=1
 
 # Made absolute before the cd below, so a relative archive means the one it was typed for.
 archive=${1:-}
