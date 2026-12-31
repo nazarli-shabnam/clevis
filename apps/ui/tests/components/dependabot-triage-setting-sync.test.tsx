@@ -102,4 +102,36 @@ describe("the saved Dependabot triage setting across cards", () => {
     await refetch()
     await waitFor(async () => expect(await enabledBox()).not.toBeChecked())
   })
+
+  it("keeps an edit made while a save is still running, also one back to the earlier value", async () => {
+    showTriage()
+    fireEvent.click(await enabledBox())
+    let finish!: () => void
+    setRepo.mockImplementationOnce(async (_org, _owner, _repo, body) => {
+      await new Promise<void>((resolve) => { finish = resolve })
+      Object.assign(server, body)
+      return { ...server }
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Save settings" }))
+    await waitFor(() => expect(setRepo).toHaveBeenCalled())
+    fireEvent.click(await enabledBox())
+    await act(async () => finish())
+
+    await screen.findByText("Settings saved.")
+    await waitFor(() => expect(qc.getQueryData([...KEY, "acme", "acme", "api"])).toMatchObject({ enabled: true }))
+    expect(await enabledBox()).not.toBeChecked()
+    expect(screen.getByRole("button", { name: "Save settings first" })).toBeDisabled()
+  })
+
+  it("follows the server after a save that changed only the spelling of the blocked packages", async () => {
+    server.blocked_packages = ["react"]
+    showTriage()
+    fireEvent.change(await screen.findByLabelText(/Blocked packages/), { target: { value: "REACT, " } })
+    fireEvent.click(screen.getByRole("button", { name: "Save settings" }))
+    await screen.findByText("Settings saved.")
+
+    server.enabled = true
+    await refetch()
+    await waitFor(async () => expect(await enabledBox()).toBeChecked())
+  })
 })

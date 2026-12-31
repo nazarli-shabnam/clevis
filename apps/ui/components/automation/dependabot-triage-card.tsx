@@ -83,8 +83,15 @@ export function DependabotTriageCard({ org, owner, repo, token }: Props) {
         ? "At most 100 blocked packages."
         : null
 
+  // The first setting that loads for a repo fills the form. A later one (a refetch, or a change made on the
+  // org settings page) fills it again only while the user has not edited it since it was
+  // last filled or saved.
+  const hydrated = useRef<{ repo: string; setting: DependabotTriageSetting; form: FormValues } | null>(null)
+  const repoKey = `${org.trim()}/${owner.trim()}/${repo.trim()}`
+  const form: FormValues = { enabled, mode, mergeMethod, blocked, allowDevMinor }
+
   const save = useMutation({
-    mutationFn: () =>
+    mutationFn: (_submitted: { repo: string; form: FormValues }) =>
       api.dependabotTriage.setRepo(org.trim(), owner.trim(), repo.trim(), {
         enabled,
         mode,
@@ -93,11 +100,14 @@ export function DependabotTriageCard({ org, owner, repo, token }: Props) {
         allow_dev_minor: allowDevMinor,
       }),
     // The org settings page's schedule card counts the repos triage is enabled on.
-    onSuccess: () =>
-      Promise.all([
+    onSuccess: (_data, submitted) => {
+      // Edits are now measured from what was saved, so one made while the save was running is kept.
+      if (hydrated.current?.repo === submitted.repo) hydrated.current.form = submitted.form
+      return Promise.all([
         queryClient.invalidateQueries({ queryKey: settingKey }),
         queryClient.invalidateQueries({ queryKey: ["automation-schedules", org.trim()] }),
-      ]),
+      ])
+    },
   })
 
   // The saved setting could not be read and nothing has ever loaded (403 for a non-admin, 404 for an
@@ -117,10 +127,6 @@ export function DependabotTriageCard({ org, owner, repo, token }: Props) {
       allowDevMinor !== (saved.allow_dev_minor ?? false) ||
       blockedList.join() !== (saved.blocked_packages ?? []).join())
 
-  // The first setting that loads for a repo fills the form. A later one (a refetch, or a change made on the
-  // org settings page) fills it again only while the user has not edited it.
-  const hydrated = useRef<{ repo: string; setting: DependabotTriageSetting; form: FormValues } | null>(null)
-  const repoKey = `${org.trim()}/${owner.trim()}/${repo.trim()}`
   useEffect(() => {
     if (!saved) return
     const last = hydrated.current?.repo === repoKey ? hydrated.current : null
@@ -203,7 +209,7 @@ export function DependabotTriageCard({ org, owner, repo, token }: Props) {
               </select>
             </label>
           )}
-          <Button size="sm" variant="outline" disabled={!ready || save.isPending || !!blockedError} onClick={() => save.mutate()}>
+          <Button size="sm" variant="outline" disabled={!ready || save.isPending || !!blockedError} onClick={() => save.mutate({ repo: repoKey, form })}>
             {save.isPending ? "Saving…" : "Save settings"}
           </Button>
         </div>
