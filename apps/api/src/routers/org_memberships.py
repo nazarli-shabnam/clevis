@@ -3,8 +3,8 @@
 GitHub-sourced memberships mirror the person's GitHub org status and are rewritten by every GitHub
 reconciliation, so a manual change would not last: they are listed but read-only. Invite-sourced ones
 (an accepted email invitation, e.g. a contractor) are Clevis's own grant, so an org admin may change their
-role or remove them. So may they a token-sourced one (``pat``) while the org has no App installation, since
-nothing else is then sure to revoke it. The last admin can never be removed or demoted. Every change is audited."""
+role or remove them. They may also manage token-sourced grants (``pat``) unless the org has an App installation
+and the member has a linked GitHub account. The last admin can never be removed or demoted. Every change is audited."""
 
 import re
 from datetime import datetime, timezone
@@ -33,7 +33,7 @@ class OrgMembershipOut(BaseModel):
     github_login: str | None
     role: Literal["member", "admin"]
     # "github": mirrors GitHub org status, read-only here. "invite": granted by an accepted invitation.
-    # "pat": granted by connecting the org with a token; editable while there is no App installation.
+    # "pat": granted by connecting the org with a token; GitHub manages it only with an App and a linked account.
     source: str
     editable: bool
 
@@ -42,10 +42,34 @@ class OrgMembershipRoleIn(BaseModel):
     role: Literal["member", "admin"]
 
 
-def _editable_sources(db: Session, ctx: OrgContext) -> tuple[str, ...]:
+def _app_installed(db: Session, ctx: OrgContext) -> bool:
     installed = installation_repo.get_for_org(db, ctx.org.id, ctx.org.github_login)
     # A token-only connection also stores an installation row, without an installation id.
-    return ("invite",) if installed and installed.installation_id is not None else ("invite", "pat")
+    return installed is not None and installed.installation_id is not None
+
+
+def _editable_sources(app_installed: bool, github_user_id: int | None) -> tuple[str, ...]:
+    # GitHub reconciliation matches a token-connected member by numeric ID.
+    return ("invite",) if app_installed and github_user_id is not None else ("invite", "pat")
+
+
+def _admin_editable_sources(db: Session, ctx: OrgContext, user_id: int) -> tuple[str, ...]:
+    installation_repo.lock_tenant_installs(db, ctx.org.tenant_id)
+    installed = _app_installed(db, ctx)
+    if not installed:
+        return _editable_sources(False, None)
+    # Keep the link stable through the change. Take the user lock before the
+    # admin membership locks, in the same order as GitHub unlink.
+    target = (
+        db.query(User.github_user_id)
+        .join(Membership, Membership.user_id == User.id)
+        .filter(Membership.tenant_id == ctx.org.tenant_id, User.id == user_id)
+        .with_for_update(read=True, of=User)
+        .first()
+    )
+    if target is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Member not found")
+    return _editable_sources(installed, target.github_user_id)
 
 
 def _out(membership: Membership, user: User, editable: tuple[str, ...]) -> OrgMembershipOut:
@@ -101,8 +125,8 @@ def list_org_memberships(
         .order_by(Membership.created_at, Membership.id)
         .all()
     )
-    editable = _editable_sources(db, ctx)
-    return [_out(m, u, editable) for m, u in rows]
+    installed = _app_installed(db, ctx)
+    return [_out(m, u, _editable_sources(installed, u.github_user_id)) for m, u in rows]
 
 
 _EXPORTS_PER_WINDOW = 5
@@ -145,8 +169,7 @@ def update_org_membership(
     user: UserOut = Depends(require_auth),
     db: Session = Depends(get_db),
 ):
-    installation_repo.lock_tenant_installs(db, ctx.org.tenant_id)  # no App install may land after this decision
-    editable = _editable_sources(db, ctx)
+    editable = _admin_editable_sources(db, ctx, user_id)
     membership = _lock_editable_membership(db, ctx, user_id, editable)
     previous = membership.role
     if previous != body.role:
@@ -192,8 +215,8 @@ def remove_org_membership(
     user: UserOut = Depends(require_auth),
     db: Session = Depends(get_db),
 ):
-    installation_repo.lock_tenant_installs(db, ctx.org.tenant_id)  # no App install may land after this decision
-    membership = _lock_editable_membership(db, ctx, user_id, _editable_sources(db, ctx))
+    editable = _admin_editable_sources(db, ctx, user_id)
+    membership = _lock_editable_membership(db, ctx, user_id, editable)
     _refuse_if_last_admin(db, ctx, membership)
     role = membership.role
     source = membership.source
