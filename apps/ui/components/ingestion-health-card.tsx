@@ -252,7 +252,7 @@ export function IngestionHealthCard({ orgLogin }: { orgLogin: string }) {
                         ? "No API rate limit"
                         : `${quota.remaining} / ${quota.limit} remaining`}
                     {quota.status === "available" && quota.reset_at && (
-                      <span className="block text-muted-foreground">Resets <Time iso={quota.reset_at} /></span>
+                      <span className="block text-muted-foreground">Resets <Time iso={quota.reset_at} due /></span>
                     )}
                   </div>
                 ))
