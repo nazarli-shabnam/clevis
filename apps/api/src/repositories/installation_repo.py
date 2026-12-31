@@ -191,15 +191,14 @@ def _enqueue_adopted(db: Session, tenant_id: int, deliveries: list[tuple[int, st
         except Exception:
             unsent = [d[0] for d in pending[position:]]
             logger.exception("could not enqueue %d adopted webhook deliveries of tenant %d", len(unsent), tenant_id)
-            # The requeue sweep retries the recent ones. It would never look at the older ones, so hand
-            # those back: the next sync of the installation adopts them again.
+            # Hand all of them back, so the next sync of the installation adopts them again. Leaving the
+            # recent ones to the requeue sweep would strand a row that passes its age limit before it runs.
             db.execute(
                 text(
                     "UPDATE webhook_deliveries SET tenant_id = NULL WHERE id = ANY(:ids) "
-                    "AND tenant_id = :tenant_id AND status = 'queued' "
-                    "AND received_at < now() - make_interval(hours => :hours)"
+                    "AND tenant_id = :tenant_id AND status = 'queued'"
                 ),
-                {"ids": unsent, "tenant_id": tenant_id, "hours": webhook_requeue_sweep.MAX_AGE_HOURS},
+                {"ids": unsent, "tenant_id": tenant_id},
             )
             db.commit()
             return

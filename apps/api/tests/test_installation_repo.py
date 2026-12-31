@@ -281,7 +281,10 @@ def test_adoption_with_redis_down_leaves_every_delivery_retryable(db):
 
     from src.core.db import WebhookDelivery
 
-    _add_tenantless_deliveries(db, ("sent", "push", 72), ("fresh", "push", 2), ("old", "push", 72))
+    # "aging" is just inside the requeue sweep's 24 hours, and past them by the time the sweep runs.
+    _add_tenantless_deliveries(
+        db, ("sent", "push", 72), ("fresh", "push", 2), ("aging", "push", 23.99), ("old", "push", 72),
+    )
     ids = {d.delivery_id: d.id for d in db.query(WebhookDelivery).all()}
     client = MagicMock()
     client.xadd.side_effect = [None, ConnectionError("redis down")]
@@ -290,16 +293,18 @@ def test_adoption_with_redis_down_leaves_every_delivery_retryable(db):
 
     assert client.xadd.call_count == 2  # no further attempts while Redis is down
     db.expire_all()
-    # The requeue sweep retries "fresh"; "old" is beyond its age limit and waits for the next sync.
+    # Everything that was not sent waits for the next sync.
     assert {d.delivery_id: d.tenant_id for d in db.query(WebhookDelivery).all()} == {
-        "sent": tenant_id, "fresh": tenant_id, "old": None,
+        "sent": tenant_id, "fresh": None, "aging": None, "old": None,
     }
     assert {d.status for d in db.query(WebhookDelivery).all()} == {"queued"}
 
     client.xadd.reset_mock(side_effect=True)
     with patch("src.repositories.installation_repo.get_redis_client", return_value=client):
         _connect_installation_7(db)
-    assert [call.args[1]["delivery_row_id"] for call in client.xadd.call_args_list] == [ids["old"]]
+    assert [call.args[1]["delivery_row_id"] for call in client.xadd.call_args_list] == [
+        ids["fresh"], ids["aging"], ids["old"],
+    ]
 
 
 def test_adoption_does_nothing_once_the_installation_is_gone(db):
