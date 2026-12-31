@@ -952,6 +952,43 @@ def test_a_token_with_an_unknown_creator_is_never_flagged(db, acme):
     assert _client(db, boss).get("/orgs/acme/api-tokens").json()[0]["creator_left"] is False
 
 
+def test_disabled_creator_token_is_flagged_until_reenabled(db, acme):
+    from datetime import datetime, timezone
+
+    boss = _second_admin(db, acme)
+    _new_token(db, acme)
+    assert _client(db, boss).post("/orgs/acme/api-tokens", json={"name": "active"}).status_code == 201
+    unknown_resp = _client(db, boss).post("/orgs/acme/api-tokens", json={"name": "unknown"})
+    assert unknown_resp.status_code == 201
+    db.query(ApiToken).filter(ApiToken.id == unknown_resp.json()["id"]).update({ApiToken.created_by_user_id: None})
+    db.commit()
+
+    def by_name():
+        return {t["name"]: t for t in _client(db, boss).get("/orgs/acme/api-tokens").json()}
+
+    tokens = by_name()
+    assert tokens["ci"]["creator_left"] is False
+    assert tokens["active"]["creator_left"] is False
+    assert tokens["unknown"]["creator_left"] is False
+
+    creator = db.get(User, acme["admin"].id)
+    creator.disabled_at = datetime.now(timezone.utc)
+    db.commit()
+
+    tokens = by_name()
+    assert tokens["ci"]["creator_left"] is True and tokens["ci"]["revoked_at"] is None
+    assert tokens["active"]["creator_left"] is False
+    assert tokens["unknown"]["creator_left"] is False
+
+    creator.disabled_at = None
+    db.commit()
+
+    tokens = by_name()
+    assert tokens["ci"]["creator_left"] is False
+    assert tokens["active"]["creator_left"] is False
+    assert tokens["unknown"]["creator_left"] is False
+
+
 def test_policy_on_revokes_the_leavers_tokens_only_and_audits(db, acme):
     from src.repositories import tenant_repo
 
