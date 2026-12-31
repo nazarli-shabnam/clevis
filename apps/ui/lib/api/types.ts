@@ -168,6 +168,7 @@ export interface WaiverRequest {
   reason: string
   requested_expires_at: string
   requested_by: string
+  requested_by_user_id?: number | null
   status: "pending" | "approved" | "denied"
   decided_by: string | null
   decided_at: string | null

@@ -8,6 +8,7 @@ const approveMock = vi.fn()
 const denyMock = vi.fn()
 const checksMock = vi.fn()
 const waiversCreateMock = vi.fn()
+const withdrawMock = vi.fn()
 const catalog = [
   { id: "repository_default_branch_protection_enabled", title: "Default branch has protection rules", org_wide_only: false },
 ]
@@ -15,6 +16,9 @@ const catalog = [
 let searchParams = new URLSearchParams()
 vi.mock("next/navigation", () => ({ useSearchParams: () => searchParams }))
 
+vi.mock("@/hooks/use-me", () => ({
+  useMe: () => ({ data: { id: 1, email: "member@acme.com" } }),
+}))
 vi.mock("@/lib/api/client", () => ({
   api: {
     waivers: { checks: (...a: unknown[]) => checksMock(...a), create: (...a: unknown[]) => waiversCreateMock(...a) },
@@ -23,6 +27,7 @@ vi.mock("@/lib/api/client", () => ({
       create: (...a: unknown[]) => createMock(...a),
       approve: (...a: unknown[]) => approveMock(...a),
       deny: (...a: unknown[]) => denyMock(...a),
+      withdraw: (...a: unknown[]) => withdrawMock(...a),
     },
   },
 }))
@@ -37,6 +42,7 @@ const request = (over: Record<string, unknown> = {}) => ({
   reason: "migrating off",
   requested_expires_at: new Date(Date.now() + 10 * 86_400_000).toISOString(),
   requested_by: "dev@e.com",
+  requested_by_user_id: 2,
   status: "pending",
   decided_by: null,
   decided_at: null,
@@ -53,7 +59,7 @@ function wrap(node: React.ReactNode) {
 
 beforeEach(() => {
   searchParams = new URLSearchParams()
-  for (const m of [listMock, createMock, approveMock, denyMock, checksMock, waiversCreateMock]) m.mockReset()
+  for (const m of [listMock, createMock, approveMock, denyMock, checksMock, waiversCreateMock, withdrawMock]) m.mockReset()
   checksMock.mockResolvedValue(catalog)
 })
 afterEach(cleanup)
@@ -81,7 +87,7 @@ describe("WaiverRequestsCard", () => {
   it("lists pending requests and approves one", async () => {
     listMock.mockResolvedValue([request()])
     approveMock.mockResolvedValue(request({ status: "approved" }))
-    wrap(<WaiverRequestsCard orgLogin="acme" />)
+    wrap(<WaiverRequestsCard orgLogin="acme" isAdmin />)
 
     await screen.findByText(/dev@e.com asked to waive/)
     expect(screen.getByText("1 waiting")).toBeInTheDocument()
@@ -93,7 +99,7 @@ describe("WaiverRequestsCard", () => {
   it("denies a request", async () => {
     listMock.mockResolvedValue([request()])
     denyMock.mockResolvedValue(request({ status: "denied" }))
-    wrap(<WaiverRequestsCard orgLogin="acme" />)
+    wrap(<WaiverRequestsCard orgLogin="acme" isAdmin />)
 
     fireEvent.click(await screen.findByRole("button", { name: /Deny the request to waive/ }))
 
@@ -117,14 +123,16 @@ describe("WaiverRequestsCard", () => {
     expect(await screen.findByText("whole organization")).toBeInTheDocument()
   })
 
-  it("shows the server's error when a decision fails", async () => {
-    listMock.mockResolvedValue([request()])
-    approveMock.mockRejectedValue(new Error("This request was already denied"))
-    wrap(<WaiverRequestsCard orgLogin="acme" />)
+  it("shows the server's error when withdrawing fails, even if the queue is empty afterward", async () => {
+    listMock.mockResolvedValueOnce([request({ id: 10, status: "pending", requested_by_user_id: 1 })])
+    listMock.mockResolvedValueOnce([])
+    withdrawMock.mockRejectedValue(new Error("This request was already approved"))
+    wrap(<WaiverRequestsCard orgLogin="acme" isAdmin />)
 
-    fireEvent.click(await screen.findByRole("button", { name: /Approve the request to waive/ }))
+    fireEvent.click(await screen.findByRole("button", { name: /Withdraw/i }))
 
-    await screen.findByText(/already denied/)
+    await screen.findByText(/already approved/)
+    await waitFor(() => expect(screen.queryByRole("button", { name: /Withdraw/i })).not.toBeInTheDocument())
   })
 })
 
@@ -179,5 +187,27 @@ describe("WaiverForm as a waiver", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add waiver" }))
 
     expect(await screen.findByRole("button", { name: "Adding…" })).toBeDisabled()
+  })
+})
+
+describe("WaiverRequestsCard withdraw", () => {
+  it("shows Withdraw only for the requester's own pending request (by user id), hides admin actions for members, and calls withdraw", async () => {
+    const mine = request({ id: 10, status: "pending", requested_by: "old-email@acme.com", requested_by_user_id: 1 })
+    const someoneElses = request({ id: 11, status: "pending", requested_by: "member@acme.com", requested_by_user_id: 2 })
+    const decided = request({ id: 12, status: "denied", requested_by: "member@acme.com", requested_by_user_id: 1 })
+
+    listMock.mockResolvedValue([mine, someoneElses, decided])
+    withdrawMock.mockResolvedValue(undefined)
+
+    wrap(<WaiverRequestsCard orgLogin="acme" isAdmin={false} />)
+
+    const withdrawButtons = await screen.findAllByRole("button", { name: /Withdraw/i })
+    expect(withdrawButtons).toHaveLength(1)
+    expect(screen.queryByRole("button", { name: /Approve/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /Deny/i })).not.toBeInTheDocument()
+
+    fireEvent.click(withdrawButtons[0])
+
+    await waitFor(() => expect(withdrawMock).toHaveBeenCalledWith("acme", 10))
   })
 })

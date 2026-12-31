@@ -42,3 +42,6 @@ def create(db: Session, **fields) -> WaiverRequest:
     db.add(request)
     db.flush()
     return request
+def delete(db: Session, request: WaiverRequest) -> None:
+    db.delete(request)
+    db.flush()

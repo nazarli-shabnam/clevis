@@ -984,6 +984,8 @@ export const api = {
       post<WaiverRequest>(`/orgs/${encodeURIComponent(orgLogin)}/waiver-requests/${id}/approve`, body),
     deny: (orgLogin: string, id: number, note?: string) =>
       post<WaiverRequest>(`/orgs/${encodeURIComponent(orgLogin)}/waiver-requests/${id}/deny`, { note: note || null }),
+    withdraw: (orgLogin: string, id: number) =>
+      del(`/orgs/${encodeURIComponent(orgLogin)}/waiver-requests/${id}`),
   },
   notificationDestinations: {
     list: (orgLogin: string) =>
