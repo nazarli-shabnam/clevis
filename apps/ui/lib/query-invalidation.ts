@@ -18,6 +18,15 @@ export function invalidateInstallations(queryClient: QueryClient) {
   }
 }
 
+// Anything on the org settings page that changes which repositories an automation acts on: the schedules card itself,
+// and the saved setting that the Dependabot triage card on the Automation page fills its form from.
+export function invalidateAutomationRepos(queryClient: QueryClient, org: string) {
+  return Promise.all([
+    queryClient.invalidateQueries({ queryKey: ["automation-schedules", org] }),
+    queryClient.invalidateQueries({ queryKey: ["dependabotTriage.setting"] }),
+  ])
+}
+
 // Everything a finished scan makes stale for an org: the stored scan, its history, the "what changed" diff, the
 // scan list, the cockpit (Overview's score card and the sidebar health dot read the cockpit's latest score,
 // which otherwise lags by its 30 s refetch interval) and the notification feed (score-drop and below-target

@@ -22,6 +22,31 @@ interface Props {
   token: string
 }
 
+type DependabotTriageSetting = Awaited<ReturnType<typeof api.dependabotTriage.getRepo>>
+
+interface FormValues {
+  enabled: boolean
+  mode: Mode
+  mergeMethod: string
+  blocked: string
+  allowDevMinor: boolean
+}
+
+const toForm = (s: DependabotTriageSetting): FormValues => ({
+  enabled: s.enabled,
+  mode: s.mode,
+  mergeMethod: s.merge_method || "squash",
+  blocked: (s.blocked_packages ?? []).join(", "),
+  allowDevMinor: s.allow_dev_minor ?? false,
+})
+
+const sameForm = (a: FormValues, b: FormValues) =>
+  a.enabled === b.enabled &&
+  a.mode === b.mode &&
+  a.mergeMethod === b.mergeMethod &&
+  a.blocked === b.blocked &&
+  a.allowDevMinor === b.allowDevMinor
+
 export function DependabotTriageCard({ org, owner, repo, token }: Props) {
   const [enabled, setEnabled] = useState(false)
   const [mode, setMode] = useState<Mode>("approve_only")
@@ -42,18 +67,6 @@ export function DependabotTriageCard({ org, owner, repo, token }: Props) {
     enabled: ready,
     retry: false,
   })
-  // Hydrate once per repo, and never over a user edit in progress.
-  const hydratedFor = useRef<string | null>(null)
-  useEffect(() => {
-    if (!current.data || hydratedFor.current === repo.trim()) return
-    hydratedFor.current = repo.trim()
-    setEnabled(current.data.enabled)
-    setMode(current.data.mode)
-    setMergeMethod(current.data.merge_method || "squash")
-    setBlocked((current.data.blocked_packages ?? []).join(", "))
-    setAllowDevMinor(current.data.allow_dev_minor ?? false)
-  }, [current.data, repo])
-
   useEffect(() => {
     setConfirmRun(false)
   }, [enabled, mode, mergeMethod, blocked, allowDevMinor, repo])
@@ -103,6 +116,26 @@ export function DependabotTriageCard({ org, owner, repo, token }: Props) {
       (mode === "approve_and_merge" && mergeMethod !== (saved.merge_method || "squash")) ||
       allowDevMinor !== (saved.allow_dev_minor ?? false) ||
       blockedList.join() !== (saved.blocked_packages ?? []).join())
+
+  // The first setting that loads for a repo fills the form. A later one (a refetch, or a change made on the
+  // org settings page) fills it again only while the user has not edited it.
+  const hydrated = useRef<{ repo: string; setting: DependabotTriageSetting; form: FormValues } | null>(null)
+  const repoKey = `${org.trim()}/${owner.trim()}/${repo.trim()}`
+  useEffect(() => {
+    if (!saved) return
+    const last = hydrated.current?.repo === repoKey ? hydrated.current : null
+    if (last?.setting === saved) return
+    const form: FormValues = { enabled, mode, mergeMethod, blocked, allowDevMinor }
+    const edited = !!last && !sameForm(form, last.form)
+    if (edited && dirty) return
+    const next = edited ? form : toForm(saved)
+    hydrated.current = { repo: repoKey, setting: saved, form: next }
+    setEnabled(next.enabled)
+    setMode(next.mode)
+    setMergeMethod(next.mergeMethod)
+    setBlocked(next.blocked)
+    setAllowDevMinor(next.allowDevMinor)
+  }, [saved, repoKey, dirty, enabled, mode, mergeMethod, blocked, allowDevMinor])
 
   const run = useMutation({
     mutationFn: (dryRun: boolean) =>

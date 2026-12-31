@@ -5,6 +5,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { api } from "@/lib/api/client"
+import { invalidateAutomationRepos } from "@/lib/query-invalidation"
 import type { AutomationName, AutomationSchedules } from "@/lib/api/types"
 
 const LABELS: Record<AutomationName, string> = {
@@ -18,11 +19,9 @@ const NAMES = Object.keys(LABELS) as AutomationName[]
 export function AutomationPatterns({
   orgLogin,
   data,
-  queryKey,
 }: {
   orgLogin: string
   data: AutomationSchedules
-  queryKey: readonly unknown[]
 }) {
   const queryClient = useQueryClient()
   const [automation, setAutomation] = useState<AutomationName>("pr_nudges")
@@ -35,7 +34,7 @@ export function AutomationPatterns({
 
   const done = () => {
     setName("")
-    return queryClient.invalidateQueries({ queryKey })
+    return invalidateAutomationRepos(queryClient, orgLogin)
   }
   const pattern = useMutation({
     mutationFn: (body: { automation: AutomationName; pattern: string; enabled: boolean; idle_days?: number }) =>
@@ -59,7 +58,7 @@ export function AutomationPatterns({
       const [owner, short] = repo.split("/")
       return api.orgs.removeAutomationExclusion(orgLogin, owner, short, automation)
     },
-    onSuccess: () => queryClient.invalidateQueries({ queryKey }),
+    onSuccess: () => invalidateAutomationRepos(queryClient, orgLogin),
   })
 
   return (
