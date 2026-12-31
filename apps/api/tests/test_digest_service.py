@@ -290,6 +290,58 @@ def test_the_digest_links_its_sla_section_to_the_filtered_notifications(db):
         assert "Review them" not in digest_service.render_text(content)
 
 
+def test_digest_skips_an_errored_scan_for_both_score_and_changes(db):
+    org = org_repo.get_or_create(db, github_login="digest-baseline")
+    for score, status in [(100, "pass"), (50, "error"), (50, "fail")]:
+        scan_results_repo.insert(
+            db, owner=org.github_login, score=score, total_checks=2, failed_checks=int(score < 100),
+            checks=[_chk("a", status), _chk("b", "pass")], tenant_id=org.tenant_id,
+        )
+    _set_tenant(db, org.tenant_id)
+
+    content = digest_service.build_digest(db, tenant_id=org.tenant_id, org_login=org.github_login, period_label="weekly")
+    assert content.score_delta == -50
+    assert content.newly_failing == ["A"] and content.recovered == []
+    body = digest_service.render_text(content)
+    assert "down 50 since the last comparable scan" in body
+    assert "Changed since the last comparable scan:" in body and "newly failing: A" in body
+
+
+def test_digest_uses_the_newest_matching_baseline_within_ten_previous_scans(db):
+    org = org_repo.get_or_create(db, github_login="digest-lookback")
+
+    def add(score, checks):
+        scan_results_repo.insert(
+            db, owner=org.github_login, score=score, total_checks=len(checks),
+            failed_checks=sum(c["status"] != "pass" for c in checks), checks=checks, tenant_id=org.tenant_id,
+        )
+
+    def build():
+        _set_tenant(db, org.tenant_id)
+        return digest_service.build_digest(db, tenant_id=org.tenant_id, org_login=org.github_login, period_label="weekly")
+
+    add(100, [_chk("a", "pass"), _chk("b", "pass")])
+    add(50, [_chk("a", "pass"), _chk("b", "fail")])
+    # A newer scan of the same owner under an unrelated tenant is not a baseline.
+    other = org_repo.get_or_create(db, github_login="digest-other")
+    scan_results_repo.insert(
+        db, owner=org.github_login, score=100, total_checks=2, failed_checks=0,
+        checks=[_chk("a", "pass"), _chk("b", "pass")], tenant_id=other.tenant_id,
+    )
+    add(100, [_chk("other", "pass")])
+    add(50, [_chk("a", "fail"), _chk("b", "pass")])
+    content = build()
+    assert content.score_delta == 0
+    assert content.newly_failing == ["A"] and content.recovered == ["B"]
+
+    for _ in range(10):
+        add(50, [_chk("a", "error"), _chk("b", "pass")])
+    add(100, [_chk("a", "pass"), _chk("b", "pass")])
+    content = build()
+    assert "not comparable" in digest_service.render_text(content)
+    assert content.score_delta is None and content.recovered == []
+
+
 def test_digest_shows_no_score_delta_against_an_errored_previous_scan(db):
     org = org_repo.get_or_create(db, github_login="digest-delta-errored")
     before = [_chk("a", "error"), _chk("b", "pass")]  # rate-limited scan: score depressed to 50
