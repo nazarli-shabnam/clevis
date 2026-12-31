@@ -851,6 +851,11 @@ describe("SecurityPage", () => {
     await waitFor(() => expect(analyticsHistoryMock).toHaveBeenCalledTimes(3));
     expect(await screen.findByText(/Score trend \(90 days/)).toBeInTheDocument();
     expect(screen.queryByText(/Couldn't load the score trend/)).not.toBeInTheDocument();
+    // The heading renders before the error/chart branch, so it alone would also pass if Retry dropped the
+    // returned points: the chart's point button and the absence of the empty-state text show the two
+    // history points reached it.
+    expect(await screen.findByRole("button", { name: "trend-point" })).toBeInTheDocument();
+    expect(screen.queryByText(/Not enough scans in this range/)).not.toBeInTheDocument();
   });
 
   it("opens a stored scan from the history list and from a score-trend point, keeping it in the URL", async () => {
