@@ -60,6 +60,55 @@ beforeEach(() => {
 afterEach(cleanup)
 
 describe("IngestionHealthCard", () => {
+  it("shows GitHub API quota for each installation", async () => {
+    healthMock.mockResolvedValue(
+      health({
+        github_api_quota: [
+          {
+            account_login: "acme",
+            status: "available",
+            remaining: 417,
+            limit: 5000,
+            reset_at: "2027-01-01T12:00:00Z",
+          },
+          {
+            account_login: "beta",
+            status: "no_limit",
+            remaining: null,
+            limit: null,
+            reset_at: null,
+          },
+          {
+            account_login: "gamma",
+            status: "not_available",
+            remaining: null,
+            limit: null,
+            reset_at: null,
+          },
+        ],
+      }),
+    )
+
+    renderCard()
+
+    expect(await screen.findByText("GitHub API quota")).toBeInTheDocument()
+    expect(screen.getByText("acme:")).toBeInTheDocument()
+    expect(screen.getByText("417 / 5000 remaining")).toBeInTheDocument()
+    expect(screen.getByText("No API rate limit")).toBeInTheDocument()
+    expect(screen.getByText("gamma:")).toBeInTheDocument()
+  })
+
+  it("shows unavailable when no GitHub API quota is returned", async () => {
+    healthMock.mockResolvedValue(
+      health({ github_api_quota: [] }),
+    )
+
+    renderCard()
+
+    expect(await screen.findByText("Not available")).toBeInTheDocument()
+  })
+
+
   it("shows retained webhook times without another request", async () => {
     healthMock.mockResolvedValue(health({
       last_received_by_event_type: { push: ago(17 * 60_000), member: ago(23 * 60_000) },
@@ -319,4 +368,119 @@ describe("IngestionHealthCard", () => {
     expect(await screen.findByText("1 background loop needs attention.")).toBeInTheDocument()
     expect(screen.getByText(/Failing since last success 1 hour ago: boom/)).toBeInTheDocument()
   })
+  it("displays available GitHub API quota", async () => {
+  healthMock.mockResolvedValue(
+    health({
+      github_api_quota: [
+        {
+          account_login: "acme",
+          status: "available",
+          remaining: 417,
+          limit: 5000,
+          reset_at: new Date(Date.now() + 3600000).toISOString(),
+        },
+      ],
+    }),
+  )
+
+  renderCard()
+
+  expect(await screen.findByText("GitHub API quota")).toBeInTheDocument()
+  expect(screen.getByText("acme:")).toBeInTheDocument()
+  expect(screen.getByText(/417 \/ 5000 remaining/)).toBeInTheDocument()
+  expect(screen.getByText(/Resets/)).toBeInTheDocument()
+})
+
+
+it("displays no-limit quota state", async () => {
+  healthMock.mockResolvedValue(
+    health({
+      github_api_quota: [
+        {
+          account_login: "acme",
+          status: "no_limit",
+          remaining: null,
+          limit: null,
+          reset_at: null,
+        },
+      ],
+    }),
+  )
+
+  renderCard()
+
+  expect(
+    await screen.findByText("No API rate limit"),
+  ).toBeInTheDocument()
+})
+
+
+it("displays unavailable quota state", async () => {
+  healthMock.mockResolvedValue(
+    health({
+      github_api_quota: [
+        {
+          account_login: "acme",
+          status: "not_available",
+          remaining: null,
+          limit: null,
+          reset_at: null,
+        },
+      ],
+    }),
+  )
+
+  renderCard()
+
+  expect(await screen.findByText("acme:")).toBeInTheDocument()
+  expect(screen.getAllByText("Not available").length).toBeGreaterThan(0)
+})
+
+
+it.each([
+  undefined,
+  [],
+])("handles missing or empty GitHub quota records", async (quota) => {
+  healthMock.mockResolvedValue(
+    health({
+      github_api_quota: quota,
+    }),
+  )
+
+  renderCard()
+
+  expect(await screen.findByText("GitHub API quota")).toBeInTheDocument()
+  expect(screen.getByText("Not available")).toBeInTheDocument()
+})
+
+
+it("renders quota details for multiple installations", async () => {
+  healthMock.mockResolvedValue(
+    health({
+      github_api_quota: [
+        {
+          account_login: "acme",
+          status: "available",
+          remaining: 417,
+          limit: 5000,
+          reset_at: null,
+        },
+        {
+          account_login: "globex",
+          status: "no_limit",
+          remaining: null,
+          limit: null,
+          reset_at: null,
+        },
+      ],
+    }),
+  )
+
+  renderCard()
+
+  expect(await screen.findByText("acme:")).toBeInTheDocument()
+  expect(screen.getByText(/417 \/ 5000 remaining/)).toBeInTheDocument()
+  expect(screen.getByText("globex:")).toBeInTheDocument()
+  expect(screen.getByText("No API rate limit")).toBeInTheDocument()
+})
 })

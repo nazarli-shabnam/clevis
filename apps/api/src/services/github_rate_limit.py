@@ -13,6 +13,7 @@ logger = logging.getLogger(__name__)
 _TTL_SECONDS = 60
 _lock = threading.Lock()
 _cache: dict[int, tuple[float, dict]] = {}
+_inflight: dict[int, SimpleNamespace] = {}
 
 def _unavailable() -> dict:
     return {"status": "not_available", "remaining": None, "limit": None, "reset_at": None}
@@ -116,8 +117,9 @@ def _get_installation_quota(installation, tenant_id: int) -> dict:
     return result
 
 
+
 def get_org_github_api_quota(db, tenant_id: int) -> list[dict]:
-    """Return quota data without allowing GitHub latency to block health diagnostics."""
+    """Return quota data within a shared two-second response budget."""
     try:
         installations = (
             db.query(GitHubInstallation)
@@ -128,8 +130,6 @@ def get_org_github_api_quota(db, tenant_id: int) -> list[dict]:
             .order_by(GitHubInstallation.id.asc())
             .all()
         )
-        # Copy only the required values. The worker must not use the request's
-        # SQLAlchemy session after this function returns.
         snapshots = [
             SimpleNamespace(
                 installation_id=int(item.installation_id),
@@ -149,31 +149,90 @@ def get_org_github_api_quota(db, tenant_id: int) -> list[dict]:
     if not snapshots:
         return []
 
-    quotas = []
+    deadline = time.monotonic() + 2.0
+    pending_by_id = {}
+    workers_to_start = []
 
-    def collect():
-        for installation in snapshots:
-            quota = _get_installation_quota(installation, tenant_id)
-            quotas.append({"account_login": installation.account_login, **quota})
+    def finish(installation_id, pending, result):
+        with _lock:
+            pending.result = result
+            if _inflight.get(installation_id) is pending:
+                _inflight.pop(installation_id, None)
+            pending.event.set()
 
-    worker = threading.Thread(
-        target=collect,
-        name=f"github-quota-{tenant_id}",
-        daemon=True,
-    )
-    worker.start()
-    worker.join(timeout=2.0)
+    # Reuse a cached result or an already-running retrieval.
+    for installation in snapshots:
+        installation_id = installation.installation_id
 
-    if worker.is_alive():
-        logger.warning(
-            "GitHub quota retrieval exceeded the 2-second budget for tenant %s",
-            tenant_id,
+        with _lock:
+            cached = _cache.get(installation_id)
+            if cached and cached[0] > time.monotonic():
+                pending_by_id[installation_id] = (
+                    installation.account_login, None, dict(cached[1])
+                )
+                continue
+
+            pending = _inflight.get(installation_id)
+            if pending is None:
+                pending = SimpleNamespace(
+                    event=threading.Event(),
+                    result=None,
+                )
+                _inflight[installation_id] = pending
+                workers_to_start.append((installation, pending))
+
+            pending_by_id[installation_id] = (
+                installation.account_login, pending, None
+            )
+
+    def retrieve(installation, pending):
+        result = _unavailable()
+        try:
+            result = _get_installation_quota(installation, tenant_id)
+        except Exception:
+            logger.exception(
+                "Unexpected quota worker failure for installation %s",
+                installation.installation_id,
+            )
+        finally:
+            finish(installation.installation_id, pending, result)
+
+    for installation, pending in workers_to_start:
+        worker = threading.Thread(
+            target=retrieve,
+            args=(installation, pending),
+            name=f"github-quota-{installation.installation_id}",
+            daemon=True,
         )
-        # The daemon worker may finish and warm the 60-second cache, but it
-        # cannot delay the ingestion-health response.
-        return [
-            {"account_login": item.account_login, **_unavailable()}
-            for item in snapshots
+        try:
+            worker.start()
+        except Exception:
+            logger.exception(
+                "Could not start quota worker for installation %s",
+                installation.installation_id,
+            )
+            finish(
+                installation.installation_id,
+                pending,
+                _unavailable(),
+            )
+
+    results = []
+
+    for installation in snapshots:
+        login, pending, cached_result = pending_by_id[
+            installation.installation_id
         ]
 
-    return quotas
+        if cached_result is not None:
+            quota = cached_result
+        elif pending.event.wait(
+            timeout=max(0.0, deadline - time.monotonic())
+        ):
+            quota = pending.result or _unavailable()
+        else:
+            quota = _unavailable()
+
+        results.append({"account_login": login, **quota})
+
+    return results
