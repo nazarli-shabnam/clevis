@@ -818,14 +818,26 @@ export const api = {
     // Default off; only patch-level dependabot[bot] bumps with green checks and no pending human
     // review are acted on. approve_and_merge is the only mode that merges.
     getRepo: (org: string, owner: string, repo: string) =>
-      get<{ enabled: boolean; mode: "approve_only" | "approve_and_merge"; merge_method: string }>(
+      get<{
+        enabled: boolean
+        mode: "approve_only" | "approve_and_merge"
+        merge_method: string
+        blocked_packages?: string[]
+        allow_dev_minor?: boolean
+      }>(
         `/orgs/${encodeURIComponent(org)}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/automation/dependabot-triage`,
       ),
     setRepo: (
       org: string,
       owner: string,
       repo: string,
-      body: { enabled: boolean; mode?: "approve_only" | "approve_and_merge"; merge_method?: string },
+      body: {
+        enabled: boolean
+        mode?: "approve_only" | "approve_and_merge"
+        merge_method?: string
+        blocked_packages?: string[]
+        allow_dev_minor?: boolean
+      },
     ) =>
       put<{ enabled: boolean; mode: string; merge_method: string }>(
         `/orgs/${encodeURIComponent(org)}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/automation/dependabot-triage`,
@@ -1134,6 +1146,7 @@ export const api = {
       post<InvitationOut>(`/orgs/${encodeURIComponent(orgLogin)}/invitations/${invitationId}/revoke`, {}),
     preview: (token: string) => get<InvitationPreview>(`/invitations/${encodeURIComponent(token)}`),
     accept: (token: string) => post<{ org_login: string; role: string }>(`/invitations/${encodeURIComponent(token)}/accept`, {}),
+    decline: (token: string) => post<void>(`/invitations/${encodeURIComponent(token)}/decline`, {}),
   },
   collab: {
     // token is optional — only orgs without a connected App installation need it.
@@ -1225,6 +1238,8 @@ export const api = {
         github_oauth_enabled?: boolean
         github_app_configured?: boolean
         github_app_slug?: string | null
+        github_app_rejected?: boolean
+        github_app_checking?: boolean
       }>("/auth/setup-required"),
     setup: (email: string, password: string, name?: string) =>
       post<{ access_token: string; user: { id: number; email: string; name: string | null; is_workspace_admin: boolean } }>(

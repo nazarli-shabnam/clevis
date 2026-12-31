@@ -21,6 +21,7 @@ import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from urllib.parse import quote, urlsplit, urlunsplit
 
 import anyio
@@ -31,7 +32,7 @@ from sqlalchemy.orm import Session
 from src.core._crypto import decrypt_job_token
 from src.core.config import settings
 from src.core.db import NotificationDestination
-from src.services import email
+from src.services import email, github_paths
 from src.repositories import audit_repo, notification_repo
 
 logger = logging.getLogger(__name__)
@@ -178,6 +179,31 @@ def validate_destination_url(url: str) -> None:
     _resolve_public_ip(url)
 
 
+def _retry_delay(value: str | None) -> float:
+    """Retry-After allows either delta seconds or an HTTP date."""
+    if value:
+        value = value.strip()
+        if value.isascii() and value.isdecimal():
+            return float(value)
+        try:
+            until = parsedate_to_datetime(value)
+            if until.tzinfo is None:  # HTTP dates without an explicit zone use GMT.
+                until = until.replace(tzinfo=timezone.utc)
+            return max(0.0, (until - datetime.now(timezone.utc)).total_seconds())
+        except (TypeError, ValueError, OverflowError):
+            pass
+    return 0.25
+
+
+async def _wait_for_retry(delay: float) -> bool:
+    """Reserve one HTTP timeout for the next attempt, even if the scheduler wakes us late."""
+    deadline = anyio.current_effective_deadline()
+    if delay + _TIMEOUT_SECONDS >= deadline - anyio.current_time():
+        return False
+    await anyio.sleep(delay)
+    return _TIMEOUT_SECONDS < deadline - anyio.current_time()
+
+
 async def _post_async(url: str, ip: str, body: bytes, headers: dict) -> tuple[int, bool]:
     """POST to the validated `ip` instead of re-resolving the hostname, closing the DNS-rebinding
     window between validation and connect. TLS still verifies the certificate against the hostname
@@ -194,18 +220,42 @@ async def _post_async(url: str, ip: str, body: bytes, headers: dict) -> tuple[in
         host_header = f"{host_header}:{parts.port}"
     # stream(): only the status is needed, so a hostile endpoint can't make us buffer a huge body.
     async with httpx.AsyncClient(timeout=_TIMEOUT_SECONDS, follow_redirects=False) as client:
-        async with client.stream(
-            "POST",
-            pinned,
-            content=body,
-            headers={**headers, "Host": host_header},
-            extensions={"sni_hostname": hostname},
-        ) as resp:
-            return resp.status_code, resp.is_success
+        # Keep the same validated address and signed bytes. Close the response
+        # before sleeping and account for both attempts as one delivery.
+        first_status = None
+        retried = False
+        while True:
+            try:
+                async with client.stream(
+                    "POST",
+                    pinned,
+                    content=body,
+                    headers={**headers, "Host": host_header},
+                    extensions={"sni_hostname": hostname},
+                ) as resp:
+                    status = resp.status_code
+                    # A gateway failure or a server error can follow successful processing.
+                    # Only retry an explicit rate limit or service-unavailable response.
+                    if retried or status not in (429, 503):
+                        return status, resp.is_success
+                    delay = _retry_delay(resp.headers.get("Retry-After"))
+            except httpx.HTTPError as exc:
+                if first_status is not None:
+                    return first_status, False
+                # A read or write timeout can mean the POST already reached the receiver.
+                if retried or not isinstance(exc, (httpx.ConnectTimeout, httpx.PoolTimeout)):
+                    raise
+                if not await _wait_for_retry(_retry_delay(None)):
+                    raise
+            else:
+                if not await _wait_for_retry(delay):
+                    return status, False
+                first_status = status
+            retried = True
 
 
 def _post(url: str, ip: str, body: bytes, headers: dict, deadline: float | None = None) -> tuple[int, bool]:
-    """Deliver one POST within _DELIVERY_DEADLINE_SECONDS in total, raising DeliveryTimeout past it.
+    """Deliver a POST with at most one retry within _DELIVERY_DEADLINE_SECONDS in total, raising DeliveryTimeout past it.
 
     httpx's timeout bounds each socket operation, so an endpoint dripping its response a byte at a time never
     trips it. The request therefore runs as a cancellable task under a hard deadline: on expiry the task is
@@ -599,11 +649,27 @@ def notify_waiver_expiring(
     # The waivers entered different windows, so only the earliest deadline is stated for a group.
     many = len(expiring) != 1
     deadline = f"within {soonest} day{'s' if soonest != 1 else ''}"
-    # Each waiver's own lift, summed: they cover different checks, so the drop if all lapse is about this much.
+    shared = any(e.get("score_drop_shared") for e in expiring)
+    if shared:
+        # Attribute each shared loss once in the webhook as well as the text.
+        # Keep the marker only on the contributing row to bound replay size.
+        expiring = [e.copy() for e in expiring]
+        seen = set()
+        for entry in expiring:
+            if not entry.get("score_drop_shared"):
+                continue
+            key = entry["expires_at"]
+            if key in seen:
+                entry["score_drop"] = 0
+                del entry["score_drop_shared"]
+            seen.add(key)
     drop = sum(e.get("score_drop") or 0 for e in expiring)
-    cost = f" Together they add about {drop} point{'s' if drop != 1 else ''} to the score." if drop and many else (
-        f" It adds {drop} point{'s' if drop != 1 else ''} to the score." if drop else ""
-    )
+    if shared:
+        cost = f" Shared expiries count once toward an estimated {drop} point{'s' if drop != 1 else ''}."
+    else:
+        cost = f" Together they add about {drop} point{'s' if drop != 1 else ''} to the score." if drop and many else (
+            f" It adds {drop} point{'s' if drop != 1 else ''} to the score." if drop else ""
+        )
     text = (
         f"Clevis: {len(expiring)} check waiver{'s' if many else ''} for {org_login} "
         f"{'expire soon, the earliest ' + deadline if many else 'expires ' + deadline} ({names}). "
@@ -614,6 +680,28 @@ def notify_waiver_expiring(
         db, tenant_id, org_login, EVENT_WAIVER_EXPIRING, text,
         {"org": org_login, "waivers": expiring, "renew_url": renew_url or None}, actor=actor,
     )
+
+
+def _review_links(org_login: str, alerts: list[dict]) -> str:
+    """The "Review: ..." tail of the alert message, pointing only at pages that list the alerts it names: the feed
+    holds critical Dependabot and code scanning alerts, the burn-down adds the high ones, and secret scanning
+    alerts are listed on GitHub only."""
+    parts: list[str] = []
+    others = [a for a in alerts if a["kind"] != "secret_scanning"]
+    if others and all(a["severity"] == "critical" for a in others):
+        parts.append(notifications_url(org_login, kind="critical_alert", unread=True))
+    elif others and settings.cors_origins:
+        parts.append(f"{settings.cors_origins[0]}/security/burndown?org={quote(org_login, safe='')}&kind=all")
+    secret_repos = {a["repo"] for a in alerts if a["kind"] == "secret_scanning"}
+    if secret_repos:
+        path = (
+            f"{quote(next(iter(secret_repos)))}/security/secret-scanning"
+            if len(secret_repos) == 1
+            else f"orgs/{quote(org_login, safe='')}/security/alerts/secret-scanning"
+        )
+        parts.append(f"{github_paths.web_base(settings.github_api_base)}/{path}")
+    parts = [p for p in parts if p]
+    return f" Review: {' and '.join(parts)}" if parts else ""
 
 
 def notify_waiver_requested(db: Session, tenant_id: int, org_login: str, request: dict, *, title: str, actor: str) -> None:
@@ -654,10 +742,9 @@ def notify_new_critical_alerts(
     def render(alerts: list[dict], safe) -> str:
         shown = "; ".join(f"{safe(a['repo'])} ({safe(a['kind'].replace('_', ' '))} #{int(a['number'])})" for a in alerts[:5])
         more = f" and {len(alerts) - 5} more" if len(alerts) > 5 else ""
-        link = notifications_url(org_login, kind="critical_alert", unread=True)
         return (
             f"Clevis: {len(alerts)} new critical/high security alert{'s' if len(alerts) != 1 else ''} in {org_login}: {shown}{more}."
-            + (f" Review: {link}" if link else "")
+            + _review_links(org_login, alerts)
         )
 
     def build(alerts: list[dict]) -> tuple[str, str, dict]:

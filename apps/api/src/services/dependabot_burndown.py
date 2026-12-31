@@ -20,7 +20,7 @@ from src.core.app_config import get_config
 
 SEVERITIES = ("critical", "high", "medium", "low")
 TREND_MAX_DAYS = 90
-_MAX_REPO_ROWS = 50
+_MAX_REPO_ROWS = 500
 
 
 SLA_DEFAULTS = {"critical": 7, "high": 30}

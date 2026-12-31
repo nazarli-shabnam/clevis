@@ -38,6 +38,7 @@ from sqlalchemy.orm import Session
 from src.core._sanitize import sanitize_error
 from src.core.db import Job, SessionLocal, set_session_tenant, set_session_user
 from src.repositories import job_repo
+from src.services.scan_service import ScanAllErrored
 
 log = logging.getLogger(__name__)
 
@@ -240,7 +241,7 @@ def _run(
                 result = work(db)
                 payload = result.model_dump_json() if isinstance(result, BaseModel) else json.dumps(result, default=str)
                 _finish(db, job_id, "done", payload)
-            except HTTPException as exc:
+            except (HTTPException, ScanAllErrored) as exc:
                 db.rollback()
                 _finish(db, job_id, "failed", sanitize_error(str(exc.detail)))
             except Exception:

@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 
 from src.core.auth import UserOut, require_auth
-from src.core.db import tenant_write, AuditLog, OrgMember, RepoCollaborator, ScanResult, User, get_db
+from src.core.db import tenant_write, AuditLog, OrgMember, RepoCollaborator, ScanResult, SecurityAlert, User, get_db, set_session_tenant
 from src.repositories import audit_repo, org_membership_repo, org_repo, scan_results_repo
 from src.routers.evidence import router
 from src.services import evidence_bundle
@@ -93,7 +93,7 @@ def test_admin_downloads_a_zip_with_every_section_and_a_manifest(db, world):
     z, manifest = _bundle(resp)
     assert sorted(z.namelist()) == [
         "SHA256SUMS", "audit_log.csv", "control_mapping.csv", "failed_checks.csv", "manifest.json", "members.csv",
-        "outside_collaborators.csv", "scan_history.csv", "waivers.csv",
+        "open_alerts_sla.csv", "outside_collaborators.csv", "scan_history.csv", "waivers.csv",
     ]
     assert manifest["org"] == "acme-ev" and manifest["generated_by"] == "ev-admin@e.com"
     assert manifest["clevis_version"] and manifest["truncated"] is False
@@ -105,7 +105,10 @@ def test_admin_downloads_a_zip_with_every_section_and_a_manifest(db, world):
     assert {r["controls"] for r in failed} == {"SOC 2 CC8.1; CIS Controls 16.1; ISO/IEC 27001 A.8.32; ISO/IEC 27001 A.8.4"}
     mapping = _rows(z, "control_mapping.csv")
     assert {"check_id": "repository_secret_scanning_enabled", "framework": "ISO/IEC 27001", "control_id": "A.5.17",
-            "control_name": "Authentication information"} in mapping
+            "control_name": "Authentication information", "supporting_file": ""} in mapping
+    assert {r["check_id"] for r in mapping if r["supporting_file"] == "open_alerts_sla.csv"} == {
+        "repository_dependabot_alerts_clear", "repository_code_scanning_alerts_clear",
+    }
     assert not [r for r in mapping if r["check_id"] == "repository_license_present"]  # unmapped checks are not listed
     assert manifest["files"]["control_mapping.csv"] == {"rows": len(mapping), "truncated": False} and mapping
     members = {r["login"]: r for r in _rows(z, "members.csv")}
@@ -196,6 +199,93 @@ def test_it_contains_only_this_orgs_data(db, world):
     blob = b"".join(z.read(n) for n in z.namelist())
     assert b"stranger" not in blob and b"other.secret" not in blob
     assert [r["score"] for r in _rows(z, "scan_history.csv")] == ["90"]
+
+
+def test_the_manifest_records_the_defaults_of_an_org_that_set_no_scoring_policy(db, world):
+    _, manifest = _bundle(_client(db, world["users"]["admin"]).get("/orgs/acme-ev/evidence"))
+    assert manifest["scoring_policy"] == {"excluded_repos": [], "score_hygiene_checks": False, "target_score": None}
+    assert any(n.startswith("scoring_policy is the org's policy at generated_at") for n in manifest["notes"])
+
+
+def test_the_manifest_records_the_scoring_policy_the_org_set(db, world):
+    acme = world["acme"]
+    set_session_tenant(db, acme.tenant_id)  # RLS: an org row is only updatable under its own tenant
+    acme.scoring_excluded_repos = ["sandbox-*", "docs"]
+    acme.score_hygiene_checks = True
+    acme.target_score = 85
+    db.commit()
+    _, manifest = _bundle(_client(db, world["users"]["admin"]).get("/orgs/acme-ev/evidence"))
+    assert manifest["scoring_policy"] == {
+        "excluded_repos": ["sandbox-*", "docs"], "score_hygiene_checks": True, "target_score": 85,
+    }
+
+
+def test_the_scoring_policy_follows_the_instance_hygiene_setting_unless_the_org_overrides_it(db, world, monkeypatch):
+    monkeypatch.setattr("src.services.analytics_service.instance_scores_hygiene", lambda: True)
+    client = _client(db, world["users"]["admin"])
+    _, manifest = _bundle(client.get("/orgs/acme-ev/evidence"))
+    assert manifest["scoring_policy"]["score_hygiene_checks"] is True
+
+    world["acme"].score_hygiene_checks = False
+    db.commit()
+    _, manifest = _bundle(client.get("/orgs/acme-ev/evidence"))
+    assert manifest["scoring_policy"]["score_hygiene_checks"] is False
+
+
+def _alert(db, org, repo, number, *, age_days, kind="dependabot", severity="critical", state="open"):
+    db.execute(text(f"SET app.tenant_id = {org.tenant_id}"))
+    db.add(SecurityAlert(tenant_id=org.tenant_id, repo=repo, kind=kind, number=number, state=state, severity=severity,
+                         created_at=NOW - timedelta(days=age_days), updated_at=NOW))
+    db.commit()
+
+
+def test_open_alerts_are_summarized_per_repo_and_kind_against_their_sla(db, world):
+    acme = world["acme"]
+    _alert(db, acme, "acme-ev/api", 1, age_days=8)  # past the 7 day critical window
+    _alert(db, acme, "acme-ev/api", 2, age_days=20, severity="high")  # older, but inside the 30 day high window
+    _alert(db, acme, "acme-ev/api", 3, age_days=40, kind="code_scanning", severity="high")
+    _alert(db, acme, "acme-ev/web", 4, age_days=2)
+    # None of these count: closed, below high, a kind with no SLA, another org.
+    _alert(db, acme, "acme-ev/api", 5, age_days=90, state="fixed")
+    _alert(db, acme, "acme-ev/api", 6, age_days=90, severity="medium")
+    _alert(db, acme, "acme-ev/api", 7, age_days=90, kind="secret_scanning")
+    _alert(db, world["other"], "globex-ev/api", 8, age_days=90)
+
+    # The range is far in the past: the snapshot ignores it.
+    resp = _client(db, world["users"]["admin"]).get("/orgs/acme-ev/evidence?since=2020-01-01&until=2020-01-02")
+    z, manifest = _bundle(resp)
+    assert [list(r.values()) for r in _rows(z, "open_alerts_sla.csv")] == [
+        # repo, kind, critical, high, oldest age (the older high alert, not the breaching one), breaches, windows
+        ["acme-ev/api", "dependabot", "1", "1", "20.0", "1", "7", "30"],
+        ["acme-ev/web", "dependabot", "1", "0", "2.0", "0", "7", "30"],
+        ["acme-ev/api", "code_scanning", "0", "1", "40.0", "1", "7", "30"],
+    ]
+    assert manifest["files"]["open_alerts_sla.csv"] == {"rows": 3, "truncated": False}
+
+
+def test_the_alert_snapshot_uses_each_kinds_configured_windows_and_records_them_without_alerts(db, world, monkeypatch):
+    configured = {"code_scanning_sla_critical_days": "3"}
+    monkeypatch.setattr("src.services.dependabot_burndown.get_config", lambda key, default: configured.get(key, default))
+    client = _client(db, world["users"]["admin"])
+    z, manifest = _bundle(client.get("/orgs/acme-ev/evidence"))
+    assert _rows(z, "open_alerts_sla.csv") == []
+    assert manifest["alert_sla_days"] == {
+        "dependabot": {"critical": 7, "high": 30}, "code_scanning": {"critical": 3, "high": 30},
+    }
+
+    _alert(db, world["acme"], "acme-ev/api", 1, age_days=5)
+    _alert(db, world["acme"], "acme-ev/api", 1, age_days=5, kind="code_scanning")
+    z, _ = _bundle(client.get("/orgs/acme-ev/evidence"))
+    assert {r["kind"]: r["sla_breaches"] for r in _rows(z, "open_alerts_sla.csv")} == {"dependabot": "0", "code_scanning": "1"}
+
+
+def test_the_alert_snapshot_is_capped_and_flagged_truncated(db, world, monkeypatch):
+    monkeypatch.setattr(evidence_bundle, "ALERT_REPO_LIMIT", 1)
+    _alert(db, world["acme"], "acme-ev/api", 1, age_days=1)
+    _alert(db, world["acme"], "acme-ev/web", 2, age_days=1)
+    z, manifest = _bundle(_client(db, world["users"]["admin"]).get("/orgs/acme-ev/evidence"))
+    assert len(_rows(z, "open_alerts_sla.csv")) == 1 and manifest["truncated"] is True
+    assert manifest["files"]["open_alerts_sla.csv"] == {"rows": 1, "truncated": True}
 
 
 def test_only_org_admins_can_export(db, world):
@@ -600,3 +690,18 @@ def test_evidence_repo_truncation_validates_retained_names_and_counters(
 def test_evidence_repo_truncation_for_checks_that_only_count_misses(missing, expected):
     value = {"checked": 5, "missing": missing}
     assert evidence_bundle._repos_truncated("repository_default_branch_ruleset_required", value) == expected
+
+
+def test_csv_cell_defangs_formula_prefixes_and_leaves_plain_numbers():
+    for written in ("=cmd", "+1+1", "@cmd", "\tcmd", "\rcmd"):
+        assert evidence_bundle.csv_cell(written) == "'" + written
+    # A leading minus is only dangerous when what follows is not a plain number.
+    assert evidence_bundle.csv_cell("-12.5") == "-12.5"
+    assert evidence_bundle.csv_cell("-3") == "-3"
+    assert evidence_bundle.csv_cell("-1+1") == "'-1+1"
+
+
+def test_to_csv_defangs_the_header_row_too():
+    written = evidence_bundle.to_csv(["=check", "+target"], [["=value", "ok"]])
+
+    assert written.splitlines() == ["'=check,'+target", "'=value,ok"]

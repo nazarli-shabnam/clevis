@@ -88,6 +88,11 @@
   --warning:            #c99a3e;
   --alert:              var(--destructive);
 
+  /* Score gauge bands — preserve exact pre-#2404 hex values in dark theme. */
+  --score-good: #4ade80;
+  --score-mid:  #facc15;
+  --score-low:  #f87171;
+
   /* Sidebar */
   --sidebar:                    #0a0b0d;
   --sidebar-foreground:         #ecedee;
@@ -191,6 +196,11 @@
   --color-red-500: #c42323;
   --color-green-400: #127236;
   --color-blue-400: #1d4ed8;
+
+  /* Score gauge bands reuse the WCAG AA status overrides above. */
+  --score-good: var(--color-green-400);
+  --score-mid:  var(--color-yellow-400);
+  --score-low:  var(--color-red-400);
 }
 
 @layer base {
