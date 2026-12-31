@@ -192,6 +192,7 @@ export function IngestionHealthCard({ orgLogin }: { orgLogin: string }) {
     queryKey: ["ingestion-health", orgLogin],
     queryFn: () => api.ingestionHealth(orgLogin),
     retry: false,
+    staleTime: 60_000,
   })
   const h = query.data
   const problem = h ? ingestionProblem(h) : null
@@ -235,6 +236,26 @@ export function IngestionHealthCard({ orgLogin }: { orgLogin: string }) {
                 <span className="block text-warning">
                   History may be incomplete: {h.backfill_incomplete_reason}.
                 </span>
+              )}
+            </dd>
+            <dt className="text-muted-foreground">GitHub API quota</dt>
+            <dd className="space-y-1">
+              {!h.github_api_quota || h.github_api_quota.length === 0 ? (
+                "Not available"
+              ) : (
+                h.github_api_quota.map((quota, index) => (
+                  <div key={`${quota.account_login}-${index}`}>
+                    <span className="font-medium">{quota.account_login}:</span>{" "}
+                    {quota.status === "not_available"
+                      ? "Not available"
+                      : quota.status === "no_limit"
+                        ? "No API rate limit"
+                        : `${quota.remaining} / ${quota.limit} remaining`}
+                    {quota.status === "available" && quota.reset_at && (
+                      <span className="block text-muted-foreground">Resets <Time iso={quota.reset_at} /></span>
+                    )}
+                  </div>
+                ))
               )}
             </dd>
             <dt className="text-muted-foreground">Last membership reconcile</dt>

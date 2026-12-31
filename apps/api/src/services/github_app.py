@@ -238,6 +238,7 @@ def get_installation_token(
     min_ttl_seconds: int = _TOKEN_EXPIRY_MARGIN_SECONDS,
     *,
     read_only_permissions: dict | None = None,
+    allow_full_fallback: bool = True,
 ) -> str:
     """Return a valid installation access token, minting and caching it as needed.
 
@@ -259,7 +260,7 @@ def get_installation_token(
         try:
             return _get_token(installation_id, min_ttl_seconds, _cache_read_only, read_only_permissions)
         except httpx.HTTPStatusError as exc:
-            if exc.response.status_code not in (403, 422):
+            if exc.response.status_code not in (403, 422) or not allow_full_fallback:
                 raise
             logger.warning("Could not mint a read-only token for installation %s; using the full one", installation_id)
     return _get_token(installation_id, min_ttl_seconds, _cache, None)

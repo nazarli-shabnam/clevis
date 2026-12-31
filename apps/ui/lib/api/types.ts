@@ -373,6 +373,14 @@ export interface OrgMembership {
 }
 
 /** GET /orgs/{org}/ingestion-health: whether GitHub data is reaching Clevis. */
+export interface GitHubApiQuota {
+  account_login: string
+  status: "available" | "no_limit" | "not_available"
+  remaining: number | null
+  limit: number | null
+  reset_at: string | null
+}
+
 export interface IngestionHealth {
   last_received_by_event_type?: Record<string, string>
   has_deliveries: boolean
@@ -392,6 +400,7 @@ export interface IngestionHealth {
   last_backfill_at: string | null
   backfill_incomplete_reason?: string | null
   last_membership_reconcile_at: string | null
+  github_api_quota: GitHubApiQuota[]
 }
 
 /** A webhook delivery the event consumer gave up on, with why (null reason = dropped before it was recorded). */
