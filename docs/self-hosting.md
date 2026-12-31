@@ -66,14 +66,13 @@ This is the infrastructure/ops guide — getting the Clevis stack itself running
 
    This starts the stack but publishes no host ports; see [Reaching the stack](#reaching-the-stack) for how to open it (for a quick local try: add `-f docker-compose.yml -f docker-compose.local.yml`).
 
-   Or, on a tagged release, pull the pre-built API and worker images instead of building them from source:
+   To use the published API and worker images, choose a release that includes `docker-compose.images.yml` and check out its tag. Set `CLEVIS_VERSION` in `.env` to the same tag, including the leading `v`. An empty or unset value selects `latest`. This override requires Compose support for `!reset`.
 
-   ```
-   ghcr.io/<owner>/clevis-api
-   ghcr.io/<owner>/clevis-worker
+   ```bash
+   docker compose -f docker-compose.yml -f docker-compose.images.yml up -d --build
    ```
 
-   `docker-compose.yml` only has `build:` entries, so to use these you add an `image:` override for `api` and `worker` (for example in a `docker-compose.override.yml`). The published `clevis-ui` image is **not** portable: `NEXT_PUBLIC_API_BASE` and `NEXT_PUBLIC_GITHUB_APP_SLUG` are inlined into the browser bundle at build time (see step 2), so that image calls the publisher's API URL and cannot reach yours. Always build the UI yourself with your own `NEXT_PUBLIC_*` values (`docker compose build ui`).
+   The override removes the API and worker builds, so `--build` builds only the UI. The UI needs your own `NEXT_PUBLIC_API_BASE` and `NEXT_PUBLIC_GITHUB_APP_SLUG` because those values are baked into the browser bundle. Keep both `-f` flags on subsequent Compose commands and append any local or hardening overrides after them.
 
 8. Verify it's up. The API image has no `curl` and the base compose file publishes no ports, so check from inside the container:
 
@@ -352,7 +351,7 @@ To restore onto a fresh volume: set the same `.env` (the same `DB_*`, any role p
 Before restoring an older backup, preserve a separate snapshot of the current database for reconciliation. A restore loses publication and delivery records created since the backup. Older versions ignore publication events, and a surviving Redis replay marker can suppress a repeat delivery for up to seven days. Compare the preserved audit records with GitHub's delivery history instead of relying on automatic replay.
 
 1. Back up the database (above) and note the current commit.
-2. `git pull`, then `docker compose up -d --build`. The UI image bakes in `NEXT_PUBLIC_*` values at build time, so rebuild it rather than only pulling.
+2. For a source build, run `git pull`, then `docker compose up -d --build`. For published images, run `git fetch --tags`, check out the new release tag, update `CLEVIS_VERSION` in `.env` and repeat the two-file command in setup step 7. Both paths rebuild the UI with your `NEXT_PUBLIC_*` values.
 3. Database migrations run automatically when the API container starts (`alembic upgrade head` in `apps/api/entrypoint.sh`, as the `DB_USER` credential). The worker only starts once the API reports healthy, but that ordering does not stop a worker that is already running while the API container is replaced and migrates. Stop it first with `docker compose stop worker` (before step 2), and start it again with `docker compose up -d worker` once the API reports healthy; watch the API logs (`docker compose logs -f api`) until `/healthz` is ok.
 4. Migrations only move forward. To roll back after a bad upgrade, restore the pre-upgrade backup together with the previous commit; do not run `alembic downgrade` against production data.
 5. Role grants are re-applied by the API on every start, so new tables need no manual step.
