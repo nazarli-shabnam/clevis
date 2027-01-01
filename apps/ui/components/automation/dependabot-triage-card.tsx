@@ -101,8 +101,8 @@ export function DependabotTriageCard({ org, owner, repo, token }: Props) {
       }),
     // The org settings page's schedule card counts the repos triage is enabled on.
     onSuccess: (_data, submitted) => {
-      // Edits are now measured from what was saved, so one made while the save was running is kept. A newer
-      // setting that filled the form in the meantime stays the baseline.
+      // Edits are now measured from what was saved, so one made while the save was running is kept. Not
+      // when the form was filled anew since then, for another repo.
       if (submitted.from && hydrated.current === submitted.from) hydrated.current.form = submitted.form
       return Promise.all([
         queryClient.invalidateQueries({ queryKey: settingKey }),
@@ -124,6 +124,7 @@ export function DependabotTriageCard({ org, owner, repo, token }: Props) {
   // A real run uses the *saved* setting server-side, so the run button reflects the saved
   // setting and is blocked while the form has unsaved changes.
   const saved = current.data
+  const savePending = save.isPending
   const dirty =
     !!saved &&
     (enabled !== saved.enabled ||
@@ -136,6 +137,9 @@ export function DependabotTriageCard({ org, owner, repo, token }: Props) {
     if (!saved) return
     const last = hydrated.current?.repo === repoKey ? hydrated.current : null
     if (last?.setting === saved) return
+    // While a save runs, the form keeps its values and its baseline. The read that follows the save brings the
+    // newest setting, and a failed save lets this run again.
+    if (last && savePending) return
     const form: FormValues = { enabled, mode, mergeMethod, blocked, allowDevMinor }
     const edited = !!last && !sameForm(form, last.form)
     if (edited && dirty) return
@@ -146,7 +150,7 @@ export function DependabotTriageCard({ org, owner, repo, token }: Props) {
     setMergeMethod(next.mergeMethod)
     setBlocked(next.blocked)
     setAllowDevMinor(next.allowDevMinor)
-  }, [saved, repoKey, dirty, enabled, mode, mergeMethod, blocked, allowDevMinor])
+  }, [saved, repoKey, savePending, dirty, enabled, mode, mergeMethod, blocked, allowDevMinor])
 
   const run = useMutation({
     mutationFn: (dryRun: boolean) =>

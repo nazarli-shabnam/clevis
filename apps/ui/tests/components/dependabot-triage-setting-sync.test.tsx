@@ -49,6 +49,8 @@ function show(card: React.ReactNode) {
 }
 const showTriage = () => show(<DependabotTriageCard org="acme" owner="acme" repo="api" token="" />)
 const enabledBox = () => screen.findByLabelText(/Enabled for api/)
+// React Query tells the components about new data in a later task, so a form that must NOT change is checked after this.
+const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
 const refetch = () => act(() => qc.invalidateQueries({ queryKey: KEY }))
 
 describe("the saved Dependabot triage setting across cards", () => {
@@ -136,7 +138,7 @@ describe("the saved Dependabot triage setting across cards", () => {
     await waitFor(async () => expect(await enabledBox()).toBeChecked())
   })
 
-  it("keeps a newer setting that arrived while a save was running as the baseline", async () => {
+  it("follows a newer setting that arrived while a save was running", async () => {
     showTriage()
     await enabledBox()
     let finish!: () => void
@@ -148,14 +150,55 @@ describe("the saved Dependabot triage setting across cards", () => {
     await waitFor(() => expect(setRepo).toHaveBeenCalled())
     server.enabled = true
     await refetch()
-    await waitFor(async () => expect(await enabledBox()).toBeChecked())
+    await settle()
     await act(async () => finish())
     await screen.findByText("Settings saved.")
+    await waitFor(async () => expect(await enabledBox()).toBeChecked())
 
     // The form is untouched, so it still follows the server.
     server.enabled = false
     await refetch()
     await waitFor(async () => expect(await enabledBox()).not.toBeChecked())
+  })
+
+  it("keeps an edit made during a save, also when a refetch with another change arrives before the save ends", async () => {
+    showTriage()
+    fireEvent.click(await enabledBox())
+    let finish!: () => void
+    setRepo.mockImplementationOnce(async (_org, _owner, _repo, body) => {
+      await new Promise<void>((resolve) => { finish = resolve })
+      Object.assign(server, body)
+      return { ...server }
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Save settings" }))
+    await waitFor(() => expect(setRepo).toHaveBeenCalled())
+    fireEvent.click(await enabledBox())
+    server.merge_method = "rebase"
+    await refetch()
+    await settle()
+    await act(async () => finish())
+
+    await screen.findByText("Settings saved.")
+    await waitFor(() => expect(qc.getQueryData([...KEY, "acme", "acme", "api"])).toMatchObject({ enabled: true }))
+    await settle()
+    expect(await enabledBox()).not.toBeChecked()
+    expect(screen.getByRole("button", { name: "Save settings first" })).toBeDisabled()
+  })
+
+  it("follows a newer setting after a save that failed", async () => {
+    showTriage()
+    await enabledBox()
+    let fail!: () => void
+    setRepo.mockImplementationOnce(() => new Promise((_, reject) => { fail = () => reject(new Error("save failed")) }))
+    fireEvent.click(screen.getByRole("button", { name: "Save settings" }))
+    await waitFor(() => expect(setRepo).toHaveBeenCalled())
+    server.enabled = true
+    await refetch()
+    await settle()
+    await act(async () => fail())
+
+    expect(await screen.findByText("save failed")).toBeInTheDocument()
+    await waitFor(async () => expect(await enabledBox()).toBeChecked())
   })
 
   it("does not save a cached setting while it is being read again", async () => {
