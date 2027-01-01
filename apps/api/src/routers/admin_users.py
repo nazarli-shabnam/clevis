@@ -1,6 +1,7 @@
 """Workspace-admin user management (#1510), mounted at ``/auth/admin/users``.
 
-``GET    /``                         list accounts (verified / linked / disabled / last seen), newest first
+``GET    /``                         list accounts (verified / linked / disabled / last seen), newest first,
+                                    optional ``state=unverified|disabled|admin`` filter
 ``POST   /{id}/revoke-sessions``     end every session of the account
 ``POST   /{id}/disable``             refuse the account's sign-ins and end its sessions
 ``POST   /{id}/enable``              lift that
@@ -16,6 +17,7 @@ verified stays at ``POST /auth/admin/verify-email``.
 """
 
 from datetime import datetime
+from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel
@@ -104,6 +106,9 @@ def _audit(db: Session, admin: UserOut, action: str, user: User, **extra) -> Non
 @router.get("", response_model=list[AdminUserOut])
 def list_users(
     q: str | None = Query(None, max_length=200),
+    # One account state, so an admin finds the squatter rows or a disabled account without paging through
+    # everyone. Paging and the email search combine with it.
+    state: Literal["unverified", "disabled", "admin"] | None = Query(None),
     limit: int = Query(50, ge=1, le=200),
     before_id: int | None = Query(None, ge=1),
     admin: UserOut = Depends(require_workspace_admin),
@@ -116,6 +121,12 @@ def list_users(
     if q:
         escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         query = query.filter(User.email.ilike(f"%{escaped}%", escape="\\"))
+    if state == "unverified":
+        query = query.filter(User.email_verified.is_(False))
+    elif state == "disabled":
+        query = query.filter(User.disabled_at.is_not(None))
+    elif state == "admin":
+        query = query.filter(User.is_workspace_admin.is_(True))
     if before_id is not None:
         query = query.filter(User.id < before_id)
     rows = query.order_by(User.id.desc()).limit(limit).all()
