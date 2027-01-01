@@ -1,10 +1,11 @@
 """Stored security alerts follow a repository or org rename, so filters, snoozes and links moved with it keep
 matching them. The API role has no DELETE here: an old row whose alert already exists under the new name stays.
 
-The alert backfill's sync records are expired rather than moved: until the next backfill the Security matrix asks
+The alert backfill's sync records always expire on a move: until the next backfill the Security matrix asks
 GitHub, instead of reading "no stored alerts" under a reused old name as a clean repo."""
 
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 _RENAME_REPO_SQL = """
@@ -48,3 +49,23 @@ def rename_owner(db: Session, tenant_id: int, old_owner: str, new_owner: str) ->
     ).scalars().all()
     for repo in repos:
         rename_repo(db, tenant_id, repo, f"{new_owner}/{repo[len(prefix):]}")
+
+    # Unlike a repository transfer, a verified org rename keeps the tenant. Re-key its
+    # expired listings so the worker can refresh them without trusting the old result.
+    # A destination collision is ambiguous. Leave both keys expired in that case.
+    try:
+        with db.begin_nested():
+            db.execute(text("""
+                UPDATE security_alert_syncs s
+                SET repo = :owner || substr(s.repo, :n), synced_at = 'epoch'
+                WHERE s.tenant_id = :t AND left(lower(s.repo), :n) = :prefix
+                  AND NOT EXISTS (
+                      SELECT 1 FROM security_alert_syncs d
+                      WHERE d.tenant_id = s.tenant_id AND d.kind = s.kind
+                        AND lower(d.repo) = lower(:owner || substr(s.repo, :n))
+                  )
+            """), {"owner": new_owner, "n": len(prefix), "prefix": prefix, "t": tenant_id})
+    except IntegrityError as exc:
+        # Two casings of the old owner or a concurrent listing can hit the same key.
+        if getattr(exc.orig, "sqlstate", None) != "23505":
+            raise

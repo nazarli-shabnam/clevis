@@ -48,22 +48,49 @@ def enqueue(db: Session, *, tenant_id: int, account_login: str, account_type: st
 def _enqueue_security_alerts_if_needed(
     db: Session, *, tenant_id: int, account_login: str, account_type: str, token_fields: dict
 ) -> None:
-    """Skipped while a (repo, kind) is recorded as read recently (security_alert_syncs, within ALERT_SYNC_TTL),
-    while a job is queued or running, or after a recent failed/empty run. New alerts arrive by webhook, so it
-    runs on first install, after a reinstall, and again only once the record has aged out."""
+    """Refresh expired coverage and new webhook-only inventory, respecting active jobs and the retry cooldown."""
     # security_alert_syncs is tenant-isolated: set the context for this read (SET LOCAL, ends with the commit).
     db.execute(text(f"SET LOCAL app.tenant_id = {int(tenant_id)}"))
-    already = db.execute(
-        text("SELECT 1 FROM security_alert_syncs WHERE tenant_id = :t AND synced_at >= :fresh LIMIT 1"),
-        {"t": tenant_id, "fresh": datetime.now(timezone.utc) - ALERT_SYNC_TTL},
-    ).fetchone()
-    if already is not None:
-        return
     # A job enqueued before the current installation was connected says nothing about it: the uninstall purged the
     # alerts and sync records that job wrote. The row was deleted with it, so created_at is the reinstall time.
     installed_at = db.execute(
         text("SELECT max(created_at) FROM github_installations WHERE tenant_id = :t"), {"t": tenant_id}
     ).scalar()
+    # Any completed kind can suppress repeat work, but only the same (repo, kind) fills a webhook gap.
+    # Count a completed run queued after the earliest still-open alert as an attempt.
+    # Suppress repeated tenant-wide work for that gap, without claiming coverage.
+    already = db.execute(
+        text("""
+            WITH fresh AS (
+                SELECT lower(repo) AS repo, kind FROM security_alert_syncs
+                WHERE tenant_id = :t AND synced_at >= :fresh
+            ), attempted AS (
+                SELECT COALESCE(max(created_at), '-infinity') AS at FROM jobs
+                WHERE tenant_id = :t AND job_type = :job_type AND status = 'done'
+                  AND created_at >= :fresh
+                  AND created_at >= COALESCE(CAST(:installed_at AS timestamptz), '-infinity')
+            )
+            SELECT 1 FROM attempted WHERE EXISTS (SELECT 1 FROM fresh) AND NOT EXISTS (
+                SELECT lower(repo), kind FROM security_alerts
+                WHERE tenant_id = :t AND state = 'open' AND kind IN ('dependabot', 'code_scanning')
+                GROUP BY lower(repo), kind
+                HAVING min(ingested_at) > attempted.at
+                EXCEPT SELECT repo, kind FROM fresh
+            ) AND NOT EXISTS (
+                -- A rename expires the old listing even for an empty repository. A job
+                -- queued before the move could only have attempted the old name.
+                SELECT 1 FROM repo_move_edges m JOIN security_alert_syncs s
+                  ON s.tenant_id = m.tenant_id AND lower(s.repo) = m.old_name
+                WHERE m.tenant_id = :t AND m.created_at > attempted.at
+                  AND s.synced_at = 'epoch' AND s.kind IN ('dependabot', 'code_scanning')
+                  AND NOT EXISTS (SELECT 1 FROM fresh f WHERE f.repo = m.new_name AND f.kind = s.kind)
+            )
+        """),
+        {"t": tenant_id, "fresh": datetime.now(timezone.utc) - ALERT_SYNC_TTL,
+         "job_type": ALERTS_JOB_TYPE, "installed_at": installed_at},
+    ).fetchone()
+    if already is not None:
+        return
     cutoff = datetime.now(timezone.utc) - _ALERTS_RETRY_AFTER
     if has_blocking_job(db, ALERTS_JOB_TYPE, tenant_id, cutoff, created_since=installed_at):
         return

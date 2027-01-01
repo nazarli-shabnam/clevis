@@ -72,3 +72,21 @@ class ScoreOut(BaseModel):
     # The score the org wants to stay at or above (set by an org admin), or None; lets a CI gate use it as its threshold.
     target_score: int | None = None
     checks: list[ScoreCheck]
+
+
+class AlertCounts(BaseModel):
+    open: int
+    breaches: int
+    sla_days: int | None
+
+
+class AlertKindSummary(BaseModel):
+    synced: bool
+    severities: dict[str, AlertCounts] | None = Field(
+        description="Open and overdue counts by severity, or null when listing coverage is incomplete."
+    )
+
+
+class AlertSummaryOut(BaseModel):
+    org: str
+    kinds: dict[str, AlertKindSummary]

@@ -1312,6 +1312,292 @@ def test_score_api_reports_the_score_without_waivers_only_when_a_check_is_waived
     assert body["score"] == 100 and body["score_without_waivers"] == 50 and body["waivers_add"] == 50
 
 
+def _alert_sync(db, tenant, kind, days=0, repo="acme/private"):
+    db.execute(text(f"SET app.tenant_id = {int(tenant)}"))
+    db.execute(text(
+        "INSERT INTO security_alert_syncs (tenant_id, repo, kind, synced_at) "
+        "VALUES (:t, :repo, :kind, now() - make_interval(days => :days))"
+    ), {"t": tenant, "repo": repo, "kind": kind, "days": days})
+
+
+def test_alert_summary_requires_own_org_and_never_treats_missing_coverage_as_zero(db, acme):
+    token = _new_token(db, acme)
+    client = _client(db)
+    url = "/api/v1/orgs/acme/alerts/summary"
+    assert client.get(url).status_code == 401
+    org_repo.get_or_create(db, github_login="other")
+    assert client.get(url.replace("acme", "other"), headers=_bearer(token)).status_code == 404
+    empty = {"synced": False, "severities": None}
+    assert client.get(url, headers=_bearer(token)).json()["kinds"] == dict.fromkeys(("dependabot", "code_scanning"), empty)
+
+    tenant = acme["org"].tenant_id
+    _alert_sync(db, tenant, "dependabot")
+    _alert_sync(db, tenant, "code_scanning", days=31)
+    kinds = client.get(url, headers=_bearer(token)).json()["kinds"]
+    assert kinds["code_scanning"] == empty
+    assert kinds["dependabot"]["synced"]
+    assert all(row["open"] == row["breaches"] == 0 for row in kinds["dependabot"]["severities"].values())
+    # A second repository has only one kind synced. One fresh listing must not certify the other.
+    _alert_sync(db, tenant, "code_scanning", repo="acme/second")
+    assert client.get(url, headers=_bearer(token)).json()["kinds"]["dependabot"] == empty
+
+
+def test_alert_summary_treats_a_webhook_only_repo_as_incomplete(db, acme):
+    tenant = acme["org"].tenant_id
+    token = _new_token(db, acme)
+    for kind in ("dependabot", "code_scanning"):
+        _alert_sync(db, tenant, kind)
+    db.execute(text(
+        "INSERT INTO security_alerts (tenant_id, repo, kind, number, state, severity, created_at, updated_at) "
+        "VALUES (:t, 'acme/new', 'dependabot', 1, 'open', 'critical', now(), now())"
+    ), {"t": tenant})
+    response = _client(db).get("/api/v1/orgs/acme/alerts/summary", headers=_bearer(token))
+    assert response.status_code == 200
+    assert all(not kind["synced"] and kind["severities"] is None for kind in response.json()["kinds"].values())
+
+
+@pytest.mark.parametrize("chained", [False, True])
+def test_alert_summary_requires_fresh_listings_after_a_verified_rename(db, acme, chained):
+    from src.repositories import repo_move_repo, security_alert_repo
+
+    tenant = acme["org"].tenant_id
+    token = _new_token(db, acme)
+    client = _client(db)
+
+    def coverage():
+        response = client.get("/api/v1/orgs/acme/alerts/summary", headers=_bearer(token))
+        assert response.status_code == 200
+        return {k for k, result in response.json()["kinds"].items() if result["synced"]}
+
+    for kind in ("dependabot", "code_scanning"):
+        _alert_sync(db, tenant, kind, repo="Acme/Old")
+    if chained:
+        repo_move_repo.record(db, tenant, 11, "acme/middle", "acme/new")
+    target = repo_move_repo.record(db, tenant, 11, "acme/old", "acme/middle" if chained else "acme/new")
+    security_alert_repo.rename_repo(db, tenant, "acme/old", target)
+    db.commit()
+    assert coverage() == set()
+    _alert_sync(db, tenant, "dependabot", repo="acme/new")
+    assert coverage() == {"dependabot"}
+    _alert_sync(db, tenant, "code_scanning", repo="acme/new")
+    assert coverage() == {"dependabot", "code_scanning"}
+
+    # A new alert at the old name could be a different repository. Require its own listing.
+    db.execute(text(
+        "INSERT INTO security_alerts (tenant_id, repo, kind, number, state, severity, created_at, updated_at) "
+        "VALUES (:t, 'acme/old', 'dependabot', 1, 'open', 'critical', now(), now())"
+    ), {"t": tenant})
+    assert coverage() == set()
+
+
+@pytest.mark.parametrize("case", ["unverified", "stale", "reused", "collision", "cycle", "transfer"])
+def test_alert_summary_keeps_ambiguous_or_stale_names_in_coverage(db, acme, case):
+    from src.repositories import repo_move_repo, security_alert_repo
+
+    tenant = acme["org"].tenant_id
+    token = _new_token(db, acme)
+    target = "other/new" if case == "transfer" else "acme/new"
+    _alert_sync(db, tenant, "dependabot", days=31, repo="acme/old")
+    if case != "unverified":
+        repo_move_repo.record(db, tenant, 11, "acme/old", target)
+    if case == "reused":
+        repo_move_repo.record(db, tenant, 22, "acme/old", "acme/elsewhere")
+    if case == "collision":
+        repo_move_repo.record(db, tenant, 22, "acme/other", target)
+    if case == "cycle":
+        repo_move_repo.record(db, tenant, 11, target, "acme/old")
+    if case != "stale":
+        security_alert_repo.rename_repo(db, tenant, "acme/old", target)
+    for kind in ("dependabot", "code_scanning"):
+        _alert_sync(db, tenant, kind, repo=target)
+    response = _client(db).get("/api/v1/orgs/acme/alerts/summary", headers=_bearer(token))
+    assert response.status_code == 200
+    assert all(not result["synced"] for result in response.json()["kinds"].values())
+
+
+def test_alert_summary_after_an_org_rename_requires_both_new_owner_listings(db, acme):
+    tenant = org_repo.get_or_create(db, github_login="acme", github_org_id=81).tenant_id
+    token = _new_token(db, acme)
+    client = _client(db)
+
+    def coverage():
+        response = client.get("/api/v1/orgs/newco/alerts/summary", headers=_bearer(token))
+        assert response.status_code == 200
+        return {k for k, result in response.json()["kinds"].items() if result["synced"]}
+
+    for kind in ("dependabot", "code_scanning"):
+        _alert_sync(db, tenant, kind)
+    db.commit()
+    org_repo.get_or_create(db, github_login="newco", github_org_id=81)
+    assert coverage() == set()
+    for kind in ("dependabot", "code_scanning"):
+        db.execute(text(f"SET app.tenant_id = {int(tenant)}"))
+        db.execute(text(
+            "INSERT INTO security_alert_syncs (tenant_id, repo, kind) VALUES (:t, 'newco/private', :kind) "
+            "ON CONFLICT (tenant_id, repo, kind) DO UPDATE SET synced_at = now()"
+        ), {"t": tenant, "kind": kind})
+        db.commit()
+        assert coverage() == ({"dependabot"} if kind == "dependabot" else {"dependabot", "code_scanning"})
+
+
+@pytest.mark.parametrize("existing", ["ACME/private", "newco/private"])
+def test_org_rename_sync_key_collision_does_not_abort_or_certify_the_move(db, acme, existing):
+    tenant = org_repo.get_or_create(db, github_login="acme", github_org_id=81).tenant_id
+    token = _new_token(db, acme)
+    _alert_sync(db, tenant, "dependabot")
+    _alert_sync(db, tenant, "dependabot", repo=existing)
+    db.commit()
+
+    renamed = org_repo.get_or_create(db, github_login="newco", github_org_id=81)
+    assert renamed.tenant_id == tenant
+    response = _client(db).get("/api/v1/orgs/newco/alerts/summary", headers=_bearer(token))
+    assert response.status_code == 200
+    assert not response.json()["kinds"]["dependabot"]["synced"]
+
+
+def test_alert_summary_fails_closed_while_the_org_installation_is_suspended(db, acme):
+    from datetime import datetime, timezone
+
+    from src.repositories import installation_repo
+
+    org = acme["org"]
+    token = _new_token(db, acme)
+    for kind in ("dependabot", "code_scanning"):
+        _alert_sync(db, org.tenant_id, kind)
+    for account, installation_id in [(org, 123), (org_repo.get_or_create(db, github_login="other"), 456)]:
+        installation_repo.upsert(
+            db, account_login=account.github_login, account_type="Organization", auth_mode="app",
+            installation_id=installation_id, org_id=account.id,
+        )
+    client = _client(db)
+    url = "/api/v1/orgs/acme/alerts/summary"
+
+    def summary():
+        return client.get(url, headers=_bearer(token)).json()["kinds"]
+
+    now = datetime.now(timezone.utc)
+    installation_repo.set_suspended(db, 456, now, actor="github")
+    assert all(item["synced"] for item in summary().values())
+    installation_repo.set_suspended(db, 123, now, actor="github")
+    assert summary() == dict.fromkeys(("dependabot", "code_scanning"), {"synced": False, "severities": None})
+    installation_repo.set_suspended(db, 123, None, actor="github")
+    assert all(item["synced"] for item in summary().values())
+
+
+def test_alert_summary_matches_burndown_and_drives_the_action(db, acme, capsys):
+    from datetime import datetime, timezone
+
+    from src.core.db import SecurityAlert
+    from src.services import dependabot_burndown as burndown
+
+    token = _new_token(db, acme)
+    tenant = acme["org"].tenant_id
+    now = datetime.now(timezone.utc)
+    windows = {"dependabot": {"critical": 7, "high": 30}, "code_scanning": {"critical": 3, "high": 10}}
+    for kind in windows:
+        _alert_sync(db, tenant, kind)
+    rows = []
+    for number, (kind, severity, days, state) in enumerate([
+        ("dependabot", "critical", 5, "open"),
+        ("dependabot", "high", 31, "open"),
+        ("dependabot", "medium", 60, "open"),
+        ("dependabot", "critical", 90, "fixed"),
+        ("code_scanning", "critical", 5, "open"),
+        ("code_scanning", "critical", 1, "open"),
+        ("code_scanning", "high", 40, "dismissed"),
+    ], 1):
+        rows.append(SecurityAlert(
+            tenant_id=tenant, repo="Acme/Private", number=number, kind=kind, severity=severity, state=state,
+            created_at=now - timedelta(days=days), updated_at=now, details={"title": "private title"},
+        ))
+    db.add_all(rows)
+    db.flush()
+    with patch.object(burndown, "sla_days", side_effect=windows.get):
+        response = _client(db).get("/api/v1/orgs/ACME/alerts/summary", headers=_bearer(token))
+    assert response.status_code == 200
+    assert "private" not in response.text.lower()
+    data = response.json()
+    assert data["org"] == "acme"
+    for kind in windows:
+        expected = burndown.summarize([r for r in rows if r.kind == kind], now, windows[kind])
+        assert data["kinds"][kind] == {"synced": True, "severities": {
+            row["severity"]: {key: row[key] for key in ("open", "breaches", "sla_days")} for row in expected
+        }}
+
+    check = _load_check()
+    env = {"CLEVIS_API_URL": "https://c.example/", "CLEVIS_ORG": "acme", "CLEVIS_TOKEN": token,
+           "CLEVIS_FAIL_ON_SLA_BREACH": "true"}
+    with patch.object(check, "_request", side_effect=[{"score": 100}, data]) as request:
+        assert check.main(env) == 1
+        request.assert_called_with("GET", "https://c.example/api/v1/orgs/acme/alerts/summary", token)
+    output = capsys.readouterr().out
+    assert "dependabot" in output and "high" in output and "code_scanning" in output and "critical" in output
+    assert token not in output
+
+
+def test_action_sla_gate_is_opt_in_and_fails_closed(capsys):
+    check = _load_check()
+    env = {"CLEVIS_API_URL": "https://c.example", "CLEVIS_ORG": "acme", "CLEVIS_TOKEN": "clv_x"}
+    with patch.object(check, "_request", return_value={"score": 100}) as request:
+        assert check.main(env) == 0
+        assert check.main({**env, "CLEVIS_FAIL_ON_SLA_BREACH": "yes"}) == 2
+        assert request.call_count == 1
+    env["CLEVIS_FAIL_ON_SLA_BREACH"] = "true"
+
+    def run(summary):
+        with patch.object(check, "_request", side_effect=[{"score": 100}, summary]):
+            return check.main(env)
+
+    good = {"org": "acme", "kinds": {kind: {"synced": True, "severities": {
+        severity: {"open": 1, "breaches": 0, "sla_days": days}
+        for severity, days in (("critical", 7), ("high", 30), ("medium", None), ("low", None))
+    }} for kind in ("dependabot", "code_scanning")}}
+    assert run(good) == 0
+    assert run({}) == 2
+    assert run({**good, "org": "other"}) == 2
+    assert run(TimeoutError()) == 2
+    counts = good["kinds"]["dependabot"]["severities"]
+    critical = counts.pop("critical")
+    assert run(good) == 2
+    counts["critical"] = critical
+    for invalid in (-1, 2, False, None, "0"):
+        critical["breaches"] = invalid
+        assert run(good) == 2
+    good["kinds"]["dependabot"] = {"synced": False, "severities": None}
+    assert run(good) == 2
+    assert "sync" in capsys.readouterr().err.lower()
+
+
+@pytest.mark.parametrize("unavailable", ["dependabot", "code_scanning", "timeout", "http"])
+def test_unavailable_sla_keeps_score_outputs_and_known_failures(tmp_path, capsys, unavailable):
+    check = _load_check()
+    out = tmp_path / "outputs"
+    env = {"CLEVIS_API_URL": "https://c.example", "CLEVIS_ORG": "acme", "CLEVIS_TOKEN": "clv_x",
+           "CLEVIS_THRESHOLD": "90", "CLEVIS_FAIL_ON_SLA_BREACH": "true", "GITHUB_OUTPUT": str(out)}
+    score = {"score": 80, "reused": True, "scan_age_seconds": 12}
+    counts = {s: {"open": 1, "breaches": int(s == "critical")} for s in ("critical", "high", "medium", "low")}
+    kinds = {k: {"synced": k != unavailable, "severities": counts if k != unavailable else None}
+             for k in ("dependabot", "code_scanning")}
+    summary = {"org": "acme", "kinds": kinds}
+    if unavailable == "timeout":
+        summary = TimeoutError()
+    elif unavailable == "http":
+        import urllib.error
+
+        summary = urllib.error.HTTPError("https://c.example", 503, "unavailable", {}, None)
+    with patch.object(check, "_request", side_effect=[score, summary]):
+        assert check.main(env) == 2
+    output = capsys.readouterr()
+    assert "Clevis score for acme: 80" in output.out
+    assert "below the threshold 90" in output.out
+    assert out.read_text() == "score=80\nreused=true\nscan-age-seconds=12\n"
+    if unavailable == "http":
+        assert "HTTP 503" in output.err
+    elif unavailable != "timeout":
+        assert f"{unavailable} alerts are not fully synced" in output.err
+        assert output.out.count("1 of 1 open alerts past SLA") == 1
+
+
 def test_token_openapi_lists_only_the_token_callable_routes():
     """The trimmed reference (#1345): only /api/v1 routes, each with its scope and bearer auth, no settings routes."""
     import src.routers.api_tokens as mod
@@ -1322,7 +1608,9 @@ def test_token_openapi_lists_only_the_token_callable_routes():
     doc = TestClient(app).get("/api/v1/openapi.json").json()
     mod._token_openapi = None
 
-    assert set(doc["paths"]) == {"/api/v1/orgs/{org_login}/score", "/api/v1/orgs/{org_login}/scan"}
+    assert set(doc["paths"]) == {
+        "/api/v1/orgs/{org_login}/score", "/api/v1/orgs/{org_login}/scan", "/api/v1/orgs/{org_login}/alerts/summary",
+    }
     for methods in doc["paths"].values():
         for operation in methods.values():
             assert operation["x-required-scope"] == "read"

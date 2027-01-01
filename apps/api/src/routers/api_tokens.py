@@ -1,7 +1,7 @@
 """API tokens for CI, the machine score endpoints they unlock, and the opt-in score badge.
 
-Tokens are org-scoped and cannot change configuration: they can read the latest scan and trigger a
-fresh one. A scan only reads GitHub, but it does store a score snapshot (feeding the badge, the score
+Tokens are org-scoped and cannot change configuration: they can read scores and alert counts, and trigger
+a fresh scan. A scan only reads GitHub, but it does store a score snapshot (feeding the badge, the score
 API and trend history) and can send score-drop alerts, so "read" is a scope name, not a promise that
 nothing is written. Scans are single-flight per org and reused for a short window (see ``run_scan``).
 """
@@ -27,9 +27,10 @@ from src.core.rbac import OrgContext, require_org_role
 from src.repositories import api_token_repo, audit_repo, org_repo, scan_results_repo, tenant_repo
 from src.repositories.api_token_repo import ResolvedToken
 from src.routers.analytics import _run_overview
-from src.services import waivers
+from src.services import alert_summary, waivers
 from src.services.scan_service import persist_scan_and_alert
 from src.schemas.api_token import (
+    AlertSummaryOut,
     ApiTokenCreate,
     ApiTokenCreated,
     ApiTokenOut,
@@ -252,6 +253,20 @@ def latest_score(org_login: str, token: ResolvedToken = Depends(require_scope("r
         raise HTTPException(status_code=404, detail="No scan yet; run one with POST /api/v1/orgs/{org}/scan")
     target = org_repo.get_by_id(db, token.org_id).target_score
     return _score_out(token.org_login, _with_current_waivers(db, token, scan), reused=True, target_score=target)
+
+
+@router.get(
+    "/api/v1/orgs/{org_login}/alerts/summary",
+    response_model=AlertSummaryOut,
+    summary="Open and overdue security alerts",
+    description="Dependabot and code scanning counts by severity for the token's organization. "
+    "Each kind requires a fresh listing for every repository known from alert syncs or open alerts. "
+    "If coverage is missing or stale, synced is false and severities is null for that kind.",
+    openapi_extra={"x-required-scope": "read"},
+)
+def alerts_summary(org_login: str, token: ResolvedToken = Depends(require_scope("read")), db: Session = Depends(get_db)):
+    _own_org(org_login, token)
+    return {"org": token.org_login, "kinds": alert_summary.by_kind(db, token.tenant_id, datetime.now(timezone.utc))}
 
 
 def build_token_openapi(app) -> dict:

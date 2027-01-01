@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Fail a CI job when an org's Clevis score is below a threshold, a named check fails or the scan is too old.
+"""Fail a CI job when an org's Clevis score is below a threshold, a named check fails, the scan is too old or an alert is overdue.
 
 Standard library only, so the action needs no install step. Configuration comes from the
 environment (set by action.yml); the API token is read from CLEVIS_TOKEN and is never printed.
 
-Exit codes: 0 = gate passed, 1 = gate failed (score/check/scan age), 2 = could not get a score.
+Exit codes: 0 = gate passed, 1 = gate failed, 2 = invalid configuration or unavailable data.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Iterator
 
 _FAILING = {"fail", "error"}
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
@@ -95,9 +96,39 @@ def _request(method: str, url: str, token: str) -> dict:
     return data
 
 
+def _org_url(api_url: str, org: str) -> str:
+    return f"{api_url.rstrip('/')}/api/v1/orgs/{urllib.parse.quote(org, safe='')}"
+
+
 def fetch_score(api_url: str, org: str, token: str, refresh: bool) -> dict:
-    base = f"{api_url.rstrip('/')}/api/v1/orgs/{urllib.parse.quote(org, safe='')}"
+    base = _org_url(api_url, org)
     return _request("POST", f"{base}/scan", token) if refresh else _request("GET", f"{base}/score", token)
+
+
+def _sla_failures(summary: dict, org: str) -> Iterator[str]:
+    """Unknown coverage is an unavailable gate (exit 2), never a clean bill of health."""
+    kinds = summary.get("kinds")
+    owner = summary.get("org")
+    if not isinstance(kinds, dict) or not isinstance(owner, str) or owner.lower() != org.lower():
+        raise ValueError("missing or mismatched organization in the alert summary")
+    missing = []
+    for kind in ("dependabot", "code_scanning"):
+        entry = kinds.get(kind)
+        if not isinstance(entry, dict) or entry.get("synced") is not True:
+            missing.append(kind)
+            continue
+        counts = entry.get("severities")
+        for severity in ("critical", "high", "medium", "low"):
+            row = counts.get(severity) if isinstance(counts, dict) else None
+            if not isinstance(row, dict):
+                raise ValueError(f"missing {kind} {severity} alert counts")
+            total, breaches = row.get("open"), row.get("breaches")
+            if type(total) is not int or type(breaches) is not int or not 0 <= breaches <= total:
+                raise ValueError(f"invalid {kind} {severity} alert counts")
+            if breaches:
+                yield f"{kind} ({severity}): {breaches} of {total} open alerts past SLA"
+    if missing:
+        raise ValueError(f"{', '.join(missing)} alerts are not fully synced. Check the latest alert backfill.")
 
 
 def main(env: dict[str, str] | None = None) -> int:
@@ -115,6 +146,10 @@ def main(env: dict[str, str] | None = None) -> int:
         return 2
     if not 0 <= threshold <= 100:
         print("threshold must be from 0 to 100", file=sys.stderr)
+        return 2
+    sla = (env.get("CLEVIS_FAIL_ON_SLA_BREACH") or "").strip().lower()
+    if sla not in ("", "true", "false"):
+        print('fail-on-sla-breach must be "true" or "false"', file=sys.stderr)
         return 2
     refresh = (env.get("CLEVIS_REFRESH") or "").strip().lower()
     if refresh not in ("", "true", "false"):
@@ -171,6 +206,20 @@ def main(env: dict[str, str] | None = None) -> int:
                 fh.write(f"scan-age-seconds={data['scan_age_seconds']}\n")
     for problem in problems:
         print(f"::error::Clevis gate failed: {_workflow_command_text(problem)}")
+    # A missing alert listing must not suppress a valid score or any known failures.
+    if sla == "true":
+        try:
+            summary = _request("GET", f"{_org_url(api_url, org)}/alerts/summary", token)
+            for failure in _sla_failures(summary, org):
+                print(f"::error::Clevis gate failed: {failure}")
+                problems.append(failure)
+        except urllib.error.HTTPError as exc:
+            print(f"Clevis API returned HTTP {exc.code}{_error_detail(exc)}", file=sys.stderr)
+            return 2
+        except (OSError, http.client.HTTPException, ValueError) as exc:
+            detail = str(exc) if type(exc) is ValueError else type(exc).__name__
+            print(f"Cannot evaluate alert SLA: {_workflow_command_text(detail)}", file=sys.stderr)
+            return 2
     return 1 if problems else 0
 
 
