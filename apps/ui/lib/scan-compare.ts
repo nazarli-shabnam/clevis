@@ -91,9 +91,15 @@ export type RepoCheckState = "fail" | "pass" | "unknown"
  * (older scans), with a list that hit the storage cap and does not include this repo, or when the scan could not
  * read some repositories at all (they are counted in `unknown`, never named), so "not named" is not "passing".
  */
-export function repoCheckState(check: StoredCheck, repo: string): RepoCheckState | null {
+export function repoCheckState(
+  check: StoredCheck,
+  repo: string,
+  excludedRepos?: readonly string[] | null,
+): RepoCheckState | null {
   const value = check.value
   if (value?.type !== "ratio" && value?.type !== "severity_counts") return null
+  // The scan dropped this repo before any check ran (#2493), so it did not see it: "not assessed", not "passing".
+  if (excludedRepos?.some((name) => name.toLowerCase() === repo.toLowerCase())) return "unknown"
   if (check.status === "error" || check.status === "not_applicable" || !check.status) return "unknown"
   const named = (value.repos ?? []).map((r) => r.toLowerCase())
   if (check.status === "fail" && named.includes(repo.toLowerCase())) return "fail"
@@ -124,6 +130,8 @@ interface HistoryScan {
   id: number
   created_at: string
   checks: readonly StoredCheck[]
+  /** Repositories the scan left out of scoring, from the stored row (absent on scans stored before #2493). */
+  excluded_repos?: readonly string[] | null
 }
 
 /** One timeline per per-repository check that ever showed this repo as failing, built from stored scans. Checks
@@ -134,7 +142,7 @@ export function repoCheckHistory(scans: readonly HistoryScan[], repo: string): R
   for (const scan of ordered) {
     for (const check of scan.checks) {
       if (!check.id) continue
-      const state = repoCheckState(check, repo)
+      const state = repoCheckState(check, repo, scan.excluded_repos)
       if (state === null) continue
       const entry = byCheck.get(check.id) ?? { title: check.title ?? check.id, points: [] }
       entry.points.push({ scanId: scan.id, at: scan.created_at, state })
