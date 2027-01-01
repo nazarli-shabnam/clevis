@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -94,6 +94,68 @@ describe("WaiverRequestsCard", () => {
     fireEvent.click(screen.getByRole("button", { name: /Approve the request to waive/ }))
 
     await waitFor(() => expect(approveMock).toHaveBeenCalledWith("acme", 1))
+  })
+
+  it("requires a valid replacement date only on the expired row and sends local end of day", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] })
+    try {
+      vi.setSystemTime(new Date(2027, 0, 10, 12))
+      const expired = new Date(Date.now() - 1000).toISOString()
+      listMock.mockResolvedValue([request({ requested_expires_at: expired }), request({ id: 2 })])
+      approveMock.mockResolvedValue(request({ status: "approved" }))
+      wrap(<WaiverRequestsCard orgLogin="acme" isAdmin />)
+
+      const [expiredApprove, currentApprove] = await screen.findAllByRole("button", { name: /Approve the request/ })
+      expect(currentApprove).toBeEnabled()
+      expect(expiredApprove).toBeDisabled()
+      const date = screen.getByLabelText(/New expiry/i)
+      expect(date).toHaveAttribute("min", "2027-01-11")
+      expect(date).toHaveAttribute("max", "2027-04-09")
+      for (const value of ["2027-01-10", "2027-04-10", ""]) {
+        fireEvent.change(date, { target: { value } })
+        expect(expiredApprove).toBeDisabled()
+      }
+      fireEvent.change(date, { target: { value: "2027-01-11" } })
+      fireEvent.click(expiredApprove)
+      await waitFor(() => expect(approveMock).toHaveBeenCalledWith("acme", 1, {
+        expires_at: new Date(2027, 0, 11, 23, 59, 59).toISOString(),
+      }))
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("asks for a replacement when the request expires while the card is open", async () => {
+    vi.useFakeTimers()
+    try {
+      listMock.mockResolvedValue([request({ requested_expires_at: new Date(Date.now() + 60_000).toISOString() })])
+      wrap(<WaiverRequestsCard orgLogin="acme" isAdmin />)
+      await act(async () => { await vi.advanceTimersByTimeAsync(50) })
+      const approve = screen.getByRole("button", { name: /Approve the request/ })
+      expect(approve).toBeEnabled()
+      expect(screen.queryByLabelText(/New expiry/i)).not.toBeInTheDocument()
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+      expect(approve).toBeDisabled()
+      expect(screen.getByLabelText(/New expiry/i)).toBeRequired()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("keeps replacement dates separate and allows denial without a new expiry", async () => {
+    const expired = new Date(Date.now() - 1000).toISOString()
+    listMock.mockResolvedValue([request({ requested_expires_at: expired }), request({ id: 2, requested_expires_at: expired })])
+    denyMock.mockResolvedValue(request({ id: 2, status: "denied" }))
+    wrap(<WaiverRequestsCard orgLogin="acme" isAdmin />)
+
+    const [first] = await screen.findAllByLabelText(/New expiry/i)
+    fireEvent.change(first, { target: { value: first.getAttribute("max") } })
+    const [firstApprove, secondApprove] = screen.getAllByRole("button", { name: /Approve the request/ })
+    expect(firstApprove).toBeEnabled()
+    expect(secondApprove).toBeDisabled()
+    fireEvent.click(screen.getAllByRole("button", { name: /Deny the request/ })[1])
+    await waitFor(() => expect(denyMock).toHaveBeenCalledWith("acme", 2))
+    expect(approveMock).not.toHaveBeenCalled()
   })
 
   it("denies a request", async () => {
@@ -192,7 +254,7 @@ describe("WaiverForm as a waiver", () => {
 
 describe("WaiverRequestsCard withdraw", () => {
   it("shows Withdraw only for the requester's own pending request (by user id), hides admin actions for members, and calls withdraw", async () => {
-    const mine = request({ id: 10, status: "pending", requested_by: "old-email@acme.com", requested_by_user_id: 1 })
+    const mine = request({ id: 10, status: "pending", requested_by: "old-email@acme.com", requested_by_user_id: 1, requested_expires_at: "2020-01-01T00:00:00Z" })
     const someoneElses = request({ id: 11, status: "pending", requested_by: "member@acme.com", requested_by_user_id: 2 })
     const decided = request({ id: 12, status: "denied", requested_by: "member@acme.com", requested_by_user_id: 1 })
 
@@ -203,6 +265,7 @@ describe("WaiverRequestsCard withdraw", () => {
 
     const withdrawButtons = await screen.findAllByRole("button", { name: /Withdraw/i })
     expect(withdrawButtons).toHaveLength(1)
+    expect(screen.queryByLabelText(/New expiry/i)).not.toBeInTheDocument()
     expect(screen.queryByRole("button", { name: /Approve/i })).not.toBeInTheDocument()
     expect(screen.queryByRole("button", { name: /Deny/i })).not.toBeInTheDocument()
 

@@ -31,6 +31,15 @@ function latestExpiryDay(): string {
   return endOfLimitDay.getTime() <= limit.getTime() ? localDay(limit) : localDay(new Date(limit.getTime() - 86_400_000))
 }
 
+export function waiverExpiryBounds() {
+  return { min: dayInput(1), max: latestExpiryDay() }
+}
+
+/** Waivers expire at the end of the selected local day. */
+export function waiverExpiryIso(day: string) {
+  return new Date(`${day}T23:59:59`).toISOString()
+}
+
 /** Whole days until `iso` (rounded up, so "later today" is 1), or 0 once it has passed. */
 export function daysRemaining(iso: string): number {
   return Math.max(0, Math.ceil((new Date(iso).getTime() - Date.now()) / 86_400_000))
@@ -101,8 +110,7 @@ export function WaiverForm({ orgLogin, editing, fixedCheckId, initialRepos, comp
   // reading `coverage` when it settles could report on repos that were never submitted.
   const save = useMutation({
     mutationFn: async (_covers: boolean | undefined): Promise<unknown> => {
-      // End of the chosen day, local time.
-      const expires_at = new Date(`${until}T23:59:59`).toISOString()
+      const expires_at = waiverExpiryIso(until)
       if (asRequest) return api.waiverRequests.create(orgLogin, { check_id: checkId, repos: enteredRepos, reason, expires_at })
       const body = { check_id: checkId, repos: enteredRepos, reason, owner, expires_at }
       return editing ? api.waivers.update(orgLogin, editing.id, body) : api.waivers.create(orgLogin, body)
@@ -176,7 +184,7 @@ export function WaiverForm({ orgLogin, editing, fixedCheckId, initialRepos, comp
       )}
       <div>
         <label htmlFor={`${idPrefix}-until`} className="text-xs font-medium block mb-1.5">Expires</label>
-        <Input id={`${idPrefix}-until`} type="date" min={dayInput(1)} max={latestExpiryDay()} value={until} onChange={(e) => setUntil(e.target.value)} />
+        <Input id={`${idPrefix}-until`} type="date" {...waiverExpiryBounds()} value={until} onChange={(e) => setUntil(e.target.value)} />
       </div>
       <div className="flex items-end gap-2">
         <Button type="submit" disabled={!canSubmit}>

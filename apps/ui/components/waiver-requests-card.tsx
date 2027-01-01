@@ -1,18 +1,19 @@
 "use client"
 
-import { useEffect } from "react"
+import { useEffect, useState } from "react"
 import { useSearchParams } from "next/navigation"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { api } from "@/lib/api/client"
 import { Button } from "@/components/ui/button"
 import { Time } from "@/components/time"
-import { invalidateWaivers } from "@/components/waiver-form"
+import { Input } from "@/components/ui/input"
+import { invalidateWaivers, waiverExpiryBounds, waiverExpiryIso } from "@/components/waiver-form"
 import { useMe } from "@/hooks/use-me"
 import { useWaivableChecks } from "@/lib/use-waivable-checks"
 import type { WaiverRequest } from "@/lib/api/types"
 
 /** Org admins: waiver requests members have sent. Approving creates the waiver (owner = the requester, expiry as
- * requested); denying closes the request. The requester can also withdraw their own pending request.
+ * requested unless it has passed); denying closes the request. The requester can also withdraw their own pending request.
  * Renders nothing while there is none waiting. */
 export function WaiverRequestsCard({
   orgLogin,
@@ -33,9 +34,26 @@ export function WaiverRequestsCard({
     if (linkedLoaded) document.getElementById(`waiver-request-${linked}`)?.scrollIntoView?.({ block: "center" })
   }, [linked, linkedLoaded])
 
+  const [dates, setDates] = useState<Record<number, string>>({})
+  const [now, setNow] = useState(Date.now)
+  // A request can expire while this card is open. Also refresh the date limits at local midnight.
+  useEffect(() => {
+    if (!isAdmin || !query.data?.length) return
+    let next = new Date(now).setHours(24, 0, 0, 0)
+    for (const request of query.data) {
+      const expiry = Date.parse(request.requested_expires_at)
+      if (expiry > now) next = Math.min(next, expiry)
+    }
+    const timer = setTimeout(() => setNow(Date.now()), next - Date.now())
+    return () => clearTimeout(timer)
+  }, [isAdmin, query.data, now])
+
   const decide = useMutation({
-    mutationFn: ({ id, approve }: { id: number; approve: boolean }) =>
-      approve ? api.waiverRequests.approve(orgLogin, id) : api.waiverRequests.deny(orgLogin, id),
+    mutationFn: ({ id, approve, until }: { id: number; approve: boolean; until?: string }) => {
+      if (!approve) return api.waiverRequests.deny(orgLogin, id)
+      if (until) return api.waiverRequests.approve(orgLogin, id, { expires_at: waiverExpiryIso(until) })
+      return api.waiverRequests.approve(orgLogin, id)
+    },
     onSettled: () =>
       Promise.all([queryClient.invalidateQueries({ queryKey: ["waiver-requests", orgLogin] }), invalidateWaivers(queryClient, orgLogin)]),
   })
@@ -46,6 +64,7 @@ export function WaiverRequestsCard({
   })
 
   const pending = query.data ?? []
+  const bounds = waiverExpiryBounds()
   const busy = decide.isPending || withdraw.isPending
   // A failed first load is not an empty queue: an admin would see nothing and assume nobody is waiting.
   if (query.isError && !query.data) {
@@ -71,6 +90,9 @@ export function WaiverRequestsCard({
       <ul className="divide-y divide-border">
         {pending.map((r) => {
           const title = titleOf(r.check_id)
+          const expired = isAdmin && Date.parse(r.requested_expires_at) <= now
+          const until = dates[r.id] ?? ""
+          const needsDate = expired && (until < bounds.min || until > bounds.max)
           const isMine =
             r.status === "pending" &&
             me.data?.id != null &&
@@ -80,7 +102,7 @@ export function WaiverRequestsCard({
               key={r.id}
               id={`waiver-request-${r.id}`}
               aria-current={r.id === linked ? "true" : undefined}
-              className={`px-4 py-2 flex items-start justify-between gap-3 text-xs ${r.id === linked ? "bg-elevated outline outline-1 outline-primary" : ""}`}
+              className={`px-4 py-2 flex items-start justify-between gap-3 text-xs ${expired ? "flex-col sm:flex-row" : ""} ${r.id === linked ? "bg-elevated outline outline-1 outline-primary" : ""}`}
             >
               <div className="min-w-0 flex-1">
                 <p className="font-medium text-foreground">
@@ -88,8 +110,23 @@ export function WaiverRequestsCard({
                   <span className="ml-2 text-muted-foreground font-normal">{r.repos ? r.repos.join(", ") : "whole organization"}</span>
                 </p>
                 <p className="text-muted-foreground">
-                  {r.reason} · until <Time iso={r.requested_expires_at} due />
+                  {r.reason} · {expired ? "Requested expiry passed" : "until"} <Time iso={r.requested_expires_at} due />
                 </p>
+                {expired && (
+                  <label className="mt-2 block max-w-48 font-medium">
+                    New expiry
+                    <span className="sr-only"> for {r.requested_by} — {title}</span>
+                    <Input
+                      className="mt-1"
+                      type="date"
+                      {...bounds}
+                      required
+                      disabled={busy}
+                      value={until}
+                      onChange={(e) => setDates({ ...dates, [r.id]: e.target.value })}
+                    />
+                  </label>
+                )}
               </div>
               <div className="flex shrink-0 gap-2">
                 {isMine && (
@@ -107,8 +144,8 @@ export function WaiverRequestsCard({
                   <>
                     <Button
                       size="sm"
-                      disabled={busy}
-                      onClick={() => decide.mutate({ id: r.id, approve: true })}
+                      disabled={busy || needsDate}
+                      onClick={() => decide.mutate({ id: r.id, approve: true, until: expired ? until : undefined })}
                       aria-label={`Approve the request to waive ${title}`}
                     >
                       Approve
