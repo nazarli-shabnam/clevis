@@ -403,6 +403,12 @@ def set_suspended(
         return None
     for r in changed:
         r.suspended_at = suspended_at
+    if suspended_at is None:
+        # GitHub sends no webhooks during suspension. Require fresh listings before trusting stored alerts.
+        db.execute(
+            text("UPDATE security_alert_syncs SET synced_at = 'epoch' WHERE tenant_id = :t"),
+            {"t": tenant_id},
+        )
     audit_repo.write(
         db,
         actor=actor,
