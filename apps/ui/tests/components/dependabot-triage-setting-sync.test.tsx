@@ -3,10 +3,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 // One saved setting, as the server holds it, behind the two cards that write it (#2078).
-const { server, setRepo } = vi.hoisted(() => {
+const { server, getRepo, setRepo } = vi.hoisted(() => {
   const server = { enabled: false, mode: "approve_only", merge_method: "squash", blocked_packages: [] as string[] }
   return {
     server,
+    getRepo: vi.fn(async () => ({ ...server })),
     setRepo: vi.fn(async (_org: string, _owner: string, _repo: string, body: Partial<typeof server>) => {
       Object.assign(server, body)
       return { ...server }
@@ -32,7 +33,7 @@ vi.mock("@/lib/api/client", () => {
           stale_cache_patterns: {},
         }),
       },
-      dependabotTriage: { getRepo: async () => ({ ...server }), setRepo, run: vi.fn() },
+      dependabotTriage: { getRepo, setRepo, run: vi.fn() },
     },
   }
 })
@@ -133,5 +134,63 @@ describe("the saved Dependabot triage setting across cards", () => {
     server.enabled = true
     await refetch()
     await waitFor(async () => expect(await enabledBox()).toBeChecked())
+  })
+
+  it("keeps a newer setting that arrived while a save was running as the baseline", async () => {
+    showTriage()
+    await enabledBox()
+    let finish!: () => void
+    setRepo.mockImplementationOnce(async () => {
+      await new Promise<void>((resolve) => { finish = resolve })
+      return { ...server }
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Save settings" }))
+    await waitFor(() => expect(setRepo).toHaveBeenCalled())
+    server.enabled = true
+    await refetch()
+    await waitFor(async () => expect(await enabledBox()).toBeChecked())
+    await act(async () => finish())
+    await screen.findByText("Settings saved.")
+
+    // The form is untouched, so it still follows the server.
+    server.enabled = false
+    await refetch()
+    await waitFor(async () => expect(await enabledBox()).not.toBeChecked())
+  })
+
+  it("does not save a cached setting while it is being read again", async () => {
+    const first = showTriage()
+    await enabledBox()
+    first.unmount()
+    server.enabled = true
+    await refetch()
+    let answer!: () => void
+    getRepo.mockImplementationOnce(async () => {
+      await new Promise<void>((resolve) => { answer = resolve })
+      return { ...server }
+    })
+
+    showTriage()
+    expect(await enabledBox()).not.toBeChecked()
+    expect(screen.getByRole("button", { name: "Save settings" })).toBeDisabled()
+    await act(async () => answer())
+    await waitFor(async () => expect(await enabledBox()).toBeChecked())
+    expect(screen.getByRole("button", { name: "Save settings" })).toBeEnabled()
+  })
+
+  it("says so when the refresh fails, keeps the edit, and saves only after a good retry", async () => {
+    showTriage()
+    fireEvent.change(await screen.findByLabelText(/Blocked packages/), { target: { value: "react" } })
+    getRepo.mockRejectedValueOnce(new Error("network down"))
+    await refetch()
+
+    expect(await screen.findByText(/Couldn't refresh the saved setting.*network down/)).toBeInTheDocument()
+    expect(screen.getByLabelText(/Blocked packages/)).toHaveValue("react")
+    expect(screen.getByRole("button", { name: "Save settings" })).toBeDisabled()
+
+    fireEvent.click(screen.getByRole("button", { name: /Retry/ }))
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save settings" })).toBeEnabled())
+    expect(screen.queryByText(/Couldn't refresh/)).not.toBeInTheDocument()
+    expect(screen.getByLabelText(/Blocked packages/)).toHaveValue("react")
   })
 })

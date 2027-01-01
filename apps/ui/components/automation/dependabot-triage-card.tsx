@@ -91,7 +91,7 @@ export function DependabotTriageCard({ org, owner, repo, token }: Props) {
   const form: FormValues = { enabled, mode, mergeMethod, blocked, allowDevMinor }
 
   const save = useMutation({
-    mutationFn: (_submitted: { repo: string; form: FormValues }) =>
+    mutationFn: (_submitted: { from: typeof hydrated.current; form: FormValues }) =>
       api.dependabotTriage.setRepo(org.trim(), owner.trim(), repo.trim(), {
         enabled,
         mode,
@@ -101,8 +101,9 @@ export function DependabotTriageCard({ org, owner, repo, token }: Props) {
       }),
     // The org settings page's schedule card counts the repos triage is enabled on.
     onSuccess: (_data, submitted) => {
-      // Edits are now measured from what was saved, so one made while the save was running is kept.
-      if (hydrated.current?.repo === submitted.repo) hydrated.current.form = submitted.form
+      // Edits are now measured from what was saved, so one made while the save was running is kept. A newer
+      // setting that filled the form in the meantime stays the baseline.
+      if (submitted.from && hydrated.current === submitted.from) hydrated.current.form = submitted.form
       return Promise.all([
         queryClient.invalidateQueries({ queryKey: settingKey }),
         queryClient.invalidateQueries({ queryKey: ["automation-schedules", org.trim()] }),
@@ -115,6 +116,10 @@ export function DependabotTriageCard({ org, owner, repo, token }: Props) {
   // (disabled / approve_only) as if they were the real setting, and Save would write them over it.
   const loadFailed = ready && current.isError && !current.data
   const loading = ready && current.isPending
+  // The cached setting may be out of date while it is read again, and stays so when that fails. Save would
+  // write it back over a change made elsewhere, so it waits for a fresh read.
+  const refreshFailed = ready && current.isError && !!current.data
+  const upToDate = current.isSuccess && current.fetchStatus === "idle"
 
   // A real run uses the *saved* setting server-side, so the run button reflects the saved
   // setting and is blocked while the form has unsaved changes.
@@ -179,6 +184,15 @@ export function DependabotTriageCard({ org, owner, repo, token }: Props) {
         </div>
       ) : (
       <div className="p-4 flex flex-col gap-4">
+        {refreshFailed && (
+          <SectionError
+            message={`Couldn't refresh the saved setting, so saving is off: ${
+              current.error instanceof Error ? current.error.message : "request failed"
+            }`}
+            onRetry={() => current.refetch()}
+            retrying={current.isFetching}
+          />
+        )}
         <div className="flex flex-wrap items-center gap-4 text-xs">
           <label className="flex items-center gap-1.5">
             <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
@@ -209,7 +223,7 @@ export function DependabotTriageCard({ org, owner, repo, token }: Props) {
               </select>
             </label>
           )}
-          <Button size="sm" variant="outline" disabled={!ready || save.isPending || !!blockedError} onClick={() => save.mutate({ repo: repoKey, form })}>
+          <Button size="sm" variant="outline" disabled={!ready || !upToDate || save.isPending || !!blockedError} onClick={() => save.mutate({ from: hydrated.current, form })}>
             {save.isPending ? "Saving…" : "Save settings"}
           </Button>
         </div>
