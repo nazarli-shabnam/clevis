@@ -49,6 +49,125 @@ def test_not_enqueued_once_alerts_have_been_synced(db):
     assert _alert_jobs(db) == []
 
 
+@pytest.mark.parametrize(("repo", "state", "expected"), [
+    ("acme/new", "open", 1), ("ACME/API", "open", 0), ("acme/new", "fixed", 0),
+])
+def test_fresh_sync_does_not_mask_a_webhook_only_repository(db, repo, state, expected):
+    org = org_repo.get_or_create(db, github_login="acme")
+    db.execute(text(f"SET app.tenant_id = {int(org.tenant_id)}"))
+    db.execute(text(
+        "INSERT INTO security_alert_syncs (tenant_id, repo, kind) "
+        "VALUES (:t, 'acme/api', 'dependabot'), (:t, 'acme/api', 'code_scanning')"
+    ), {"t": org.tenant_id})
+    db.execute(text(
+        "INSERT INTO security_alerts (tenant_id, repo, kind, number, state, created_at, updated_at) "
+        "VALUES (:t, :repo, 'dependabot', 1, :state, now(), now())"
+    ), {"t": org.tenant_id, "repo": repo, "state": state})
+    db.commit()
+
+    _enqueue(db, org)
+    _enqueue(db, org)
+    assert len(_alert_jobs(db)) == expected
+    if expected:
+        _finish_an_hour_ago(db, "done")
+        _enqueue(db, org)
+        assert len(_alert_jobs(db)) == 1  # preserve the cooldown for incomplete runs
+
+
+@pytest.mark.parametrize(("status", "job_days", "age_days", "expected"), [
+    ("done", 3, 4, 1), ("done", 3, 1, 2), ("failed", 3, 4, 2), ("done", 32, 33, 2),
+])
+def test_unreadable_webhook_repo_does_not_force_daily_tenant_backfills(db, status, job_days, age_days, expected):
+    org = org_repo.get_or_create(db, github_login="acme")
+    _enqueue(db, org)
+    db.execute(text(
+        "UPDATE jobs SET status = :status, created_at = now() - make_interval(days => :days), "
+        "updated_at = now() - make_interval(days => :days) + interval '1 hour' WHERE job_type = :job"
+    ), {"status": status, "days": job_days, "job": JOB})
+    db.execute(text(f"SET app.tenant_id = {int(org.tenant_id)}"))
+    db.execute(text(
+        "INSERT INTO security_alert_syncs (tenant_id, repo, kind) VALUES (:t, 'acme/api', 'dependabot')"
+    ), {"t": org.tenant_id})
+    db.execute(text(
+        "INSERT INTO security_alerts (tenant_id, repo, kind, number, state, created_at, updated_at, ingested_at) "
+        "VALUES (:t, 'acme/unreadable', 'dependabot', 1, 'open', now(), now(), now() - make_interval(days => :days))"
+    ), {"t": org.tenant_id, "days": age_days})
+    db.commit()
+
+    _enqueue(db, org)
+    assert len(_alert_jobs(db)) == expected
+
+
+@pytest.mark.parametrize("gap", [None, "dependabot", "code_scanning"])
+def test_secret_scanning_only_stops_repeat_jobs_but_not_a_new_gap(db, gap):
+    org = org_repo.get_or_create(db, github_login="acme")
+    _enqueue(db, org)
+    db.execute(text(
+        "UPDATE jobs SET status = 'done', created_at = now() - interval '3 days', "
+        "updated_at = now() - interval '2 days' WHERE job_type = :job"
+    ), {"job": JOB})
+    db.execute(text(f"SET app.tenant_id = {int(org.tenant_id)}"))
+    db.execute(text(
+        "INSERT INTO security_alert_syncs (tenant_id, repo, kind) VALUES (:t, 'acme/api', 'secret_scanning')"
+    ), {"t": org.tenant_id})
+    if gap:
+        db.execute(text(
+            "INSERT INTO security_alerts (tenant_id, repo, kind, number, state, created_at, updated_at) "
+            "VALUES (:t, 'acme/api', :kind, 1, 'open', now(), now())"
+        ), {"t": org.tenant_id, "kind": gap})
+    db.commit()
+    _enqueue(db, org)
+    assert len(_alert_jobs(db)) == (2 if gap else 1)
+
+
+@pytest.mark.parametrize("old_alert, listed", [(False, False), (True, False), (False, True)])
+def test_rename_needs_a_post_move_backfill_even_when_another_repo_is_fresh(db, old_alert, listed):
+    from src.repositories import repo_move_repo, security_alert_repo
+
+    org = org_repo.get_or_create(db, github_login="acme")
+    tenant = org.tenant_id
+    _enqueue(db, org)
+    db.execute(text(
+        "UPDATE jobs SET status = 'done', created_at = now() - interval '4 days', "
+        "updated_at = now() - interval '3 days' WHERE job_type = :job"
+    ), {"job": JOB})
+    db.execute(text(f"SET app.tenant_id = {int(tenant)}"))
+    db.execute(text(
+        "INSERT INTO security_alert_syncs (tenant_id, repo, kind) "
+        "VALUES (:t, 'acme/other', 'dependabot'), (:t, 'Acme/Old', 'dependabot')"
+    ), {"t": tenant})
+    if old_alert:
+        db.execute(text(
+            "INSERT INTO security_alerts (tenant_id, repo, kind, number, state, created_at, updated_at, ingested_at) "
+            "VALUES (:t, 'acme/old', 'dependabot', 1, 'open', now(), now(), now() - interval '5 days')"
+        ), {"t": tenant})
+    repo_move_repo.record(db, tenant, 7, "acme/old", "acme/new")
+    security_alert_repo.rename_repo(db, tenant, "acme/old", "acme/new")
+    if listed:
+        db.execute(text(
+            "INSERT INTO security_alert_syncs (tenant_id, repo, kind) "
+            "VALUES (:t, 'acme/new', 'dependabot'), (:t, 'acme/new', 'code_scanning')"
+        ), {"t": tenant})
+        db.commit()
+        _enqueue(db, org)
+        assert len(_alert_jobs(db)) == 1
+        return
+    db.commit()
+
+    _enqueue(db, org)
+    _enqueue(db, org)
+    assert len(_alert_jobs(db)) == 2  # pre-rename run plus a single pending retry
+    db.execute(text(f"SET app.tenant_id = {int(tenant)}"))
+    db.execute(text("UPDATE repo_move_edges SET created_at = now() - interval '3 days' WHERE tenant_id = :t"), {"t": tenant})
+    db.execute(text(
+        "UPDATE jobs SET status = 'done', created_at = now() - interval '2 days', "
+        "updated_at = now() - interval '2 days' WHERE job_type = :job AND status = 'queued'"
+    ), {"job": JOB})
+    db.commit()
+    _enqueue(db, org)
+    assert len(_alert_jobs(db)) == 2  # the old key is still expired, but a post-move attempt completed
+
+
 def test_enqueued_again_once_the_sync_record_has_aged_out(db):
     org = org_repo.get_or_create(db, github_login="acme")
     db.execute(text(f"SET app.tenant_id = {int(org.tenant_id)}"))

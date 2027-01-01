@@ -16,6 +16,11 @@ Rotation, in order:
 It covers the saved tokens, the notification destinations, the stored GitHub App credentials and the users' two-factor secrets. A value no
 configured key opens is reported and left untouched. Running it needs shell access to the container, which
 already implies the database credentials.
+
+Report-only also runs with only the current key configured, where the previous keys are gone (say after a
+restore that kept the data but not the old key): it then lists every value the current key cannot open and
+exits 1 if any, which is the check that a restore is usable. ``--apply`` still needs the previous keys, since
+there is nothing it could re-encrypt.
 """
 
 import sys
@@ -39,7 +44,7 @@ def main(argv: list[str]) -> int:
     from src.services.account_deletion import lock_workspace_admins
 
     key = settings.job_secret_key.get_secret_value()
-    if not previous_keys():
+    if apply and not previous_keys():
         print("JOB_SECRET_KEY_PREVIOUS is empty: there is no old key to rotate away from.", file=sys.stderr)
         return 1
 

@@ -1182,6 +1182,7 @@ const SECTIONS = [
   { id: "organizations", label: "Organizations", group: "Your organizations" },
   { id: "connected", label: "Connected accounts", group: "Your organizations" },
   { id: "github-app", label: "GitHub App", group: "Instance (admin only)", adminOnly: true },
+  { id: "system-status", label: "System status", group: "Instance (admin only)", adminOnly: true },
   { id: "users", label: "Users", group: "Instance (admin only)", adminOnly: true },
   { id: "tokens", label: "Saved tokens", group: "Instance (admin only)", adminOnly: true },
   { id: "instance", label: "Instance configuration", group: "Instance (admin only)", adminOnly: true },

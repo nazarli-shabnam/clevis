@@ -62,6 +62,7 @@ export function RepoCheckHistoryCard({ owner, repo, enabled }: { owner: string; 
         (query.data?.entries ?? []).map((s) => ({
           id: s.id,
           created_at: s.created_at,
+          excluded_repos: s.excluded_repos,
           checks: ((s.checks ?? []) as StoredCheck[]).map((c) =>
             c.value == null ? c : { ...c, value: normalizeCheckValue(c.id ?? "", c.value) },
           ),

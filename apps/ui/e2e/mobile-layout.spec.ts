@@ -158,7 +158,8 @@ async function visitNotifications(page: Page) {
 
 async function visitSettings(page: Page) {
   await page.goto("/settings")
-  await expect(page.getByText("System status")).toBeVisible()
+  // The nav and the section title both say "System status"; assert the section.
+  await expect(page.locator("#system-status .section-title")).toBeVisible()
   await expect(page.getByRole("link", { name: "Troubleshooting" }).first()).toBeVisible()
 }
 

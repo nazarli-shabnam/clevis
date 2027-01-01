@@ -61,7 +61,65 @@ describe("DependabotTriageCard", () => {
       enabled: true,
       mode: "approve_and_merge",
       merge_method: "rebase",
+      blocked_packages: [],
+      allow_dev_minor: false,
     })
+  })
+
+  it("loads and saves the blocked packages and the dev-dependency option (#2098)", async () => {
+    mockGetRepo.mockResolvedValue({
+      enabled: true,
+      mode: "approve_only",
+      merge_method: "squash",
+      blocked_packages: ["react"],
+      allow_dev_minor: true,
+    })
+    mockSetRepo.mockResolvedValue({})
+    renderCard()
+    const blocked = await screen.findByLabelText(/Blocked packages/)
+    await waitFor(() => expect(blocked).toHaveValue("react"))
+    expect(screen.getByLabelText(/minor bumps of development/)).toBeChecked()
+    expect(screen.queryByRole("button", { name: "Save settings first" })).not.toBeInTheDocument()
+
+    fireEvent.change(blocked, { target: { value: "React, @types/*" } })
+    expect(screen.getByRole("button", { name: "Save settings first" })).toBeDisabled()
+    fireEvent.click(screen.getByRole("button", { name: "Save settings" }))
+    await waitFor(() =>
+      expect(mockSetRepo).toHaveBeenCalledWith("acme", "acme", "api", {
+        enabled: true,
+        mode: "approve_only",
+        merge_method: "squash",
+        blocked_packages: ["@types/*", "react"],
+        allow_dev_minor: true,
+      }),
+    )
+  })
+
+  it("names an invalid blocked-package pattern and blocks saving it", async () => {
+    renderCard()
+    const blocked = await screen.findByLabelText(/Blocked packages/)
+    fireEvent.change(blocked, { target: { value: "react!" } })
+    expect(screen.getByRole("alert")).toHaveTextContent("Not a package name or pattern: react!")
+    expect(screen.getByRole("button", { name: "Save settings" })).toBeDisabled()
+
+    fireEvent.change(blocked, { target: { value: Array.from({ length: 101 }, (_, i) => `p${i}`).join(",") } })
+    expect(screen.getByRole("alert")).toHaveTextContent("At most 100")
+
+    fireEvent.change(blocked, { target: { value: "react, @types/*" } })
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Save settings" })).toBeEnabled()
+  })
+
+  it("treats a changed merge method or minor-bump option as unsaved", async () => {
+    mockGetRepo.mockResolvedValue({ enabled: true, mode: "approve_and_merge", merge_method: "squash" })
+    renderCard()
+    await waitFor(() => expect(screen.getByRole("button", { name: "Approve & merge eligible PRs" })).toBeEnabled())
+
+    fireEvent.change(screen.getByLabelText("Merge"), { target: { value: "rebase" } })
+    expect(screen.getByRole("button", { name: "Save settings first" })).toBeDisabled()
+    fireEvent.change(screen.getByLabelText("Merge"), { target: { value: "squash" } })
+    fireEvent.click(screen.getByLabelText(/minor bumps of development/))
+    expect(screen.getByRole("button", { name: "Save settings first" })).toBeDisabled()
   })
 
   it("refreshes the automation-schedules card's repo count after saving (#1159)", async () => {

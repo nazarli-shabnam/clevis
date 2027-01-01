@@ -818,14 +818,26 @@ export const api = {
     // Default off; only patch-level dependabot[bot] bumps with green checks and no pending human
     // review are acted on. approve_and_merge is the only mode that merges.
     getRepo: (org: string, owner: string, repo: string) =>
-      get<{ enabled: boolean; mode: "approve_only" | "approve_and_merge"; merge_method: string }>(
+      get<{
+        enabled: boolean
+        mode: "approve_only" | "approve_and_merge"
+        merge_method: string
+        blocked_packages?: string[]
+        allow_dev_minor?: boolean
+      }>(
         `/orgs/${encodeURIComponent(org)}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/automation/dependabot-triage`,
       ),
     setRepo: (
       org: string,
       owner: string,
       repo: string,
-      body: { enabled: boolean; mode?: "approve_only" | "approve_and_merge"; merge_method?: string },
+      body: {
+        enabled: boolean
+        mode?: "approve_only" | "approve_and_merge"
+        merge_method?: string
+        blocked_packages?: string[]
+        allow_dev_minor?: boolean
+      },
     ) =>
       put<{ enabled: boolean; mode: string; merge_method: string }>(
         `/orgs/${encodeURIComponent(org)}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/automation/dependabot-triage`,
@@ -972,6 +984,8 @@ export const api = {
       post<WaiverRequest>(`/orgs/${encodeURIComponent(orgLogin)}/waiver-requests/${id}/approve`, body),
     deny: (orgLogin: string, id: number, note?: string) =>
       post<WaiverRequest>(`/orgs/${encodeURIComponent(orgLogin)}/waiver-requests/${id}/deny`, { note: note || null }),
+    withdraw: (orgLogin: string, id: number) =>
+      del(`/orgs/${encodeURIComponent(orgLogin)}/waiver-requests/${id}`),
   },
   notificationDestinations: {
     list: (orgLogin: string) =>
@@ -1185,9 +1199,10 @@ export const api = {
     get: () => get<InstanceStatus>("/internal/status"),
   },
   adminUsers: {
-    list: (q: string, beforeId?: number) =>
+    // `state` narrows to one account state server-side; paging and the email search combine with it.
+    list: (q: string, beforeId?: number, state?: "unverified" | "disabled" | "admin") =>
       get<AdminUserOut[]>(
-        `/auth/admin/users?limit=50${q ? `&q=${encodeURIComponent(q)}` : ""}${beforeId !== undefined ? `&before_id=${beforeId}` : ""}`,
+        `/auth/admin/users?limit=50${q ? `&q=${encodeURIComponent(q)}` : ""}${beforeId !== undefined ? `&before_id=${beforeId}` : ""}${state ? `&state=${state}` : ""}`,
       ),
     revokeSessions: (id: number) => post<{ ok: boolean }>(`/auth/admin/users/${id}/revoke-sessions`, {}),
     disable: (id: number) => post<{ ok: boolean }>(`/auth/admin/users/${id}/disable`, {}),

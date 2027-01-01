@@ -40,6 +40,15 @@ describe("repoCheckState", () => {
     expect(repoCheckState({ id: "x", value: { type: "ratio", numerator: 0, denominator: 0 } }, "legacy")).toBe("unknown")
   })
 
+  it("is unknown for a repo the scan excluded, whatever the check reports (#2520)", () => {
+    expect(repoCheckState(ratio("pass"), "legacy", ["Legacy"])).toBe("unknown")
+    expect(repoCheckState(ratio("fail", ["other"]), "legacy", ["legacy"])).toBe("unknown")
+    // No exclusions recorded (older scans) or none matching keep today's answer.
+    expect(repoCheckState(ratio("pass"), "legacy", [])).toBe("pass")
+    expect(repoCheckState(ratio("pass"), "legacy", null)).toBe("pass")
+    expect(repoCheckState(ratio("pass"), "legacy", ["other"])).toBe("pass")
+  })
+
   it("is null for checks that are not per repository", () => {
     expect(repoCheckState({ id: "mfa", status: "fail", value: { type: "boolean", enabled: false } }, "legacy")).toBeNull()
     expect(repoCheckState({ id: "x", status: "pass" }, "legacy")).toBeNull()
@@ -74,6 +83,13 @@ describe("repoCheckHistory", () => {
     )
     expect(out.map((h) => [h.id, h.current])).toEqual([["aa", "fail"], ["bp", "pass"]])
     expect(out[1].since).toBe("2026-11-02T00:00:00Z")
+  })
+
+  it("shows a scan that excluded the repo as not assessed, not as passing (#2520)", () => {
+    const excluded = { ...scan(2, 2, ratio("pass")), excluded_repos: ["Legacy"] }
+    const [h] = repoCheckHistory([scan(1, 1, ratio("fail", ["legacy"])), excluded], "legacy")
+    expect(h.points.map((p) => p.state)).toEqual(["fail", "unknown"])
+    expect(h.current).toBe("unknown")
   })
 
   it("leaves out checks the repo never failed and checks without an id", () => {

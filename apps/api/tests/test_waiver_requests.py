@@ -228,3 +228,48 @@ def test_a_repo_rename_follows_pending_requests_only(db, world):
     assert sorted(pending.repos) == ["modern", "other"]
     assert approved.repos == ["legacy"]
     assert org_wide.repos is None
+
+
+def test_requester_can_withdraw_own_pending_request(db, world):
+    rid = _ask(db, world, who="member").json()["id"]
+    member = _client(db, world["users"]["member"])
+
+    resp = member.delete(f"/orgs/acme-wr/waiver-requests/{rid}")
+
+    assert resp.status_code == 204, resp.text
+    assert db.query(WaiverRequest).filter(WaiverRequest.id == rid).first() is None
+    audit = (
+        db.query(AuditLog)
+        .filter(AuditLog.action == "waiver.request_withdraw")
+        .order_by(AuditLog.id.desc())
+        .first()
+    )
+    assert audit is not None
+
+
+def test_other_member_and_admin_cannot_withdraw_someone_elses_request(db, world):
+    rid = _ask(db, world, who="member").json()["id"]
+
+    other = _client(db, world["users"]["other"])
+    assert other.delete(f"/orgs/acme-wr/waiver-requests/{rid}").status_code == 403
+
+    admin = _client(db, world["users"]["admin"])
+    assert admin.delete(f"/orgs/acme-wr/waiver-requests/{rid}").status_code == 403
+
+    # Still present and pending
+    req = db.query(WaiverRequest).filter(WaiverRequest.id == rid).one()
+    assert req.status == "pending"
+
+
+def test_cannot_withdraw_decided_request(db, world):
+    rid = _ask(db, world, who="member").json()["id"]
+    admin = _client(db, world["users"]["admin"])
+    assert admin.post(f"/orgs/acme-wr/waiver-requests/{rid}/deny", json={}).status_code == 200
+
+    member = _client(db, world["users"]["member"])
+    assert member.delete(f"/orgs/acme-wr/waiver-requests/{rid}").status_code == 409
+
+
+def test_withdraw_unknown_request_returns_404(db, world):
+    member = _client(db, world["users"]["member"])
+    assert member.delete("/orgs/acme-wr/waiver-requests/999999").status_code == 404

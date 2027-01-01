@@ -1,5 +1,5 @@
 name: Clevis score gate
-description: Fail a job when an organization's Clevis security score is below a threshold or a named check fails.
+description: Fail a job when an organization's Clevis security score is below a threshold, a named check fails, or an alert is overdue.
 author: clevis
 branding:
   icon: shield
@@ -23,6 +23,10 @@ inputs:
     description: Comma-separated check ids that must not be failing (for example "organization_members_mfa_required,repository_secret_scanning_enabled").
     required: false
     default: ""
+  fail-on-sla-breach:
+    description: Fail on overdue Dependabot or code scanning alerts. Requires fresh alert listings for both kinds.
+    required: false
+    default: "false"
   max-scan-age:
     description: Maximum age in seconds of the evaluated scan (for example "604800" for 7 days). The job fails when the scan is older. Empty means no limit.
     required: false
@@ -54,6 +58,7 @@ runs:
         CLEVIS_TOKEN: ${{ inputs.token }}
         CLEVIS_THRESHOLD: ${{ inputs.threshold }}
         CLEVIS_FAIL_ON_CHECKS: ${{ inputs.fail-on-checks }}
+        CLEVIS_FAIL_ON_SLA_BREACH: ${{ inputs.fail-on-sla-breach }}
         CLEVIS_MAX_SCAN_AGE: ${{ inputs.max-scan-age }}
         CLEVIS_REFRESH: ${{ inputs.refresh }}
       run: python3 "${{ github.action_path }}/check.py"

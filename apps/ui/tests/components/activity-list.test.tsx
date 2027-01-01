@@ -19,9 +19,11 @@ describe("ActivityList", () => {
     expect(screen.getByText("failed")).toBeInTheDocument();
   });
 
-  it("shows a 'View all' link when limited and there are more jobs than the limit", () => {
+  it("states how many jobs there are instead of linking to a page without a jobs list (#2521)", () => {
     render(<ActivityList jobs={jobs} isLoading={false} limit={1} />);
 
-    expect(screen.getByRole("link", { name: /View all 2 jobs/ })).toBeInTheDocument();
+    expect(screen.getByText("Newest 1 of 2 jobs shown.")).toBeInTheDocument();
+    // /audit joins job statuses but lists no jobs, so the old link was a dead end.
+    expect(screen.queryByRole("link")).toBeNull();
   });
 });

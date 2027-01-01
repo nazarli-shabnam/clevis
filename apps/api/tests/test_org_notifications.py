@@ -10,7 +10,7 @@ from sqlalchemy import text
 
 from src.core.auth import UserOut, require_auth
 from src.core.db import AuditLog, Job, ScanResult, SecurityAlert, User, get_db
-from src.repositories import audit_repo, installation_repo, job_repo, org_membership_repo, org_repo, scan_results_repo
+from src.repositories import audit_repo, automation_settings_repo, installation_repo, job_repo, org_membership_repo, org_repo, scan_results_repo
 from src.routers.org_notifications import router
 
 NOW = datetime.now(timezone.utc)
@@ -808,6 +808,13 @@ def test_a_drop_hidden_by_the_stored_scores_of_an_errored_scan_is_still_listed(d
 # --- failed scheduled automations (#1407) ---------------------------------------------------------------------------
 
 
+def _enable_automation(db, org, name, repo="acme/api"):
+    db.execute(text(f"SET app.tenant_id = {int(org.tenant_id)}"))
+    setattr(org, f"{name}_schedule", True)
+    automation_settings_repo.upsert(db, org.tenant_id, repo, name, enabled=True)
+    db.commit()
+
+
 def _audit(db, tenant_id, action, *, error=None):
     db.execute(text(f"SET app.tenant_id = {int(tenant_id)}"))
     audit_repo.write(db, "system:pr_nudge", action, "acme", {"error": error} if error else {}, tenant_id=tenant_id)
@@ -822,33 +829,117 @@ def _failed_items(db, user, org="acme"):
 
 def test_a_failing_scheduled_automation_is_a_standing_admin_item_with_its_streak(db, world):
     tenant_id = world["acme"].tenant_id
+    _enable_automation(db, world["acme"], "pr_nudge")
+    first = _audit(db, tenant_id, "pr_nudge.scheduled_failed", error="RuntimeError")
     _audit(db, tenant_id, "pr_nudge.scheduled_failed", error="NoGitHubTokenAvailable")
-    newest = _audit(db, tenant_id, "pr_nudge.scheduled_failed", error="NoGitHubTokenAvailable")
 
     (item,) = _failed_items(db, world["users"]["admin"])
 
-    assert item["id"] == f"automation_failed:{newest}"
+    assert item["id"] == f"automation_failed:{first}"
     assert item["title"] == "PR nudge has failed 2 times: NoGitHubTokenAvailable"
     assert item["href"] == "/automation"
     assert _failed_items(db, world["users"]["member"]) == []  # admin-only
 
 
 def test_a_later_success_clears_the_item_and_a_new_failure_starts_a_new_streak(db, world):
+    _enable_automation(db, world["acme"], "pr_nudge")
     tenant_id = world["acme"].tenant_id
+    user = world["users"]["admin"]
     _audit(db, tenant_id, "pr_nudge.scheduled_failed")
+    (first,) = _failed_items(db, user)
+    assert _client(db, user).post(f"/orgs/acme/notifications/{first['id']}/dismiss").status_code == 204
+
+    _audit(db, tenant_id, "pr_nudge.scheduled_failed", error="RuntimeError")
+    (retry,) = _failed_items(db, user)
+    assert retry["id"] == first["id"]
+    assert retry["at"] == first["at"]
+    assert retry["read"] is True
+    assert retry["title"] == "PR nudge has failed 2 times: RuntimeError"
+
     _audit(db, tenant_id, "pr_nudge.scheduled")
-    assert _failed_items(db, world["users"]["admin"]) == []
-
-    _audit(db, tenant_id, "pr_nudge.scheduled_failed")
-
-    (item,) = _failed_items(db, world["users"]["admin"])
+    assert _failed_items(db, user) == []
+    new = _audit(db, tenant_id, "pr_nudge.scheduled_failed")
+    (item,) = _failed_items(db, user)
+    assert item["id"] == f"automation_failed:{new}"
+    assert item["read"] is False
     assert item["title"] == "PR nudge has failed 1 time"
 
 
+def test_dismissal_saved_under_an_old_retry_id_only_applies_to_its_own_streak(db, world):
+    org = world["acme"]
+    user = world["users"]["admin"]
+    _enable_automation(db, org, "pr_nudge")
+    _enable_automation(db, org, "dependabot_triage")
+    first = _audit(db, org.tenant_id, "pr_nudge.scheduled_failed")
+    other = _audit(db, org.tenant_id, "dependabot_triage.scheduled_failed")
+    retry = _audit(db, org.tenant_id, "pr_nudge.scheduled_failed")
+    # Earlier versions handed out the newest attempt's id.
+    assert _client(db, user).post(f"/orgs/acme/notifications/automation_failed:{retry}/dismiss").status_code == 204
+    _audit(db, org.tenant_id, "pr_nudge.scheduled_failed")
+    _audit(db, org.tenant_id, "dependabot_triage.scheduled_failed")
+    assert {i["id"]: i["read"] for i in _failed_items(db, user)} == {
+        f"automation_failed:{first}": True,
+        f"automation_failed:{other}": False,
+    }
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_pruning_keeps_an_old_automation_dismissal_only_until_recovery(db, world, legacy):
+    from src.core.db import NotificationDismissal
+
+    org, user = world["acme"], world["users"]["admin"]
+    _enable_automation(db, org, "pr_nudge")
+    attempts = [
+        AuditLog(tenant_id=org.tenant_id, actor="system:pr_nudge", action="pr_nudge.scheduled_failed",
+                 target="acme", payload="{}", created_at=NOW - timedelta(days=age))
+        for age in (123, 122)
+    ]
+    db.add_all(attempts)
+    db.flush()
+    mark = f"automation_failed:{attempts[1 if legacy else 0].id}"
+    db.add(NotificationDismissal(user_id=user.id, tenant_id=org.tenant_id, item_id=mark, dismissed_at=NOW - timedelta(days=121)))
+    db.commit()
+    _audit(db, org.tenant_id, "dependabot_triage.scheduled")
+    _audit(db, org.tenant_id, "pr_nudge.scheduled_failed")
+    _alert(db, org.tenant_id, number=1)
+    admin = _client(db, user)
+    alert = next(i for i in admin.get("/orgs/acme/notifications").json()["items"] if i["kind"] == "critical_alert")
+    url = f"/orgs/acme/notifications/{alert['id']}/dismiss"
+    assert admin.post(url).status_code == 204
+    (item,) = _failed_items(db, user)
+    assert item["read"] is True
+
+    _audit(db, org.tenant_id, "pr_nudge.scheduled")
+    assert admin.post(url).status_code == 204
+    assert db.get(NotificationDismissal, (user.id, org.tenant_id, mark)) is None
+
+
+def test_disabled_schedules_and_repos_hide_failures_but_an_enabled_pattern_counts(db, world, monkeypatch):
+    org = world["acme"]
+    user = world["users"]["admin"]
+    _enable_automation(db, org, "pr_nudge")
+    _audit(db, org.tenant_id, "pr_nudge.scheduled_failed")
+    org.pr_nudge_schedule = False
+    db.commit()
+    assert _failed_items(db, user) == []
+
+    org.pr_nudge_schedule = True
+    automation_settings_repo.upsert(db, org.tenant_id, "acme/api", "pr_nudge", enabled=False)
+    db.commit()
+    assert _failed_items(db, user) == []
+
+    _enable_automation(db, org, "pr_nudge", "acme/lib-*")
+    assert len(_failed_items(db, user)) == 1
+    monkeypatch.setattr("src.services.automation_sweep.get_config", lambda key, default: "off")
+    assert _failed_items(db, user) == []
+
+
 def test_another_orgs_failures_and_muting_hide_the_item(db, world):
+    _enable_automation(db, world["acme"], "pr_nudge")
     _audit(db, world["globex"].tenant_id, "pr_nudge.scheduled_failed")
     assert _failed_items(db, world["users"]["admin"]) == []
 
+    _enable_automation(db, world["acme"], "dependabot_triage")
     _audit(db, world["acme"].tenant_id, "dependabot_triage.scheduled_failed")
     admin = _client(db, world["users"]["admin"])
     assert len(_failed_items(db, world["users"]["admin"])) == 1
@@ -857,6 +948,7 @@ def test_another_orgs_failures_and_muting_hide_the_item(db, world):
 
 
 def test_the_item_can_be_dismissed_by_an_admin_only(db, world):
+    _enable_automation(db, world["acme"], "stale_cache_clear")
     audit_id = _audit(db, world["acme"].tenant_id, "stale_cache_clear.scheduled_failed")
 
     assert _client(db, world["users"]["member"]).post(f"/orgs/acme/notifications/automation_failed:{audit_id}/dismiss").status_code == 404

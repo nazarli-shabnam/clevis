@@ -69,6 +69,33 @@ def test_the_list_shows_state_and_is_for_workspace_admins_only(client, admin, vi
     assert client.get("/auth/admin/users").status_code == 401
 
 
+def test_the_list_filters_by_unverified_disabled_and_admin(client, db, admin, victim):
+    resp = client.post("/auth/register", json={"email": "off@example.com", "password": PASSWORD})
+    off_id = resp.json()["user"]["id"]
+    assert client.post(f"/auth/admin/users/{off_id}/disable", headers=_h(admin)).json() == {"ok": True}
+    assert client.post("/auth/register", json={"email": "checked@example.com", "password": PASSWORD}).status_code == 201
+    db.query(User).filter(User.email == "checked@example.com").update({"email_verified": True})
+    db.commit()
+
+    # A disabled account is still unverified: registration never verified it, and disabling does not either.
+    assert sorted(u["email"] for u in _users(client, admin, state="unverified")) == ["off@example.com", "squat@example.com"]
+    assert [u["email"] for u in _users(client, admin, state="disabled")] == ["off@example.com"]
+    assert [u["email"] for u in _users(client, admin, state="admin")] == ["root@example.com"]
+    assert len(_users(client, admin)) == 4  # unfiltered still lists every state
+    assert len(_users(client, admin, state="unverified", q="CHECKED")) == 0  # the filters combine
+
+
+def test_the_state_filter_keeps_paging(client, admin, victim):
+    for email in ("a@example.com", "b@example.com"):
+        assert client.post("/auth/register", json={"email": email, "password": PASSWORD}).status_code == 201
+
+    first = _users(client, admin, state="unverified", limit=1)
+    second = _users(client, admin, state="unverified", limit=1, before_id=first[0]["id"])
+
+    assert first[0]["id"] > second[0]["id"]
+    assert first[0]["email"] != second[0]["email"]
+
+
 def test_disabling_ends_sessions_refuses_sign_in_and_enabling_restores_it(client, db, admin, victim):
     assert client.post(f"/auth/admin/users/{victim['id']}/disable", headers=_h(admin)).json() == {"ok": True}
 

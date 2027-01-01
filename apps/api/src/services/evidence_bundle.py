@@ -9,6 +9,8 @@ Contents (all scoped to one org's tenant, over an optional date range):
   has stored, the oldest one's age and how many are past their SLA window, with the windows in force at export time;
 - ``members.csv`` and ``outside_collaborators.csv``: the org roster with role and 2FA status, and the
   repository access held by outside collaborators;
+- ``clevis_access.csv``: who can open the org in Clevis, with role and source, the same rows as the members export
+  (``services/access_review.py``);
 - ``waivers.csv``: the waiver (accepted-risk) register as it stands, whether or not a waiver currently masks a
   failing check, revoked waivers included, with who revoked each and when;
 - ``audit_log.csv``: the org's audit slice, read server-side with the same tenant filter as
@@ -47,7 +49,7 @@ from src.core.path_params import REPO_NAME_RE
 from src.core.version import VERSION
 from src.core.db import OrgMember, OrgMembershipSyncCursor, RepoCollaborator, SecurityAlert
 from src.repositories import audit_repo, scan_results_repo, waiver_repo
-from src.services import control_mapping, dependabot_burndown
+from src.services import access_review, control_mapping, dependabot_burndown
 
 SCAN_LIMIT = 5000
 AUDIT_LIMIT = 10000
@@ -334,6 +336,10 @@ def build_bundle(
     )
     files["outside_collaborators.csv"] = {"rows": len(outside), "truncated": outside_truncated}
 
+    access, access_truncated = access_review.access_rows(db, tenant_id, limit=ROSTER_LIMIT)
+    contents["clevis_access.csv"] = to_csv(access_review.COLUMNS, access)
+    files["clevis_access.csv"] = {"rows": len(access), "truncated": access_truncated}
+
     # The register is the current state, revoked waivers included, so the date range does not apply and nothing
     # is truncated.
     waivers = waiver_repo.list_for_tenant(db, tenant_id)
@@ -380,6 +386,10 @@ def build_bundle(
         "members.csv and outside_collaborators.csv are Clevis's ingested copy (GitHub webhooks plus the "
         "membership reconciliation poll), not a live GitHub read; see roster_last_synced_at.",
         "two_factor_enabled is empty when the reconciliation poll has not read it yet (unknown, not off).",
+        "clevis_access.csv lists who can open the organization in Clevis as of generated_at, regardless of the date "
+        "range; members.csv is the GitHub roster. last_sign_in is the newest session still on record: "
+        "sessions are dropped on sign-out, revocation and expiry, so it can be earlier than the real last sign-in, or "
+        "empty; two_factor is the GitHub status and is empty when unknown.",
         "waivers.csv is the register as of generated_at, regardless of the date range, revoked waivers included "
         "(status, revoked_by, revoked_at). Waivers revoked before Clevis kept them were deleted and appear only as "
         "waiver.revoke rows in the audit log.",

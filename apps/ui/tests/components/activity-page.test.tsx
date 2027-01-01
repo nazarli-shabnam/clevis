@@ -144,6 +144,23 @@ describe("ActivityPage", () => {
     await waitFor(() => expect(screen.getByText("auto-refreshes every 30s")).toBeInTheDocument());
   });
 
+  it("shows a failed jobs request as an error with Retry, and 'no jobs yet' only for an empty success (#2521)", async () => {
+    localStorage.setItem("default_org", "acme");
+    tokensResolveMock.mockResolvedValue({ token: "ghp_test" });
+    githubEventsMock.mockResolvedValue({ org: "acme", events: [] });
+    jobsListMock.mockRejectedValueOnce(new Error("jobs unavailable")).mockResolvedValueOnce([]);
+
+    renderPage();
+
+    const retry = await screen.findByRole("button", { name: /retry/i });
+    expect(screen.getByText(/jobs unavailable/)).toBeInTheDocument();
+    expect(screen.queryByText(/no jobs yet/)).toBeNull();
+
+    fireEvent.click(retry);
+    expect(await screen.findByText(/no jobs yet/)).toBeInTheDocument();
+    expect(screen.queryByText(/jobs unavailable/)).toBeNull();
+  });
+
   it("resolves a short (1-2 character) org login instead of getting stuck unconfigured", async () => {
     localStorage.setItem("default_org", "hp");
     tokensResolveMock.mockResolvedValue({ token: "ghp_test" });

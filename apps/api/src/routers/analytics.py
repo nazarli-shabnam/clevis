@@ -239,18 +239,31 @@ def _scope_filters(scope: HistoryScope, owner: str, user: UserOut) -> dict:
     return {"owner": owner, "scanned_by_user_id": user.id, "personal_tenant_id": scope.personal_tenant_id}
 
 
-def _persist_personal_scan(db: Session, user: UserOut, result: dict) -> None:
+def _scan_not_stored() -> HTTPException:
+    return HTTPException(
+        status_code=409,
+        detail="The organization changed or your access to it ended during the scan, so nothing was stored. Run it again.",
+    )
+
+
+def _persist_personal_scan(db: Session, user: UserOut, result: dict, member_tenant_id: int | None = None) -> None:
     """Store a scan run through the personal endpoint.
 
     A member of the Clevis org for the scanned owner stores it under the org's tenant (canonical
     login), so it shows up in the org's history, export, digest and score API. Anyone else scanning
     an arbitrary login with their own token (BYO-token) stays in their personal tenant and can never
     write into an org's tenant.
+
+    ``member_tenant_id`` is the org tenant the scan started for. If the login belongs to another one by now
+    (released and recreated meanwhile), or the user no longer reaches it, nothing is stored and the caller gets a
+    409: the new organization must see none of the old data.
     """
     org = org_repo.get_by_login_ci(db, result["owner"])
     if org is not None:
         org = org_repo.ensure_tenant_linked(db, org)
         if tenant_repo.get_membership(db, org.tenant_id, user.id) is not None:
+            if member_tenant_id is not None and org.tenant_id != member_tenant_id:
+                raise _scan_not_stored()
             # The alert reads the org's notification destinations (RLS), which needs the tenant context.
             set_tenant_session_context(db, org.tenant_id, user.id)
             # The same persist-and-alert step the org route, the API-token route and the scheduled sweep use,
@@ -259,6 +272,8 @@ def _persist_personal_scan(db: Session, user: UserOut, result: dict) -> None:
                 db, org, result, org.tenant_id, scanned_by_user_id=user.id, owner=org.github_login
             )
             return
+    if member_tenant_id is not None:
+        raise _scan_not_stored()
     personal_tenant = tenant_repo.ensure_personal_tenant(db, user.id)
     _persist_scan(db, result, tenant_id=personal_tenant.id, scanned_by_user_id=user.id)
 
@@ -552,10 +567,11 @@ async def personal_analytics_overview(
         raise HTTPException(status_code=403, detail=str(exc))
     except NoGitHubTokenAvailable as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    # Read before anything looked up by login: a release in between then ends in a 409, not in mixed data.
+    member_tenant_id = await anyio.to_thread.run_sync(lambda: _member_org_tenant_id(db, user, payload.owner))
     score_hygiene = await anyio.to_thread.run_sync(lambda: _hygiene_setting_for_member(db, user, payload.owner))
     stored_identity = await anyio.to_thread.run_sync(lambda: _stored_identity_for_member(db, user, payload.owner))
     exclude_repos = await anyio.to_thread.run_sync(lambda: _exclusions_for_member(db, user, payload.owner))
-    member_tenant_id = await anyio.to_thread.run_sync(lambda: _member_org_tenant_id(db, user, payload.owner))
     slot_key = f"org:{member_tenant_id}" if member_tenant_id is not None else f"user:{user.id}"
     # No DB connection is held across the GitHub calls below (see release_connection).
     release_connection(db)
@@ -571,7 +587,7 @@ async def personal_analytics_overview(
                 stored_identity=stored_identity, exclude_repos=exclude_repos,
                 on_progress=api_job_runner.report_check_progress,
             )
-            _persist_personal_scan(session, user, result)
+            _persist_personal_scan(session, user, result, member_tenant_id)
             return result
 
         def start() -> int:
@@ -592,7 +608,7 @@ async def personal_analytics_overview(
     set_session_user(db, user.id)
     # owner can be any account the user has a token for (BYO-token); where the scan is stored depends
     # on whether they belong to that org (see _persist_personal_scan).
-    await anyio.to_thread.run_sync(lambda: _persist_personal_scan(db, user, result))
+    await anyio.to_thread.run_sync(lambda: _persist_personal_scan(db, user, result, member_tenant_id))
     return result
 
 

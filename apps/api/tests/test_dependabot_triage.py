@@ -17,7 +17,7 @@ from src.core.db import AuditLog, User, get_db
 from src.repositories import audit_repo, automation_settings_repo, org_membership_repo, org_repo
 from src.routers.dependabot_triage import router
 from src.services import dependabot_triage
-from src.services.dependabot_triage import triage
+from src.services.dependabot_triage import Policy, triage
 
 
 def _pr(number=1, *, login="dependabot[bot]", body="Bumps foo from 1.2.3 to 1.2.4.", draft=False,
@@ -444,14 +444,14 @@ def test_setting_endpoint_upserts_and_validates(db, acme):
 def test_get_setting_returns_defaults_then_the_saved_row(db, acme):
     client = _client(db, acme["admin"].id)
     before = client.get("/orgs/acme/repos/acme/api/automation/dependabot-triage")
-    assert before.json() == {"enabled": False, "mode": "approve_only", "merge_method": "squash"}
+    assert before.json() == {"enabled": False, "mode": "approve_only", "merge_method": "squash", "blocked_packages": [], "allow_dev_minor": False}
 
     client.put(
         "/orgs/acme/repos/acme/api/automation/dependabot-triage",
         json={"enabled": True, "mode": "approve_and_merge", "merge_method": "rebase"},
     )
     after = client.get("/orgs/acme/repos/acme/api/automation/dependabot-triage")
-    assert after.json() == {"enabled": True, "mode": "approve_and_merge", "merge_method": "rebase"}
+    assert after.json() == {"enabled": True, "mode": "approve_and_merge", "merge_method": "rebase", "blocked_packages": [], "allow_dev_minor": False}
 
 
 def test_switching_only_enabled_keeps_the_saved_mode_and_merge_method(db, acme):
@@ -459,10 +459,11 @@ def test_switching_only_enabled_keeps_the_saved_mode_and_merge_method(db, acme):
     url = "/orgs/acme/repos/acme/api/automation/dependabot-triage"
     assert client.put(url, json={"enabled": True}).json() == {
         "enabled": True, "mode": "approve_only", "merge_method": "squash",
+        "blocked_packages": [], "allow_dev_minor": False,
     }
     client.put(url, json={"enabled": True, "mode": "approve_and_merge", "merge_method": "rebase"})
     assert client.put(url, json={"enabled": False}).json() == {
-        "enabled": False, "mode": "approve_and_merge", "merge_method": "rebase",
+        "enabled": False, "mode": "approve_and_merge", "merge_method": "rebase", "blocked_packages": [], "allow_dev_minor": False,
     }
     assert client.put(url, json={"enabled": True, "mode": "bogus"}).status_code == 422
 
@@ -853,3 +854,107 @@ def test_checks_that_were_all_skipped_are_not_green():
     skipped = {"check_runs": [{"status": "completed", "conclusion": "skipped"}], "total_count": 1}
     _c, decisions = _run([_pr()], check_runs=skipped, status={"state": "pending", "statuses": []})
     assert decisions[0].reason == "checks are not all green"
+
+
+def _message(name="foo", old="1.2.0", new="1.3.0", kind="direct:development", level="minor"):
+    return (
+        f"Bumps {name} from {old} to {new}.\n\n---\nupdated-dependencies:\n- dependency-name: {name}\n"
+        f"  dependency-type: {kind}\n  update-type: version-update:semver-{level}\n...\n"
+    )
+
+
+def _decide(body, **policy):
+    client = _FakeClient(prs=[_pr(body=body)])
+    (decision,) = triage(
+        client, "acme", "api", enabled=True, mode="approve_only", dry_run=True, policy=Policy(**policy)
+    )
+    return decision.action, decision.reason
+
+
+def test_minor_dev_dependency_bumps_need_the_option_and_a_readable_direct_development_entry():
+    assert _decide(_message()) == ("skipped", "not a patch-level bump")  # off by default
+    assert _decide(_message(), allow_dev_minor=True) == ("would_approve", "")
+    for body in (
+        _message(kind="direct:production"),
+        _message(kind="indirect"),
+        _message(level="major", new="2.0.0"),
+        _message(old="0.2.0", new="0.3.0"),
+        _message(new="2.0.0"),  # the line says major even though the block claims minor
+        "Bumps foo from 1.2.0 to 1.3.0.",  # nothing says what kind of dependency it is
+        _message().replace("version-update:semver-minor", "[unclosed"),
+        _message().replace("- dependency-name: foo", "- name: foo"),  # an entry without a package name
+        _message().replace("Bumps foo from 1.2.0 to 1.3.0.", "Updates the lockfile."),  # no version line
+        _message() + "\nUpdates `bar` from abc to def.",  # an update line that cannot be read
+    ):
+        assert _decide(body, allow_dev_minor=True)[0] == "skipped", body
+
+
+def test_a_blocked_package_is_skipped_and_an_unknown_package_list_fails_closed():
+    patch_bump = _message(name="Left-Pad", new="1.2.1", level="patch")
+    assert _decide(patch_bump, blocked_packages=("left-*",)) == ("skipped", "blocked package: left-pad")
+    assert _decide(patch_bump, blocked_packages=("other",)) == ("would_approve", "")
+    assert _decide("Bumps foo from 1.2.3 to 1.2.4.", blocked_packages=("other",)) == (
+        "skipped",
+        "could not determine which packages are updated",
+    )
+
+
+def test_the_policy_is_saved_and_kept_when_a_save_omits_it(db, acme):
+    client = _client(db, acme["admin"].id)
+    url = "/orgs/acme/repos/acme/api/automation/dependabot-triage"
+    saved = client.put(url, json={"enabled": True, "blocked_packages": ["Foo", "@scope/*"], "allow_dev_minor": True})
+    assert saved.status_code == 200
+    assert client.put(url, json={"enabled": False}).status_code == 200
+    got = client.get(url).json()
+    assert (got["blocked_packages"], got["allow_dev_minor"]) == (["@scope/*", "foo"], True)
+    assert client.put(url, json={"enabled": True, "blocked_packages": ["a b"]}).status_code == 422
+
+
+@pytest.mark.parametrize(
+    ("name", "blocked"),
+    [("uvicorn[standard]", "uvicorn"), ("typing-extensions", "typing_extensions"), ("ruamel-yaml", "ruamel.yaml")],
+)
+def test_a_block_matches_the_ways_a_package_name_is_written(name, blocked):
+    body = _message(name=name, new="1.2.1", level="patch")
+    assert _decide(body, blocked_packages=(blocked,))[0] == "skipped"
+
+
+def test_every_commit_needs_its_own_block_and_a_downgrade_is_not_a_minor_bump():
+    second = _commit("Bumps react from 18.1.0 to 18.2.0.", sha="headsha")
+    pr = {**_pr(), "commits": [_commit(_message(), sha="first"), second]}
+    client = _FakeClient(prs=[pr])
+    for policy in (Policy(allow_dev_minor=True), Policy(blocked_packages=("zzz",))):
+        (decision,) = triage(client, "acme", "api", enabled=True, mode="approve_only", dry_run=True, policy=policy)
+        assert decision.action == "skipped"
+    assert _decide(_message(old="1.5.0", new="1.3.0"), allow_dev_minor=True)[0] == "skipped"
+
+
+def test_an_update_line_with_no_starting_version_is_not_taken_for_a_patch():
+    body = "Bumps foo from 1.2.3 to 1.2.4.\n\nUpdates `setuptools` to 84.2.1"
+    assert _decide(body) == ("skipped", "not a patch-level bump")
+
+
+def test_every_entry_needs_its_own_version_line_and_the_metadata_outranks_it():
+    unlisted = _message().replace("...\n", "- dependency-name: bar\n  dependency-type: direct:development\n"
+                                  "  update-type: version-update:semver-minor\n...\n")
+    assert _decide(unlisted, allow_dev_minor=True)[0] == "skipped"
+    both = _message(new="1.2.1") + "\nUpdates `foo` from 1.2.0 to 1.2.1, and `foo-extra` from 1.0.0 to 2.0.0."
+    assert _decide(both, allow_dev_minor=True)[0] == "skipped"
+    assert _decide(_message(new="1.2.1", level="minor", kind="direct:production")) == ("skipped", "not a patch-level bump")
+
+
+
+def test_a_minor_line_must_name_only_minor_development_dependencies():
+    """A production package's patch trailer must not ride in on a minor text line."""
+    assert _decide(_message(level="patch", kind="direct:production"), allow_dev_minor=True)[0] == "skipped"
+    assert _decide(_message(level="patch"), allow_dev_minor=True)[0] == "skipped"
+    unnamed = _message() + "\nUpdates `other` from 2.0.0 to 2.1.0."
+    assert _decide(unnamed, allow_dev_minor=True)[0] == "skipped"
+
+
+def test_a_package_is_not_named_by_a_line_about_a_dotted_one_that_starts_with_it():
+    block = "- dependency-name: foo\n  dependency-type: direct:production\n  update-type: version-update:semver-patch\n"
+    group = _message(name="foo.bar").replace("...\n", block + "...\n")
+    assert _decide(group, allow_dev_minor=True)[0] == "skipped"  # `foo` has no line of its own
+    with_line = group + "\nUpdates `foo` from 1.2.0 to 1.2.1."
+    assert _decide(with_line, allow_dev_minor=True)[0] == "would_approve"

@@ -371,6 +371,60 @@ def test_rerunning_is_idempotent_and_leaves_an_existing_alerts_announced_state_a
     assert [a for *_r, a in second if a is None] != []  # number 2 kept its NULL: only newly inserted rows are stamped
 
 
+def _processing_job(worker_db, tenant_id, payload, retry_count):
+    # The handler fences updates on both status and retry count. Give it a real claim.
+    conn, created_ids = worker_db
+    job_id, = conn.execute(
+        "INSERT INTO jobs (tenant_id, job_type, payload, status, retry_count) "
+        "VALUES (%s, 'github.backfill_security_alerts', %s, 'processing', %s) RETURNING id",
+        (tenant_id, payload, retry_count),
+    ).fetchone()
+    created_ids.append(job_id)
+    conn.commit()
+    return job_id
+
+
+@pytest.mark.parametrize(("step", "error"), [
+    ("fetch_open_alerts", httpx.RequestError),
+    ("list_repos", sab.IncompleteListing),
+    ("mark_synced", psycopg.Error),
+])
+def test_backfill_requeues_with_a_redacted_reason(worker_db, pg_conn, tenant_id, step, error):
+    payload = _payload(tenant_id)
+    retry_count = 2
+    job_id = _processing_job(worker_db, tenant_id, payload, retry_count)
+    with patch("worker.httpx.Client") as cls, patch.object(sab, step, side_effect=error("interrupted: Bearer test-only")):
+        cls.return_value.__enter__.return_value = _Client(_routes())
+        worker._handle_backfill_security_alerts(worker_db[0], job_id, payload, retry_count)
+
+    # Read through another connection so an uncommitted retry cannot pass.
+    status, retries, reason, stored = pg_conn.execute(
+        "SELECT status, retry_count, result, payload FROM jobs WHERE id = %s", (job_id,),
+    ).fetchone()
+    assert (status, retries) == ("queued", retry_count + 1)
+    assert reason == "interrupted: [redacted]"
+    assert json.loads(stored) == json.loads(payload)
+    # mark_synced fails after the alerts have been written. The retry must roll those writes back.
+    assert _rows(pg_conn, tenant_id) == ([], [])
+
+
+def test_invalid_backfill_payload_fails_without_retrying(worker_db, pg_conn, tenant_id):
+    invalid = json.loads(_payload(tenant_id))
+    del invalid["account_login"]
+    payload = json.dumps(invalid)
+    job_id = _processing_job(worker_db, tenant_id, payload, 0)
+    with patch("worker.httpx.Client") as client:
+        worker._handle_backfill_security_alerts(worker_db[0], job_id, payload, 0)
+    client.assert_not_called()
+
+    status, retries, reason, stored = pg_conn.execute(
+        "SELECT status, retry_count, result, payload FROM jobs WHERE id = %s", (job_id,),
+    ).fetchone()
+    assert (status, retries) == ("failed", 0)
+    assert "account_login" in reason and invalid["token"] not in reason
+    assert "token" not in json.loads(stored)
+
+
 def test_nothing_is_recorded_when_a_rate_limit_interrupts_the_run(pg_conn, tenant_id):
     routes = _routes(**{"acme/api/dependabot/alerts": _Resp({}, status_code=429)})
 

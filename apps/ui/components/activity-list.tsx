@@ -1,6 +1,5 @@
 "use client"
 
-import Link from "next/link"
 import { Time } from "@/components/time"
 import { jobTypeLabel } from "@/lib/format"
 import type { JobOut } from "@/lib/api/types"
@@ -72,10 +71,9 @@ export function ActivityList({ jobs, isLoading, limit }: ActivityListProps) {
         </div>
       ))}
       {limit && jobs.length > limit && (
+        // No page lists these workspace jobs, so say how many there are instead of linking to /audit.
         <div className="px-4 py-2.5">
-          <Link href="/audit" className="text-xs text-muted-foreground hover:text-foreground transition-colors">
-            View all {jobs.length} jobs →
-          </Link>
+          <p className="text-xs text-muted-foreground">Newest {limit} of {jobs.length} jobs shown.</p>
         </div>
       )}
     </div>

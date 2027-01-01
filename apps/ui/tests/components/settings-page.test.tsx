@@ -739,6 +739,7 @@ describe("SettingsPage", () => {
         ["Organizations", "#organizations"],
         ["Connected accounts", "#connected"],
         ["GitHub App", "#github-app"],
+        ["System status", "#system-status"],
         ["Users", "#users"],
         ["Saved tokens", "#tokens"],
         ["Instance configuration", "#instance"],
