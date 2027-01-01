@@ -240,7 +240,7 @@ export function IngestionHealthCard({ orgLogin }: { orgLogin: string }) {
             </dd>
             <dt className="text-muted-foreground">GitHub API quota</dt>
             <dd className="space-y-1">
-              {!(h.github_api_quota ?? []) || (h.github_api_quota ?? []).length === 0 ? (
+              {(h.github_api_quota ?? []).length === 0 ? (
                 "Not available"
               ) : (
                 (h.github_api_quota ?? []).map((quota, index) => (
@@ -252,20 +252,10 @@ export function IngestionHealthCard({ orgLogin }: { orgLogin: string }) {
                         ? "No API rate limit"
                         : `${quota.remaining} / ${quota.limit} remaining`}
                     {quota.status === "available" && quota.reset_at && (
-                      <span className="block text-muted-foreground">Resets <Time iso={quota.reset_at} exact /></span>
+                      <span className="block text-muted-foreground">Resets <Time iso={quota.reset_at} /></span>
                     )}
                   </div>
                 ))
-              )}
-              {(h.github_api_quota ?? []).some((quota) => quota.status === "not_available") && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={query.isFetching}
-                  onClick={() => void query.refetch()}
-                >
-                  {query.isFetching ? "Refreshing…" : "Refresh quota"}
-                </Button>
               )}
               {(h.github_api_quota ?? []).some((quota) => quota.status === "not_available") && (
                 <Button
