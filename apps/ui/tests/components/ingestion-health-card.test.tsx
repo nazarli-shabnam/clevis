@@ -1,3 +1,4 @@
+import { exactTime, relativeTime } from "@/lib/format"
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -110,14 +111,22 @@ describe("IngestionHealthCard", () => {
 
 
   it("shows retained webhook times without another request", async () => {
+    const pushReceivedAt = ago(17 * 60_000)
+    const memberReceivedAt = ago(23 * 60_000)
+
     healthMock.mockResolvedValue(health({
-      last_received_by_event_type: { push: ago(17 * 60_000), member: ago(23 * 60_000) },
+      last_received_by_event_type: {
+        push: pushReceivedAt,
+        member: memberReceivedAt,
+      },
     }))
     renderCard()
 
     expect(await screen.findByText(/retained webhook history/)).toBeInTheDocument()
-    expect(screen.getByText("push").nextElementSibling).toHaveTextContent("17 minutes ago")
-    expect(screen.getByText("member").nextElementSibling).toHaveTextContent("23 minutes ago")
+    expect(screen.getByText("push").nextElementSibling)
+      .toHaveTextContent(relativeTime(pushReceivedAt))
+    expect(screen.getByText("member").nextElementSibling)
+      .toHaveTextContent(relativeTime(memberReceivedAt))
     expect(healthMock).toHaveBeenCalledTimes(1)
     expect(droppedMock).not.toHaveBeenCalled()
   })
@@ -377,7 +386,7 @@ describe("IngestionHealthCard", () => {
           status: "available",
           remaining: 417,
           limit: 5000,
-          reset_at: new Date(Date.now() + 3600000).toISOString(),
+          reset_at: "2027-01-02T12:34:00Z",
         },
       ],
     }),
@@ -388,7 +397,11 @@ describe("IngestionHealthCard", () => {
   expect(await screen.findByText("GitHub API quota")).toBeInTheDocument()
   expect(screen.getByText("acme:")).toBeInTheDocument()
   expect(screen.getByText(/417 \/ 5000 remaining/)).toBeInTheDocument()
-  expect(screen.getByText(/Resets/)).toBeInTheDocument()
+  expect(
+    screen.getByText(exactTime("2027-01-02T12:34:00Z"), {
+      selector: "time",
+    }),
+  ).toBeInTheDocument()
 })
 
 

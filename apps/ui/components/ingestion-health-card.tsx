@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Time } from "@/components/time"
 import { CircleNotch } from "@phosphor-icons/react"
 import { api } from "@/lib/api/client"
-import { relativeTime } from "@/lib/format"
+import { exactTime, relativeTime } from "@/lib/format"
 import { SectionError } from "@/components/section-error"
 import { Button } from "@/components/ui/button"
 import type { BackgroundLoopStatus, DroppedDelivery, IngestionHealth, WebhookRejections } from "@/lib/api/types"
@@ -252,7 +252,7 @@ export function IngestionHealthCard({ orgLogin }: { orgLogin: string }) {
                         ? "No API rate limit"
                         : `${quota.remaining} / ${quota.limit} remaining`}
                     {quota.status === "available" && quota.reset_at && (
-                      <span className="block text-muted-foreground">Resets <Time iso={quota.reset_at} /></span>
+                      <span className="block text-muted-foreground">Resets <time dateTime={quota.reset_at}>{exactTime(quota.reset_at)}</time></span>
                     )}
                   </div>
                 ))
