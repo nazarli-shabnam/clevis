@@ -85,8 +85,12 @@ def test_job_heartbeat_ticks_repeatedly_while_the_context_is_open(worker_db, mon
     with _JobHeartbeat(job_id):
         first_tick = _heartbeat_at(conn, job_id)
         assert first_tick is not None  # touched immediately on __enter__, no wait
-        time.sleep(0.2)
-        second_tick = _heartbeat_at(conn, job_id)
+        # The interval schedules a tick, but a busy runner can take longer to commit it.
+        deadline = time.monotonic() + 3
+        second_tick = first_tick
+        while second_tick == first_tick and time.monotonic() < deadline:
+            time.sleep(0.05)
+            second_tick = _heartbeat_at(conn, job_id)
 
     assert second_tick > first_tick
 
