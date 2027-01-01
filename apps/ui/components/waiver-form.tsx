@@ -21,14 +21,18 @@ export function invalidateWaivers(queryClient: QueryClient, orgLogin: string) {
 /** A local calendar day as the YYYY-MM-DD an <input type="date"> uses (not the UTC day toISOString gives). */
 const localDay = (d: Date) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
-const dayInput = (days: number) => localDay(new Date(Date.now() + days * 86_400_000))
+
+// Move by calendar dates: the local day at a clock change can be 23 or 25 hours long.
+function dayInput(days: number, from = new Date()): string {
+  return localDay(new Date(from.getFullYear(), from.getMonth(), from.getDate() + days))
+}
 
 /** The latest day an admin can pick: the waiver expires at 23:59:59 local on the chosen day and the API
  * allows at most MAX_WAIVER_DAYS from now, so take the limit's local day, or the day before if its end is past it. */
 function latestExpiryDay(): string {
   const limit = new Date(Date.now() + MAX_WAIVER_DAYS * 86_400_000)
   const endOfLimitDay = new Date(limit.getFullYear(), limit.getMonth(), limit.getDate(), 23, 59, 59)
-  return endOfLimitDay.getTime() <= limit.getTime() ? localDay(limit) : localDay(new Date(limit.getTime() - 86_400_000))
+  return endOfLimitDay.getTime() <= limit.getTime() ? localDay(limit) : dayInput(-1, limit)
 }
 
 export function waiverExpiryBounds() {

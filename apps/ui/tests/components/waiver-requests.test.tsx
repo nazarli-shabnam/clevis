@@ -33,7 +33,7 @@ vi.mock("@/lib/api/client", () => ({
 }))
 
 import { WaiverRequestsCard } from "@/components/waiver-requests-card"
-import { WaiverForm } from "@/components/waiver-form"
+import { WaiverForm, waiverExpiryBounds, waiverExpiryIso } from "@/components/waiver-form"
 
 const request = (over: Record<string, unknown> = {}) => ({
   id: 1,
@@ -63,6 +63,40 @@ beforeEach(() => {
   checksMock.mockResolvedValue(catalog)
 })
 afterEach(cleanup)
+
+describe("waiver expiry bounds across daylight saving time", () => {
+  beforeEach(() => {
+    vi.stubEnv("TZ", "America/Los_Angeles")
+    vi.useFakeTimers({ toFake: ["Date"] })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllEnvs()
+  })
+
+  it.each([
+    ["2027-03-13T23:30:00", "2027-03-14"],
+    ["2027-11-07T00:30:00", "2027-11-08"],
+  ])("starts on the next local day from %s", (now, tomorrow) => {
+    vi.setSystemTime(new Date(now))
+    expect(waiverExpiryBounds().min).toBe(tomorrow)
+  })
+
+  it("does not skip the 23-hour day when the limit falls just after it", () => {
+    const limit = new Date("2027-03-15T00:30:00").getTime()
+    vi.setSystemTime(limit - 90 * 86_400_000)
+    expect(waiverExpiryBounds().max).toBe("2027-03-14")
+  })
+
+  it("keeps the last selectable end of day inside the 90-day limit on a 25-hour day", () => {
+    vi.setSystemTime(new Date("2027-08-10T00:30:00"))
+    const { max } = waiverExpiryBounds()
+    const limit = Date.now() + 90 * 86_400_000
+    expect(max).toBe("2027-11-06")
+    expect(Date.parse(waiverExpiryIso(max))).toBeLessThanOrEqual(limit)
+    expect(Date.parse(waiverExpiryIso("2027-11-07"))).toBeGreaterThan(limit)
+  })
+})
 
 describe("WaiverRequestsCard", () => {
   it("renders nothing while no request is waiting", async () => {
