@@ -84,6 +84,24 @@ def test_report_mode_counts_what_it_would_do_and_changes_nothing(cli, stored, ca
     assert not _opens_with_current_key_only(saved.encrypted_token, "ghp_saved")
 
 
+def test_report_mode_runs_without_previous_keys_and_lists_what_the_current_key_cannot_open(cli, stored, monkeypatch, capsys):
+    # After a restore the data may be here while the old key is not: report-only is the check for exactly that.
+    monkeypatch.delenv("JOB_SECRET_KEY_PREVIOUS")
+    saved, *_ = stored
+    before = saved.encrypted_token
+    assert cli() == 1
+    captured = capsys.readouterr()
+    assert "cannot decrypt" in captured.err
+    assert "unreadable: 6" in captured.out  # every stored value is under the retired key
+    assert saved.encrypted_token == before
+
+
+def test_apply_without_previous_keys_still_refuses(cli, monkeypatch, capsys):
+    monkeypatch.delenv("JOB_SECRET_KEY_PREVIOUS")
+    assert cli("--apply") == 1
+    assert "JOB_SECRET_KEY_PREVIOUS is empty" in capsys.readouterr().err
+
+
 def test_apply_rewrites_every_stored_secret_with_the_current_key(cli, stored, db, capsys):
     saved, legacy, dest, creds = stored
     assert cli("--apply") == 0
@@ -112,10 +130,12 @@ def test_a_value_no_configured_key_opens_is_reported_and_left_alone(cli, stored,
     assert "cannot decrypt saved_tokens" in capsys.readouterr().err
 
 
-def test_it_refuses_to_run_without_a_retired_key(cli, monkeypatch, capsys):
+def test_report_without_a_retired_key_and_nothing_stored_succeeds(cli, monkeypatch, capsys):
+    # Report-only is the "what is still under the retired key?" check; with nothing stored there is nothing to find.
+    # (`--apply` still refuses: see test_apply_without_previous_keys_still_refuses.)
     monkeypatch.delenv("JOB_SECRET_KEY_PREVIOUS")
-    assert cli() == 1
-    assert "JOB_SECRET_KEY_PREVIOUS is empty" in capsys.readouterr().err
+    assert cli() == 0
+    assert "unreadable: 0" in capsys.readouterr().out
 
 
 def test_an_unknown_argument_is_a_usage_error(cli, capsys):
