@@ -740,6 +740,7 @@ describe("SettingsPage", () => {
         ["Connected accounts", "#connected"],
         ["GitHub App", "#github-app"],
         ["System status", "#system-status"],
+        ["All organizations", "#workspace-organizations"],
         ["Users", "#users"],
         ["Saved tokens", "#tokens"],
         ["Instance configuration", "#instance"],
@@ -763,7 +764,7 @@ describe("SettingsPage", () => {
       // No admin heading for someone who has none of those sections.
       const nav = screen.getByRole("navigation", { name: "Settings sections" });
       expect(within(nav).queryByRole("group", { name: "Instance (admin only)" })).not.toBeInTheDocument();
-      for (const id of ["github-app", "tokens", "instance"]) expect(document.getElementById(id)).toBeNull();
+      for (const id of ["github-app", "tokens", "instance", "workspace-organizations"]) expect(document.getElementById(id)).toBeNull();
     });
 
     describe("deep links", () => {

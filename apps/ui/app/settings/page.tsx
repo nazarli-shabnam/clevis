@@ -14,6 +14,7 @@ import { EmptyStatePage } from "@/components/empty-state"
 import { PermissionDriftNotice } from "@/components/permission-drift-notice"
 import { PendingInstallationsCard } from "@/components/pending-installations-card"
 import { GithubAppSetupCard } from "@/components/github-app-setup-card"
+import { AdminOrganizationsCard } from "@/components/admin-organizations-card"
 import { AdminUsersCard } from "@/components/admin-users-card"
 import { DiagnosticsCard } from "@/components/diagnostics-card"
 import { InstanceStatusCard } from "@/components/instance-status-card"
@@ -1183,6 +1184,7 @@ const SECTIONS = [
   { id: "connected", label: "Connected accounts", group: "Your organizations" },
   { id: "github-app", label: "GitHub App", group: "Instance (admin only)", adminOnly: true },
   { id: "system-status", label: "System status", group: "Instance (admin only)", adminOnly: true },
+  { id: "workspace-organizations", label: "All organizations", group: "Instance (admin only)", adminOnly: true },
   { id: "users", label: "Users", group: "Instance (admin only)", adminOnly: true },
   { id: "tokens", label: "Saved tokens", group: "Instance (admin only)", adminOnly: true },
   { id: "instance", label: "Instance configuration", group: "Instance (admin only)", adminOnly: true },
@@ -1289,6 +1291,11 @@ export default function SettingsPage() {
         {admin && (
           <SectionAnchor id="system-status">
             <InstanceStatusCard />
+          </SectionAnchor>
+        )}
+        {admin && (
+          <SectionAnchor id="workspace-organizations">
+            <AdminOrganizationsCard />
           </SectionAnchor>
         )}
         {admin && (

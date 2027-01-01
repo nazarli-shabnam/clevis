@@ -33,8 +33,7 @@ const user = (id: number, over: Record<string, unknown> = {}) => ({
   is_workspace_admin: false, disabled: false, last_seen_at: "2026-12-02T00:00:00Z", two_factor: false, orgs: [], ...over,
 })
 
-function renderCard() {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+function renderCard(qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })) {
   return render(
     <QueryClientProvider client={qc}>
       <AdminUsersCard />
@@ -103,7 +102,9 @@ describe("AdminUsersCard (#1510)", () => {
 
   it("signs a user out and enables a disabled one after confirming, and Cancel closes the confirmation", async () => {
     listMock.mockResolvedValue([user(2), user(3, { disabled: true })])
-    renderCard()
+    const qc = new QueryClient()
+    qc.setQueryData(["admin-organizations"], [])
+    renderCard(qc)
 
     fireEvent.click(await screen.findByRole("button", { name: "Sign out u2@x.com everywhere" }))
     expect(screen.getByRole("alertdialog")).toHaveTextContent("Sign u2@x.com out of every device?")
@@ -118,6 +119,7 @@ describe("AdminUsersCard (#1510)", () => {
     expect(screen.getByRole("alertdialog")).toHaveTextContent("Enable u3@x.com?")
     fireEvent.click(screen.getByRole("button", { name: "Confirm" }))
     await waitFor(() => expect(enableMock).toHaveBeenCalledWith(3))
+    await waitFor(() => expect(qc.getQueryState(["admin-organizations"])?.isInvalidated).toBe(true))
   })
 
   it("says so when no account matches, and offers a retry when the list fails", async () => {

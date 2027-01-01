@@ -54,6 +54,9 @@ export function AdminUsersCard() {
     onSuccess: (_data, { action }) => {
       setPending(null)
       setPassword("")
+      if (action === "disable" || action === "enable" || action === "remove") {
+        void queryClient.invalidateQueries({ queryKey: ["admin-organizations"] })
+      }
       // Handing the role over ends this account's admin rights; the page must stop offering admin tools.
       if (action === "handOver") updateUser({ is_workspace_admin: false })
     },
