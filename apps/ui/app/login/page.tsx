@@ -6,7 +6,7 @@ import { useAuth } from "@/lib/auth-context"
 import { api } from "@/lib/api/client"
 import { inviteTokenFromNext, safeNextPath, withNext } from "@/lib/safe-next"
 import { Input } from "@/components/ui/input"
-import { Button } from "@/components/ui/button"
+import { Button, buttonVariants } from "@/components/ui/button"
 import { Field, FieldLabel } from "@/components/ui/field"
 import { CircleNotch, Warning } from "@phosphor-icons/react"
 
@@ -192,17 +192,16 @@ export default function LoginPage() {
               <span className="h-px flex-1 bg-border" />
             </div>
 
-            <Button
-              type="button"
-              variant="outline"
-              className="w-full"
-              onClick={() => {
-                window.location.href = `${API_BASE}${withNext("/auth/github/login", next)}`
-              }}
+            <a
+              href={`${API_BASE}${withNext("/auth/github/login", next)}`}
+              className={buttonVariants({
+                variant: "outline",
+                className: "w-full",
+              })}
             >
               <GithubMark />
               Sign in with GitHub
-            </Button>
+            </a>
           </>
         )}
 

@@ -257,7 +257,10 @@ export function IngestionHealthCard({ orgLogin }: { orgLogin: string }) {
                   </div>
                 ))
               )}
-              {(h.github_api_quota ?? []).some((quota) => quota.status === "not_available") && (
+              {(
+                (h.github_api_quota ?? []).length === 0 ||
+                (h.github_api_quota ?? []).some((quota) => quota.status === "not_available")
+              ) && (
                 <Button
                   size="sm"
                   variant="outline"

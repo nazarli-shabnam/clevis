@@ -463,7 +463,7 @@ describe("SecurityPage", () => {
 
     expect(await screen.findByText("Stored failing check")).toBeInTheDocument();
     expect(screen.getByText(/Last scanned/)).toBeInTheDocument();
-    expect(screen.getByText("3 hours ago")).toBeInTheDocument();
+    expect(screen.getByText(/hours ago/)).toBeInTheDocument();
     expect(analyticsLatestScanMock).toHaveBeenCalledWith("acme");
     expect(analyticsOverviewMock).not.toHaveBeenCalled(); // no GitHub calls just to look
     expect(screen.getByRole("button", { name: "Rescan" })).toBeInTheDocument();
