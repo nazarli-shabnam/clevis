@@ -10,10 +10,10 @@ export function invalidateTokens(queryClient: QueryClient) {
   queryClient.invalidateQueries({ queryKey: ["my-orgs"] })
 }
 
-// Installation data is cached under three first segments (personal list, per-org list, permission
-// view); after a connect/disconnect/re-sync all of them can be stale, not just the one that was read.
+// The workspace inventory shows installation presence alongside the personal,
+// per-org and permission views. A disconnect can change more than one of them.
 export function invalidateInstallations(queryClient: QueryClient) {
-  for (const key of ["installations", "installations.org", "installations.permissions"]) {
+  for (const key of ["installations", "installations.org", "installations.permissions", "admin-organizations"]) {
     queryClient.invalidateQueries({ queryKey: [key] })
   }
 }

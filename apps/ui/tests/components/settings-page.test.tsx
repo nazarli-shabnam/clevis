@@ -7,6 +7,7 @@ const orgsMineMock = vi.fn();
 const leaveOrgMock = vi.fn();
 const installationsListMock = vi.fn();
 const installationsListForOrgMock = vi.fn();
+const adminOrganizationsMock = vi.fn();
 const installationsRemoveMock = vi.fn();
 const tokensListMock = vi.fn();
 const tokensUpsertMock = vi.fn();
@@ -50,6 +51,7 @@ vi.mock("@/lib/api/client", () => ({
     },
     githubApp: { status: (...args: unknown[]) => githubAppStatusMock(...args) },
     adminUsers: { list: () => Promise.resolve([]) },
+    adminOrganizations: { list: () => adminOrganizationsMock() },
     diagnostics: { get: () => Promise.resolve([]) },
     instanceStatus: { get: () => Promise.resolve({ checked_at: 1, rows: [], recent_failures: [] }) },
     config: {
@@ -130,6 +132,7 @@ describe("SettingsPage", () => {
     orgsMineMock.mockReset();
     installationsListMock.mockReset();
     installationsListForOrgMock.mockReset();
+    adminOrganizationsMock.mockReset();
     installationsRemoveMock.mockReset();
     tokensListMock.mockReset();
     tokensUpsertMock.mockReset();
@@ -1232,7 +1235,12 @@ describe("SettingsPage", () => {
     tokensListMock.mockResolvedValue([]);
     configGetAllMock.mockResolvedValue({ worker_poll_seconds: "5", registration_enabled: "true" });
 
+    const org = { login: "acme", admin_count: 1, member_count: 0, has_enabled_admin: true, last_scan_at: null, last_webhook_at: null };
+    adminOrganizationsMock.mockResolvedValueOnce([{ ...org, has_installation: true }]).mockResolvedValue([{ ...org, has_installation: false }]);
     renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Show organizations" }));
+    const inventory = within(document.getElementById("workspace-org-list")!);
+    expect(await inventory.findByText("Installed")).toBeInTheDocument();
 
     const disconnectButton = await screen.findByRole("button", { name: /disconnect/i });
     fireEvent.click(disconnectButton);
@@ -1242,6 +1250,7 @@ describe("SettingsPage", () => {
     await waitFor(() => {
       expect(installationsRemoveMock).toHaveBeenCalledWith({ scope: "org", orgLogin: "acme" }, 42);
     });
+    expect(await inventory.findByText("No installation")).toBeInTheDocument();
   });
 
   it("does not fetch installations for orgs the caller is only a member of, not an admin", async () => {

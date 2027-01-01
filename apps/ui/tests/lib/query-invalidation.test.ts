@@ -12,7 +12,7 @@ describe("query invalidation helpers", () => {
     expect(spy.mock.calls.map(([f]) => f?.queryKey)).toEqual([["tokens"], ["my-orgs"]]);
   });
 
-  it("invalidateInstallations hits the personal, per-org and permissions families", () => {
+  it("invalidateInstallations refreshes personal, per-org, permissions and workspace views", () => {
     const qc = new QueryClient();
     const spy = vi.spyOn(qc, "invalidateQueries");
     invalidateInstallations(qc);
@@ -20,15 +20,18 @@ describe("query invalidation helpers", () => {
       ["installations"],
       ["installations.org"],
       ["installations.permissions"],
+      ["admin-organizations"],
     ]);
   });
 
-  it("marks stale cache entries in all three installation families", async () => {
+  it("marks cached installation views stale even when closed", async () => {
     const qc = new QueryClient();
+    qc.setQueryData(["admin-organizations"], [{ login: "acme", has_installation: true }]);
     qc.setQueryData(["installations"], []);
     qc.setQueryData(["installations.org", "acme"], []);
     qc.setQueryData(["installations.permissions", "org", "acme"], []);
     await invalidateInstallations(qc);
+    expect(qc.getQueryState(["admin-organizations"])?.isInvalidated).toBe(true);
     for (const key of [["installations"], ["installations.org", "acme"], ["installations.permissions", "org", "acme"]]) {
       expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
     }
