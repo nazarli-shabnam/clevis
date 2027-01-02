@@ -110,7 +110,8 @@ class _PerRepoCheck(Check):
         evaluable = [o for o in outcomes if o[0] is not None]
         if not evaluable:
             return {"status": "error", "value": {"checked": 0, "missing": 0, "unknown": unknown, "sampled": 0}}
-        missing = sum(1 for ok, _ in evaluable if not ok)
+        failing_repos = [repo for repo, (ok, _) in zip(sample, outcomes) if ok is False]
+        missing = len(failing_repos)
         value = {
             "checked": len(evaluable),
             "missing": missing,
@@ -120,6 +121,7 @@ class _PerRepoCheck(Check):
         extra_total = sum(extra for _, extra in evaluable)
         if extra_total:
             value[self.extra_label] = extra_total
+        value = _gh._with_repos(value, owner, failing_repos)
         if missing == 0 and unknown > 0:
             # Same as the core checks: a clean result from only the repos we could inspect is not a pass.
             return {"status": "error", "value": value}

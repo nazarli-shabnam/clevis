@@ -45,7 +45,7 @@ def test_codeowners_pass_fail_and_empty_repo():
 
     out = _run(h.CodeownersPresent(), repos, get)
     assert out["status"] == "fail"
-    assert out["value"] == {"checked": 3, "missing": 1, "unknown": 0, "sampled": 0}
+    assert out["value"] == {"checked": 3, "missing": 1, "unknown": 0, "sampled": 0, "repos": ["b"]}
 
 
 def test_security_policy_pass_and_truncated_tree_is_unknown_not_missing():
@@ -535,3 +535,20 @@ def test_a_ruleset_gates_changes_only_when_it_asks_for_a_review_a_check_or_a_wor
 def test_a_ruleset_rule_that_is_not_a_dict_gates_nothing():
     for rule in (None, "pull_request", 3, ["pull_request"]):
         assert h._gates_changes(rule) is False
+
+
+def test_per_repo_hygiene_checks_name_failing_repos_sorted_and_omit_when_passing():
+    repos = [_repo("zeta"), _repo("alpha"), _repo("ok")]
+
+    def get(url, token):
+        if "/ok/git/trees" in url:
+            return _tree(".github/CODEOWNERS")
+        return _tree("README.md")
+
+    failed = _run(h.CodeownersPresent(), repos, get)
+    assert failed["status"] == "fail"
+    assert failed["value"]["repos"] == ["alpha", "zeta"]
+
+    passed = _run(h.CodeownersPresent(), [_repo("ok")], get)
+    assert passed["status"] == "pass"
+    assert "repos" not in passed["value"]
