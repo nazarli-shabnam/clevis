@@ -1485,6 +1485,7 @@ def test_alert_summary_requires_fresh_listings_after_unsuspend(db, acme):
     unknown = dict.fromkeys(("dependabot", "code_scanning"), {"synced": False, "severities": None})
     assert summary() == unknown
     installation_repo.set_suspended(db, 123, None, actor="github")
+    resumed_at = datetime.now(timezone.utc)
     assert summary() == unknown
 
     tenant = org.tenant_id
@@ -1492,7 +1493,7 @@ def test_alert_summary_requires_fresh_listings_after_unsuspend(db, acme):
     syncs = db.execute(text(
         "SELECT synced_at FROM security_alert_syncs WHERE tenant_id = :t"
     ), {"t": tenant}).scalars().all()
-    assert len(syncs) == 2 and all(at < now - ALERT_SYNC_TTL for at in syncs)
+    assert len(syncs) == 2 and all(at < resumed_at - ALERT_SYNC_TTL for at in syncs)
 
     # A repeated unsuspend must not invalidate a listing completed after recovery.
     db.execute(text(
