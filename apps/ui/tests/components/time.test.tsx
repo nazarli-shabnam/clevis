@@ -21,4 +21,14 @@ describe("Time", () => {
     render(<Time iso={new Date(Date.now() + 3 * 86_400_000 + 60_000).toISOString()} due />);
     expect(screen.getByText("in 3 days")).toBeInTheDocument();
   });
+
+  it("renders the exact timestamp when exact is enabled", () => {
+    const iso = "2026-05-24T14:33:00Z";
+    render(<Time iso={iso} exact />);
+
+    const el = screen.getByText(exactTime(iso));
+    expect(el.tagName).toBe("TIME");
+    expect(el).toHaveAttribute("title", exactTime(iso));
+    expect(el).toHaveAttribute("datetime", iso);
+  });
 });

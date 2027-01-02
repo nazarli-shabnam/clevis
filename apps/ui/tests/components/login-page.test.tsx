@@ -59,7 +59,7 @@ describe("LoginPage GitHub OAuth button", () => {
   it("renders inside a main landmark (public routes get no shell <main>)", async () => {
     renderPage();
 
-    await screen.findByRole("button", { name: /sign in with github/i });
+    await screen.findByRole("link", { name: /sign in with github/i });
     expect(screen.getByRole("main")).toBeInTheDocument();
   });
 
@@ -81,11 +81,11 @@ describe("LoginPage GitHub OAuth button", () => {
     searchParams = new URLSearchParams({ next: "/invite/abc123" });
     renderPage();
 
-    const button = await screen.findByRole("button", { name: /sign in with github/i });
-    fireEvent.click(button);
+    const button = await screen.findByRole("link", { name: /sign in with github/i });
 
-    await waitFor(() =>
-      expect(window.location.href).toBe("http://localhost:8080/auth/github/login?next=%2Finvite%2Fabc123"),
+    expect(button).toHaveAttribute(
+      "href",
+      "http://localhost:8080/auth/github/login?next=%2Finvite%2Fabc123",
     );
   });
 
@@ -110,7 +110,7 @@ describe("LoginPage GitHub OAuth button", () => {
 
     expect(await screen.findByText(/New sign-ups are turned off/)).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Sign up" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /sign in with github/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /sign in with github/i })).not.toBeInTheDocument();
   });
 
   it("offers an invitee the way in when sign-ups are closed, instead of telling them to ask for an invitation (#1011)", async () => {
@@ -138,10 +138,12 @@ describe("LoginPage GitHub OAuth button", () => {
   it("omits the next param when there is none (default '/')", async () => {
     renderPage();
 
-    const button = await screen.findByRole("button", { name: /sign in with github/i });
-    fireEvent.click(button);
+    const button = await screen.findByRole("link", { name: /sign in with github/i });
 
-    await waitFor(() => expect(window.location.href).toBe("http://localhost:8080/auth/github/login"));
+    expect(button).toHaveAttribute(
+      "href",
+      "http://localhost:8080/auth/github/login",
+    );
   });
 });
 

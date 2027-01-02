@@ -30,6 +30,7 @@ from src.core.rbac import OrgContext, require_org_role
 from src.core.redis_client import get_redis_client
 from src.repositories import audit_repo, installation_repo
 from src.services import webhook_requeue_sweep
+from src.services.github_rate_limit import get_org_github_api_quota
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +39,14 @@ router = APIRouter()
 _WINDOW = timedelta(hours=24)
 # Permanent losses (abandoned / dropped) stay on the card for a month, long enough to be noticed.
 _LOSS_LOOKBACK = timedelta(days=30)
+
+
+class GitHubApiQuota(BaseModel):
+    account_login: str
+    status: str
+    remaining: int | None = None
+    limit: int | None = None
+    reset_at: datetime | None = None
 
 
 class IngestionHealth(BaseModel):
@@ -76,6 +85,7 @@ class IngestionHealth(BaseModel):
     # repo_events and the weekly counts may under-report until a later run reads more.
     backfill_incomplete_reason: str | None = None
     last_membership_reconcile_at: datetime | None
+    github_api_quota: list[GitHubApiQuota]
 
 
 def _not_removed_by_uninstall():
@@ -145,6 +155,7 @@ def ingestion_health(
     reconcile = (
         db.query(OrgMembershipSyncCursor.last_synced_at).filter(OrgMembershipSyncCursor.tenant_id == tenant_id).scalar()
     )
+    github_api_quota = get_org_github_api_quota(db, tenant_id)
     return IngestionHealth(
         has_deliveries=last_received is not None,
         has_webhook_deliveries=bool(last_received_by_event_type),
@@ -164,7 +175,9 @@ def ingestion_health(
         last_backfill_at=backfill,
         backfill_incomplete_reason=backfill_incomplete,
         last_membership_reconcile_at=reconcile,
+        github_api_quota=github_api_quota,
     )
+
 
 
 class DroppedDelivery(BaseModel):

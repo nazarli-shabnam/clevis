@@ -181,7 +181,9 @@ describe("ReposPage filters", () => {
     resolveOwners({ solo: ["@other/team"] });
     await waitFor(() => expect(check).toBeEnabled());
     expect(screen.getByLabelText("Filter by owner")).toHaveValue("");
-    expect(new URLSearchParams(window.location.search).has("owner")).toBe(false);
+    await waitFor(() =>
+      expect(new URLSearchParams(window.location.search).has("owner")).toBe(false),
+    );
   });
 
   it("clears an absent owner once every non-archived repository has been scanned", async () => {
