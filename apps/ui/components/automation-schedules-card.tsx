@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { CircleNotch } from "@phosphor-icons/react"
 import { AutomationPatterns } from "@/components/automation-patterns"
 import { formatBytes } from "@/lib/format"
+import { invalidateAutomationRepos } from "@/lib/query-invalidation"
 import { api } from "@/lib/api/client"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -96,7 +97,7 @@ export function AutomationSchedulesCard({ orgLogin }: { orgLogin: string }) {
     },
     onSuccess: () => {
       setNewTriageRepo("")
-      return queryClient.invalidateQueries({ queryKey })
+      return invalidateAutomationRepos(queryClient, orgLogin)
     },
   })
   const setCacheRepo = useMutation({
@@ -331,7 +332,7 @@ export function AutomationSchedulesCard({ orgLogin }: { orgLogin: string }) {
               </p>
             )}
           </div>
-          <AutomationPatterns orgLogin={orgLogin} data={data} queryKey={queryKey} />
+          <AutomationPatterns orgLogin={orgLogin} data={data} />
           {[update, setRepo, setTriageRepo, setCacheRepo].map(
             (mutation, i) =>
               mutation.isError && (
