@@ -331,6 +331,8 @@ def test_the_org_wide_only_checks_are_mfa_nine_hygiene_checks_and_the_two_identi
     assert BP not in waiver_service.ORG_WIDE_ONLY_CHECK_IDS
     # Push protection names the repos it is disabled on, so it can be waived per repo (#2216).
     assert "repository_secret_scanning_push_protection" not in waiver_service.ORG_WIDE_ONLY_CHECK_IDS
+    # Dependabot alerts enabled names the repos that have them off, so it is per repo too.
+    assert "repository_dependabot_alerts_enabled" not in waiver_service.ORG_WIDE_ONLY_CHECK_IDS
 
 
 def test_a_repo_scoped_waiver_for_push_protection_is_accepted_and_covers_only_named_repos(db, world):

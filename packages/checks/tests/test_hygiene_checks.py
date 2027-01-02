@@ -30,7 +30,45 @@ def _run(check, repos, get):
 def test_all_hygiene_checks_are_informational_with_unique_ids():
     metas = [c.metadata for c in h.HYGIENE_CHECKS]
     assert all(m.informational for m in metas)
-    assert len({m.check_id for m in metas}) == len(metas) == 10
+    assert len({m.check_id for m in metas}) == len(metas) == 11
+
+
+def test_dependabot_alerts_enabled_names_repos_with_the_feature_off():
+    repos = [_repo("on"), _repo("off"), _repo("unreadable")]
+
+    def get(url, token):
+        if "/off/dependabot/alerts" in url:
+            req = httpx.Request("GET", url)
+            raise httpx.HTTPStatusError(
+                "off",
+                request=req,
+                response=httpx.Response(
+                    403, json={"message": "Dependabot alerts are disabled for this repository."}, request=req
+                ),
+            )
+        if "/unreadable/dependabot/alerts" in url:
+            raise _status_error(404)
+        return []
+
+    out = _run(h.DependabotAlertsEnabled(), repos, get)
+
+    # One repo has the feature off (named), one could not be read (unknown), one is enabled.
+    assert out["status"] == "fail"
+    assert out["value"]["checked"] == 2
+    assert out["value"]["missing"] == 1
+    assert out["value"]["unknown"] == 1
+    assert out["value"]["repos"] == ["off"]
+
+
+def test_dependabot_alerts_enabled_is_all_unknown_when_none_can_be_read():
+    def get(url, token):
+        raise _status_error(403)  # a missing permission, not the feature being off
+
+    out = _run(h.DependabotAlertsEnabled(), [_repo("a"), _repo("b")], get)
+
+    assert out["status"] == "error"
+    assert out["value"]["unknown"] == 2
+    assert "repos" not in out["value"]
 
 
 def test_codeowners_pass_fail_and_empty_repo():

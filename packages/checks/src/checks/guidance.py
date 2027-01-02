@@ -32,6 +32,11 @@ GUIDANCE: dict[str, Guidance] = {
         _D + "code-security/secret-scanning/enabling-secret-scanning-features/enabling-secret-scanning-for-your-repository",
         "Repository admin", "repo", "{owner}/{repo}/settings/security_analysis",
     ),
+    "repository_dependabot_alerts_enabled": Guidance(
+        ("Open the repository's Settings -> Code security.", "Enable \"Dependabot alerts\".", "Turning alerts off also hides this repository from the alerts check, so the score can rise while nothing was fixed."),
+        _D + "code-security/dependabot/dependabot-alerts/configuring-dependabot-alerts",
+        "Repository admin", "repo", "{owner}/{repo}/settings/security_analysis",
+    ),
     "repository_dependabot_alerts_clear": Guidance(
         ("Open the repository's Security -> Dependabot alerts.", "Update the vulnerable dependency (Dependabot can open the pull request) or dismiss the alert with a reason.", "Start with critical and high severity."),
         _D + "code-security/dependabot/dependabot-alerts/viewing-and-updating-dependabot-alerts",
