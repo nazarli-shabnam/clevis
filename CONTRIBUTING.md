@@ -169,9 +169,18 @@ diff-cover apps/ui/coverage/lcov-root-relative.info --compare-branch=upstream/ma
 
 ## Checks to run before opening a PR
 
-These mirror [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
+These mirror all nine jobs in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (`commits`, `scripts`, `ui`, `python`, `worker-grants`, `docker`, `backup-restore`, `e2e`, and PR-only `upgrade`).
 
-### UI
+### Commit messages & workflow scripts
+
+CI's `Commit Messages (Conventional Commits)` job lints every commit in a pull request, and `Workflow Scripts Test` runs the Node test suite for `.github/scripts/`:
+
+```bash
+npx --no -- commitlint --from origin/main --to HEAD --verbose
+node --test .github/scripts/*.test.js
+```
+
+### UI (`UI Typecheck + Test + Build`)
 
 ```bash
 cd apps/ui
@@ -182,9 +191,9 @@ bun run test:coverage
 bun run build
 ```
 
-(`bun run check` runs typecheck, lint, and build together — but not tests; run those separately. See [Coverage](#coverage--enforced-in-ci) above for the diff-coverage check CI also runs.)
+(`bun run check` runs typecheck, lint, and build together — but not tests; run those separately. See [Coverage](#coverage--enforced-in-ci) above for the `diff-cover --fail-under=90` check CI also runs.)
 
-### Python (API + worker)
+### Python (`Python Tests + Compile` and `Worker role grants`)
 
 ```bash
 python -m pip install --upgrade pip
@@ -205,30 +214,57 @@ python -m alembic upgrade head   # ... and bring the schema back identical
 python -m alembic check
 cd ../..
 
-# CI runs the tests as the non-superuser `clevis_api` role, so a missing table grant only fails there.
-# Provision it the way CI does (the same command the API container runs), then point DATABASE_URL at it:
-DATABASE_URL=postgresql+psycopg://<DB_USER>:<DB_PASSWORD>@localhost:5432/<DB_NAME>   API_DB_PASSWORD=<API_DB_PASSWORD> WORKER_DB_PASSWORD=<WORKER_DB_PASSWORD>   sh -c 'cd apps/api && python -m src.cli.provision_db_roles'
+# CI runs `provision_db_roles` twice (proving idempotence) and runs the main test suite as the non-superuser
+# `clevis_api` role so a missing table grant or RLS regression fails immediately:
+DATABASE_URL=postgresql+psycopg://<DB_USER>:<DB_PASSWORD>@localhost:5432/<DB_NAME>   API_DB_PASSWORD=<API_DB_PASSWORD> WORKER_DB_PASSWORD=<WORKER_DB_PASSWORD>   sh -c 'cd apps/api && python -m src.cli.provision_db_roles && python -m src.cli.provision_db_roles'
 DATABASE_URL=postgresql+psycopg://clevis_api:<API_DB_PASSWORD>@localhost:5432/<DB_NAME>   TEST_OWNER_DATABASE_URL=postgresql+psycopg://<DB_USER>:<DB_PASSWORD>@localhost:5432/<DB_NAME>   python -m pytest -q --cov=apps/api/src --cov=apps/worker/src --cov=packages/checks/src --cov-report=xml --cov-report=term --cov-fail-under=85
+
+# One RLS guard test needs superuser `CREATE ROLE` and skips under `clevis_api`, so CI runs it separately as superuser:
+DATABASE_URL=postgresql+psycopg://<DB_USER>:<DB_PASSWORD>@localhost:5432/<DB_NAME>   python -m pytest -q -rs "apps/api/tests/test_api_tokens.py::test_a_non_owner_session_cannot_unlock_api_tokens_by_setting_the_old_lookup_flag"
+
+# CI's separate `Worker role grants` job checks every SQL statement in `apps/worker/src` against `clevis_worker`:
+DATABASE_URL=postgresql+psycopg://clevis_worker:<WORKER_DB_PASSWORD>@localhost:5432/<DB_NAME>   python -m pytest -q apps/worker/tests/test_worker_grants.py
+
 python -m compileall apps/api/src apps/worker/src
 ```
 
-### Docker images
+(CI also enforces `diff-cover coverage.xml --compare-branch=origin/main --fail-under=90` on new/changed Python lines — see [Coverage](#coverage--enforced-in-ci).)
 
-CI's `Docker Build Verification` job builds all three images via `docker
-compose ... up --build -d --wait` and blocks until every service's own healthcheck
-(already defined in `docker-compose.yml`) reports healthy — API's hits its own `/healthz`
-via Python's urllib, worker's checks its heartbeat files, UI's checks `/api/health` via
-Node's `http` client (not curl — the runner image has none). This
-runs each image the way it runs in production (through `entrypoint.sh`, against a real
-throwaway Postgres/Redis), not just proving the Dockerfile's instructions succeed. If you
-change a Dockerfile or `entrypoint.sh`, run the equivalent locally before opening a PR:
+### Docker images (`Docker Build Verification`)
+
+CI's `Docker Build Verification` job exercises the README Quickstart zero-config path using **`docker-compose.local.yml`** (not `docker-compose.ci.yml`, which is used by `E2E Tests` below): it copies `.env.example` to `.env`, sets `DB_USER`, `DB_PASSWORD`, `DB_NAME`, and `REDIS_PASSWORD` while leaving `JOB_SECRET_KEY` and `AUTH_SECRET` empty so `init-secrets` generates them onto named volumes, and runs `--wait` until every service's healthcheck (`api` `/healthz`, `worker` heartbeat files, `ui` `/api/health`) reports healthy. It then restarts the stack with **`docker-compose.hardened.yml`** to verify read-only root filesystems and confirm `ui` cannot resolve `db` or `redis` on the isolated backend network. If you change a `Dockerfile`, `entrypoint.sh`, `.env.example`, or a Compose file, run the equivalent locally (using a disposable `.env` and volumes):
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.ci.yml up --build -d --wait
-docker compose -f docker-compose.yml -f docker-compose.ci.yml down -v
+docker compose -f docker-compose.yml -f docker-compose.local.yml up --build -d --wait
+docker compose -f docker-compose.yml -f docker-compose.local.yml exec -T api test -s /run/clevis/job/job_secret
+docker compose -f docker-compose.yml -f docker-compose.local.yml exec -T api test -s /run/clevis/auth/auth_secret
+docker compose -f docker-compose.yml -f docker-compose.local.yml down -v
+
+docker compose -f docker-compose.yml -f docker-compose.hardened.yml -f docker-compose.local.yml up -d --wait
+docker compose -f docker-compose.yml -f docker-compose.hardened.yml -f docker-compose.local.yml down -v
 ```
 
-### E2E tests
+### Backup & restore (`Backup and restore`)
+
+If you touch `scripts/backup.sh`, `scripts/restore.sh`, `init-secrets`, database roles, or Compose volume definitions, CI's `Backup and restore` job tests backing up and restoring a disposable `COMPOSE_FILE=docker-compose.yml:docker-compose.local.yml` stack (`init-secrets` + `db`): verifying `0600` archive permissions, refusal to overwrite an already-populated database, full `docker compose down -v` + `sh scripts/restore.sh <archive>` recovery of rows and generated secrets, and database-only restore when secret files in the archive appear in a different tar member order:
+
+```bash
+COMPOSE_FILE=docker-compose.yml:docker-compose.local.yml docker compose up init-secrets
+COMPOSE_FILE=docker-compose.yml:docker-compose.local.yml docker compose up -d --wait db
+COMPOSE_FILE=docker-compose.yml:docker-compose.local.yml sh scripts/backup.sh /tmp/clevis-backups
+COMPOSE_FILE=docker-compose.yml:docker-compose.local.yml docker compose down -v
+COMPOSE_FILE=docker-compose.yml:docker-compose.local.yml sh scripts/restore.sh /tmp/clevis-backups/*.tgz
+COMPOSE_FILE=docker-compose.yml:docker-compose.local.yml docker compose down -v
+```
+
+### Migration freeze & upgrade (`Upgrade from base branch`)
+
+On every pull request, CI's `Upgrade from base branch` job runs two scripts against the base branch (`HEAD^1` in CI; compare against `origin/main` locally):
+
+1. `sh .github/scripts/check-frozen-migrations.sh origin/main` — fails if any pre-existing file under `apps/api/alembic/versions/` was modified or deleted (new migrations must be added as new files).
+2. `sh .github/scripts/upgrade-test.sh origin/main` — boots a populated base-branch deployment in Docker and upgrades it in place on the same volumes to the PR's code (typically run in CI or inside a disposable local Docker environment when testing migrations/entrypoint changes).
+
+### E2E tests (`E2E Tests`)
 
 Auth-flow critical paths (login, GitHub OAuth error redirect, logout, mid-session 401 handling), the Settings GitHub App install surface, and the Security-scan happy/error paths are covered by Playwright tests in `apps/ui/e2e/`, run against the **full docker-compose stack** — the real Docker images, not app code in isolation, so this catches deployment-shaped bugs unit tests can't (it's the same infra that would have caught the worker `packages/checks` gap). CI runs this as a required check (`E2E Tests`).
 
