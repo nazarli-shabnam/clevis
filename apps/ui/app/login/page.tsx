@@ -6,6 +6,7 @@ import { useAuth } from "@/lib/auth-context"
 import { api } from "@/lib/api/client"
 import { inviteTokenFromNext, safeNextPath, withNext } from "@/lib/safe-next"
 import { Input } from "@/components/ui/input"
+import { PasswordInput } from "@/components/ui/password-input"
 import { Button } from "@/components/ui/button"
 import { Field, FieldLabel } from "@/components/ui/field"
 import { CircleNotch, Warning } from "@phosphor-icons/react"
@@ -142,8 +143,8 @@ export default function LoginPage() {
           </Field>
           <Field>
             <FieldLabel>Password</FieldLabel>
-            <Input
-              type="password"
+            <PasswordInput
+              
               placeholder="Password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
