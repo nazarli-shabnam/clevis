@@ -10,12 +10,21 @@ export function invalidateTokens(queryClient: QueryClient) {
   queryClient.invalidateQueries({ queryKey: ["my-orgs"] })
 }
 
-// Installation data is cached under three first segments (personal list, per-org list, permission
-// view); after a connect/disconnect/re-sync all of them can be stale, not just the one that was read.
+// Invalidation alone reuses a pending first load. Discard that pre-change
+// response even if the card closed while the request was in flight.
+export async function invalidateAdminOrganizations(queryClient: QueryClient) {
+  const inventory = { queryKey: ["admin-organizations"] }
+  await queryClient.cancelQueries(inventory)
+  void queryClient.invalidateQueries(inventory)
+}
+
+// The workspace inventory shows installation presence alongside the personal,
+// per-org and permission views. A disconnect can change more than one of them.
 export function invalidateInstallations(queryClient: QueryClient) {
   for (const key of ["installations", "installations.org", "installations.permissions"]) {
     queryClient.invalidateQueries({ queryKey: [key] })
   }
+  return invalidateAdminOrganizations(queryClient)
 }
 
 // Anything on the org settings page that changes which repositories an automation acts on: the schedules card itself,

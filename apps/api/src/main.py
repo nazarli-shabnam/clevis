@@ -20,6 +20,7 @@ from src.core.version import VERSION
 from src.routers import (
     actions_cache,
     admin_diagnostics,
+    admin_organizations,
     admin_users,
     auth_mfa,
     analytics,
@@ -193,6 +194,7 @@ app.include_router(auth.router, prefix="/auth", tags=["auth"])
 app.include_router(auth_mfa.router, prefix="/auth", tags=["auth"])
 app.include_router(admin_users.router, prefix="/auth/admin/users", tags=["admin-users"])
 app.include_router(admin_diagnostics.router)
+app.include_router(admin_organizations.router)
 app.include_router(github_auth.router, prefix="/auth/github", tags=["github-auth"])
 app.include_router(installations.router, tags=["installations"])
 app.include_router(ingestion_health.router, tags=["orgs"])

@@ -66,6 +66,7 @@ import type {
   InvitationCreateResponse,
   InvitationOut,
   InvitationPreview,
+  AdminOrganization,
   DiagnosticCheck,
   JobOut,
   PausedSync,
@@ -1197,6 +1198,9 @@ export const api = {
   // Workspace admin only: worker, queue, webhooks, Redis, SMTP and GitHub reachability in one read.
   instanceStatus: {
     get: () => get<InstanceStatus>("/internal/status"),
+  },
+  adminOrganizations: {
+    list: () => get<AdminOrganization[]>("/admin/organizations"),
   },
   adminUsers: {
     // `state` narrows to one account state server-side; paging and the email search combine with it.
