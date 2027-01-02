@@ -72,6 +72,22 @@ Thanks for helping improve clevis. This document describes how to work in the re
 
    `docker compose up db` runs the app's own database, but the compose file publishes no host port for it, so tests running on the host cannot connect to it (see issue #2021). [AGENTS.md](AGENTS.md) (Running locally) has the full-stack commands.
 
+## Working from a fork
+
+In a fork, `origin` is your copy and its `main` can be out of date. Add this repository as `upstream` once:
+
+```bash
+git remote add upstream https://github.com/nazarli-shabnam/clevis.git
+```
+
+Fetch it before you start work, and again before you run the coverage checks or add a migration:
+
+```bash
+git fetch upstream
+```
+
+The `diff-cover` commands below compare against `upstream/main`. If you cloned this repository directly, use `origin/main` instead.
+
 ## Line endings
 
 The repo uses `.gitattributes` so text files are stored with **LF**. On Windows, let Git handle normalization (`core.autocrlf` is usually fine with `true` or `input`). Shell hook scripts (`.husky/*`) should stay LF.
@@ -132,21 +148,21 @@ pytest -q
 CI enforces two coverage gates, both self-hosted (no external service):
 
 1. **Global floor** — a regression guard, not a target. Overall coverage can't drop below the last-measured baseline (currently ~85% Python, ~21% UI — the UI number is low because most `app/**` page components aren't unit-tested yet, not because the gate is lenient). This just stops things from getting worse.
-2. **Diff coverage** — the real gate. New or changed lines in your PR must be covered by a test (currently `--fail-under=90`), checked against `origin/main` via [`diff-cover`](https://github.com/Bachmann1234/diff-cover). This is what actually enforces the rule above ("bug-fix PRs must include a regression test") — it will fail your PR if you touch a line with no test exercising it, regardless of the file's pre-existing coverage.
+2. **Diff coverage** — the real gate. New or changed lines in your PR must be covered by a test (currently `--fail-under=90`), checked against `upstream/main` via [`diff-cover`](https://github.com/Bachmann1234/diff-cover). This is what actually enforces the rule above ("bug-fix PRs must include a regression test") — it will fail your PR if you touch a line with no test exercising it, regardless of the file's pre-existing coverage.
 
 Check both locally before opening a PR:
 
 ```bash
 # Python — from repo root, with a migrated Postgres and a Redis running (see "set up" above)
 pytest -q --cov=apps/api/src --cov=apps/worker/src --cov=packages/checks/src --cov-report=xml --cov-report=term
-diff-cover coverage.xml --compare-branch=origin/main --fail-under=90
+diff-cover coverage.xml --compare-branch=upstream/main --fail-under=90
 
 # UI — from apps/ui
 bun run test:coverage
 # diff-cover needs lcov.info's paths to be repo-root-relative (vitest emits them relative
 # to apps/ui); rewrite them and run from the repo root:
 cd .. && sed -E 's#^SF:(.*)$#SF:apps/ui/\1#' apps/ui/coverage/lcov.info | tr '\134' '/' > apps/ui/coverage/lcov-root-relative.info
-diff-cover apps/ui/coverage/lcov-root-relative.info --compare-branch=origin/main --fail-under=90
+diff-cover apps/ui/coverage/lcov-root-relative.info --compare-branch=upstream/main --fail-under=90
 ```
 
 `pip install diff-cover` if you don't have it (it's in `requirements-test.txt` already for the Python side).
