@@ -1142,6 +1142,38 @@ describe("SettingsPage", () => {
     });
   });
 
+  it("shows a member their organization's connection, read-only (#2287)", async () => {
+    orgsMineMock.mockResolvedValue([{ org_login: "acme", role: "member" }]);
+    installationsListMock.mockResolvedValue([]);
+    installationsListForOrgMock.mockResolvedValue([
+      { id: 2, account_login: "acme", account_type: "Organization", installation_id: 42, created_at: "2026-01-02T00:00:00Z", permissions_synced_at: "2026-09-01T00:00:00Z", blocked_features: [] },
+    ]);
+    tokensListMock.mockResolvedValue([]);
+    configGetAllMock.mockResolvedValue({ worker_poll_seconds: "5", registration_enabled: "true" });
+
+    renderPage();
+
+    // list_org_installations needs only `member`, so the org's connection is read here too (#2287).
+    await waitFor(() => expect(installationsListForOrgMock).toHaveBeenCalledWith("acme"));
+    expect(await screen.findByText(/Managed by the organization's admins/)).toBeInTheDocument();
+    expect(screen.queryByText(/No accounts connected yet/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Disconnect acme" })).not.toBeInTheDocument();
+  });
+
+  it("still lets an org admin disconnect the organization's connection", async () => {
+    orgsMineMock.mockResolvedValue([{ org_login: "acme", role: "admin" }]);
+    installationsListMock.mockResolvedValue([]);
+    installationsListForOrgMock.mockResolvedValue([
+      { id: 2, account_login: "acme", account_type: "Organization", installation_id: 42, created_at: "2026-01-02T00:00:00Z", permissions_synced_at: "2026-09-01T00:00:00Z", blocked_features: [] },
+    ]);
+    tokensListMock.mockResolvedValue([]);
+    configGetAllMock.mockResolvedValue({ worker_poll_seconds: "5", registration_enabled: "true" });
+
+    renderPage();
+
+    expect(await screen.findByRole("button", { name: "Disconnect acme" })).toBeInTheDocument();
+  });
+
   it("shows a permission-drift notice for a connected account that's missing scopes", async () => {
     orgsMineMock.mockResolvedValue([{ org_login: "acme", role: "admin" }]);
     installationsListMock.mockResolvedValue([]);
@@ -1243,19 +1275,6 @@ describe("SettingsPage", () => {
     });
   });
 
-  it("does not fetch installations for orgs the caller is only a member of, not an admin", async () => {
-    orgsMineMock.mockResolvedValue([{ org_login: "acme", role: "member" }]);
-    installationsListMock.mockResolvedValue([]);
-    tokensListMock.mockResolvedValue([]);
-    configGetAllMock.mockResolvedValue({ worker_poll_seconds: "5", registration_enabled: "true" });
-
-    renderPage();
-
-    await waitFor(() => {
-      expect(screen.getByText(/No accounts connected yet/i)).toBeInTheDocument();
-    });
-    expect(installationsListForOrgMock).not.toHaveBeenCalled();
-  });
 
   it("retries all three connected-accounts queries when Retry is clicked", async () => {
     orgsMineMock.mockRejectedValue(new Error("boom"));
