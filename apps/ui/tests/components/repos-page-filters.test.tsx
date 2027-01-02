@@ -386,6 +386,34 @@ describe("ReposPage filters", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't load scores: GitHub rate limit reached");
   });
 
+  it.each(["failed", "pending"])("clears a %s score request when another owner's repos load (#2631)", async (state) => {
+    let failScore: (error: Error) => void = () => {};
+    matrixMock.mockReset();
+    matrixMock.mockImplementationOnce(() => new Promise((_, reject) => { failScore = reject; }));
+    renderPage();
+    await loadReposByHand();
+    fireEvent.click(screen.getByRole("button", { name: "Load security scores" }));
+    expect(await screen.findByRole("button", { name: "Scoring…" })).toBeDisabled();
+    if (state === "failed") {
+      failScore(new Error("acme limit"));
+      expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't load scores: acme limit");
+    }
+
+    reposListMock.mockResolvedValueOnce({ org: "globex", total: 1, repos: [repo("globex-svc")] });
+    fireEvent.change(screen.getByPlaceholderText("e.g. octocat"), { target: { value: "globex" } });
+    fireEvent.click(screen.getByRole("button", { name: /load repositories/i }));
+    await screen.findByText("globex-svc");
+    expect(screen.queryByText(/Couldn't load scores/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Load security scores" })).toBeEnabled();
+
+    if (state === "pending") await act(async () => failScore(new Error("late acme failure")));
+    matrixMock.mockResolvedValueOnce({ repos: [], repos_scanned: 0, repos_total: 1 });
+    fireEvent.click(screen.getByRole("button", { name: "Load security scores" }));
+    await screen.findByRole("button", { name: "Reload scores" });
+    expect(matrixMock).toHaveBeenLastCalledWith("globex", "");
+    expect(screen.queryByText(/Couldn't load scores/)).not.toBeInTheDocument();
+  });
+
   it("drops the protection filter when repos are reloaded, so the list is not left empty", async () => {
     securityMock.mockReset();
     securityMock.mockResolvedValue({ repository: "x", branch_protection: "protected", secret_scanning: "unknown" });

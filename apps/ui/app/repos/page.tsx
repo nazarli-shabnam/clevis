@@ -398,6 +398,7 @@ function ReposView() {
         // Both describe a specific org's repos, so they must not outlive a reload.
         setSelected(new Set())
         setProtection(new Map())
+        scoreMutation.reset()
         setScores(new Map())
         setScoredCounts(null)
         setWorstOnly(false)
