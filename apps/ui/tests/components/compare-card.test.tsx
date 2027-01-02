@@ -64,6 +64,34 @@ describe("CompareCard", () => {
     expect(within(screen.getByRole("row", { name: /^Open pull requests/ })).getByText("+5")).toBeInTheDocument()
   })
 
+  it("does not compare an org with itself when the account switches to the compared org (#2292)", async () => {
+    cockpitMock.mockResolvedValue({ ...base, latest_score: 90, open_pr_count: 9 })
+    const memberships = [
+      { org_login: "acme", role: "admin" as const },
+      { org_login: "beta", role: "admin" as const },
+    ]
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const view = render(
+      <QueryClientProvider client={qc}>
+        <CompareCard login="acme" cockpit={base} memberships={memberships} />
+      </QueryClientProvider>,
+    )
+    fireEvent.click(screen.getByRole("button", { name: /^Compare/ }))
+    fireEvent.click(screen.getByRole("button", { name: "Organizations" }))
+    fireEvent.change(screen.getByLabelText(/Compare acme with/), { target: { value: "beta" } })
+    await waitFor(() => expect(cockpitMock).toHaveBeenCalledWith("beta"))
+    expect(await screen.findByRole("columnheader", { name: "beta" })).toBeInTheDocument()
+
+    // The person switches to beta: the stale pick is now the login itself, so nothing is compared.
+    view.rerender(
+      <QueryClientProvider client={qc}>
+        <CompareCard login="beta" cockpit={base} memberships={memberships} />
+      </QueryClientProvider>,
+    )
+    expect((screen.getByLabelText(/Compare beta with/) as HTMLSelectElement).value).toBe("")
+    expect(screen.queryByRole("columnheader")).toBeNull()
+  })
+
   it("says so when there is no other organization", () => {
     renderCard([{ org_login: "acme", role: "admin" }])
     fireEvent.click(screen.getByRole("button", { name: "Organizations" }))
