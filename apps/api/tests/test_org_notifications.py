@@ -1184,3 +1184,37 @@ def test_repo_made_public_admin_actions(db, world, case):
         assert admin.post(f"{url}/{item['id']}/dismiss").status_code == 204
         feed = admin.get(url).json()
         assert feed["items"][0]["read"] and feed["unread_count"] == 0
+
+
+def test_putting_the_same_snooze_again_moves_its_end(db, world):
+    admin = _client(db, world["users"]["admin"])
+    url = "/orgs/acme/notifications/snoozes"
+    body = {"scope": "kind", "target": "score_drop"}
+    first = admin.put(url, json={**body, "days": 1}).json()["until"]
+
+    second = admin.put(url, json={**body, "days": 90}).json()["until"]
+
+    assert datetime.fromisoformat(second) - datetime.fromisoformat(first) >= timedelta(days=89)
+    [listed] = admin.get(url).json()
+    assert datetime.fromisoformat(listed["until"]) == datetime.fromisoformat(second)
+
+
+@pytest.mark.parametrize(
+    "scope, target, days, error",
+    [
+        ("kind", "nope", 1, "Unknown notification kind"),
+        ("repo", "noslash", 1, "A repository is named owner/repo"),
+        ("kind", "score_drop", 0, "days"),
+        ("kind", "score_drop", 91, "days"),
+    ],
+    ids=["unknown_kind", "repo_without_slash", "days_0", "days_91"],
+)
+def test_a_refused_snooze_names_the_problem_and_stores_nothing(db, world, scope, target, days, error):
+    admin = _client(db, world["users"]["admin"])
+    url = "/orgs/acme/notifications/snoozes"
+
+    resp = admin.put(url, json={"scope": scope, "target": target, "days": days})
+
+    assert resp.status_code == 422
+    assert error in json.dumps(resp.json()["detail"])
+    assert admin.get(url).json() == []
