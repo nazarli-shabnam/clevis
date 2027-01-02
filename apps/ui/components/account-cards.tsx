@@ -82,8 +82,8 @@ export function DeleteAccountCard() {
       <div className="p-4 grid gap-3 sm:grid-cols-3">
         <p className="sm:col-span-3 text-xs text-muted-foreground">
           Removes your account, your sessions, your memberships and your personal data. Organization history keeps your
-          email as the author of past actions. You can&apos;t delete the workspace admin account, or an account that is
-          the only admin of an organization.
+          email as the author of past actions. You can&apos;t delete the only workspace admin account (make another
+          account a workspace admin first), or an account that is the only admin of an organization.
         </p>
         <div>
           <label htmlFor="delete-confirm-email" className="text-xs font-medium block mb-1.5">Type your email to confirm</label>

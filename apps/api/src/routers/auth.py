@@ -886,8 +886,8 @@ def delete_my_account(
     db: Session = Depends(get_db),
 ):
     """Delete the caller's own account and personal data (see ``services/account_deletion``). Needs the
-    account's email typed back and, for a password account, the password. Refused (409) for the workspace admin
-    and for the only admin of an organization. A POST, not a DELETE with a body, so every client can send it."""
+    account's email typed back and, for a password account, the password. Refused (409) for the only workspace
+    admin and for the only admin of an organization. A POST, not a DELETE with a body, so every client can send it."""
     check_account_rate_limit(f"delete-account:{current_user.id}")
     user = db.query(User).filter(User.id == current_user.id).first()
     if user is None:

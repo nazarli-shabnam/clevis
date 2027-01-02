@@ -63,6 +63,11 @@ describe("account cards", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("isn't configured")
   })
 
+  it("says that only the last workspace admin cannot be deleted (#2638)", () => {
+    wrap(<DeleteAccountCard />)
+    expect(screen.getByText(/You can't delete the only workspace admin account \(make another account a workspace admin first\)/)).toBeInTheDocument()
+  })
+
   it("only enables delete once the email is typed, asks again, then signs out", async () => {
     deleteMock.mockResolvedValue(undefined)
     wrap(<DeleteAccountCard />)
