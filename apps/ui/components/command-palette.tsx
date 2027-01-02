@@ -175,7 +175,19 @@ export function CommandPalette() {
       toast.info(`Scanning ${org}…`)
       scanMutation.mutate(org)
     } else if (cmd.action === "mark-notifications-read") markReadMutation.mutate(org)
-    else if (cmd.href && confirmLeave(cmd.href)) router.push(cmd.href)
+    else if (cmd.href && confirmLeave(cmd.href)) navigate(cmd.href)
+  }
+
+  /** Same-page anchors are assigned directly: the app router's push fires no hashchange, and the org
+   * settings sections reopen from that event, so a collapsed section would stay closed (#2532). */
+  function navigate(href: string) {
+    const target = new URL(href, window.location.href)
+    const samePage = target.pathname === window.location.pathname && target.search === window.location.search
+    if (samePage && target.hash && target.hash !== window.location.hash) {
+      window.location.hash = target.hash
+      return
+    }
+    router.push(href)
   }
 
   function onInputKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {

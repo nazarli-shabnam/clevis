@@ -64,7 +64,25 @@ describe("CommandPalette", () => {
     isAdmin = false;
     listMock.mockResolvedValue({ org: "acme", repos: [{ name: "api", full_name: "acme/api", description: "the api" }] });
   });
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    // Same-page tests move the URL; leave it where the next test expects it.
+    window.history.replaceState({}, "", "/");
+  });
+
+  it("opens a collapsed org settings section from the palette on the same page (#2532)", async () => {
+    isAdmin = true;
+    window.history.replaceState({}, "", "/settings/org/acme/settings");
+    renderPalette();
+    openWithKey();
+    const input = await screen.findByRole("combobox");
+    fireEvent.change(input, { target: { value: "Waivers" } });
+    await screen.findByRole("option", { name: /Waivers \(acme\)/ });
+    fireEvent.keyDown(input, { key: "Enter" });
+    // The router's push fires no hashchange, so a collapsed section would stay closed.
+    expect(push).not.toHaveBeenCalled();
+    expect(window.location.hash).toBe("#waivers");
+  });
 
   it("opens with Ctrl+K, fetches repos only then, and navigates to a repo on Enter", async () => {
     renderPalette();
