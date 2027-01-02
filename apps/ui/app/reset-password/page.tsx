@@ -9,7 +9,7 @@ import { api } from "@/lib/api/client"
 import { _TOKEN_KEY, useOptionalAuth } from "@/lib/auth-context"
 import { Button } from "@/components/ui/button"
 import { Field, FieldLabel } from "@/components/ui/field"
-import { Input } from "@/components/ui/input"
+import { PasswordInput } from "@/components/ui/password-input"
 import { safeStorage } from "@/lib/safe-storage"
 
 function ResetPasswordForm() {
@@ -71,8 +71,8 @@ function ResetPasswordForm() {
           <form onSubmit={submit} className="flex flex-col gap-3">
             <Field>
               <FieldLabel>New password</FieldLabel>
-              <Input
-                type="password"
+              <PasswordInput
+                
                 placeholder="At least 12 characters"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
@@ -82,8 +82,8 @@ function ResetPasswordForm() {
             </Field>
             <Field>
               <FieldLabel>Confirm new password</FieldLabel>
-              <Input
-                type="password"
+              <PasswordInput
+                
                 placeholder="Repeat password"
                 value={confirm}
                 onChange={(e) => setConfirm(e.target.value)}

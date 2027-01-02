@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation"
 import { useAuth } from "@/lib/auth-context"
 import { api } from "@/lib/api/client"
 import { Input } from "@/components/ui/input"
+import { PasswordInput } from "@/components/ui/password-input"
 import { Button } from "@/components/ui/button"
 import { Field, FieldLabel } from "@/components/ui/field"
 import { CircleNotch } from "@phosphor-icons/react"
@@ -101,8 +102,8 @@ export default function SetupPage() {
           </Field>
           <Field>
             <FieldLabel>Password</FieldLabel>
-            <Input
-              type="password"
+            <PasswordInput
+              
               placeholder="At least 12 characters"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
@@ -112,8 +113,8 @@ export default function SetupPage() {
           </Field>
           <Field>
             <FieldLabel>Confirm password</FieldLabel>
-            <Input
-              type="password"
+            <PasswordInput
+              
               placeholder="Repeat password"
               value={confirm}
               onChange={(e) => setConfirm(e.target.value)}
