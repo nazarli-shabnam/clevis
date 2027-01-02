@@ -124,7 +124,7 @@ function fakeEnv(issues, stateMap, { freshOverrides = {}, throwNotFound = false 
   const updates = [];
   const errors = [];
   const warnings = [];
-  const byNumber = new Map(issues.map((i) => [i.number, i]));
+  const byNumber = new Map(issues.map((i) => [i.number, { state: "open", ...i }]));
   const github = {
     paginate: async (fn, args) => (await fn(args)).data,
     rest: {
