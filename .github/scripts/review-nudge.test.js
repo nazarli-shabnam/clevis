@@ -20,7 +20,7 @@ const pr = ({ threads = [], comments = [rabbit()], state = "SUCCESS", ...rest } 
 const told = (...bodies) => [rabbit(), ...bodies.map((body, i) => bot(body, i + 7))];
 
 // A GitHub client that serves `nodes` and records what would be written.
-function fake(nodes, { fail = () => false, more = [] } = {}) {
+function fake(nodes, { fail = () => false, more = [], waiting = [] } = {}) {
   const log = [];
   const act = (mark, key) => async (a) => {
     if (fail(a)) throw new Error("locked");
@@ -33,8 +33,10 @@ function fake(nodes, { fail = () => false, more = [] } = {}) {
         ? { repository: { pullRequests: { pageInfo: { hasNextPage: false }, nodes } } }
         : { node: { reviewThreads: { pageInfo: { hasNextPage: false }, nodes: more } } };
     },
-    paginate: async (_, a) => nodes.find((n) => n.number === a.issue_number).comments,
+    paginate: async (_, a) =>
+      a.status === "action_required" ? waiting.map((head_sha) => ({ head_sha })) : nodes.find((n) => n.number === a.issue_number).comments,
     rest: {
+      actions: { listWorkflowRunsForRepo: {} },
       issues: {
         listComments: {},
         createComment: act("post ", "issue_number"),
@@ -125,6 +127,7 @@ test("one failing PR does not stop the others", async () => {
 
   const unreadable = fake(nodes);
   unreadable.args.github.paginate = async (_, a) => {
+    if (a.status) return [];
     if (a.issue_number === 1) throw new Error("boom");
     return [rabbit()];
   };
@@ -175,4 +178,18 @@ test("leaves an outdated thread open once a third person has replied", async () 
   const cut = fake([pr({ threads: [long] })]);
   await run(cut.args);
   assert.deepEqual(cut.log, ["post 1"]);
+});
+
+test("labels a PR whose workflows await approval, never calls it ready, and unlabels once approved", async () => {
+  const labels = { nodes: [{ name: "needs workflow approval" }] };
+  const gh = fake(
+    [
+      { ...pr({ headRefOid: "held" }), number: 1 },
+      { ...pr({ headRefOid: "held", labels }), number: 2 },
+      { ...pr({ state: "PENDING", labels }), number: 3 },
+    ],
+    { waiting: ["held"] },
+  );
+  await run(gh.args);
+  assert.deepEqual(gh.log, ["+1", "-3"]);
 });
