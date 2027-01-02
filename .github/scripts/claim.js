@@ -41,6 +41,11 @@ function isOffer(body) {
   return clean(body).split(/[.!?\n]+/).some((s) => OFFER.test(s) && !NEGATED.test(s) && !ABOUT_OTHERS.test(s));
 }
 
+// An index issue lists the work; it is not the work. Assigning it hides the real issues behind one name.
+function isTracker({ labels }) {
+  return (labels || []).some((l) => (typeof l === "string" ? l : l && l.name) === "tracker");
+}
+
 // Design and tracker issues are decided by the maintainer before anyone takes them.
 function needsApproval({ title, labels }) {
   return /^(design|tracker|question)(\([^)]*\))?:/i.test(title || "") || (labels || []).some((l) => l.name === "question");
@@ -60,12 +65,13 @@ function classify(body) {
   return "neither";
 }
 
-function decide(intent, { login, assignees, otherPR, held, exempt, expired, approval, maintainer }) {
+function decide(intent, { login, assignees, otherPR, held, exempt, expired, approval, maintainer, tracker }) {
   const none = { action: "none", reason: "none" };
   if (intent === "release") {
     return assignees.includes(login) ? { action: "unassign", reason: "released" } : none;
   }
   if (intent !== "claim") return none;
+  if (tracker) return { action: "none", reason: "tracker" };
   if (assignees.includes(login)) return { action: "none", reason: "already-yours" };
   // Before "taken": the maintainer holding a design issue is who has to approve.
   if (!exempt && approval && assignees.every((a) => a === maintainer)) return { action: "none", reason: "needs-approval" };
@@ -101,6 +107,9 @@ function wording(reason, { login, assignees, otherPR, maintainer, suggestions },
   if (reason === "expired") {
     text = `@${login}, this one was already released from you, so I haven't assigned it again. The maintainer can still assign it to you.`;
     rules.required.push("haven't assigned");
+  }
+  if (reason === "tracker") {
+    text = `@${login}, this is an index of open tasks, not a task itself. Pick one of the listed issues and comment there.`;
   }
   if (reason === "needs-approval") {
     text = `@${login}, this is a design or tracker issue: take it only if the maintainer (@${maintainer}) approves. I haven't assigned it.`;
@@ -236,6 +245,7 @@ async function onComment({ github, context, core, apiKey }) {
       .map((p) => ({ number: p.number, author: p.author.login }))[0] || null,
     held: 0,
     approval: needsApproval(issue),
+    tracker: isTracker(issue),
     maintainer: repo.owner,
   };
   if (!exempt && !facts.assignees.length) facts.held = await heldWithoutPR(github, repo, login, issue_number);
