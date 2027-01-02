@@ -9,7 +9,7 @@ const FENCE_RE = /^ {0,3}(`{3,}|~{3,})/;
 const ISSUE_BULLET_START_RE =
   /^\s*[-*+]\s+(?:\[[ xX]\]\s+)?(?:(?:~~)?#\d+(?:~~)?(?!\w)|\[(?:~~)?(?:[\w.-]+\/[\w.-]+)?#\d+(?:~~)?\]\([^)\r\n]+\)|https?:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+|(?:~~)?[\w.-]+\/[\w.-]+#\d+(?:~~)?(?!\w))/;
 const UNCHECKED_TASK_BULLET_RE = /^\s*[-*+]\s+\[\s\]\s+\S/;
-const LEADING_SEP_REF_RE = /^\s*(?:[,/&|;+]|and\b|or\b)\s*(?:~~#\d+~~|#\d+)(?!\w)/i;
+const LEADING_SEP_REF_RE = /^\s*(?:(?:[,/&|;+:—–-]|and\b|or\b)\s*)+(?:~~#\d+~~|#\d+)(?!\w)/i;
 // Literal regex for leading task bullets: supports `-`/`*`/`+`, optional checkbox, `,` / `, and` / `, &` / `&` / `and` / `/` joiners, and `: description`.
 const BULLET_RE =
   /^(\s*[-*+]\s+)(\[[ xX]\]\s+)?((?:~~#\d+~~|#\d+)(?:\s*\(claimed\))?(?:(?:\s*,\s*(?:(?:&|and)\s+)?|\s*\/\s*|\s+(?:&|and)\s+)(?:~~#\d+~~|#\d+)(?:\s*\(claimed\))?)*)(.*)$/;
@@ -41,8 +41,15 @@ function parseBullet(line) {
   if (rawRest && !/^(?:\s|[:—–](?:\s|$))/.test(rawRest)) return null;
   // If the remainder begins with another separator + `#N` (e.g. `or #3`), treat the bullet as unparsed so it cannot close stale.
   if (rawRest && LEADING_SEP_REF_RE.test(rawRest)) return null;
-  const numbers = [...refsPart.matchAll(/#(\d+)/g)].map((m) => Number(m[1]));
-  if (!numbers.length) return null;
+  const rawMatches = [...refsPart.matchAll(/#(\d+)/g)];
+  if (!rawMatches.length) return null;
+  const numbers = [];
+  for (const [, digits] of rawMatches) {
+    if (digits.length > 10) return null;
+    const n = Number(digits);
+    if (!Number.isSafeInteger(n) || n < 1 || n > MAX_GRAPHQL_INT) return null;
+    numbers.push(n);
+  }
   const rest = (rawRest || "").replace(/\s+\(claimed\)\s*$/, "");
   const hadUncheckedBox = Boolean(boxPart && /^\[\s\]/.test(boxPart));
   return { prefix, hadUncheckedBox, numbers, rest };

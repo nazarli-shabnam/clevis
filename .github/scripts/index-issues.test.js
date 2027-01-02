@@ -102,6 +102,10 @@ test("rewriteBody parses spaced-comma, ampersand, slash, colon, star and uncheck
   for (const extraLine of [
     "- #1; #2 unsupported",
     "- #1 or #2 choice",
+    "- #1: #2 colon-separated",
+    "- #1 - #2 hyphen-separated",
+    "- #1 — #2 em-dash-separated",
+    "- #1: and #2 mixed-separator",
     "- [ ] write the docs",
     "- [ ] [#2](https://github.com/o/r/issues/2) linked task",
     "- [#2](https://github.com/o/r/issues/2) linked task without box",
@@ -325,7 +329,7 @@ test("out-of-range issue numbers (> 2147483647) are skipped with a warning so va
     {
       number: 200,
       title: "call for contributors: bad number index",
-      body: "## Pick one\n- #1 closed\n- #2147483648 overflow\n",
+      body: "## Pick one\n- #1 closed\n- #2147483648 overflow\n- #1, #1000000000000000000000 huge\n",
     },
     {
       number: 201,
@@ -339,12 +343,14 @@ test("out-of-range issue numbers (> 2147483647) are skipped with a warning so va
   });
   assert.equal(await indexIssues.run({ ...env, dryRun: false }), 2);
   assert.ok(env.warnings.some((w) => w.includes("#2147483648")));
+  const expectedBadBody =
+    "## Pick one\n- [x] ~~#1~~ closed\n- #2147483648 overflow\n- #1, #1000000000000000000000 huge\n";
   assert.deepEqual(env.updates, [
     {
       owner: "o",
       repo: "r",
       issue_number: 200,
-      body: "## Pick one\n- [x] ~~#1~~ closed\n- #2147483648 overflow\n",
+      body: expectedBadBody,
     },
     {
       owner: "o",
@@ -356,4 +362,12 @@ test("out-of-range issue numbers (> 2147483647) are skipped with a warning so va
     },
   ]);
   assert.deepEqual(env.errors, []);
+
+  // A second sync on the updated body preserves `#1000000000000000000000` verbatim (no `1e+21`) and still blocks closure.
+  const secondSync = indexIssues.rewriteBody(
+    expectedBadBody,
+    new Map([[1, { closed: true, claimed: false }]]),
+  );
+  assert.equal(secondSync.body, expectedBadBody);
+  assert.equal(secondSync.allClosed, false);
 });
