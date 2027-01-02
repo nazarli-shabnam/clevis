@@ -54,6 +54,14 @@ describe("CheckCard", () => {
     value: { type: "ratio", numerator: 7, denominator, repos },
   });
 
+  it("shows the points a failing check is worth, and nothing when it is worth none (#2381)", () => {
+    renderWithClient(<CheckCard check={failingWithRepos(["api"], 9)} points={17} />);
+    expect(screen.getByText("+17 points")).toBeInTheDocument();
+    cleanup();
+    renderWithClient(<CheckCard check={failingWithRepos(["api"], 9)} points={0} />);
+    expect(screen.queryByText(/\+0 points/)).toBeNull();
+  });
+
   it("lists the repos a failing check names, each linking to its detail page (#832)", () => {
     renderWithClient(<CheckCard check={failingWithRepos(["api", "web"], 9)} owner="acme" />);
 

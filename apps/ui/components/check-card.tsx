@@ -28,6 +28,8 @@ interface CheckCardProps {
   onRemediated?: () => void
   // When set (the caller is an admin of this Clevis org), a failing check offers "Waive…" for that org.
   waiveOrg?: string
+  /** Points fixing this check would add to the score (lib/score-gain); nothing shown for null or 0. */
+  points?: number | null
   /** An org the viewer belongs to but does not administer: the card offers "Request waiver" instead of "Waive". */
   requestWaiverOrg?: string
 }
@@ -421,7 +423,7 @@ function FixThisButton({
   )
 }
 
-export function CheckCard({ check, owner, token, onRemediated, waiveOrg, requestWaiverOrg }: CheckCardProps) {
+export function CheckCard({ check, owner, token, onRemediated, waiveOrg, requestWaiverOrg, points }: CheckCardProps) {
   const pass = check.status === "pass"
   const notApplicable = check.status === "not_applicable"
   const fail = check.status === "fail"
@@ -460,6 +462,14 @@ export function CheckCard({ check, owner, token, onRemediated, waiveOrg, request
             </span>
           )}
           {errored && <span className="stat-chip text-yellow-400 border-yellow-500/30">Could not be evaluated</span>}
+          {points != null && points > 0 && (
+            <span
+              className="stat-chip text-accent border-accent/30"
+              title="How many points the score gains when this check passes."
+            >
+              +{points} {points === 1 ? "point" : "points"}
+            </span>
+          )}
           {/* Only while the check is excluded from the score: once hygiene scoring is on it counts like any other. */}
           {check.informational && !check.scored && !notApplicable && <span className="stat-chip">Informational</span>}
           {check.waived && (
