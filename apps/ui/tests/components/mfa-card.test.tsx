@@ -77,6 +77,25 @@ describe("MfaCard (#1509)", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Current password is incorrect")
   })
 
+  it("refetches the session and sign-in activity lists after turning two-factor on (#2531)", async () => {
+    statusMock.mockResolvedValueOnce({ enabled: false, recovery_codes_remaining: 0 })
+    statusMock.mockResolvedValue({ enabled: true, recovery_codes_remaining: 10 })
+    setupMock.mockResolvedValue({ secret: "JBSWY3DPEHPK3PXP", otpauth_uri: "otpauth://totp/x" })
+    enableMock.mockResolvedValue({ recovery_codes: ["aaaaa-bbbbb"], access_token: "fresh", user: { id: 1, email: "a@b.c" } })
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+    const invalidate = vi.spyOn(qc, "invalidateQueries")
+    renderCard(qc)
+
+    fireEvent.change(await screen.findByLabelText("Password"), { target: { value: "pw-123456789" } })
+    fireEvent.click(screen.getByRole("button", { name: "Set up" }))
+    fireEvent.change(await screen.findByLabelText("Authentication code"), { target: { value: "123456" } })
+    fireEvent.click(screen.getByRole("button", { name: "Turn on" }))
+
+    // Enabling signed every other device out; the Sessions card must not keep listing them.
+    await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ["auth.sessions"] }))
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["auth.activity"] })
+  })
+
   it("turns off with the password and a code", async () => {
     statusMock.mockResolvedValue({ enabled: true, recovery_codes_remaining: 1 })
     disableMock.mockResolvedValue({ ok: true })
