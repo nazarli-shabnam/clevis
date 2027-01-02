@@ -16,9 +16,9 @@ from sqlalchemy import text
 from fastapi.testclient import TestClient
 
 from src.core.auth import UserOut, require_auth
-from src.core.db import Job, User, get_db
+from src.core.db import Job, User, get_db, set_session_user
 from src.repositories import org_membership_repo, org_repo
-from src.routers import analytics, jobs, remediation_bulk
+from src.routers import analytics, jobs, org_activity, remediation_bulk
 from src.services import api_job_runner, scan_limiter
 
 CHECK = "repository_secret_scanning_enabled"
@@ -80,10 +80,15 @@ def _client(db, user: User) -> TestClient:
     app = FastAPI()
     app.include_router(remediation_bulk.router)
     app.include_router(analytics.router)
+    app.include_router(org_activity.router)
     app.include_router(jobs.router, prefix="/jobs")
-    app.dependency_overrides[require_auth] = lambda: UserOut(
-        id=user.id, email=user.email, name=None, is_workspace_admin=False
-    )
+
+    def signed_in_user():
+        # Membership reads need the same RLS context require_auth sets on each request.
+        set_session_user(db, user.id)
+        return UserOut(id=user.id, email=user.email, name=None, is_workspace_admin=False)
+
+    app.dependency_overrides[require_auth] = signed_in_user
     app.dependency_overrides[get_db] = lambda: db
     return TestClient(app)
 
@@ -453,6 +458,32 @@ def test_async_scan_at_the_slot_cap_gets_429_immediately_without_a_job(db, acme,
     assert resp.status_code == 429
     assert _api_jobs(db) == before
     overview.assert_not_called()
+
+
+@pytest.mark.parametrize("member", [True, False], ids=["member", "nonmember"])
+def test_async_personal_scan_appears_in_org_jobs_only_for_members(db, acme, inline_jobs, member):
+    user = acme["other"]
+    if member:
+        org_membership_repo.get_or_create(db, org_id=acme["org"].id, user_id=user.id, role="member")
+    client = _client(db, user)
+    with patch("src.routers.analytics.resolve_owner_token", return_value="tok"), patch(
+        "src.routers.analytics.get_account_type", return_value="Organization"
+    ), patch("src.routers.analytics.get_overview", return_value=EMPTY_OVERVIEW):
+        resp = client.post("/me/analytics/overview?async=1", json={"owner": "acme"})
+
+    assert resp.status_code == 202
+    job_id = resp.json()["job_id"]
+    assert client.get(f"/jobs/{job_id}").json()["status"] == "done"
+    if member:
+        mine = client.get("/orgs/acme/jobs/mine")
+        assert mine.status_code == 200
+        assert [job["id"] for job in mine.json()] == [job_id]
+    else:
+        assert db.get(Job, job_id).tenant_id is None
+
+    admin = _client(db, acme["admin"])
+    assert admin.get("/orgs/acme/jobs/mine").json() == []
+    assert [job["id"] for job in admin.get("/orgs/acme/jobs").json()] == ([job_id] if member else [])
 
 
 def test_async_personal_scan_takes_its_slot_at_submit(db, acme, held_jobs):

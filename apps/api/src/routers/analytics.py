@@ -593,9 +593,9 @@ async def personal_analytics_overview(
         def start() -> int:
             # As for the org route: take the slot at submit so a caller at the cap gets 429 immediately.
             release_slot = scan_limiter.acquire(slot_key)
-            # Tenant context is set per-statement by the persist path (it resolves the org or personal tenant).
+            # Only members' scans belong in the org's job history and pending-job count.
             return api_job_runner.submit(
-                db, api_job_runner.JOB_TYPE_ANALYTICS, tenant_id=None, user_id=user.id,
+                db, api_job_runner.JOB_TYPE_ANALYTICS, tenant_id=member_tenant_id, user_id=user.id,
                 actor=user.email, work=work, on_finish=release_slot,
             )
 
