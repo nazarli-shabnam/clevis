@@ -1156,33 +1156,53 @@ def test_only_the_verified_invitee_can_decline_and_it_cannot_then_be_accepted(db
     assert row.actor == "shy@example.com"
 
 
+def _invite_by(admin, email):
+    return admin.post("/orgs/acme/invitations", json={"email": email}).json()
+
+
+def _listed_declined(admin):
+    return {row["id"]: (row["status"], row["declined"]) for row in admin.get("/orgs/acme/invitations").json()}
+
+
 def test_the_list_tells_a_declined_invitation_from_a_revoked_one(db, acme_org):
     admin = _client(db, acme_org["admin"])
+    older = _invite_by(admin, "bob@acme.com")
+    older_id = older["invitation"]["id"]
+    db.query(Invitation).filter(Invitation.id == older_id).update(
+        {"expires_at": datetime.now(timezone.utc) - timedelta(hours=1)}
+    )
+    db.commit()
+    newer_id = _invite_by(admin, "bob@acme.com")["invitation"]["id"]
+    assert admin.post(f"/orgs/acme/invitations/{newer_id}/revoke").status_code == 200
+    # The older one is sent again after the newer one was revoked: the decline is still its own.
+    reissued = admin.post(f"/orgs/acme/invitations/{older_id}/regenerate").json()
+    assert _listed_declined(admin) == {older_id: ("pending", False), newer_id: ("revoked", False)}
 
-    def invite(email):
-        return admin.post("/orgs/acme/invitations", json={"email": email}).json()
+    assert _client(db, acme_org["invitee"]).post(f"/invitations/{_token(reissued)}/decline").status_code == 204
+    assert _listed_declined(admin) == {older_id: ("revoked", True), newer_id: ("revoked", False)}
 
-    withdrawn = invite("Bob@acme.com")
+
+def test_a_decline_without_an_invitation_id_counts_for_the_newest_invitation_of_that_time(db, acme_org):
+    admin = _client(db, acme_org["admin"])
+    withdrawn = _invite_by(admin, "Bob@acme.com")
     assert admin.post(f"/orgs/acme/invitations/{withdrawn['invitation']['id']}/revoke").status_code == 200
-    declined = invite("bob@acme.com")
+    declined = _invite_by(admin, "bob@acme.com")
     assert _client(db, acme_org["invitee"]).post(f"/invitations/{_token(declined)}/decline").status_code == 204
-    pending = invite("bob@acme.com")
+    later = _invite_by(admin, "bob@acme.com")
+    assert admin.post(f"/orgs/acme/invitations/{later['invitation']['id']}/revoke").status_code == 200
     # The fixture's single transaction gives every row the same now(): put them in the order of the steps above.
     start = datetime.now(timezone.utc) - timedelta(hours=4)
-    for hour, created in ((0, withdrawn), (1, declined), (3, pending)):
+    for hour, created in ((0, withdrawn), (1, declined), (3, later)):
         db.query(Invitation).filter(Invitation.id == created["invitation"]["id"]).update(
             {"created_at": start + timedelta(hours=hour)}
         )
-    db.query(AuditLog).filter(AuditLog.action == "invitation.decline").update({"created_at": start + timedelta(hours=2)})
+    db.query(AuditLog).filter(AuditLog.action == "invitation.decline").update(
+        {"created_at": start + timedelta(hours=2), "payload": json.dumps({"email": "bob@acme.com"})}
+    )
     db.commit()
 
-    listed = {row["id"]: (row["status"], row["declined"]) for row in admin.get("/orgs/acme/invitations").json()}
-    assert listed == {
+    assert _listed_declined(admin) == {
         withdrawn["invitation"]["id"]: ("revoked", False),
         declined["invitation"]["id"]: ("revoked", True),
-        pending["invitation"]["id"]: ("pending", False),
+        later["invitation"]["id"]: ("revoked", False),
     }
-
-    assert admin.post(f"/orgs/acme/invitations/{pending['invitation']['id']}/revoke").status_code == 200
-    again = {row["id"]: row["declined"] for row in admin.get("/orgs/acme/invitations").json()}
-    assert again[pending["invitation"]["id"]] is False
