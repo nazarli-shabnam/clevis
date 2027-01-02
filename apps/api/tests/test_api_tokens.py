@@ -1505,6 +1505,49 @@ def test_alert_summary_requires_fresh_listings_after_unsuspend(db, acme):
     assert kinds["code_scanning"] == unknown["code_scanning"]
 
 
+@pytest.mark.parametrize("reused", [False, True], ids=["rename", "reused-name"])
+def test_unsuspend_keeps_a_relisted_old_name_in_alert_coverage(db, acme, reused):
+    from datetime import datetime, timezone
+
+    from src.repositories import installation_repo, repo_move_repo, security_alert_repo
+
+    org = acme["org"]
+    tenant = org.tenant_id
+    token = _new_token(db, acme)
+    installation_repo.upsert(
+        db, account_login="acme", account_type="Organization", auth_mode="app", installation_id=123, org_id=org.id,
+    )
+    _alert_sync(db, tenant, "dependabot", repo="acme/old")
+    repo_move_repo.record(db, tenant, 11, "acme/old", "acme/new")
+    security_alert_repo.rename_repo(db, tenant, "acme/old", "acme/new")
+    _alert_sync(db, tenant, "dependabot", repo="acme/new")
+
+    def refresh(repo):
+        db.execute(text(f"SET LOCAL app.tenant_id = {tenant}"))
+        db.execute(text(
+            "UPDATE security_alert_syncs SET synced_at = now() WHERE tenant_id = :t AND repo = :repo"
+        ), {"t": tenant, "repo": repo})
+        db.commit()
+
+    if reused:
+        refresh("acme/old")  # A different repository has since been listed under the old name.
+    installation_repo.set_suspended(db, 123, datetime.now(timezone.utc), actor="github")
+    installation_repo.set_suspended(db, 123, None, actor="github")
+    refresh("acme/new")
+
+    client = _client(db)
+
+    def synced():
+        response = client.get("/api/v1/orgs/acme/alerts/summary", headers=_bearer(token))
+        assert response.status_code == 200
+        return response.json()["kinds"]["dependabot"]["synced"]
+
+    if reused:
+        assert not synced()
+        refresh("acme/old")
+    assert synced()
+
+
 def test_alert_summary_matches_burndown_and_drives_the_action(db, acme, capsys):
     from datetime import datetime, timezone
 

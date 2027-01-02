@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import func, text
 from sqlalchemy.exc import IntegrityError
@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from src.core.db import ActivitySyncCursor, GitHubInstallation, ScanResult, set_session_tenant, tenant_write
 from src.repositories import audit_repo, tenant_repo
+from src.services.backfill_service import ALERT_SYNC_TTL
 from src.services.sweep_lock import INSTALLATION_REMOVED_MESSAGE
 
 # pg_advisory_xact_lock(namespace, tenant_id): serializes installation writes for a tenant
@@ -404,10 +405,12 @@ def set_suspended(
     for r in changed:
         r.suspended_at = suspended_at
     if suspended_at is None:
-        # GitHub sends no webhooks during suspension. Require fresh listings before trusting stored alerts.
+        # Webhooks stopped during suspension. Use a stale timestamp because the alert summary
+        # follows renames for epoch rows and would otherwise overlook a reused repository name.
+        stale = datetime.now(timezone.utc) - ALERT_SYNC_TTL - timedelta(seconds=1)
         db.execute(
-            text("UPDATE security_alert_syncs SET synced_at = 'epoch' WHERE tenant_id = :t"),
-            {"t": tenant_id},
+            text("UPDATE security_alert_syncs SET synced_at = :stale WHERE tenant_id = :t AND synced_at > :stale"),
+            {"t": tenant_id, "stale": stale},
         )
     audit_repo.write(
         db,
