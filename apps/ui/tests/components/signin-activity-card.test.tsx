@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync } from "node:fs"
+import { join } from "node:path"
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -6,7 +8,7 @@ const activityMock = vi.fn()
 
 vi.mock("@/lib/api/client", () => ({ api: { auth: { activity: (...a: unknown[]) => activityMock(...a) } } }))
 
-import { SignInActivityCard, eventLabel } from "@/components/signin-activity-card"
+import { EVENT_LABELS, SignInActivityCard, eventLabel } from "@/components/signin-activity-card"
 
 const CHROME = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0 Safari/537.36"
 const row = (id: number, event: string, over: Record<string, unknown> = {}) => ({
@@ -55,6 +57,18 @@ describe("SignInActivityCard (#1511)", () => {
     expect(eventLabel("auth.something_new")).toBe("something new")
   })
 
+  it("has a label for every event the API records (#2640)", () => {
+    const api = join(process.cwd(), "../api/src")
+    const sources = readdirSync(api, { recursive: true, encoding: "utf8" })
+      .filter((file) => file.endsWith(".py"))
+      .map((file) => readFileSync(join(api, file), "utf8"))
+      .filter((source) => source.includes("auth_audit.record("))
+    const recorded = new Set(sources.flatMap((source) => source.match(/(?<=["'])auth\.[a-z_]+(?=["'])/g) ?? []))
+
+    expect(recorded).toContain("auth.mfa_failed") // the scan finds the API's events
+    expect([...recorded].filter((event) => !(event in EVENT_LABELS))).toEqual([])
+  })
+
   it("offers a retry when the history cannot be read, and shows unknowns for sparse rows", async () => {
     activityMock.mockRejectedValueOnce(new Error("boom")).mockResolvedValueOnce([row(1, "auth.login", { created_at: null, ip: null, user_agent: null })])
     renderCard()
@@ -69,7 +83,7 @@ describe("SignInActivityCard (#1511)", () => {
     activityMock.mockResolvedValueOnce(full).mockRejectedValueOnce(new Error("Server unavailable"))
     renderCard()
 
-    expect(await screen.findByText("auth.mfa_failed".replace(/^auth\./, "").replace(/_/g, " "))).toHaveClass("text-destructive")
+    expect(await screen.findByText("Failed two-factor attempt")).toHaveClass("text-destructive")
     fireEvent.click(await screen.findByRole("button", { name: "Show older" }))
 
     expect(await screen.findByText(/Older activity could not be loaded: Server unavailable/)).toBeInTheDocument()

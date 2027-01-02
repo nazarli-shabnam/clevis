@@ -11,15 +11,21 @@ import type { SignInActivityOut } from "@/lib/api/types"
 
 const PAGE_SIZE = 20
 
-const EVENT_LABELS: Record<string, string> = {
+export const EVENT_LABELS: Record<string, string> = {
   "auth.login": "Signed in",
   "auth.login_failed": "Failed sign-in attempt",
+  "auth.mfa_failed": "Failed two-factor attempt",
+  "auth.mfa_enabled": "Two-factor authentication turned on",
+  "auth.mfa_disabled": "Two-factor authentication turned off",
+  "auth.password_set": "Password set",
   "auth.password_changed": "Password changed",
   "auth.password_reset": "Password reset",
   "auth.email_changed": "Email changed",
   "auth.email_verified": "Email verified",
   "auth.github_linked": "GitHub account linked",
+  "auth.github_unlinked": "GitHub account unlinked",
   "auth.session_revoked": "A session was signed out",
+  "auth.sessions_revoked_others": "Signed out of other devices",
   "auth.sessions_revoked_all": "Signed out of all devices",
   "auth.unverified_registration_replaced": "An unverified account was replaced",
 }
@@ -28,8 +34,8 @@ export function eventLabel(event: string): string {
   return EVENT_LABELS[event] ?? event.replace(/^auth\./, "").replace(/_/g, " ")
 }
 
-/** The account's own security events (sign-ins, failed attempts, password and email changes), so a compromise
- * can be noticed by its owner. Newest first; older entries load on request. */
+/** The account's own security events (sign-ins, failed attempts, changes to how it signs in, ended sessions), so a
+ * compromise can be noticed by its owner. Newest first; older entries load on request. */
 export function SignInActivityCard() {
   const query = useInfiniteQuery({
     queryKey: ["auth.activity"],
@@ -47,8 +53,8 @@ export function SignInActivityCard() {
         <span className="section-label">Recent sign-in activity</span>
       </div>
       <p className="px-4 pt-3 text-xs text-muted-foreground max-w-xl">
-        Sign-ins, failed attempts and changes to your password or email, with where they came from. If something here
-        is not you, change your password and use &ldquo;Sign out of all devices&rdquo;.
+        Sign-ins, failed attempts, signed-out sessions and changes to your password, email, two-factor authentication
+        or linked GitHub account, with where they came from. If something here is not you, change your password and use &ldquo;Sign out of all devices&rdquo;.
       </p>
       {query.isError && rows.length === 0 ? (
         <SectionError message={query.error.message} onRetry={() => query.refetch()} retrying={query.isFetching} />
