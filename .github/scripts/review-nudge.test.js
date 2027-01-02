@@ -20,19 +20,23 @@ const pr = ({ threads = [], comments = [rabbit()], state = "SUCCESS", ...rest } 
 const told = (...bodies) => [rabbit(), ...bodies.map((body, i) => bot(body, i + 7))];
 
 // A GitHub client that serves `nodes` and records what would be written.
-function fake(nodes, { fail = () => false, more = [] } = {}) {
+function fake(nodes, { fail = () => false, more = [], waiting = [] } = {}) {
   const log = [];
   const act = (mark, key) => async (a) => {
     if (fail(a)) throw new Error("locked");
     log.push(`${mark}${a[key]}`);
   };
   const github = {
-    graphql: async (query) =>
-      query.includes("pullRequests")
+    graphql: async (query, vars) => {
+      if (query.includes("resolveReviewThread")) return act("resolve ", "id")(vars);
+      return query.includes("pullRequests")
         ? { repository: { pullRequests: { pageInfo: { hasNextPage: false }, nodes } } }
-        : { node: { reviewThreads: { pageInfo: { hasNextPage: false }, nodes: more } } },
-    paginate: async (_, a) => nodes.find((n) => n.number === a.issue_number).comments,
+        : { node: { reviewThreads: { pageInfo: { hasNextPage: false }, nodes: more } } };
+    },
+    paginate: async (_, a) =>
+      a.status === "action_required" ? waiting.map((head_sha) => ({ head_sha })) : nodes.find((n) => n.number === a.issue_number).comments,
     rest: {
+      actions: { listWorkflowRunsForRepo: {} },
       issues: {
         listComments: {},
         createComment: act("post ", "issue_number"),
@@ -65,6 +69,7 @@ test("is not ready without passing CI and a real CodeRabbit review", () => {
     { comments: [] },
     { comments: [rabbit("<!-- rate limited by coderabbit.ai -->")] },
     { comments: [rabbit("<!-- review in progress by coderabbit.ai -->")] },
+    { comments: [rabbit("<!-- review paused by coderabbit.ai -->")] },
   ]) assert.equal(plan(pr(change), "boss"), null, JSON.stringify(change));
 });
 
@@ -122,6 +127,7 @@ test("one failing PR does not stop the others", async () => {
 
   const unreadable = fake(nodes);
   unreadable.args.github.paginate = async (_, a) => {
+    if (a.status) return [];
     if (a.issue_number === 1) throw new Error("boom");
     return [rabbit()];
   };
@@ -141,4 +147,49 @@ test("labels a ready PR and unlabels one that stopped being ready", async () => 
   ]);
   await run(gh.args);
   assert.deepEqual(gh.log, ["+1", "-2", "-5"]);
+});
+
+test("resolves outdated CodeRabbit threads only, then counts them as done", async () => {
+  const outdated = (id, login = "coderabbitai") => ({ ...thread(id), isOutdated: true, comments: { nodes: [{ url: "u", author: { login } }] } });
+  const gh = fake([pr({ threads: [outdated("t1")] })]);
+  const dry = fake([pr({ threads: [outdated("t1")] })]);
+  await run({ ...dry.args, dryRun: true });
+  assert.deepEqual(dry.log, []);
+  await run(gh.args);
+  assert.deepEqual(gh.log, ["resolve t1", "post 1", "+1"]);
+
+  const human = fake([pr({ threads: [outdated("t2", "someone"), thread("t3")] })]);
+  await run(human.args);
+  assert.deepEqual(human.log, ["post 1"]);
+
+  const refused = fake([pr({ threads: [outdated("t4")] })], { fail: (a) => a.id === "t4" });
+  await run(refused.args);
+  assert.deepEqual([refused.log, refused.failed], [["post 1"], ["#1: could not resolve t4: locked"]]);
+});
+
+test("leaves an outdated thread open once a third person has replied", async () => {
+  const replied = (id, ...logins) => ({ ...thread(id), isOutdated: true, comments: { nodes: ["coderabbitai", ...logins].map((login) => ({ url: "u", author: { login } })) } });
+  const gh = fake([pr({ threads: [replied("t1", "dev", "coderabbitai"), replied("t2", "dev", "boss")] })]);
+  await run(gh.args);
+  assert.deepEqual(gh.log, ["resolve t1", "post 1"]);
+
+  const long = replied("t3");
+  long.comments.pageInfo = { hasNextPage: true };
+  const cut = fake([pr({ threads: [long] })]);
+  await run(cut.args);
+  assert.deepEqual(cut.log, ["post 1"]);
+});
+
+test("labels a PR whose workflows await approval, never calls it ready, and unlabels once approved", async () => {
+  const labels = { nodes: [{ name: "needs workflow approval" }] };
+  const gh = fake(
+    [
+      { ...pr({ headRefOid: "held" }), number: 1 },
+      { ...pr({ headRefOid: "held", labels }), number: 2 },
+      { ...pr({ state: "PENDING", labels }), number: 3 },
+    ],
+    { waiting: ["held"] },
+  );
+  await run(gh.args);
+  assert.deepEqual(gh.log, ["+1", "-3"]);
 });

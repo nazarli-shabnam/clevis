@@ -23,7 +23,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: read # the script
+      contents: write # the script; GitHub also demands it to resolve a review thread
+      actions: read # runs waiting for approval
       checks: read
       statuses: read
       pull-requests: write # the comment
