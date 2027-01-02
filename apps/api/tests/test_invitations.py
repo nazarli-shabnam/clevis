@@ -1187,7 +1187,7 @@ def test_a_decline_without_an_invitation_id_counts_for_the_newest_invitation_of_
     withdrawn = _invite_by(admin, "Bob@acme.com")
     assert admin.post(f"/orgs/acme/invitations/{withdrawn['invitation']['id']}/revoke").status_code == 200
     declined = _invite_by(admin, "bob@acme.com")
-    assert _client(db, acme_org["invitee"]).post(f"/invitations/{_token(declined)}/decline").status_code == 204
+    assert admin.post(f"/orgs/acme/invitations/{declined['invitation']['id']}/revoke").status_code == 200
     later = _invite_by(admin, "bob@acme.com")
     assert admin.post(f"/orgs/acme/invitations/{later['invitation']['id']}/revoke").status_code == 200
     # The fixture's single transaction gives every row the same now(): put them in the order of the steps above.
@@ -1196,9 +1196,11 @@ def test_a_decline_without_an_invitation_id_counts_for_the_newest_invitation_of_
         db.query(Invitation).filter(Invitation.id == created["invitation"]["id"]).update(
             {"created_at": start + timedelta(hours=hour)}
         )
-    db.query(AuditLog).filter(AuditLog.action == "invitation.decline").update(
-        {"created_at": start + timedelta(hours=2), "payload": json.dumps({"email": "bob@acme.com"})}
-    )
+    # As an older version wrote it. The API's role may add an audit row, but not change one.
+    db.add(AuditLog(
+        tenant_id=acme_org["org"].tenant_id, action="invitation.decline", target="acme", actor="bob@acme.com",
+        payload=json.dumps({"email": "bob@acme.com"}), created_at=start + timedelta(hours=2),
+    ))
     db.commit()
 
     assert _listed_declined(admin) == {
