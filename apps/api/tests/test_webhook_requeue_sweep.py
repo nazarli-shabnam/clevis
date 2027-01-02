@@ -174,7 +174,7 @@ def test_sweep_does_not_reenqueue_a_stuck_queued_row_with_no_resolved_tenant(db)
 
 def test_sweep_does_not_reenqueue_a_stuck_queued_row_with_no_normalizer_yet(db):
     # membership/team events have no normalizer (event_consumer.py's
-    # _NOT_YET_NORMALIZED_EVENT_TYPES) and are deliberately left 'queued' forever, same
+    # NOT_YET_NORMALIZED_EVENT_TYPES) and are deliberately left 'queued' forever, same
     # reasoning as the null-tenant case above.
     tenant_id = _make_tenant(db, "webhook-sweep-no-normalizer@example.com")
     stuck = datetime.now(timezone.utc) - timedelta(minutes=45)

@@ -221,6 +221,92 @@ def test_create_adopts_recent_tenantless_deliveries_for_the_installation(db):
     assert tenants == {"mine": row.tenant_id, "other-installation": None, "too-old": None, "already-done": None}
 
 
+def _add_tenantless_deliveries(db, *deliveries):
+    """Add queued deliveries for installation 7, given as (delivery_id, event_type, age in hours)."""
+    from datetime import datetime, timedelta, timezone
+
+    from src.core.db import WebhookDelivery
+
+    for name, event_type, age_hours in deliveries:
+        db.add(WebhookDelivery(
+            delivery_id=name, event_type=event_type, installation_id=7, payload=b"{}", status="queued",
+            received_at=datetime.now(timezone.utc) - timedelta(hours=age_hours),
+        ))
+    db.commit()
+
+
+def _connect_installation_7(db):
+    return installation_repo.create(
+        db, account_login="acme", account_type="Organization", auth_mode="app", installation_id=7,
+        org_id=_acme_org_id(db),
+    )
+
+
+def test_adopted_deliveries_of_any_age_are_put_on_the_stream(db):
+    from unittest.mock import MagicMock, patch
+
+    from src.core.db import WebhookDelivery
+
+    _add_tenantless_deliveries(
+        db,
+        ("fresh", "push", 2),
+        ("three-days", "secret_scanning_alert", 72),
+        ("six-days", "member", 144),
+        ("too-old", "push", 24 * 8),
+        ("no-consumer-membership", "membership", 72),
+        ("no-consumer-team", "team", 2),
+    )
+    ids = {d.delivery_id: d.id for d in db.query(WebhookDelivery).all()}
+    client = MagicMock()
+
+    def xadd(_stream, fields, **_kwargs):
+        # The consumer drops the entry of a row without a tenant, so the adoption must be committed by now.
+        assert not db.in_transaction()
+
+    client.xadd.side_effect = xadd
+    with patch("src.repositories.installation_repo.get_redis_client", return_value=client):
+        row = _connect_installation_7(db)
+        tenant_id = row.tenant_id
+        db.commit()
+        _connect_installation_7(db)  # a second sync finds nothing left to adopt
+
+    assert [call.args for call in client.xadd.call_args_list] == [
+        ("webhook_events", {"delivery_row_id": ids[name], "event_type": event_type, "tenant_id": tenant_id})
+        for name, event_type in (("fresh", "push"), ("three-days", "secret_scanning_alert"), ("six-days", "member"))
+    ]
+
+
+def test_adoption_with_redis_down_leaves_every_delivery_retryable(db):
+    from unittest.mock import MagicMock, patch
+
+    from src.core.db import WebhookDelivery
+
+    # "aging" is just inside the requeue sweep's 24 hours, and past them by the time the sweep runs.
+    _add_tenantless_deliveries(
+        db, ("sent", "push", 72), ("fresh", "push", 2), ("aging", "push", 23.99), ("old", "push", 72),
+    )
+    ids = {d.delivery_id: d.id for d in db.query(WebhookDelivery).all()}
+    client = MagicMock()
+    client.xadd.side_effect = [None, ConnectionError("redis down")]
+    with patch("src.repositories.installation_repo.get_redis_client", return_value=client):
+        tenant_id = _connect_installation_7(db).tenant_id  # connecting still works
+
+    assert client.xadd.call_count == 2  # no further attempts while Redis is down
+    db.expire_all()
+    # Everything that was not sent waits for the next sync.
+    assert {d.delivery_id: d.tenant_id for d in db.query(WebhookDelivery).all()} == {
+        "sent": tenant_id, "fresh": None, "aging": None, "old": None,
+    }
+    assert {d.status for d in db.query(WebhookDelivery).all()} == {"queued"}
+
+    client.xadd.reset_mock(side_effect=True)
+    with patch("src.repositories.installation_repo.get_redis_client", return_value=client):
+        _connect_installation_7(db)
+    assert [call.args[1]["delivery_row_id"] for call in client.xadd.call_args_list] == [
+        ids["fresh"], ids["aging"], ids["old"],
+    ]
+
+
 def test_adoption_does_nothing_once_the_installation_is_gone(db):
     from src.core.db import WebhookDelivery
 

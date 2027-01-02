@@ -465,8 +465,9 @@ def _retry_deferred(pg_conn: psycopg.Connection, redis_client: redis.Redis) -> N
             break
 
 
-def _delivery_is_live(cur, delivery_row_id) -> bool:
-    """Lock the delivery row until the surrounding commit and report whether it is still to be processed.
+def _delivery_is_live(cur, delivery_row_id, tenant_id: int) -> bool:
+    """Lock the delivery row until the surrounding commit and report whether it is still to be processed for
+    the tenant it was read with.
 
     Run inside the write transaction, right before the writes: the API drops a tenant's waiting deliveries when
     its last installation is removed (#1324), and that UPDATE blocks on this lock, so a write already under way
@@ -474,10 +475,13 @@ def _delivery_is_live(cur, delivery_row_id) -> bool:
 
     A 'processed' row is not live either: its writes were committed together with that status, so the entry is
     only here again because the XACK after the commit failed. Running it again after an uninstall purge would put
-    back the rows the purge deleted (repo_events, the daily counts), so it is acknowledged without writing."""
-    cur.execute("SELECT status FROM webhook_deliveries WHERE id = %s FOR UPDATE", (delivery_row_id,))
+    back the rows the purge deleted (repo_events, the daily counts), so it is acknowledged without writing.
+
+    A row handed back in the meantime (tenant_id NULL, see the API's _enqueue_adopted) is out of reach of that
+    purge's UPDATE. It stays 'queued', so the next sync of the installation adopts and enqueues it again."""
+    cur.execute("SELECT status, tenant_id FROM webhook_deliveries WHERE id = %s FOR UPDATE", (delivery_row_id,))
     row = cur.fetchone()
-    return row is not None and row[0] not in ("dropped", "processed")
+    return row is not None and row[0] not in ("dropped", "processed") and row[1] == tenant_id
 
 
 def _redelivery_of_processed(cur, tenant_id: int, delivery_id: str | None, delivery_row_id) -> bool:
@@ -494,9 +498,9 @@ def _redelivery_of_processed(cur, tenant_id: int, delivery_id: str | None, deliv
 
 def _skip_dropped(pg_conn: psycopg.Connection, redis_client: redis.Redis, entry_id: str, delivery_row_id) -> None:
     """Ack a delivery that is no longer to be processed: dropped after it was queued (the tenant uninstalled the
-    App) or already processed (a redelivery after a failed XACK); writes nothing."""
+    App), already processed (a redelivery after a failed XACK) or taken from this tenant; writes nothing."""
     pg_conn.rollback()
-    log.info("webhook_deliveries row %s was dropped or already processed, skipping", delivery_row_id)
+    log.info("webhook_deliveries row %s was dropped, already processed or handed back, skipping", delivery_row_id)
     redis_client.xack(_STREAM_KEY, _GROUP_NAME, entry_id)
 
 
@@ -570,7 +574,7 @@ def _process_entry(
         try:
             with pg_conn.cursor() as cur:
                 cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
-                if not _delivery_is_live(cur, delivery_row_id):
+                if not _delivery_is_live(cur, delivery_row_id, tenant_id):
                     return _skip_dropped(pg_conn, redis_client, entry_id, delivery_row_id)
                 if _redelivery_of_processed(cur, tenant_id, delivery_id, delivery_row_id):
                     # GitHub reuses the delivery GUID on a redelivery, which arrives with a fresh received_at: an
@@ -654,7 +658,7 @@ def _process_entry(
         with pg_conn.cursor() as cur:
             # Session context for RLS; see the repo_events branch below.
             cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
-            if not _delivery_is_live(cur, delivery_row_id):
+            if not _delivery_is_live(cur, delivery_row_id, tenant_id):
                 return _skip_dropped(pg_conn, redis_client, entry_id, delivery_row_id)
             # GitHub sends state null for a code scanning alert found outside the default branch (a pull
             # request, say). It isn't an alert on the repo, so nothing is stored or changed (#2142).
@@ -688,7 +692,7 @@ def _process_entry(
         # Plain SET (not SET LOCAL) read by this table's RLS policy, scoped to this
         # connection -- narrower than granting clevis_worker BYPASSRLS.
         cur.execute(f"SET app.tenant_id = {int(tenant_id)}")
-        if not _delivery_is_live(cur, delivery_row_id):
+        if not _delivery_is_live(cur, delivery_row_id, tenant_id):
             return _skip_dropped(pg_conn, redis_client, entry_id, delivery_row_id)
         # An install-time (or gap-heal) backfill may already have stored this event under a backfill id;
         # counting it again here would double it in repo_events and the daily rollup (issue #1388).
