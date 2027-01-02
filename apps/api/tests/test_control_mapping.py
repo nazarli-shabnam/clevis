@@ -82,3 +82,14 @@ def test_every_check_has_how_to_fix_guidance():
         assert g.role and g.scope in {"org", "repo"}, check_id
         if g.settings_path:
             assert "{owner}" in g.settings_path and (g.scope == "org" or "{repo}" in g.settings_path), check_id
+
+
+def test_org_mfa_guidance_accurately_distinguishes_members_from_outside_collaborators_and_bots():
+    from checks.guidance import GUIDANCE
+
+    step3 = GUIDANCE["organization_members_mfa_required"].steps[2].lower()
+    assert "members without 2fa are removed" not in step3
+    assert "retain membership" in step3
+    assert "can't access organization resources" in step3
+    assert "outside collaborators (including bot accounts) without 2fa are removed" in step3
+    assert "warn both groups" in step3
