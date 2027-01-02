@@ -220,6 +220,9 @@ export default function SecurityPage() {
   // The owner box drives token resolution, the installation lookup and the history query; follow it
   // only once typing pauses, so each keystroke doesn't fire a request per query.
   const lookupOwner = useLookupOwner(owner)
+  // The lookups follow the trimmed name; the scan, the compliance matrix and the "is this result for the
+  // owner in the box" checks must use the same one, or a trailing space scans a different org (#2165).
+  const ownerName = owner.trim()
   // A member of the org who is not an admin sees their waiver requests and the active waivers here: the cards that
   // show them on the org settings page are admin-only.
   const memberWaiverOrg = memberships.find(
@@ -363,8 +366,9 @@ export default function SecurityPage() {
   const [lastMatrix, setLastMatrix] = useState<SecurityMatrixResponse | undefined>()
   // A scan for the previous owner can still finish after the box changed; its result must not be stored
   // (the bulk fixer would then act on that owner's repos under the new name). Same-owner rescans still land.
-  const currentOwner = useRef(owner)
-  currentOwner.current = owner
+  // The ref holds the trimmed name the scan is sent under, so "acme " and "acme" are the same owner.
+  const currentOwner = useRef(ownerName)
+  currentOwner.current = ownerName
   const matrixMutation = useMutation({
     mutationFn: (forOwner: string) => api.security.matrix(forOwner, token),
     onSuccess: (data, forOwner) => {
@@ -379,10 +383,10 @@ export default function SecurityPage() {
 
   // The render right after an owner change still holds the previous owner's results until the reset
   // effect below runs; these keep them off the screen for that render instead of relying on the effect.
-  const scanIsForOwner = scan.variables === owner
+  const scanIsForOwner = scan.variables === ownerName
   // What the results area shows: a scan run here wins; until then, the org's stored one (only while it is
   // for the owner in the box, since the query follows the debounced lookup owner).
-  const storedScan = storedScanQuery.data && lookupOwner === owner.trim() ? storedScanQuery.data : undefined
+  const storedScan = storedScanQuery.data && lookupOwner === ownerName ? storedScanQuery.data : undefined
   const shown = scanIsForOwner && scan.data ? scan.data : storedScan
   const shownScannedAt = scanIsForOwner && scan.data ? null : (storedScan?.scanned_at ?? null)
   // What the stale-scan banner ages from: a scan run here has no stored timestamp yet, but it started just now,
@@ -390,7 +394,7 @@ export default function SecurityPage() {
   const bannerScannedAt = scanIsForOwner && scan.data ? new Date(scan.submittedAt).toISOString() : shownScannedAt
   const shownOwner = shown?.owner ?? ""
   const scoreChange = shown && shownOwner.toLowerCase() === scopeOrgLogin.toLowerCase() ? scoreChangeFrom(changesQuery.data, shown.score) : null
-  const matrixIsForOwner = matrixMutation.variables === owner
+  const matrixIsForOwner = matrixMutation.variables === ownerName
 
   // Results belong to the owner they were scanned for: drop them (and the repo picked from them)
   // when the owner changes, or the old org's data stays up under the new name and keeps querying.
@@ -471,8 +475,8 @@ export default function SecurityPage() {
   }))
 
   function runScan() {
-    scan.mutate(owner)
-    matrixMutation.mutate(owner)
+    scan.mutate(ownerName)
+    matrixMutation.mutate(ownerName)
   }
 
   const filteredChecks = shown
