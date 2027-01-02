@@ -45,6 +45,16 @@ const WEEK_NOTE_MESSAGES: Record<string, string> = {
   capped: "— showing the newest events that week; there are more",
 }
 
+/** Says what a GitHub feed could not cover: repositories it failed to read, and the 20-repo reading cap (#2519). */
+function FeedScope({ reposFailed, truncated }: { reposFailed?: number; truncated?: boolean }) {
+  const notes = [
+    ...(reposFailed ? [`Couldn't read ${reposFailed} ${reposFailed === 1 ? "repository" : "repositories"}.`] : []),
+    ...(truncated ? ["Covers the 20 most recently pushed repositories."] : []),
+  ]
+  if (notes.length === 0) return null
+  return <p className="px-4 py-2 text-xs text-muted-foreground border-t border-border">{notes.join(" ")}</p>
+}
+
 function ActivityView() {
   const { scope } = useActiveScope()
   const scopeKind = scope?.kind
@@ -312,28 +322,38 @@ function ActivityView() {
                 onRetry={() => failedRunsQuery.refetch()}
                 retrying={failedRunsQuery.isFetching}
               />
-            ) : (failedRunsQuery.data?.runs.length ?? 0) === 0 ? (
-              <p className="p-4 text-sm text-muted-foreground">No repeated CI failures</p>
             ) : (
-              <div className="divide-y divide-border">
-                {failedRunsQuery.data!.runs.map((r) => (
-                  <a
-                    key={`${r.repo}-${r.run_id}`}
-                    href={r.url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="flex items-center justify-between px-4 py-2.5 text-sm hover:bg-elevated transition-colors"
-                  >
-                    <span className="flex flex-col min-w-0">
-                      <span className="text-foreground/90 truncate">{r.repo} · {r.workflow_name}</span>
-                      <span className="text-[0.6875rem] text-muted-foreground">{r.branch} · {r.actor}</span>
-                    </span>
-                    <span className="stat-chip text-red-400 border-red-500/30 shrink-0 ml-2">
-                      ×{r.consecutive_failures}
-                    </span>
-                  </a>
-                ))}
-              </div>
+              <>
+                {(failedRunsQuery.data?.runs.length ?? 0) === 0 ? (
+                  (failedRunsQuery.data?.repos_failed ?? 0) > 0 ? (
+                    // Nothing was read, so "no repeated CI failures" would be an all-clear we cannot give.
+                    <p className="p-4 text-sm text-muted-foreground">Nothing to show from the repositories that could be read.</p>
+                  ) : (
+                    <p className="p-4 text-sm text-muted-foreground">No repeated CI failures</p>
+                  )
+                ) : (
+                  <div className="divide-y divide-border">
+                    {failedRunsQuery.data!.runs.map((r) => (
+                      <a
+                        key={`${r.repo}-${r.run_id}`}
+                        href={r.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="flex items-center justify-between px-4 py-2.5 text-sm hover:bg-elevated transition-colors"
+                      >
+                        <span className="flex flex-col min-w-0">
+                          <span className="text-foreground/90 truncate">{r.repo} · {r.workflow_name}</span>
+                          <span className="text-[0.6875rem] text-muted-foreground">{r.branch} · {r.actor}</span>
+                        </span>
+                        <span className="stat-chip text-red-400 border-red-500/30 shrink-0 ml-2">
+                          ×{r.consecutive_failures}
+                        </span>
+                      </a>
+                    ))}
+                  </div>
+                )}
+                <FeedScope reposFailed={failedRunsQuery.data?.repos_failed} truncated={failedRunsQuery.data?.repos_truncated} />
+              </>
             )}
           </div>
 
@@ -347,31 +367,40 @@ function ActivityView() {
                 onRetry={() => releaseTimelineQuery.refetch()}
                 retrying={releaseTimelineQuery.isFetching}
               />
-            ) : (releaseTimelineQuery.data?.releases.length ?? 0) === 0 ? (
-              <p className="p-4 text-sm text-muted-foreground">No releases in the last 90 days</p>
             ) : (
-              <div className="divide-y divide-border">
-                {releaseTimelineQuery.data!.releases.map((r) => (
-                  <a
-                    key={r.url}
-                    href={r.url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="flex items-center justify-between px-4 py-2.5 text-sm hover:bg-elevated transition-colors"
-                  >
-                    <span className="flex flex-col min-w-0">
-                      <span className="text-foreground/90 truncate">
-                        {r.repo} · {r.name}
-                        {r.is_prerelease && <span className="stat-chip ml-1.5 align-middle">pre-release</span>}
-                      </span>
-                      <span className="text-[0.6875rem] text-muted-foreground truncate">{r.body_preview}</span>
-                    </span>
-                    <span className="text-[0.6875rem] text-muted-foreground whitespace-nowrap shrink-0 ml-2">
-                      <Time iso={r.published_at} />
-                    </span>
-                  </a>
-                ))}
-              </div>
+              <>
+                {(releaseTimelineQuery.data?.releases.length ?? 0) === 0 ? (
+                  (releaseTimelineQuery.data?.repos_failed ?? 0) > 0 ? (
+                    <p className="p-4 text-sm text-muted-foreground">Nothing to show from the repositories that could be read.</p>
+                  ) : (
+                    <p className="p-4 text-sm text-muted-foreground">No releases in the last 90 days</p>
+                  )
+                ) : (
+                  <div className="divide-y divide-border">
+                    {releaseTimelineQuery.data!.releases.map((r) => (
+                      <a
+                        key={r.url}
+                        href={r.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="flex items-center justify-between px-4 py-2.5 text-sm hover:bg-elevated transition-colors"
+                      >
+                        <span className="flex flex-col min-w-0">
+                          <span className="text-foreground/90 truncate">
+                            {r.repo} · {r.name}
+                            {r.is_prerelease && <span className="stat-chip ml-1.5 align-middle">pre-release</span>}
+                          </span>
+                          <span className="text-[0.6875rem] text-muted-foreground truncate">{r.body_preview}</span>
+                        </span>
+                        <span className="text-[0.6875rem] text-muted-foreground whitespace-nowrap shrink-0 ml-2">
+                          <Time iso={r.published_at} />
+                        </span>
+                      </a>
+                    ))}
+                  </div>
+                )}
+                <FeedScope reposFailed={releaseTimelineQuery.data?.repos_failed} truncated={releaseTimelineQuery.data?.repos_truncated} />
+              </>
             )}
           </div>
           </>)}

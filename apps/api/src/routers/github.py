@@ -553,11 +553,12 @@ def _run_duration_seconds(run: dict) -> int | None:
     return delta if delta >= 0 else None
 
 
-def _repo_failed_runs(client: GitHubClient, owner: str, repo: str) -> list[FailedRunSummary]:
+def _repo_failed_runs(client: GitHubClient, owner: str, repo: str) -> list[FailedRunSummary] | None:
+    """Failed streaks in one repository; None when its runs could not be read at all."""
     try:
         data = client.request("GET", f"/repos/{owner}/{repo}/actions/runs", params={"per_page": 30})
     except (httpx.HTTPStatusError, httpx.RequestError):
-        return []
+        return None
     raw_runs = data.get("workflow_runs", []) if isinstance(data, dict) else []
 
     # GitHub returns runs newest-first; group by workflow so a different workflow's
@@ -600,11 +601,12 @@ def _repo_failed_runs(client: GitHubClient, owner: str, repo: str) -> list[Faile
     return summaries
 
 
-def _repo_releases(client: GitHubClient, owner: str, repo: str, cutoff: datetime) -> list[ReleaseSummary]:
+def _repo_releases(client: GitHubClient, owner: str, repo: str, cutoff: datetime) -> list[ReleaseSummary] | None:
+    """Releases published after ``cutoff`` in one repository; None when they could not be read at all."""
     try:
         raw = client.request("GET", f"/repos/{owner}/{repo}/releases", params={"per_page": 20})
     except (httpx.HTTPStatusError, httpx.RequestError):
-        return []
+        return None
     if not isinstance(raw, list):
         return []
 
@@ -649,19 +651,23 @@ def org_failed_runs(
 
     client = GitHubClient(token)
     try:
-        # Only the most recently pushed _MAX_REPOS_FOR_FEED are read, so stop paging there.
+        # One extra tells whether more repositories exist without paging the whole org.
         repos = client.request_paginated(
-            f"/orgs/{org_login}/repos", params={"type": "all", "sort": "pushed"}, max_items=_MAX_REPOS_FOR_FEED
+            f"/orgs/{org_login}/repos", params={"type": "all", "sort": "pushed"}, max_items=_MAX_REPOS_FOR_FEED + 1
         )
     except (httpx.HTTPStatusError, httpx.RequestError) as exc:
         raise _github_error(exc) from exc
+    truncated = len(repos) > _MAX_REPOS_FOR_FEED
     repo_names = [r["name"] for r in repos[:_MAX_REPOS_FOR_FEED]]
 
     with ThreadPoolExecutor(max_workers=10) as pool:
-        results = pool.map(lambda name: _repo_failed_runs(client, org_login, name), repo_names)
-    runs = [r for repo_runs in results for r in repo_runs]
+        results = list(pool.map(lambda name: _repo_failed_runs(client, org_login, name), repo_names))
+    repos_failed = sum(1 for r in results if r is None)
+    runs = [run for repo_runs in results if repo_runs for run in repo_runs]
     runs.sort(key=lambda r: r.started_at, reverse=True)
-    return FailedRunsResponse(org=org_login, runs=runs[: payload.limit])
+    return FailedRunsResponse(
+        org=org_login, runs=runs[: payload.limit], repos_failed=repos_failed, repos_truncated=truncated
+    )
 
 
 @router.post("/github/orgs/{org_login}/release-timeline", response_model=ReleaseTimelineResponse)
@@ -679,17 +685,21 @@ def org_release_timeline(
 
     client = GitHubClient(token)
     try:
-        # Only the most recently pushed _MAX_REPOS_FOR_FEED are read, so stop paging there.
+        # One extra tells whether more repositories exist without paging the whole org.
         repos = client.request_paginated(
-            f"/orgs/{org_login}/repos", params={"type": "all", "sort": "pushed"}, max_items=_MAX_REPOS_FOR_FEED
+            f"/orgs/{org_login}/repos", params={"type": "all", "sort": "pushed"}, max_items=_MAX_REPOS_FOR_FEED + 1
         )
     except (httpx.HTTPStatusError, httpx.RequestError) as exc:
         raise _github_error(exc) from exc
+    truncated = len(repos) > _MAX_REPOS_FOR_FEED
     repo_names = [r["name"] for r in repos[:_MAX_REPOS_FOR_FEED]]
     cutoff = datetime.now(timezone.utc) - timedelta(days=payload.days)
 
     with ThreadPoolExecutor(max_workers=10) as pool:
-        results = pool.map(lambda name: _repo_releases(client, org_login, name, cutoff), repo_names)
-    releases = [r for repo_releases in results for r in repo_releases]
+        results = list(pool.map(lambda name: _repo_releases(client, org_login, name, cutoff), repo_names))
+    repos_failed = sum(1 for r in results if r is None)
+    releases = [release for repo_releases in results if repo_releases for release in repo_releases]
     releases.sort(key=lambda r: r.published_at, reverse=True)
-    return ReleaseTimelineResponse(org=org_login, releases=releases)
+    return ReleaseTimelineResponse(
+        org=org_login, releases=releases, repos_failed=repos_failed, repos_truncated=truncated
+    )

@@ -638,6 +638,10 @@ export interface FailedRunSummary {
 export interface FailedRunsResponse {
   org: string
   runs: FailedRunSummary[]
+  /** Repositories whose runs could not be read; a non-zero count means the empty list is no all-clear. */
+  repos_failed?: number
+  /** The org has more than the 20 most recently pushed repositories the feed reads. */
+  repos_truncated?: boolean
 }
 
 export interface ReleaseSummary {
@@ -653,6 +657,8 @@ export interface ReleaseSummary {
 export interface ReleaseTimelineResponse {
   org: string
   releases: ReleaseSummary[]
+  repos_failed?: number
+  repos_truncated?: boolean
 }
 
 export interface JobOut {
