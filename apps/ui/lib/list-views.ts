@@ -121,27 +121,39 @@ export const membersViewCodec: UrlViewCodec<MembersView> = {
 export interface NotificationsView {
   /** The kinds shown, in KIND_ORDER; every kind by default. */
   kinds: NotificationKind[]
+  /** Kinds explicitly named by a link, kept visible even when switched off or empty. */
+  pinnedKinds: NotificationKind[]
   unreadOnly: boolean
 }
 
-export const DEFAULT_NOTIFICATIONS_VIEW: NotificationsView = { kinds: [...KIND_ORDER], unreadOnly: false }
+export const DEFAULT_NOTIFICATIONS_VIEW: NotificationsView = { kinds: [...KIND_ORDER], pinnedKinds: [], unreadOnly: false }
 
 /** `?kind=sla_breach,critical_alert` shows only those kinds (`kind=none` shows none), `?unread=1` only unread
  * items. Unknown kinds are ignored; with none left a malformed value shows every kind, never an empty page. */
 export const notificationsViewCodec: UrlViewCodec<NotificationsView> = {
-  keys: ["kind", "unread"],
-  toParams: ({ kinds, unreadOnly }) => {
+  keys: ["kind", "kind_pins", "unread"],
+  toParams: ({ kinds, pinnedKinds, unreadOnly }) => {
     const p = new URLSearchParams()
     if (kinds.length === 0) p.set("kind", "none")
     else if (kinds.length < KIND_ORDER.length) p.set("kind", kinds.join(","))
+    // Keep existing deep links compact. Write pins separately once the toggles and pins differ.
+    const implicitPins = kinds.length < KIND_ORDER.length ? kinds : []
+    if (pinnedKinds.join(",") !== implicitPins.join(",")) p.set("kind_pins", pinnedKinds.join(",") || "none")
     if (unreadOnly) p.set("unread", "1")
     return p
   },
   fromParams: (p) => {
     const raw = p.get("kind")
-    const wanted = raw === "none" ? [] : KIND_ORDER.filter((k) => raw?.split(",").includes(k))
+    const readKinds = (value: string | null) => {
+      const names = value?.split(",")
+      return KIND_ORDER.filter((kind) => names?.includes(kind))
+    }
+    const wanted = readKinds(raw)
+    const kinds = raw === "none" || wanted.length > 0 ? wanted : [...KIND_ORDER]
+    const pins = p.get("kind_pins")
     return {
-      kinds: raw === "none" || wanted.length > 0 ? wanted : [...KIND_ORDER],
+      kinds,
+      pinnedKinds: pins === null ? (kinds.length < KIND_ORDER.length ? kinds : []) : readKinds(pins),
       unreadOnly: p.get("unread") === "1",
     }
   },

@@ -62,6 +62,7 @@ describe("NotificationsPage", () => {
     renderPage();
 
     expect(await screen.findByText(/You are not a member of acme/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "More" })).not.toBeInTheDocument();
     expect(feedMock).not.toHaveBeenCalled();
   });
 
@@ -73,6 +74,8 @@ describe("NotificationsPage", () => {
 
     expect(screen.queryByText(/Nothing in the last/)).not.toBeInTheDocument();
     expect(feedMock).not.toHaveBeenCalled();
+    expect(screen.getByRole("status")).toHaveTextContent("Loading filters");
+    expect(screen.queryByRole("button", { name: "More" })).not.toBeInTheDocument();
     resolveMine([{ org_login: "acme", role: "member" }]);
     expect(await screen.findByText("title a")).toBeInTheDocument();
   });
@@ -83,6 +86,84 @@ describe("NotificationsPage", () => {
 
     await screen.findByText("title a");
     expect(feedMock).toHaveBeenCalledWith("acme", { days: 90, limit: 50 });
+  });
+
+  it("shows a bookmarked filter without a count until the feed loads", async () => {
+    window.history.replaceState(null, "", "/notifications?org=acme&kind=sla_breach");
+    let resolveFeed: (value: ReturnType<typeof feed>) => void = () => {};
+    feedMock.mockReturnValue(new Promise((resolve) => { resolveFeed = resolve; }));
+    renderPage();
+    await waitFor(() => expect(feedMock).toHaveBeenCalled());
+
+    expect(screen.getByRole("status")).toHaveTextContent("Loading filters");
+    const chip = screen.getByRole("button", { name: "SLA breach", pressed: true });
+    chip.focus();
+
+    resolveFeed(feed([]));
+    expect(await screen.findByRole("button", { name: "SLA breach (0)", pressed: true })).toBe(chip);
+    expect(chip).toHaveFocus();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it("counts loaded notifications and hides empty kinds behind More", async () => {
+    feedMock.mockResolvedValue(feed([item("a", "score_drop"), item("b", "score_drop", true)]));
+    renderPage();
+    await screen.findByText("title a");
+
+    expect(screen.getByRole("button", { name: "Score drop (2)" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^SLA breach/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "More", expanded: false }));
+    expect(screen.getByRole("button", { name: "SLA breach (0)" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Less", expanded: true }));
+    expect(screen.queryByRole("button", { name: /^SLA breach/ })).not.toBeInTheDocument();
+  });
+
+  it("keeps empty kinds collapsed after reloading a view with a kind switched off", async () => {
+    feedMock.mockResolvedValue(feed([item("a", "score_drop")]));
+    const page = renderPage();
+    await screen.findByText("title a");
+
+    fireEvent.click(screen.getByRole("button", { name: "Score drop (1)" }));
+
+    expect(screen.getByRole("button", { name: "Score drop (1)", pressed: false })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^SLA breach/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "More", expanded: false })).toBeInTheDocument();
+
+    page.unmount();
+    renderPage();
+    await screen.findByText(/every kind that has items is switched off/);
+
+    expect(screen.getByRole("button", { name: "Score drop (1)", pressed: false })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "SLA breach (0)" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "More", expanded: false })).toBeInTheDocument();
+  });
+
+  it("keeps a bookmarked empty kind visible and focused when switched off", async () => {
+    window.history.replaceState(null, "", "/notifications?org=acme&kind=sla_breach");
+    feedMock.mockResolvedValue(feed([]));
+    const page = renderPage();
+    await screen.findByText(/Nothing in the last/);
+    const chip = screen.getByRole("button", { name: "SLA breach (0)", pressed: true });
+
+    chip.focus();
+    fireEvent.click(chip);
+
+    expect(chip).toHaveFocus();
+    expect(chip).toHaveAttribute("aria-pressed", "false");
+    page.unmount();
+    renderPage();
+    await screen.findByText(/Nothing in the last/);
+    expect(screen.getByRole("button", { name: "SLA breach (0)", pressed: false })).toBeInTheDocument();
+  });
+
+  it("counts only unread items while the unread filter is on", async () => {
+    feedMock.mockResolvedValue(feed([item("a", "score_drop"), item("b", "score_drop", true), item("c", "job_failed", true)]));
+    renderPage();
+    await screen.findByText("title a");
+
+    fireEvent.click(screen.getByLabelText("Unread only"));
+    expect(screen.getByRole("button", { name: "Score drop (1)" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Job failed (0)" })).toBeInTheDocument();
   });
 
   it("lets the filter and action controls wrap on narrow screens (#2402)", async () => {
@@ -98,7 +179,7 @@ describe("NotificationsPage", () => {
     renderPage();
     await screen.findByText(/past its 7-day SLA/);
 
-    fireEvent.click(screen.getByRole("button", { name: "SLA breach" }));
+    fireEvent.click(screen.getByRole("button", { name: "SLA breach (1)" }));
     expect(screen.queryByText(/past its 7-day SLA/)).not.toBeInTheDocument();
     expect(screen.getByText("title b")).toBeInTheDocument();
   });
@@ -117,7 +198,7 @@ describe("NotificationsPage", () => {
 
     fireEvent.click(screen.getByLabelText("Unread only"));
     await waitFor(() => expect(window.location.search).toBe("?org=acme&kind=sla_breach"));
-    fireEvent.click(screen.getByRole("button", { name: "Score drop" }));
+    fireEvent.click(screen.getByRole("button", { name: "Score drop (1)" }));
     await waitFor(() => expect(new URLSearchParams(window.location.search).get("kind")).toBe("score_drop,sla_breach"));
     expect(new URLSearchParams(window.location.search).get("org")).toBe("acme");
   });
@@ -138,17 +219,17 @@ describe("NotificationsPage", () => {
     renderPage();
     await screen.findByText("title a");
 
-    fireEvent.click(screen.getByRole("button", { name: "Score drop" }));
+    fireEvent.click(screen.getByRole("button", { name: "Score drop (1)" }));
     expect(screen.queryByText("title b")).not.toBeInTheDocument();
     expect(screen.getByText("title a")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Score drop" }));
+    fireEvent.click(screen.getByRole("button", { name: "Score drop (1)" }));
     fireEvent.click(screen.getByLabelText("Unread only"));
     expect(screen.queryByText("title b")).not.toBeInTheDocument(); // read
     expect(screen.getByText("title c")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Critical alert" }));
-    fireEvent.click(screen.getByRole("button", { name: "Job failed" }));
+    fireEvent.click(screen.getByRole("button", { name: "Critical alert (1)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Job failed (1)" }));
     expect(screen.getByText(/No notifications match these filters/)).toBeInTheDocument();
   });
 
@@ -214,14 +295,30 @@ describe("NotificationsPage", () => {
   });
 
   it("shows a retryable error when the feed fails, not an empty state", async () => {
+    window.history.replaceState(null, "", "/notifications?org=acme&kind=score_drop");
     feedMock.mockRejectedValueOnce(new Error("feed down"));
     feedMock.mockResolvedValue(feed([item("a", "score_drop")]));
     renderPage();
 
     expect(await screen.findByText("feed down")).toBeInTheDocument();
     expect(screen.queryByText(/Nothing in the last/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Score drop", pressed: true })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "More" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("title a")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Score drop (1)" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "More" })).toBeInTheDocument();
+  });
+
+  it("keeps loaded filter counts when a background refresh fails", async () => {
+    feedMock.mockResolvedValueOnce(feed([item("a", "score_drop")])).mockRejectedValue(new Error("offline"));
+    renderPage();
+    await screen.findByText("title a");
+
+    fireEvent.click(screen.getByRole("button", { name: "Mark all read" }));
+    expect(await screen.findByText(/Couldn't refresh notifications/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Score drop (1)" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "More" })).toBeInTheDocument();
   });
 
   it("loads older notifications with the last item's time as the cursor, and stops on a short page", async () => {
@@ -232,12 +329,16 @@ describe("NotificationsPage", () => {
     renderPage();
 
     const loadMore = await screen.findByRole("button", { name: "Load more" });
+    expect(screen.getByRole("button", { name: "Score drop (50 loaded)" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Job failed/ })).not.toBeInTheDocument();
     feedMock.mockResolvedValueOnce(feed([item("older", "job_failed", true, { at: "2025-12-01T00:00:00Z" })]));
     fireEvent.click(loadMore);
     await waitFor(() =>
       expect(feedMock).toHaveBeenLastCalledWith("acme", { days: 90, limit: 50, before: full[49].at, before_id: full[49].id }),
     );
     expect(await screen.findByText("title older")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Job failed (1)" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Score drop (50)" })).toBeInTheDocument();
     expect(screen.getByText("title n0")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
   });
@@ -251,6 +352,8 @@ describe("NotificationsPage", () => {
     expect(
       await screen.findByText("None in the notifications loaded so far. Load more to look further back."),
     ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "SLA breach (0 loaded)", pressed: true })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Job failed (50 loaded)" })).toBeInTheDocument();
     expect(screen.queryByText(/every kind that has items is switched off/)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Load more" })).toBeInTheDocument();
   });
@@ -279,7 +382,7 @@ describe("NotificationsPage", () => {
     renderPage();
 
     await screen.findByText("title a");
-    fireEvent.click(screen.getByRole("button", { name: "Job failed" }));
+    fireEvent.click(screen.getByRole("button", { name: "Job failed (1)" }));
     fireEvent.click(screen.getByRole("button", { name: "Export CSV" }));
 
     expect(downloadMock).toHaveBeenCalledOnce();
@@ -324,6 +427,7 @@ describe("NotificationsPage", () => {
     renderPage();
 
     expect(await screen.findByText(/belong to an organization/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "More" })).not.toBeInTheDocument();
     expect(feedMock).not.toHaveBeenCalled();
   });
 
