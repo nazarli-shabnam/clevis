@@ -65,13 +65,30 @@ describe("PermissionsPage", () => {
     renderPage()
 
     await waitFor(() => expect(screen.getByText("Workflow dispatch (Automation page)")).toBeInTheDocument())
-    expect(listForOrgMock).toHaveBeenCalledWith("acme")
+    expect(listForOrgMock).toHaveBeenCalledWith("acme", true)
     expect(screen.getByText("Ready")).toBeInTheDocument()
     expect(screen.getByText("Missing administration: write")).toBeInTheDocument()
     expect(screen.getByRole("link", { name: /Approve on GitHub/ })).toHaveAttribute(
       "href",
       expect.stringContaining("/organizations/acme/settings/installations/42/permissions/update"),
     )
+  })
+
+  it("warns that a selected-repositories installation covers only part of the org, with a Configure link", async () => {
+    listForOrgMock.mockResolvedValue([install({ repository_selection: "selected" })])
+    renderPage()
+
+    expect(await screen.findByText(/Covers selected repositories only/)).toBeInTheDocument()
+    const link = screen.getByRole("link", { name: "Configure on GitHub" })
+    expect(link.getAttribute("href")).toContain("/organizations/acme/settings/installations")
+  })
+
+  it("shows no coverage warning for an all-repositories installation", async () => {
+    listForOrgMock.mockResolvedValue([install({ repository_selection: "all" })])
+    renderPage()
+
+    await screen.findByText("Workflow dispatch (Automation page)")
+    expect(screen.queryByText(/Covers selected repositories only/)).toBeNull()
   })
 
   it("shows status as unknown when permissions were never synced", async () => {

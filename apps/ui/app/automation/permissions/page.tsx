@@ -7,6 +7,7 @@ import { PageHeader } from "@/components/page-header"
 import { SectionError } from "@/components/section-error"
 import { Button } from "@/components/ui/button"
 import { approvalUrl } from "@/components/permission-drift-notice"
+import { githubWebUrl } from "@/lib/github-web"
 import { api } from "@/lib/api/client"
 import { useActiveScope } from "@/lib/active-scope"
 import { invalidateInstallations } from "@/lib/query-invalidation"
@@ -15,6 +16,16 @@ import type { InstallationMeta } from "@/lib/api/types"
 const formatPermissions = (perms: Record<string, string>) =>
   Object.entries(perms).map(([name, level]) => `${name}: ${level}`).join(", ")
 
+/** GitHub's page where the installation's repository access is changed; null when there is nothing to link. */
+function configureUrl(install: InstallationMeta): string | null {
+  if (install.installation_id == null) return null
+  const base =
+    install.account_type === "Organization"
+      ? `organizations/${encodeURIComponent(install.account_login)}/settings/installations`
+      : "settings/installations"
+  return githubWebUrl(base)
+}
+
 export default function PermissionsPage() {
   const { scope } = useActiveScope()
   const queryClient = useQueryClient()
@@ -22,7 +33,8 @@ export default function PermissionsPage() {
 
   const installsQuery = useQuery<InstallationMeta[]>({
     queryKey,
-    queryFn: () => (scope?.kind === "org" ? api.installations.listForOrg(scope.login) : api.installations.list()),
+    queryFn: () =>
+      scope?.kind === "org" ? api.installations.listForOrg(scope.login, true) : api.installations.list(true),
     enabled: !!scope,
     retry: false,
   })
@@ -68,6 +80,17 @@ export default function PermissionsPage() {
                   <span className="text-[0.6875rem] text-muted-foreground">
                     {syncedAt ? <>Permissions synced <Time iso={syncedAt} /></> : "Permissions not yet checked"}
                   </span>
+                  {install.repository_selection === "selected" && (
+                    <span className="text-[0.6875rem] text-yellow-400/80 inline-flex items-center gap-1">
+                      <Warning className="size-3 shrink-0" />
+                      Covers selected repositories only — scans, alerts and scores are partial.
+                      {configureUrl(install) && (
+                        <a href={configureUrl(install)!} target="_blank" rel="noreferrer" className="text-primary hover:underline">
+                          Configure on GitHub
+                        </a>
+                      )}
+                    </span>
+                  )}
                 </div>
                 <div className="flex items-center gap-2">
                   {url && (

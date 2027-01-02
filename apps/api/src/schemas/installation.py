@@ -63,6 +63,9 @@ class InstallationOut(BaseModel):
     # `blocked_features` is empty too, so the UI shows "not yet checked" not a false "all good".
     permissions_synced_at: datetime | None = None
     suspended_at: datetime | None = None
+    # GitHub's repository_selection ("all"/"selected"), read live only when the caller asks (?selection=true);
+    # None when unreadable, so an unknown never renders as "all".
+    repository_selection: Literal["all", "selected"] | None = None
     blocked_features: list[BlockedFeatureOut] = []
     # Every optional automation (blocked or not), for the Permissions doctor view.
     automations: list[AutomationPermissionOut] = []

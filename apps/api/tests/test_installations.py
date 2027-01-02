@@ -86,6 +86,39 @@ def test_list_org_installations_returns_rows(db, acme_org):
     assert data[0]["account_login"] == "acme"
 
 
+def test_list_reports_the_repository_selection_only_when_asked(db, acme_org):
+    installation_repo.create(
+        db, account_login="acme", account_type="Organization", auth_mode="app", installation_id=42,
+        org_id=acme_org["org"].id,
+    )
+    client = _client(db, acme_org["member"])
+    with patch(
+        "src.routers.installations.github_app.get_installation",
+        return_value={"account": {"login": "acme", "type": "Organization"}, "repository_selection": "selected"},
+    ) as get_installation:
+        plain = client.get("/orgs/acme/installations").json()
+        asked = client.get("/orgs/acme/installations?selection=true").json()
+
+    assert plain[0]["repository_selection"] is None and get_installation.call_count == 1  # only the asked call
+    assert asked[0]["repository_selection"] == "selected"
+
+
+def test_an_unreadable_selection_leaves_the_field_unknown_not_all(db, acme_org):
+    installation_repo.create(
+        db, account_login="acme", account_type="Organization", auth_mode="app", installation_id=42,
+        org_id=acme_org["org"].id,
+    )
+    failure = httpx.HTTPStatusError(
+        "boom", request=httpx.Request("GET", "https://api.github.com/x"),
+        response=httpx.Response(500, request=httpx.Request("GET", "https://api.github.com/x")),
+    )
+    with patch("src.routers.installations.github_app.get_installation", side_effect=failure):
+        resp = _client(db, acme_org["member"]).get("/orgs/acme/installations?selection=true")
+
+    assert resp.status_code == 200
+    assert resp.json()[0]["repository_selection"] is None
+
+
 def test_list_org_installations_outsider_forbidden(db, acme_org):
     resp = _client(db, _OUTSIDER).get("/orgs/acme/installations")
     assert resp.status_code == 404

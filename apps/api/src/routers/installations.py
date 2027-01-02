@@ -10,7 +10,7 @@ import logging
 from datetime import datetime
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status, Query
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -145,7 +145,19 @@ def _enqueue_backfill_best_effort(db: Session, *, tenant_id: int, account_login:
         logger.exception("failed to enqueue activity backfill for %s", account_login)
 
 
-def _to_installation_out(row) -> InstallationOut:
+def _repository_selection(installation_id: int | None) -> str | None:
+    """GitHub's ``repository_selection`` (``all``/``selected``) for one installation, or None when it
+    cannot be read: the list must still load, and only callers that asked pay for the extra App call."""
+    if installation_id is None:
+        return None
+    try:
+        selection = _fetch_installation(installation_id).get("repository_selection")
+    except (HTTPException, ValueError):
+        return None
+    return selection if selection in ("all", "selected") else None
+
+
+def _to_installation_out(row, *, selection: str | None = None) -> InstallationOut:
     """Map a GitHubInstallation row to the API shape, computing which optional write
     automations are currently blocked by a missing permission."""
     # Only report blocked features once permissions have actually been observed -- a
@@ -175,6 +187,7 @@ def _to_installation_out(row) -> InstallationOut:
         created_at=row.created_at,
         permissions_synced_at=row.permissions_synced_at,
         suspended_at=row.suspended_at,
+        repository_selection=selection,
         blocked_features=[
             BlockedFeatureOut(feature=b.feature, label=b.label, missing=b.missing) for b in blocked
         ],
@@ -265,10 +278,14 @@ def refresh_org_installation_permissions(
 
 @router.get("/orgs/{org_login}/installations", response_model=list[InstallationOut])
 def list_org_installations(
+    # One live App call per installation, so only a caller that needs the coverage mode pays for it.
+    selection: bool = Query(False),
     ctx: OrgContext = Depends(require_org_role(min_role="member")),
     db: Session = Depends(get_db),
 ):
-    return [_to_installation_out(r) for r in installation_repo.list_for_org(db, org_id=ctx.org.id)]
+    rows = installation_repo.list_for_org(db, org_id=ctx.org.id)
+    modes = [_repository_selection(r.installation_id) for r in rows] if selection else [None] * len(rows)
+    return [_to_installation_out(r, selection=m) for r, m in zip(rows, modes)]
 
 
 def _uninstall_on_github(installation_id: int) -> None:
@@ -517,10 +534,13 @@ def list_pending_installations(user: UserOut = Depends(require_auth), db: Sessio
 
 @router.get("/me/installations", response_model=list[InstallationOut])
 def list_personal_installations(
+    selection: bool = Query(False),
     user: UserOut = Depends(require_auth),
     db: Session = Depends(get_db),
 ):
-    return [_to_installation_out(r) for r in installation_repo.list_for_user(db, owner_user_id=user.id)]
+    rows = installation_repo.list_for_user(db, owner_user_id=user.id)
+    modes = [_repository_selection(r.installation_id) for r in rows] if selection else [None] * len(rows)
+    return [_to_installation_out(r, selection=m) for r, m in zip(rows, modes)]
 
 
 @router.delete("/me/installations/{installation_id}", status_code=status.HTTP_204_NO_CONTENT)
