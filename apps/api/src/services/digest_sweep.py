@@ -79,7 +79,8 @@ def effective_cadence(override: bool | None, instance: str | None) -> str | None
 
 def recipients_for(db: Session, tenant_id: int, chosen: list | None) -> list[str]:
     """Who the digest goes to: the admin's chosen addresses, each re-checked against the org's verified
-    members (a removed or unverified member silently drops out), else every verified org admin."""
+    members (a removed, unverified or disabled member silently drops out), else every verified org admin whose
+    account is not disabled."""
     if chosen is None:
         return _admin_recipients(db, tenant_id)
     allowed = notifications.verified_member_emails(db, tenant_id)
@@ -91,7 +92,7 @@ def _admin_recipients(db: Session, tenant_id: int) -> list[str]:
         text(
             "SELECT u.email FROM memberships m JOIN users u ON u.id = m.user_id "
             "WHERE m.tenant_id = :t AND m.role = 'admin' "
-            "AND u.email IS NOT NULL AND u.email_verified = true"
+            "AND u.email IS NOT NULL AND u.email_verified = true AND u.disabled_at IS NULL"
         ),
         {"t": tenant_id},
     ).fetchall()

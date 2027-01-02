@@ -1,5 +1,6 @@
 """Per-org digest controls (#835): the override, recipients, preview and test send, and the sweep honouring them."""
 
+from datetime import datetime, timezone
 from unittest.mock import patch
 
 import pytest
@@ -119,6 +120,31 @@ def test_a_chosen_recipient_who_is_no_longer_a_verified_member_is_dropped(db, ac
     acme["org"].digest_recipients = ["digest-member@e.com", "gone@example.com"]
     db.commit()
     assert digest_sweep.recipients_for(db, acme["org"].tenant_id, acme["org"].digest_recipients) == ["digest-member@e.com"]
+
+
+@pytest.mark.parametrize("chosen", [None, ["digest-admin@e.com", "digest-admin2@e.com"]])
+def test_a_disabled_admin_gets_no_digest(db, acme, chosen):
+    acme["org"].digest_enabled = True
+    acme["org"].digest_recipients = chosen
+    db.get(User, acme["other_admin"].id).disabled_at = datetime.now(timezone.utc)
+    db.commit()
+    with (
+        _instance("weekly"),
+        patch("src.services.digest_sweep.email.is_configured", return_value=True),
+        patch("src.services.digest_sweep.email.send_email") as send,
+    ):
+        run_digest_sweep(db)
+    assert [c.args[0] for c in send.call_args_list] == ["digest-admin@e.com"]
+
+
+def test_a_disabled_member_cannot_be_chosen_as_a_digest_recipient(db, acme):
+    db.get(User, acme["member"].id).disabled_at = datetime.now(timezone.utc)
+    db.commit()
+    with _instance("weekly"):
+        client = _client(db, acme["admin"])
+        assert "digest-member@e.com" not in client.get("/orgs/acme/digest").json()["available_recipients"]
+        resp = client.put("/orgs/acme/digest", json={"recipients": ["digest-member@e.com"]})
+    assert resp.status_code == 422 and "digest-member@e.com" in resp.json()["detail"]
 
 
 def test_preview_returns_the_content_without_sending(db, acme):
