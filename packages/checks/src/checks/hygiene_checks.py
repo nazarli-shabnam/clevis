@@ -264,8 +264,8 @@ class UnpinnedActions(_PerRepoCheck):
 
 def _gates_changes(rule: object) -> bool:
     """A ruleset rule that makes a change go through review or CI before it lands: a pull_request rule that needs at
-    least one approving review (a PR with zero required approvals reviews nothing), or a status-checks rule that
-    names at least one check."""
+    least one approving review (a PR with zero required approvals reviews nothing), or a status-checks or workflows
+    rule that names at least one check or workflow."""
     if not isinstance(rule, dict):
         return False
     params = rule.get("parameters") or {}
@@ -273,6 +273,8 @@ def _gates_changes(rule: object) -> bool:
         return int(params.get("required_approving_review_count") or 0) >= 1
     if rule.get("type") == "required_status_checks":
         return bool(params.get("required_status_checks"))
+    if rule.get("type") == "workflows":
+        return bool(params.get("workflows"))
     return False
 
 

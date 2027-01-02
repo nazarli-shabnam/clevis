@@ -517,14 +517,18 @@ def test_invalid_base64_in_a_workflow_file_makes_one_repo_unknown():
     assert out["status"] == "error" and out["value"]["unknown"] == 1
 
 
-def test_a_ruleset_gates_changes_only_when_it_asks_for_a_review_or_a_check():
-    """A pull_request rule that requires no approving review reviews nothing, and a status-checks rule that
-    names no check gates nothing: `_gates_changes` is what tells those from a rule that really gates."""
+def test_a_ruleset_gates_changes_only_when_it_asks_for_a_review_a_check_or_a_workflow():
+    """A pull_request rule that requires no approving review reviews nothing, and a status-checks or workflows
+    rule that names none gates nothing: `_gates_changes` is what tells those from a rule that really gates."""
     assert h._gates_changes({"type": "pull_request", "parameters": {"required_approving_review_count": 0}}) is False
     assert h._gates_changes({"type": "pull_request", "parameters": {"required_approving_review_count": 1}}) is True
     assert h._gates_changes({"type": "required_status_checks", "parameters": {"required_status_checks": []}}) is False
     assert h._gates_changes(
         {"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "ci"}]}}
+    ) is True
+    assert h._gates_changes({"type": "workflows", "parameters": {"workflows": []}}) is False
+    assert h._gates_changes(
+        {"type": "workflows", "parameters": {"workflows": [{"path": "ci.yml", "repository_id": 1}]}}
     ) is True
 
 
