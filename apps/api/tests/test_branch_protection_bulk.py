@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from src.core.auth import UserOut, require_auth
@@ -612,3 +612,53 @@ def test_archived_repos_are_reported_without_a_write_or_permission_hint(db, acme
     if dry_run:
         assert not any(r["currently_protected"] for r in rows)
     assert set(methods) == {"GET"}
+
+
+# --- token lifetime for a long batch (#2516) -------------------------------
+
+
+def test_the_bulk_run_mints_its_token_with_the_job_margin(db, acme):
+    calls: list[dict] = []
+
+    def fake_resolve(_db, **kwargs):
+        calls.append(kwargs)
+        return "ghp_minted"
+
+    client = _client(db, acme["admin"].id)
+    with patch("src.routers.branch_protection.resolve_org_token", side_effect=fake_resolve), patch(
+        "src.routers.branch_protection.GitHubClient"
+    ) as mock:
+        _fake_github(mock, protection_404=True)
+        assert _post(client, {"repos": ["api"], "dry_run": True}).status_code == 200
+
+    assert calls and all(c["for_job"] is True for c in calls)
+
+
+def test_an_async_bulk_run_that_finds_no_token_fails_the_job_with_400(db, acme):
+    from fastapi.responses import JSONResponse
+
+    from src.services.token_resolution import NoGitHubTokenAvailable
+
+    captured: dict = {}
+
+    def fake_submit(_db, _job_type, *, tenant_id, user_id, actor, work):
+        captured["work"] = work
+        return 7
+
+    client = _client(db, acme["admin"].id)
+    with patch(
+        "src.routers.branch_protection.resolve_org_token", side_effect=NoGitHubTokenAvailable("no token")
+    ), patch(
+        "src.routers.branch_protection.api_job_runner.submit", side_effect=fake_submit
+    ), patch(
+        "src.routers.branch_protection.api_job_runner.accepted",
+        return_value=JSONResponse(status_code=202, content={"job_id": 7}),
+    ):
+        resp = client.post(
+            "/orgs/acme/branch-protection/bulk?async=1",
+            json={"token": "ghp_admin", "repos": ["api"]},
+        )
+        assert resp.status_code == 202
+        with pytest.raises(HTTPException) as raised:
+            captured["work"](db)
+    assert raised.value.status_code == 400

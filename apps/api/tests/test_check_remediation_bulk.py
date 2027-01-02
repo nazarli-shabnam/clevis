@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from src.core.auth import UserOut, require_auth
@@ -401,3 +401,91 @@ def test_all_archived_batch_shows_no_permission_hint(db, acme, dry_run):
     assert [i["detail"] for i in resp.json()["items"]] == ["repository is archived"] * 2
     assert resp.json()["hint"] is None
     assert gh.writes == []
+
+
+# --- token lifetime for a long batch (#2516) -------------------------------
+
+
+def test_the_bulk_run_mints_its_token_with_the_job_margin(db, acme):
+    calls: list[dict] = []
+
+    def fake_resolve(_db, **kwargs):
+        calls.append(kwargs)
+        return "ghp_minted"
+
+    gh = FakeGitHub({"api": {"security_and_analysis": _ENABLED}})
+    client = _client(db, acme["admin"].id)
+    with patch("src.routers.remediation_bulk.resolve_org_token", side_effect=fake_resolve), patch(
+        "src.routers.remediation_bulk.GitHubClient", return_value=gh
+    ):
+        assert _post(client, {"check_id": SS, "repos": ["api"]}).status_code == 200
+
+    assert calls and all(c["for_job"] is True for c in calls)
+
+
+def test_an_async_bulk_run_mints_its_token_when_the_job_starts(db, acme):
+    from fastapi.responses import JSONResponse
+
+    calls: list[dict] = []
+
+    def fake_resolve(_db, **kwargs):
+        calls.append(kwargs)
+        return "ghp_minted"
+
+    captured: dict = {}
+
+    def fake_submit(_db, _job_type, *, tenant_id, user_id, actor, work):
+        captured["work"] = work
+        return 7
+
+    gh = FakeGitHub({"api": {"security_and_analysis": _ENABLED}})
+    client = _client(db, acme["admin"].id)
+    with patch("src.routers.remediation_bulk.resolve_org_token", side_effect=fake_resolve), patch(
+        "src.routers.remediation_bulk.api_job_runner.submit", side_effect=fake_submit
+    ), patch(
+        "src.routers.remediation_bulk.api_job_runner.accepted",
+        return_value=JSONResponse(status_code=202, content={"job_id": 7}),
+    ), patch(
+        "src.routers.remediation_bulk.GitHubClient", return_value=gh
+    ):
+        resp = client.post(
+            "/orgs/acme/security/remediate/bulk?async=1",
+            json={"token": "ghp_admin", "check_id": SS, "repos": ["api"]},
+        )
+        assert resp.status_code == 202
+        assert calls == []  # nothing is minted while the job waits for a pool slot
+        captured["work"](db)
+
+    assert calls and calls[0]["for_job"] is True
+
+
+def test_an_async_bulk_run_that_finds_no_token_fails_the_job_with_400(db, acme):
+    from fastapi.responses import JSONResponse
+
+    from src.services.token_resolution import NoGitHubTokenAvailable
+
+    captured: dict = {}
+
+    def fake_submit(_db, _job_type, *, tenant_id, user_id, actor, work):
+        captured["work"] = work
+        return 7
+
+    client = _client(db, acme["admin"].id)
+    with patch(
+        "src.routers.remediation_bulk.resolve_org_token", side_effect=NoGitHubTokenAvailable("no token")
+    ), patch(
+        "src.routers.remediation_bulk.api_job_runner.submit", side_effect=fake_submit
+    ), patch(
+        "src.routers.remediation_bulk.api_job_runner.accepted",
+        return_value=JSONResponse(status_code=202, content={"job_id": 7}),
+    ):
+        resp = client.post(
+            "/orgs/acme/security/remediate/bulk?async=1",
+            json={"token": "ghp_admin", "check_id": SS, "repos": ["api"]},
+        )
+        assert resp.status_code == 202
+        # The token is minted when the job starts; with none available the job fails with the 400 the
+        # synchronous call would have returned before queueing.
+        with pytest.raises(HTTPException) as raised:
+            captured["work"](db)
+    assert raised.value.status_code == 400
