@@ -1257,7 +1257,7 @@ export const api = {
             user: { id: number; email: string; name: string | null; is_workspace_admin: boolean }
             pending_invitations: PendingInvitationSummary[]
           }
-        | { verification_required: true; email: string }
+        | { verification_required: true; email: string; email_sent: boolean }
       >("/auth/register", { email, password, name, invite_token: inviteToken }),
     me: () =>
       get<{
