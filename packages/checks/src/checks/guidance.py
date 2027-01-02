@@ -21,7 +21,7 @@ GUIDANCE: dict[str, Guidance] = {
         (
             "Open the organization's Settings -> Authentication security.",
             "Tick \"Require two-factor authentication for everyone in your organization\".",
-            "Save; members retain membership even without 2FA, while outside collaborators (including bot accounts) without 2FA are removed from the organization, so warn them first.",
+            "Save; members without 2FA retain membership but can't access organization resources until they enable it, and outside collaborators (including bot accounts) without 2FA are removed from the organization, so warn both groups first.",
         ),
         _D + "organizations/keeping-your-organization-secure/managing-two-factor-authentication-for-your-organization/requiring-two-factor-authentication-in-your-organization",
         "Organization owner", "org", "organizations/{owner}/settings/security",

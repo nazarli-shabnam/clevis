@@ -90,5 +90,6 @@ def test_org_mfa_guidance_accurately_distinguishes_members_from_outside_collabor
     step3 = GUIDANCE["organization_members_mfa_required"].steps[2].lower()
     assert "members without 2fa are removed" not in step3
     assert "retain membership" in step3
-    assert "outside collaborators" in step3
-    assert "bot accounts" in step3
+    assert "can't access organization resources" in step3
+    assert "outside collaborators (including bot accounts) without 2fa are removed" in step3
+    assert "warn both groups" in step3
