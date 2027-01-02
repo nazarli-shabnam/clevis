@@ -27,10 +27,12 @@ function fake(nodes, { fail = () => false, more = [] } = {}) {
     log.push(`${mark}${a[key]}`);
   };
   const github = {
-    graphql: async (query) =>
-      query.includes("pullRequests")
+    graphql: async (query, vars) => {
+      if (query.includes("resolveReviewThread")) return act("resolve ", "id")(vars);
+      return query.includes("pullRequests")
         ? { repository: { pullRequests: { pageInfo: { hasNextPage: false }, nodes } } }
-        : { node: { reviewThreads: { pageInfo: { hasNextPage: false }, nodes: more } } },
+        : { node: { reviewThreads: { pageInfo: { hasNextPage: false }, nodes: more } } };
+    },
     paginate: async (_, a) => nodes.find((n) => n.number === a.issue_number).comments,
     rest: {
       issues: {
@@ -65,6 +67,7 @@ test("is not ready without passing CI and a real CodeRabbit review", () => {
     { comments: [] },
     { comments: [rabbit("<!-- rate limited by coderabbit.ai -->")] },
     { comments: [rabbit("<!-- review in progress by coderabbit.ai -->")] },
+    { comments: [rabbit("<!-- review paused by coderabbit.ai -->")] },
   ]) assert.equal(plan(pr(change), "boss"), null, JSON.stringify(change));
 });
 
@@ -141,4 +144,29 @@ test("labels a ready PR and unlabels one that stopped being ready", async () => 
   ]);
   await run(gh.args);
   assert.deepEqual(gh.log, ["+1", "-2", "-5"]);
+});
+
+test("resolves outdated CodeRabbit threads only, then counts them as done", async () => {
+  const outdated = (id, login = "coderabbitai") => ({ ...thread(id), isOutdated: true, comments: { nodes: [{ url: "u", author: { login } }] } });
+  const gh = fake([pr({ threads: [outdated("t1")] })]);
+  const dry = fake([pr({ threads: [outdated("t1")] })]);
+  await run({ ...dry.args, dryRun: true });
+  assert.deepEqual(dry.log, []);
+  await run(gh.args);
+  assert.deepEqual(gh.log, ["resolve t1", "post 1", "+1"]);
+
+  const human = fake([pr({ threads: [outdated("t2", "someone"), thread("t3")] })]);
+  await run(human.args);
+  assert.deepEqual(human.log, ["post 1"]);
+
+  const refused = fake([pr({ threads: [outdated("t4")] })], { fail: (a) => a.id === "t4" });
+  await run(refused.args);
+  assert.deepEqual([refused.log, refused.failed], [["post 1"], ["#1: could not resolve t4: locked"]]);
+});
+
+test("leaves an outdated thread open once a third person has replied", async () => {
+  const replied = (id, ...logins) => ({ ...thread(id), isOutdated: true, comments: { nodes: ["coderabbitai", ...logins].map((login) => ({ url: "u", author: { login } })) } });
+  const gh = fake([pr({ threads: [replied("t1", "dev", "coderabbitai"), replied("t2", "dev", "boss")] })]);
+  await run(gh.args);
+  assert.deepEqual(gh.log, ["resolve t1", "post 1"]);
 });

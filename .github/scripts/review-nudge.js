@@ -1,4 +1,4 @@
-// Tell the author which review threads are still open, and the owner when a PR is ready (.github/workflows/review-nudge.yml).
+// Resolve outdated CodeRabbit threads, tell the author which others are open, and the owner when a PR is ready (.github/workflows/review-nudge.yml).
 
 const BOT = "github-actions[bot]";
 const RABBIT = "coderabbitai[bot]";
@@ -6,10 +6,10 @@ const MARKER = "<!-- review-nudge";
 const LISTED = 20;
 const LABEL = "ready for review";
 // CodeRabbit rewrites its summary comment; these states mean the current code has not been reviewed.
-const NOT_REVIEWED = /(rate limited|review in progress|skip review) by coderabbit\.ai/;
+const NOT_REVIEWED = /(rate limited|review in progress|review paused|skip review) by coderabbit\.ai/;
 
 const THREADS = `pageInfo { hasNextPage endCursor }
-  nodes { id isResolved path comments(first: 1) { nodes { url author { login } } } }`;
+  nodes { id isResolved isOutdated path comments(first: 50) { nodes { url author { login } } } }`;
 
 const QUERY = `query($owner: String!, $repo: String!, $after: String) {
   repository(owner: $owner, name: $repo) {
@@ -29,6 +29,18 @@ const QUERY = `query($owner: String!, $repo: String!, $after: String) {
 const MORE_THREADS = `query($id: ID!, $after: String) {
   node(id: $id) { ... on PullRequest { reviewThreads(first: 100, after: $after) { ${THREADS} } } }
 }`;
+
+const RESOLVE = `mutation($id: ID!) {
+  resolveReviewThread(input: { threadId: $id }) { thread { id } }
+}`;
+
+// A reply from anyone but CodeRabbit or the PR author keeps a thread open, also after someone unresolves it.
+// GraphQL names the app without the "[bot]" that REST adds.
+// ponytail: reads the first 50 replies; page them if a thread ever gets longer.
+function outdated(t, author) {
+  const [first, ...replies] = t.comments.nodes.map((c) => c.author?.login);
+  return !t.isResolved && t.isOutdated && first === "coderabbitai" && replies.every((l) => l === first || (l && l === author));
+}
 
 // Ours, oldest first (the order the API lists them in).
 const said = (pr) => pr.comments.filter((c) => c.user.login === BOT && c.body.includes(MARKER));
@@ -93,6 +105,19 @@ async function load({ github, owner, repo }, pr) {
   return { ...pr, reviewThreads: { nodes }, comments: comments.map((c) => ({ ...c, body: c.body || "" })) };
 }
 
+// Marks the threads resolved here too, so this same run can call the PR ready.
+async function resolveOutdated({ github, core, dryRun }, pr) {
+  for (const t of pr.reviewThreads.nodes.filter((t) => outdated(t, pr.author?.login))) {
+    core.info(`${dryRun ? "Would resolve" : "Resolving"} an outdated thread on #${pr.number}`);
+    try {
+      if (!dryRun) await github.graphql(RESOLVE, { id: t.id });
+      t.isResolved = true;
+    } catch (error) {
+      core.setFailed(`#${pr.number}: could not resolve ${t.id}: ${error.message}`);
+    }
+  }
+}
+
 async function run({ github, context, core, dryRun }) {
   const { owner, repo } = context.repo;
   let after = null;
@@ -102,6 +127,7 @@ async function run({ github, context, core, dryRun }) {
     for (const node of page.nodes) {
       try {
         const pr = await load({ github, owner, repo }, node);
+        await resolveOutdated({ github, core, dryRun }, pr);
         const next = plan(pr, owner);
         const labelled = pr.labels.nodes.some((l) => l.name === LABEL);
         const ready = isReady(pr, owner);
