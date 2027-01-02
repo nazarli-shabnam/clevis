@@ -9,8 +9,18 @@ from sqlalchemy import event
 
 from src.core.db import AuditLog, User
 from src.repositories import notification_repo, org_repo
-from src.services import notifications
+from src.services import membership_alert_sweep, notifications
 from src.services.membership_alert_sweep import CURSOR_ACTION, run_membership_alert_sweep, run_repository_alert_sweep
+
+
+def test_event_at_ignores_an_unusable_saved_time():
+    event_at = membership_alert_sweep._event_at
+
+    assert event_at(None) is None
+    assert event_at("not json") is None
+    assert event_at('{"event_at": 5}') is None
+    assert event_at('{"event_at": "yesterday"}') is None
+    assert event_at('{"event_at": "2026-12-30T10:00:00Z"}') == datetime(2026, 12, 30, 10, tzinfo=timezone.utc)
 
 OLD = datetime.now(timezone.utc) - timedelta(minutes=10)
 
@@ -238,6 +248,29 @@ def test_repo_made_public_delivery_does_not_run_inside_membership_sweep(db, org)
     with patch.object(notifications, "notify_repo_made_public") as notify:
         run_membership_alert_sweep(db)
     notify.assert_not_called()
+
+
+def test_repo_made_public_maps_a_rename_by_event_time_not_insert_time(db, org):
+    from sqlalchemy import text
+
+    from src.repositories import repo_move_repo
+
+    now = datetime.now(timezone.utc)
+    # Publicized at t1; renamed at t2 > t1; the row was processed (inserted) after both. The event times say the
+    # rename happened later, so the notification must use the new name.
+    _row(
+        db, org, "repository.made_public", target="acme-m/api",
+        payload={"event_at": (now - timedelta(minutes=30)).isoformat()}, created_at=now - timedelta(minutes=10),
+    )
+    db.execute(text(f"SET LOCAL app.tenant_id = {int(org.tenant_id)}"))
+    repo_move_repo.record(db, org.tenant_id, 77, "acme-m/api", "acme-m/service", moved_at=now - timedelta(minutes=20))
+    db.commit()
+
+    with patch.object(notifications, "notify_repo_made_public") as notify:
+        run_repository_alert_sweep(db)
+
+    notify.assert_called_once()
+    assert notify.call_args.args[3] == "acme-m/service"
 
 
 @pytest.mark.asyncio

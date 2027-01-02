@@ -18,7 +18,8 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import and_, case, func, or_, true, tuple_
+from sqlalchemy import DateTime, and_, case, func, or_, true, tuple_
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Bundle, Session
 
 from src.core._sanitize import sanitize_error
@@ -282,6 +283,16 @@ def _failed_job_items(
         }
         for r in rows
     ]
+
+
+def _row_event_at():
+    """The row's GitHub event time when its payload saved one (``event_at``), else its insert time. Repository-move
+    edges are dated by when GitHub made the move, so comparing them with insert times skews by delivery delay."""
+    payload = func.nullif(AuditLog.payload, "")
+    return func.coalesce(
+        func.cast(func.cast(payload, JSONB).op("->>")("event_at"), DateTime(timezone=True)),
+        AuditLog.created_at,
+    )
 
 
 def _public_repo_items(db: Session, org_login: str, filters: list, per_source: int, cursor: Cursor | None) -> list[dict]:
@@ -875,7 +886,9 @@ def get_notifications(
             func.lower(func.split_part(AuditLog.target, "/", 2)).notin_([r.split("/")[-1].lower() for r in snoozed_repos])
         )
         public_filters += [
-            or_(func.lower(AuditLog.target) != old, AuditLog.created_at >= moved_at)
+            # A row that still names the old repo after it moved is a different repo reusing the name, so the
+            # row's own GitHub time is compared with the move's (both event times), not its insert time.
+            or_(func.lower(AuditLog.target) != old, _row_event_at() >= moved_at)
             for old, moved_at in repo_move_repo.former_names(db, tenant_id, snoozed_repos)
         ]
     if is_admin and "repo_made_public" not in muted:

@@ -59,6 +59,20 @@ def _payload(row: AuditLog) -> dict:
     return value if isinstance(value, dict) else {}
 
 
+def _event_at(payload: str | None) -> datetime | None:
+    """When GitHub made the event public, as saved with the row; None for rows written before it was saved."""
+    try:
+        raw = json.loads(payload or "{}").get("event_at")
+    except (ValueError, AttributeError):
+        return None
+    if not isinstance(raw, str):
+        return None
+    try:
+        return datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
 def _reconciled_members(db: Session, rows: list[AuditLog]) -> dict[str, str]:
     """Resolve a settled batch in one lookup, including members who already lost access."""
     targets = {}
@@ -141,7 +155,7 @@ def _publicized_repositories(db: Session, tenant_id: int, org_login: str, cutoff
             return
         last = _cursor(db, tenant_id, cursor) or 0
         row = (
-            db.query(AuditLog.id, AuditLog.target, AuditLog.actor, AuditLog.created_at)
+            db.query(AuditLog.id, AuditLog.target, AuditLog.actor, AuditLog.created_at, AuditLog.payload)
             .filter(AuditLog.tenant_id == tenant_id, AuditLog.action == "repository.made_public", AuditLog.id > last)
             .order_by(AuditLog.id)
             .first()
@@ -161,7 +175,9 @@ def _publicized_repositories(db: Session, tenant_id: int, org_login: str, cutoff
             return
         db.commit()
         try:
-            repo = repo_move_repo.current_name(db, tenant_id, row.target, row.created_at)
+            # The move edges are dated by when GitHub made the move, so compare them with the row's event time;
+            # its created_at is when the delivery was processed (rows written before event_at existed fall back).
+            repo = repo_move_repo.current_name(db, tenant_id, row.target, _event_at(row.payload) or row.created_at)
             if repo == row.target.lower():
                 repo = row.target  # not moved: keep GitHub's casing
             # Filters and snoozes followed any rename, the org's own included, so match them by today's name.

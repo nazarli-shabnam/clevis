@@ -451,9 +451,13 @@ def _handle_repository_publicized(db: Session, payload: dict) -> bool:
         return False
     sender = _as_login((payload.get("sender") or {}).get("login"))
     lock_repository_alert_writer(db, tenant_id)
+    # `event_at` is when GitHub made it public, so readers can compare it with the repository-move times on the
+    # same clock; the row's own created_at is when we processed the delivery, which can be much later.
+    event_at = repository.get("updated_at")
     audit_repo.write(
         db, tenant_id=tenant_id, actor=sender or "unknown", action="repository.made_public",
-        target=repo, payload={"installation_id": installation_id},
+        target=repo,
+        payload={"installation_id": installation_id, **({"event_at": event_at} if isinstance(event_at, str) else {})},
     )
     return True
 
@@ -489,9 +493,20 @@ def _handle_repository_moved(db: Session, payload: dict) -> None:
     if (old_owner, old_name) == (new_owner, new_name):
         return
     final_full = f"{new_owner}/{new_name}"
+    # GitHub's `updated_at` advances on the move, so it orders moves that arrive out of order (and a move back
+    # to an earlier name must win over the stale edges its chain loops through). Unparseable = no time.
+    moved_at: datetime | None = None
+    raw_moved_at = repository.get("updated_at")
+    if isinstance(raw_moved_at, str):
+        try:
+            moved_at = datetime.fromisoformat(raw_moved_at.replace("Z", "+00:00"))
+        except ValueError:
+            pass
     if repo_id is not None:
         # Follows moves already recorded, so an event delivered after a later one still lands on the final name.
-        recorded = repo_move_repo.record(db, tenant_id, repo_id, f"{old_owner}/{old_name}".lower(), final_full.lower())
+        recorded = repo_move_repo.record(
+            db, tenant_id, repo_id, f"{old_owner}/{old_name}".lower(), final_full.lower(), moved_at=moved_at
+        )
         if recorded != final_full.lower():
             final_full = recorded
     final_name = final_full.split("/", 1)[1]
