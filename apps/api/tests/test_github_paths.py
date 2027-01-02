@@ -36,7 +36,7 @@ def test_security_matrix_requests_quote_the_default_branch():
 
 def test_force_push_lookup_quotes_both_protection_and_rules_paths():
     rec = _Recorder()
-    assert _force_push_allowed(rec, "acme", "api", ODD) is True
+    assert _force_push_allowed(rec, "acme", "api", ODD, True) is True
     assert rec.paths == [
         "/repos/acme/api/branches/fix%231%3Fx%2520%2Fy/protection",
         "/repos/acme/api/rules/branches/fix%231%3Fx%2520%2Fy",

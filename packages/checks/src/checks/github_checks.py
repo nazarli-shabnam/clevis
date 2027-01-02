@@ -252,15 +252,19 @@ def _has_non_fast_forward_rule(base_url: str, owner: str, repo: str, branch: str
     return any(isinstance(r, dict) and r.get("type") == "non_fast_forward" for r in rules or [])
 
 
-def _branch_exists(base_url: str, owner: str, repo: str, branch: str, token: str) -> bool:
-    """False for a missing default branch (an empty repository); other errors raise."""
+def _classic_protection_enabled(base_url: str, owner: str, repo: str, branch: str, token: str) -> bool | None:
+    """Whether the branch is protected, from the branch payload; None when it does not exist (empty repository).
+
+    `/protection` answers 404 both when classic protection is off and when this token may not read it
+    (GitHub does not show it to non-admins), so only this field tells the two apart.
+    """
     try:
-        _get(f"{base_url}/repos/{owner}/{repo}/branches/{_q(branch)}", token)
+        details = _get(f"{base_url}/repos/{owner}/{repo}/branches/{_q(branch)}", token)
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code == 404:
-            return False
+            return None
         raise
-    return True
+    return bool((details.get("protection") or {}).get("enabled"))
 
 
 class OrgMFARequired(Check):
@@ -627,7 +631,6 @@ class DefaultBranchNoForcePushCheck(Check):
         for repo in repos:
             branch = repo.get("default_branch")
             repo_owner, repo_name = _repo_api_path(owner, repo).split("/", 1)
-            no_classic_protection = False
             try:
                 # The plain /branches/{branch} response never includes
                 # `allow_force_pushes`; only the protection sub-resource does.
@@ -638,9 +641,28 @@ class DefaultBranchNoForcePushCheck(Check):
                     # 403/429: can't evaluate, so exclude from the denominator.
                     unknown += 1
                     continue
-                # 404 (or a plan without protection) = no classic protection, so it allows force pushes;
-                # a 404 can also mean no branch at all.
-                no_classic_protection = True
+                # A 404 here is one of three things: the branch is gone (empty repository), classic
+                # protection is off, or this token may not read it. Only the branch payload tells the
+                # last two apart; a non-admin token gets a 404 even on a protected branch.
+                try:
+                    protected = _classic_protection_enabled(base_url, repo_owner, repo_name, branch, token)
+                except httpx.HTTPError:
+                    unknown += 1
+                    continue
+                if protected is None:
+                    continue  # empty repo: no default branch to protect
+                if protected:
+                    # The branch is protected but its rules are not readable with this token, so whether
+                    # force pushes are allowed is unknown -- unless a ruleset blocks them explicitly.
+                    try:
+                        if not _has_non_fast_forward_rule(base_url, repo_owner, repo_name, branch, token):
+                            unknown += 1
+                            continue
+                    except httpx.HTTPError:
+                        unknown += 1
+                        continue
+                    checked += 1
+                    continue
                 classic_allows = True
             except httpx.HTTPError:
                 unknown += 1
@@ -648,8 +670,6 @@ class DefaultBranchNoForcePushCheck(Check):
             if classic_allows:
                 # An active ruleset can still block force pushes, whatever classic protection says.
                 try:
-                    if no_classic_protection and not _branch_exists(base_url, repo_owner, repo_name, branch, token):
-                        continue  # empty repo: no default branch to protect
                     ruleset_blocks = _has_non_fast_forward_rule(base_url, repo_owner, repo_name, branch, token)
                 except httpx.HTTPError:
                     unknown += 1
