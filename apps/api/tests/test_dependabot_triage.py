@@ -958,3 +958,19 @@ def test_a_package_is_not_named_by_a_line_about_a_dotted_one_that_starts_with_it
     assert _decide(group, allow_dev_minor=True)[0] == "skipped"  # `foo` has no line of its own
     with_line = group + "\nUpdates `foo` from 1.2.0 to 1.2.1."
     assert _decide(with_line, allow_dev_minor=True)[0] == "would_approve"
+def test_run_rate_limited_403_reports_the_reset_instead_of_the_hint(db, acme):
+    client = _client(db, acme["admin"].id)
+    err = httpx.HTTPStatusError(
+        "403",
+        request=httpx.Request("GET", "https://api.github.com"),
+        response=httpx.Response(403, headers={"Retry-After": "60"}),
+    )
+    # The triage itself is mocked: an unconfigured repository short-circuits before any GitHub call, so the
+    # router's classification of the error is what this test is about.
+    with patch("src.routers.dependabot_triage.GitHubClient"), patch(
+        "src.routers.dependabot_triage.dependabot_triage.triage", side_effect=err
+    ):
+        resp = client.post("/orgs/acme/dependabot-triage", json={"token": "ghp_x", "repos": ["acme/api"]})
+
+    assert resp.status_code == 200
+    assert resp.json()["decisions"][0]["reason"].startswith("GitHub rate limit reached")

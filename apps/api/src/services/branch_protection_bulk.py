@@ -25,7 +25,7 @@ from src.services.check_remediation import (
 )
 from src.core.path_params import REPO_NAME_RE
 from src.services import api_job_runner
-from src.services.github_client import GitHubClient
+from src.services.github_client import GitHubClient, rate_limit_message
 from src.services.github_paths import quote_branch
 
 # ``repos[]`` is caller-supplied, so a name with a slash or ".." could otherwise walk
@@ -216,7 +216,7 @@ def plan_bulk(client: GitHubClient, owner: str, repos: list[str], preset: dict |
             diffs.append(RepoDiff(repo, "", True, error=str(exc)))
             continue
         except httpx.HTTPStatusError as exc:
-            diffs.append(RepoDiff(repo, "", False, error=f"GitHub API error: {exc.response.status_code}"))
+            diffs.append(RepoDiff(repo, "", False, error=rate_limit_message(exc.response) or f"GitHub API error: {exc.response.status_code}"))
             continue
         except httpx.RequestError:
             diffs.append(RepoDiff(repo, "", False, error="GitHub API unreachable"))
@@ -246,7 +246,7 @@ def apply_bulk(client: GitHubClient, owner: str, repos: list[str], preset: dict 
         except RemediationConflict as exc:
             results.append(RepoResult(repo, applied=False, error=str(exc)))
         except httpx.HTTPStatusError as exc:
-            results.append(RepoResult(repo, applied=False, error=f"GitHub API error: {exc.response.status_code}"))
+            results.append(RepoResult(repo, applied=False, error=rate_limit_message(exc.response) or f"GitHub API error: {exc.response.status_code}"))
         except httpx.RequestError:
             results.append(RepoResult(repo, applied=False, error="GitHub API unreachable"))
     return results

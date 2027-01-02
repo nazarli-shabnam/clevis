@@ -22,7 +22,7 @@ from src.core.rbac import (
 )
 from src.repositories import audit_repo
 from src.services import notifications, pr_nudge
-from src.services.github_client import GitHubClient, github_error as _github_error
+from src.services.github_client import GitHubClient, github_error as _github_error, rate_limit_message
 from src.services.token_resolution import (
     InsufficientOrgRole,
     NoGitHubTokenAvailable,
@@ -75,7 +75,7 @@ def _run(
         if exc.response.status_code == 403:
             raise HTTPException(
                 status_code=400,
-                detail=(
+                detail=rate_limit_message(exc.response) or (
                     "GitHub rejected the nudge (403). Clevis's GitHub App (or token) needs "
                     "the 'Pull requests' permission at Read and write. See docs/self-hosting.md."
                 ),

@@ -588,3 +588,19 @@ def test_the_comment_walk_ends_at_the_page_that_holds_the_nudge_marker():
     with patch("src.services.github_client.httpx.Client", return_value=_HttpxClient()):
         assert pr_nudge._already_nudged(GitHubClient("t"), "o", "r", 1) is True
     assert len(read) == 2  # the third page was never requested
+
+
+def test_a_rate_limited_403_names_the_reset_time_instead_of_a_permission(client, db, user):
+    _admin_org(db, user)
+    set_config("pr_nudge_stale_days", "3")
+    set_config("pr_nudge_mode", "comment")
+    err = httpx.HTTPStatusError(
+        "403",
+        request=httpx.Request("GET", "https://api.github.com"),
+        response=httpx.Response(403, headers={"Retry-After": "60"}),
+    )
+    with patch("src.routers.pr_nudges.GitHubClient") as mock:
+        mock.return_value.request_paginated.side_effect = err
+        resp = client.post("/me/repos/acme/api/pr-nudges", json={"token": "ghp_noscope"})
+    assert resp.status_code == 400
+    assert resp.json()["detail"].startswith("GitHub rate limit reached")

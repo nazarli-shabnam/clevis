@@ -18,7 +18,7 @@ from src.core.db import get_db
 from src.core.rbac import OrgContext, assert_owner_matches_org, require_org_role
 from src.repositories import audit_repo, automation_settings_repo
 from src.services import api_job_runner, dependabot_triage
-from src.services.github_client import GitHubClient
+from src.services.github_client import GitHubClient, rate_limit_message
 from src.services.token_resolution import NoGitHubTokenAvailable, pick_client_token, resolve_org_token
 
 router = APIRouter()
@@ -234,8 +234,13 @@ def run_triage(
                 # repos' results (already acted on GitHub) are still returned; only if every repo
                 # was forbidden does the whole call fail with the hint.
                 if exc.response.status_code == 403:
-                    forbidden_repos += 1
-                    decisions = [dependabot_triage.Decision(None, "", "error", _PERMISSION_HINT)]
+                    limited = rate_limit_message(exc.response)
+                    if limited:
+                        # Waiting helps, so this is not a missing permission and must not raise the hint.
+                        decisions = [dependabot_triage.Decision(None, "", "error", limited)]
+                    else:
+                        forbidden_repos += 1
+                        decisions = [dependabot_triage.Decision(None, "", "error", _PERMISSION_HINT)]
                 else:
                     decisions = [dependabot_triage.Decision(None, "", "error", f"GitHub API error: {exc.response.status_code}")]
             except httpx.RequestError:

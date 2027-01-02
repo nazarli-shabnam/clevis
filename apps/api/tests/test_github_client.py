@@ -461,3 +461,53 @@ class TestListOwnerRepos:
         list_owner_repos(fake, "acme", "Organization")
 
         fake.request_paginated.assert_called_once_with("/orgs/acme/repos", params={"type": "all", "sort": "pushed"})
+
+
+# --- rate-limit refusals are not permission refusals (#2515) ---------------
+
+
+def _real_response(status: int, *, headers: dict | None = None, body: str = "") -> httpx.Response:
+    return httpx.Response(status, headers=headers or {}, text=body, request=httpx.Request("GET", "https://api.github.com"))
+
+
+def test_a_spent_quota_names_the_reset_time_instead_of_a_permission():
+    from src.services.github_client import rate_limit_message
+
+    resp = _real_response(403, headers={"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1900000000"})
+    message = rate_limit_message(resp)
+    assert message is not None and message.startswith("GitHub rate limit reached")
+    assert "try again after " in message and message.endswith(" UTC")
+
+
+def test_a_secondary_limit_with_retry_after_also_gets_a_reset_time():
+    from src.services.github_client import rate_limit_message
+
+    message = rate_limit_message(_real_response(403, headers={"Retry-After": "60"}))
+    assert message is not None and "try again after " in message and message.endswith(" UTC")
+
+
+def test_an_unlabelled_secondary_limit_still_does_not_look_like_a_permission_issue():
+    from src.services.github_client import rate_limit_message
+
+    message = rate_limit_message(_real_response(403, body='{"message": "You have exceeded a secondary rate limit"}'))
+    assert message == "GitHub rate limit reached; try again in a few minutes"
+
+
+def test_unreadable_reset_headers_fall_back_to_a_vague_wait():
+    from src.services.github_client import rate_limit_message
+
+    # A header that is not a number is ignored rather than raising; with no usable time, the message stays vague.
+    assert rate_limit_message(
+        _real_response(403, headers={"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "soon"})
+    ) == "GitHub rate limit reached; try again in a few minutes"
+    assert rate_limit_message(
+        _real_response(403, headers={"Retry-After": "soon"})
+    ) == "GitHub rate limit reached; try again in a few minutes"
+
+
+@pytest.mark.parametrize("status", [401, 403, 404, 429])
+def test_other_refusals_are_not_rate_limit_messages(status):
+    from src.services.github_client import rate_limit_message
+
+    # A bare 403 (no rate-limit header, no message) stays a permission problem; a 429 is never a 403.
+    assert rate_limit_message(_real_response(status)) is None

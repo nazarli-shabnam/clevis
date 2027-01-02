@@ -17,7 +17,7 @@ from src.core.db import get_db
 from src.core.rbac import audit_write_tenant
 from src.repositories import audit_repo
 from src.services import check_remediation
-from src.services.github_client import GitHubClient
+from src.services.github_client import GitHubClient, rate_limit_message
 from src.services.token_resolution import (
     InsufficientOrgRole,
     NoGitHubTokenAvailable,
@@ -88,7 +88,7 @@ def remediate_check(
         if exc.response.status_code == 403:
             raise HTTPException(
                 status_code=400,
-                detail=(
+                detail=rate_limit_message(exc.response) or (
                     "GitHub rejected the change (403). The connected GitHub App (or token) "
                     "needs write access for this fix — grant it the 'Administration' and "
                     "'Dependabot alerts' permissions and re-approve. See docs/self-hosting.md."
