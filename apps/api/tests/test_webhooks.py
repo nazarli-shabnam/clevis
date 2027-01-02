@@ -1508,6 +1508,75 @@ def test_a_rename_moves_one_of_two_casings_and_expires_the_sync_record(db, webho
     assert [old for old, _ in repo_move_repo.former_names(db, tenant_id, ["acme/Service"])] == ["acme/api"]
 
 
+def test_repository_deleted_disables_opt_ins_and_closes_its_open_alerts(db, webhook_client, redis_client):
+    from datetime import datetime, timedelta, timezone
+
+    from src.core.db import AuditLog, AutomationRepoSetting, SecurityAlert, SecurityAlertSync
+
+    org, waiver = _tenant_with_repo_rows(db)
+    tenant_id = org.tenant_id
+    db.execute(text(f"SET LOCAL app.tenant_id = {int(tenant_id)}"))
+    now = datetime.now(timezone.utc)
+    for kind, number in (("dependabot", 1), ("secret_scanning", 2)):
+        db.add(SecurityAlert(
+            tenant_id=tenant_id, repo="acme/api", kind=kind, number=number, state="open", created_at=now, updated_at=now,
+        ))
+    db.add(SecurityAlert(
+        tenant_id=tenant_id, repo="acme/other", kind="dependabot", number=3, state="open", created_at=now, updated_at=now,
+    ))
+    db.add(SecurityAlertSync(tenant_id=tenant_id, repo="acme/api", kind="secret_scanning"))
+    db.commit()
+
+    payload = _repo_event("deleted", name="api")
+    assert _post(webhook_client, "repository", payload).status_code == 200
+
+    db.expire_all()
+    db.execute(text(f"SET LOCAL app.tenant_id = {int(tenant_id)}"))
+    assert [r.enabled for r in db.query(AutomationRepoSetting)] == [False]
+    alerts = {(a.repo, a.kind): a for a in db.query(SecurityAlert)}
+    assert alerts[("acme/api", "dependabot")].state == "fixed"
+    assert alerts[("acme/api", "secret_scanning")].state == "resolved"
+    assert alerts[("acme/api", "dependabot")].details.get("closed_by_sync") is True
+    assert alerts[("acme/other", "dependabot")].state == "open"  # another repo
+    assert db.query(SecurityAlertSync).one().synced_at < now - timedelta(days=30)  # a reused name is asked live
+    assert sorted(waiver.repos) == ["API", "other"]  # waivers: left to the maintainer's decision (#2513)
+    audit = db.query(AuditLog).filter(AuditLog.action == "repository.deleted").one()
+    assert audit.target == "acme/api"
+    audit_payload = json.loads(audit.payload)
+    assert audit_payload["alerts_closed"] == 2 and audit_payload["opt_ins_disabled"] == 1
+
+    # A redelivery of the same signed body is a no-op.
+    assert _post(webhook_client, "repository", payload).status_code == 200
+    db.expire_all()
+    assert db.query(AuditLog).filter(AuditLog.action == "repository.deleted").count() == 1
+
+
+def test_repository_deleted_touches_only_its_tenant(db, webhook_client):
+    from datetime import datetime, timezone
+
+    from src.core.db import AutomationRepoSetting, SecurityAlert
+
+    _tenant_with_repo_rows(db)
+    other = org_repo.get_or_create(db, github_login="otherco", github_org_id=6)
+    installation_repo.create(
+        db, account_login="otherco", account_type="Organization", auth_mode="app", installation_id=88, org_id=other.id
+    )
+    now = datetime.now(timezone.utc)
+    db.execute(text(f"SET LOCAL app.tenant_id = {int(other.tenant_id)}"))
+    db.add(AutomationRepoSetting(tenant_id=other.tenant_id, repo="acme/api", feature="pr_nudge", enabled=True))
+    db.add(SecurityAlert(
+        tenant_id=other.tenant_id, repo="acme/api", kind="dependabot", number=9, state="open", created_at=now, updated_at=now,
+    ))
+    db.commit()
+
+    assert _post(webhook_client, "repository", _repo_event("deleted", name="api")).status_code == 200
+
+    db.expire_all()
+    db.execute(text(f"SET LOCAL app.tenant_id = {int(other.tenant_id)}"))
+    assert [r.enabled for r in db.query(AutomationRepoSetting)] == [True]
+    assert [a.state for a in db.query(SecurityAlert)] == ["open"]
+
+
 def _connected_admin_feed(db, installation_id):
     """An org with a connected installation, an admin, a subscribed destination and the admin's feed client."""
     org = org_repo.get_or_create(db, github_login="suspended-org")

@@ -188,6 +188,10 @@ def _dispatch_event(
         _apply_once(db, raw_body, "repository.publicized", lambda: _handle_repository_publicized(db, payload))
     elif event == "repository" and payload.get("action") in {"renamed", "transferred"}:
         _apply_once(db, raw_body, "repository", lambda: _handle_repository_moved(db, payload))
+    elif event == "repository" and payload.get("action") == "deleted":
+        # Nothing opts the name into automations or holds open alerts once the repository is gone; close now
+        # rather than when the next backfill notices (~a month).
+        _apply_once(db, raw_body, "repository.deleted", lambda: _handle_repository_deleted(db, payload))
     elif event in _INGESTED_EVENT_TYPES:
         if event == "organization" and payload.get("action") == "renamed":
             _apply_once(db, raw_body, "organization", lambda: _handle_organization_renamed(db, payload))
@@ -434,15 +438,20 @@ def _handle_personal_account_renamed(db: Session, payload: dict) -> None:
     installation_repo.rename_personal_account(db, user.id, new_login, installation_id=installation_id)
 
 
-def _handle_repository_publicized(db: Session, payload: dict) -> bool:
-    installation_id = _resolve_event_installation_id(payload)
-    repository = payload.get("repository") or {}
+def _repository_full_name(repository: dict) -> str | None:
+    """``owner/name`` from a repository object: its full_name, or the owner login and name when that is absent."""
     repo = repository.get("full_name")
     if not repo:
         owner = _as_login((repository.get("owner") or {}).get("login"))
         name = _as_login(repository.get("name"))
         repo = f"{owner}/{name}" if owner and name else None
-    if installation_id is None or not isinstance(repo, str) or repo.count("/") != 1 or not all(repo.split("/")):
+    return repo if isinstance(repo, str) and repo.count("/") == 1 and all(repo.split("/")) else None
+
+
+def _handle_repository_publicized(db: Session, payload: dict) -> bool:
+    installation_id = _resolve_event_installation_id(payload)
+    repo = _repository_full_name(payload.get("repository") or {})
+    if installation_id is None or repo is None:
         return False
     tenant_id = db.execute(
         text("SELECT resolve_installation_tenant_id(:installation_id)"), {"installation_id": installation_id}
@@ -455,6 +464,36 @@ def _handle_repository_publicized(db: Session, payload: dict) -> bool:
         db, tenant_id=tenant_id, actor=sender or "unknown", action="repository.made_public",
         target=repo, payload={"installation_id": installation_id},
     )
+    return True
+
+
+def _handle_repository_deleted(db: Session, payload: dict) -> bool:
+    """A repository was deleted: turn off its automation opt-ins, close its open alerts (inferred, marked
+    ``closed_by_sync``) and expire its alert sync records, so a later repository reusing the name neither inherits
+    the opt-ins nor reads as already synced. Waivers scoped to the name are left alone: whether a waiver should
+    survive a repo name is a policy question (issue #2513 leaves it to the maintainers)."""
+    installation_id = _resolve_event_installation_id(payload)
+    repo = _repository_full_name(payload.get("repository") or {})
+    if installation_id is None or repo is None:
+        logger.warning("repository.deleted webhook has no usable installation/repository")
+        return False
+    tenant_id = db.execute(
+        text("SELECT resolve_installation_tenant_id(:installation_id)"), {"installation_id": installation_id}
+    ).scalar()
+    if tenant_id is None:
+        return False
+    lock_repository_alert_writer(db, tenant_id)
+    db.execute(text(f"SET LOCAL app.tenant_id = {int(tenant_id)}"))
+    disabled = automation_settings_repo.disable_all(db, tenant_id, repo)
+    closed = security_alert_repo.close_for_deleted_repo(db, tenant_id, repo)
+    sender = _as_login((payload.get("sender") or {}).get("login"))
+    audit_repo.write(
+        db, tenant_id=tenant_id, actor=sender or "unknown", action="repository.deleted",
+        target=repo, payload={"installation_id": installation_id, "opt_ins_disabled": disabled, "alerts_closed": closed},
+    )
+    db.commit()
+    if disabled or closed:
+        logger.info("repository %s deleted: %d automation opt-ins disabled, %d open alerts closed", repo, disabled, closed)
     return True
 
 
