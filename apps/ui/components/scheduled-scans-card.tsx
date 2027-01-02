@@ -19,7 +19,7 @@ export function statusText(s: ScheduledScanStatus): string {
     case "off":
       return "Not scheduled."
     case "no_installation":
-      return "Scheduled, but nothing can run: this org has no GitHub App installation, and scheduled scans never use a pasted token."
+      return "Scheduled scans require an active GitHub App installation. Check whether the app is missing or suspended on GitHub. Pasted tokens cannot run scheduled scans."
     case "running":
       return "A scheduled scan is running now."
     case "retrying":

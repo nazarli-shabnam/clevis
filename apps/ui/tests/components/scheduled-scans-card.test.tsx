@@ -176,13 +176,15 @@ describe("scheduled scan status", () => {
     expect(await screen.findByTestId("scan-status")).toHaveTextContent(/failed \(GitHub said no\)\. It will be retried after/)
   })
 
-  it("says why nothing runs when the org has no installation", async () => {
+  it("explains that a missing or suspended installation pauses scans", async () => {
     getMock.mockResolvedValue(settings)
     statusMock.mockResolvedValue({
       state: "no_installation", cadence: "daily", last_scan_at: null, last_failure_at: null, last_failure_reason: null, next_due_at: null,
     })
     wrap(<ScheduledScansCard orgLogin="acme" />)
-    expect(await screen.findByTestId("scan-status")).toHaveTextContent(/no GitHub App installation/)
+    const status = await screen.findByTestId("scan-status")
+    expect(status).toHaveTextContent(/active GitHub App installation/)
+    expect(status).toHaveTextContent(/suspended/)
   })
 
   it("covers the idle, running and due states and a failed attempt that is not being retried", async () => {

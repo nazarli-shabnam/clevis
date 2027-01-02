@@ -209,6 +209,18 @@ def test_status_says_when_there_is_no_installation_to_scan_with(db, world):
         assert _status(db, world)["state"] == "no_installation"
 
 
+def test_status_has_no_due_time_while_the_installation_is_suspended(db, world):
+    _install(db, world["acme"])
+    with patch("src.services.scan_schedule.get_config", return_value="daily"):
+        installation_repo.set_suspended(db, 4242, NOW, actor="github")
+        paused = _status(db, world)
+        assert paused["state"] == "no_installation" and paused["next_due_at"] is None
+
+        installation_repo.set_suspended(db, 4242, None, actor="github")
+        resumed = _status(db, world)
+        assert resumed["state"] == "scheduled" and resumed["next_due_at"] is not None
+
+
 def test_status_reports_the_next_due_time_from_the_last_scan(db, world):
     _install(db, world["acme"])
     _scan(db, world["acme"], [_check("a", "pass")], 100, age_days=0.5)
