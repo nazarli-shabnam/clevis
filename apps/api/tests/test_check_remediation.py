@@ -111,18 +111,22 @@ def test_admin_applies_default_branch_protection_when_the_branch_has_none(client
     _admin_org(db, user)
     with patch("src.routers.remediation.GitHubClient") as mock_client:
         mock_client.return_value.request.side_effect = [
-            {"default_branch": "trunk"},  # GET /repos/acme/api
-            _not_found(),                  # GET protection -> branch is unprotected
+            {"default_branch": "trunk"},  # needs_change: GET /repos/acme/api
+            _not_found(),                  # needs_change: GET protection -> branch is unprotected
+            {"default_branch": "trunk"},  # remediate: GET /repos/acme/api
+            _not_found(),                  # remediate: GET protection -> branch is unprotected
             {},                            # PUT protection
         ]
         resp = client.post(_url(BP), json={"token": "ghp_admin"})
 
     assert resp.status_code == 200
+    assert resp.json()["remediated"] is True
     calls = mock_client.return_value.request.call_args_list
     assert calls[0][0][:2] == ("GET", "/repos/acme/api")
     assert calls[1][0][:2] == ("GET", "/repos/acme/api/branches/trunk/protection")
-    assert calls[2][0][:2] == ("PUT", "/repos/acme/api/branches/trunk/protection")
-    assert calls[2].kwargs["json"]["allow_force_pushes"] is False
+    put = calls[-1]
+    assert put[0][:2] == ("PUT", "/repos/acme/api/branches/trunk/protection")
+    assert put.kwargs["json"]["allow_force_pushes"] is False
 
 
 def test_branch_with_a_slash_is_encoded_as_one_path_segment(client, db, user):
@@ -131,13 +135,16 @@ def test_branch_with_a_slash_is_encoded_as_one_path_segment(client, db, user):
         mock_client.return_value.request.side_effect = [
             {"default_branch": "release/1.x"},
             _not_found(),
+            {"default_branch": "release/1.x"},
+            _not_found(),
             {},
         ]
         resp = client.post(_url(BP), json={"token": "ghp_admin"})
 
     assert resp.status_code == 200
-    calls = mock_client.return_value.request.call_args_list
-    assert calls[2][0][1] == "/repos/acme/api/branches/release%2F1.x/protection"
+    # Both the read-only decision and the write use the one-segment path.
+    protection_paths = [c[0][1] for c in mock_client.return_value.request.call_args_list if "protection" in c[0][1]]
+    assert protection_paths == ["/repos/acme/api/branches/release%2F1.x/protection"] * 3
 
 
 def test_existing_branch_protection_is_preserved_and_only_force_pushes_flipped(client, db, user):
@@ -154,12 +161,15 @@ def test_existing_branch_protection_is_preserved_and_only_force_pushes_flipped(c
         mock_client.return_value.request.side_effect = [
             {"default_branch": "main"},
             existing,
+            {"default_branch": "main"},
+            existing,
             {},
         ]
         resp = client.post(_url("repository_default_branch_no_force_push"), json={"token": "ghp_admin"})
 
     assert resp.status_code == 200
-    put_body = mock_client.return_value.request.call_args_list[2].kwargs["json"]
+    assert resp.json()["remediated"] is True
+    put_body = mock_client.return_value.request.call_args_list[-1].kwargs["json"]
     assert put_body["allow_force_pushes"] is False
     assert put_body["required_status_checks"] == {"strict": True, "contexts": ["ci/build"]}
     assert put_body["required_pull_request_reviews"]["required_approving_review_count"] == 2
@@ -184,6 +194,63 @@ def test_branch_protection_with_push_restrictions_is_rejected_with_409(client, d
     assert "restrict" in resp.json()["detail"].lower()
     # The write was refused before any PUT went out.
     assert [c[0][0] for c in mock_client.return_value.request.call_args_list] == ["GET", "GET"]
+
+
+def test_a_compliant_protected_branch_gets_no_write_and_says_so(client, db, user):
+    _admin_org(db, user)
+    # Protected, restricted, force pushes already off: the bulk preview says "unchanged", and turning off a
+    # restriction the fix cannot rebuild must not be demanded of a branch that has nothing to change (#2356).
+    existing = {
+        "allow_force_pushes": {"enabled": False},
+        "restrictions": {"users": [{"login": "octocat"}], "teams": [], "apps": []},
+    }
+    with patch("src.routers.remediation.GitHubClient") as mock_client:
+        mock_client.return_value.request.side_effect = [{"default_branch": "main"}, existing]
+        resp = client.post(_url(BP), json={"token": "ghp_admin"})
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["remediated"] is False and "already protected" in body["detail"]
+    assert [c[0][0] for c in mock_client.return_value.request.call_args_list] == ["GET", "GET"]
+
+
+def test_force_pushes_already_blocked_is_not_a_conflict_even_with_restrictions(client, db, user):
+    _admin_org(db, user)
+    existing = {
+        "allow_force_pushes": {"enabled": False},
+        "restrictions": {"users": [{"login": "octocat"}], "teams": [], "apps": []},
+    }
+    with patch("src.routers.remediation.GitHubClient") as mock_client:
+        mock_client.return_value.request.side_effect = [{"default_branch": "main"}, existing]
+        resp = client.post(_url("repository_default_branch_no_force_push"), json={"token": "ghp_admin"})
+
+    assert resp.status_code == 200
+    assert resp.json()["remediated"] is False and "already blocked" in resp.json()["detail"]
+    assert [c[0][0] for c in mock_client.return_value.request.call_args_list] == ["GET", "GET"]
+
+
+def test_secret_scanning_already_enabled_gets_no_patch(client, db, user):
+    _admin_org(db, user)
+    with patch("src.routers.remediation.GitHubClient") as mock_client:
+        mock_client.return_value.request.return_value = {
+            "security_and_analysis": {"secret_scanning": {"status": "enabled"}}
+        }
+        resp = client.post(_url(SS), json={"token": "ghp_admin"})
+
+    assert resp.status_code == 200
+    assert resp.json()["remediated"] is False and "already enabled" in resp.json()["detail"]
+    assert [c[0][0] for c in mock_client.return_value.request.call_args_list] == ["GET"]
+
+
+def test_an_archived_repo_is_refused_with_409(client, db, user):
+    _admin_org(db, user)
+    with patch("src.routers.remediation.GitHubClient") as mock_client:
+        mock_client.return_value.request.return_value = {"archived": True}
+        resp = client.post(_url(BP), json={"token": "ghp_admin"})
+
+    assert resp.status_code == 409
+    assert "archived" in resp.json()["detail"].lower()
+    assert [c[0][0] for c in mock_client.return_value.request.call_args_list] == ["GET"]
 
 
 def test_github_403_maps_to_400_with_permission_hint_and_still_audits(client, db, user):

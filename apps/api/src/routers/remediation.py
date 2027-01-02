@@ -16,7 +16,7 @@ from src.core.auth import UserOut, require_auth
 from src.core.db import get_db
 from src.core.rbac import audit_write_tenant
 from src.repositories import audit_repo
-from src.services import check_remediation
+from src.services import check_remediation, check_remediation_bulk
 from src.services.github_client import GitHubClient
 from src.services.token_resolution import (
     InsufficientOrgRole,
@@ -36,6 +36,8 @@ class RemediateResponse(BaseModel):
     check_id: str
     repo: str
     remediated: bool = True
+    # Why nothing was written, when the repository already complies with the check.
+    detail: str = ""
 
 
 @router.post(
@@ -78,8 +80,15 @@ def remediate_check(
         tenant_id=tenant_id,
     )
 
+    client = GitHubClient(token)
     try:
-        check_remediation.remediate(GitHubClient(token), check_id, owner, repo)
+        # The same decision the bulk preview makes: a scan can be older than a change made on GitHub, so a
+        # repo that already complies must not get its branch protection rewritten (or a 409 about rules the
+        # fix would not touch).
+        needed, detail = check_remediation_bulk.needs_change(client, check_id, owner, repo)
+        if not needed:
+            return RemediateResponse(check_id=check_id, repo=repo, remediated=False, detail=detail)
+        check_remediation.remediate(client, check_id, owner, repo)
     except check_remediation.RemediationNotSupported:
         raise HTTPException(status_code=404, detail=f"No automated fix for check {check_id!r}")
     except check_remediation.RemediationConflict as exc:
