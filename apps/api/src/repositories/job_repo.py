@@ -32,6 +32,8 @@ def enqueue(
         status=status,
         tenant_id=tenant_id,
         created_at=func.clock_timestamp(),
+        # An API job can lose its process before a pool thread ever starts it.
+        heartbeat_at=func.clock_timestamp() if status == "running" else None,
     )
     db.add(job)
     db.flush()

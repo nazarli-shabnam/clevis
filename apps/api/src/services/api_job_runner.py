@@ -6,8 +6,8 @@ validates and authorizes as before, writes its audit row, then calls `submit()`:
 bounded pool in this process with its own DB session, and the client polls `GET /jobs/{id}`.
 
 API-run jobs are inserted as ``running``, never ``queued``: the worker claims every ``queued`` row and would
-fail one with no handler. A running job touches ``heartbeat_at`` every HEARTBEAT_INTERVAL; if the API
-restarts mid-job the row stays ``running`` with a stale heartbeat, and `reap_orphans` marks
+fail one with no handler. Jobs touch ``heartbeat_at`` every HEARTBEAT_INTERVAL, even while waiting for a
+pool thread. If the API restarts, the row stays ``running`` with a stale heartbeat, and `reap_orphans` marks
 it failed. A reaped job that has not started never runs, and a late outcome never overwrites the reaped
 `failed` row; but the runner cannot cancel a handler already running, so work in flight when a job is reaped can
 still apply its changes, and "run it again" may then apply them twice.
@@ -74,6 +74,7 @@ class _Pool:
     def __init__(self, name: str, workers: int):
         self.executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix=f"api-job-{name}")
         self._lock = threading.Lock()
+        self._waiting: set[int] = set()
         self._total = 0
         self._per_key: defaultdict[str, int] = defaultdict(int)
 
@@ -89,6 +90,25 @@ class _Pool:
                 )
             self._total += 1
             self._per_key[key] += 1
+
+    def submit(self, job_id: int, run: Callable[[], None]) -> None:
+        def start() -> None:
+            with self._lock:
+                self._waiting.remove(job_id)
+            run()  # The running job takes over its own heartbeat.
+
+        with self._lock:
+            self._waiting.add(job_id)
+        try:
+            self.executor.submit(start)
+        except BaseException:
+            with self._lock:
+                self._waiting.discard(job_id)
+            raise
+
+    def waiting_ids(self) -> set[int]:
+        with self._lock:
+            return self._waiting.copy()
 
     def release(self, key: str) -> None:
         with self._lock:
@@ -152,7 +172,7 @@ def submit(
         # The payload keeps only the actor (id for the access check, email for display): GET /jobs/{id}
         # scopes a non-admin read to it, and no token.
         job_id = job_repo.enqueue(db, job_type, {"actor": actor, "actor_user_id": user_id}, tenant_id, status="running")
-        pool.executor.submit(_run, job_id, tenant_id, user_id, work, finish)
+        pool.submit(job_id, lambda: _run(job_id, tenant_id, user_id, work, finish))
     except BaseException:
         finish()
         raise
@@ -192,10 +212,6 @@ def report_check_progress(done: int, total: int, label: str) -> None:
     report_progress(done, total, unit="checks", label=label)
 
 
-def _still_running(db: Session, job_id: int) -> bool:
-    return db.query(Job.id).filter(Job.id == job_id, Job.status == "running").first() is not None
-
-
 def _finish(db: Session, job_id: int, status: str, result: str) -> None:
     """Record the outcome only while the row is still ``running``: a job the reaper already failed (and told
     the user to run again) must not flip to done afterwards."""
@@ -205,11 +221,34 @@ def _finish(db: Session, job_id: int, status: str, result: str) -> None:
     db.commit()
 
 
-def _beat(db: Session, job_id: int) -> None:
-    db.query(Job).filter(Job.id == job_id, Job.status == "running").update(
+def _beat(db: Session, job_id: int) -> bool:
+    updated = db.query(Job).filter(Job.id == job_id, Job.status == "running").update(
         {"heartbeat_at": func.now()}, synchronize_session=False
     )
     db.commit()
+    return updated == 1
+
+
+def _beat_waiting() -> None:
+    # Snapshot only this process's queues. No pool lock is held during database I/O.
+    waiting = _scan_pool.waiting_ids() | _bulk_pool.waiting_ids()
+    if not waiting:
+        return
+    with _open_session() as db:
+        db.query(Job).filter(Job.id.in_(waiting), Job.status == "running").update(
+            {"heartbeat_at": func.clock_timestamp()}, synchronize_session=False
+        )
+        db.commit()
+
+
+async def waiting_heartbeat_loop() -> None:
+    """One batch per interval, independent of the two potentially saturated executors."""
+    while True:
+        await asyncio.sleep(HEARTBEAT_INTERVAL.total_seconds())
+        try:
+            await asyncio.to_thread(_beat_waiting)
+        except Exception:
+            log.warning("waiting API job heartbeat failed", exc_info=True)
 
 
 def _heartbeat_loop(job_id: int, stop: threading.Event) -> None:
@@ -229,11 +268,10 @@ def _run(
     try:
         with _open_session() as db:
             try:
-                # Waited in the pool long enough to be reaped: the user was told to run it again, so don't.
-                if not _still_running(db, job_id):
+                # Check and take over the heartbeat in one write so a reaper cannot win between them.
+                if not _beat(db, job_id):
                     log.warning("api job %s was reaped before it started; not running it", job_id)
                     return
-                _beat(db, job_id)
                 threading.Thread(target=_heartbeat_loop, args=(job_id, stop), daemon=True).start()
                 if tenant_id is not None:
                     set_session_tenant(db, tenant_id)
@@ -272,8 +310,8 @@ def reap_orphans(db: Session, older_than: timedelta = ORPHAN_AFTER) -> int:
         .filter(
             Job.status == "running",
             Job.job_type.in_(API_JOB_TYPES),
-            # A job with no heartbeat yet may just be waiting for an executor thread, so it keeps the
-            # long grace period; only one that was beating and stopped is reaped on the short cutoff.
+            # New jobs beat from insertion. A NULL heartbeat can still belong to a live queue
+            # on an older replica during a rolling deploy, so keep its original grace period.
             or_(
                 Job.heartbeat_at < cutoff,
                 and_(Job.heartbeat_at.is_(None), Job.updated_at < datetime.now(timezone.utc) - ORPHAN_AFTER),

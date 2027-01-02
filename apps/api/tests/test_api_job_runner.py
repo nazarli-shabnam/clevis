@@ -261,8 +261,8 @@ def test_a_long_running_job_with_a_recent_heartbeat_is_not_reaped(db):
     assert db.get(Job, dead).status == "failed"
 
 
-def test_a_shorter_cutoff_spares_a_job_still_waiting_for_a_thread(db):
-    # No first heartbeat yet: it was accepted but is queued behind busy executor threads.
+def test_a_shorter_cutoff_spares_a_legacy_job_still_waiting_for_a_thread(db):
+    # Older replicas do not beat until the job gets a thread.
     waiting = _running_job(db, age=timedelta(minutes=30))
     assert api_job_runner.reap_orphans(db, timedelta(minutes=5)) == 0
     assert db.get(Job, waiting).status == "running"
@@ -413,6 +413,87 @@ def _submit(db, job_type=api_job_runner.JOB_TYPE_REMEDIATE, *, tenant_id=None, u
 
 def _api_jobs(db):
     return db.query(Job).filter(Job.job_type.in_(api_job_runner.API_JOB_TYPES)).count()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("job_type", [api_job_runner.JOB_TYPE_ANALYTICS, api_job_runner.JOB_TYPE_REMEDIATE])
+async def test_restart_fails_a_job_lost_before_its_first_pool_thread(db, held_jobs, job_type):
+    lost = _submit(db, job_type)
+    start = datetime.now(timezone.utc)
+
+    async def advance(seconds):
+        db.expire_all()
+        assert db.get(Job, lost).status == "running"
+        clock.now.return_value = start + timedelta(seconds=seconds)
+
+    # The old process never got a thread. Only the replacement's two startup passes run.
+    with (
+        patch.object(api_job_runner, "datetime") as clock,
+        patch("asyncio.to_thread", side_effect=lambda fn: fn()),
+        patch("asyncio.sleep", side_effect=advance),
+    ):
+        clock.now.return_value = start
+        await api_job_runner.run_startup_reaps()
+
+    db.expire_all()
+    assert db.get(Job, lost).status == "failed"
+
+
+def test_waiting_heartbeat_protects_both_local_pools_but_not_another_process(db, held_jobs):
+    scan = _submit(db, api_job_runner.JOB_TYPE_ANALYTICS)
+    bulk = _submit(db)
+    failed = _submit(db)
+    lost = _running_job(db, heartbeat_age=timedelta(minutes=10))
+    old = datetime.now(timezone.utc) - timedelta(minutes=10)
+    db.query(Job).filter(Job.id.in_([scan, bulk, failed])).update({"heartbeat_at": old})
+    db.query(Job).filter(Job.id == failed).update({"status": "failed"})
+    db.commit()
+
+    api_job_runner._beat_waiting()
+    assert api_job_runner.reap_orphans_at_startup() == 1
+    db.expire_all()
+    assert db.get(Job, lost).status == "failed"
+    assert db.get(Job, failed).heartbeat_at == old
+    for job_id in (scan, bulk):
+        assert db.get(Job, job_id).status == "running"
+        assert db.get(Job, job_id).heartbeat_at > old
+
+    held_jobs["scan"].run_all()
+    held_jobs["bulk"].run_all()
+    assert db.get(Job, scan).status == db.get(Job, bulk).status == "done"
+    with patch.object(api_job_runner, "_open_session") as session:
+        api_job_runner._beat_waiting()
+        session.assert_not_called()
+
+
+def test_job_that_cannot_open_its_session_stops_beating_when_it_leaves_the_queue(db, held_jobs):
+    job_id = _submit(db)
+    pool = api_job_runner._bulk_pool
+    with patch.object(api_job_runner, "_open_session", side_effect=RuntimeError("db down")):
+        held_jobs["bulk"].run_all()
+    assert job_id not in pool.waiting_ids()
+    assert pool._total == 0
+
+
+def test_executor_rejection_leaves_no_waiting_heartbeat_or_reservation(db, held_jobs):
+    with patch.object(held_jobs["bulk"], "submit", side_effect=RuntimeError("pool closed")):
+        with pytest.raises(RuntimeError, match="pool closed"):
+            _submit(db)
+    assert not api_job_runner._bulk_pool.waiting_ids()
+    assert api_job_runner._bulk_pool._total == 0
+
+
+@pytest.mark.asyncio
+async def test_waiting_heartbeat_retries_a_failed_tick_and_stops_on_shutdown():
+    with (
+        patch("asyncio.sleep", side_effect=[None, None, asyncio.CancelledError()]) as sleep,
+        patch("asyncio.to_thread", side_effect=[RuntimeError("db down"), None]) as beat,
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await api_job_runner.waiting_heartbeat_loop()
+    assert beat.await_count == 2
+    beat.assert_awaited_with(api_job_runner._beat_waiting)
+    sleep.assert_awaited_with(api_job_runner.HEARTBEAT_INTERVAL.total_seconds())
 
 
 def test_one_tenant_cannot_queue_more_than_its_share_and_gets_429_without_a_job_row(db, acme, held_jobs, monkeypatch):

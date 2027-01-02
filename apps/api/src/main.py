@@ -96,6 +96,7 @@ async def lifespan(_: FastAPI):
     tasks = [
         # Fails API jobs a previous process left running (best effort; a slow DB cannot delay startup).
         asyncio.create_task(api_job_runner.run_startup_reaps()),
+        asyncio.create_task(api_job_runner.waiting_heartbeat_loop()),
         # One-time, best-effort notice when the DB role bypasses RLS (the default deployment); see
         # core/rls_posture.py. Not awaited: an unreachable DB must not delay startup.
         asyncio.create_task(asyncio.to_thread(warn_if_rls_bypassed, engine)),
