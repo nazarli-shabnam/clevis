@@ -12,6 +12,7 @@ const ROUTE_LABELS: Record<string, string> = {
   "/releases":      "releases",
   "/audit":         "audit log",
   "/notifications": "notifications",
+  "/caches":        "actions cache",
   "/settings":      "settings",
   "/my":            "my work",
 }

@@ -20,6 +20,13 @@ describe("Breadcrumb", () => {
     expect(screen.getByText("cache").className).not.toContain("text-subtle-foreground");
   });
 
+  it("uses the sidebar label for the Actions Cache page (#2696)", () => {
+    mockPathname = "/caches";
+    render(<Breadcrumb />);
+    expect(screen.getByText("actions cache").className).toContain("text-foreground");
+    expect(screen.queryByText("caches")).not.toBeInTheDocument();
+  });
+
   it("truncates a long segment and keeps the full value accessible (#2400)", () => {
     const login = "abcdefghijklmnopqrstuvwxyzabcdefghijklm";
     mockPathname = `/settings/org/${login}/activity`;
