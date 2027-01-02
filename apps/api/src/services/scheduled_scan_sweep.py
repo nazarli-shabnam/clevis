@@ -17,7 +17,7 @@ Safety rails, because this spends GitHub API quota nobody is watching:
   failure and is not stored;
 - a failure of any kind after that is recorded (``scan.scheduled_failed``) and retried only after
   FAILURE_RETRY, so a broken org doesn't burn a slot on every tick;
-- orgs without an App installation are not candidates at all, so they can't crowd out the others.
+- orgs without an active App installation are not candidates at all, so they can't crowd out the others.
 """
 
 import logging
@@ -80,10 +80,13 @@ def _due_since(db: Session, org_login: str, tenant_id: int, cadence: str, now: d
 
 
 def _has_installation(db: Session, org_id: int) -> bool:
-    """Whether the org has a GitHub App installation: the only way a scheduled scan gets a token."""
+    """Whether the org has an active GitHub App installation: the only way a scheduled scan gets a token."""
     return (
         db.execute(
-            text("SELECT 1 FROM github_installations WHERE org_id = :o AND installation_id IS NOT NULL LIMIT 1"),
+            text(
+                "SELECT 1 FROM github_installations WHERE org_id = :o "
+                "AND installation_id IS NOT NULL AND suspended_at IS NULL LIMIT 1"
+            ),
             {"o": org_id},
         ).first()
         is not None

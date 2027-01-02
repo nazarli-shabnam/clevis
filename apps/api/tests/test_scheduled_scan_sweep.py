@@ -137,6 +137,29 @@ def test_org_override_on_runs_even_when_the_instance_is_off(db):
     assert [c.kwargs["owner"] for c in get_overview.call_args_list] == ["ss-opt-in"]
 
 
+def test_suspended_installation_leaves_the_scan_slot_free_until_resumed(db):
+    paused = _org(db, "ss-paused")
+    installation_id = installation_repo.get_for_org(db, paused.id, paused.github_login).installation_id
+    installation_repo.set_suspended(db, installation_id, NOW, actor="github")
+    active = _org(db, "ss-active")
+
+    with (
+        patch.object(scheduled_scan_sweep, "MAX_SCANS_PER_TICK", 1),
+        patch("src.services.scan_service.notifications.notify_score_drop") as notify,
+    ):
+        overview, resolve = _run(db)
+        assert _actions(db, paused) == ["installation.suspended"]
+        resolve.assert_called_once()
+        assert resolve.call_args.kwargs["org_id"] == active.id
+        assert overview.call_args.kwargs["owner"] == active.github_login
+        notify.assert_not_called()
+
+        installation_repo.set_suspended(db, installation_id, None, actor="github")
+        overview, _ = _run(db)
+        assert overview.call_args.kwargs["owner"] == paused.github_login
+        assert "scan.scheduled" in _actions(db, paused)
+
+
 def test_an_installed_org_whose_token_cannot_be_minted_is_recorded_and_not_retried_every_tick(db):
     org = _org(db, "ss-notoken")
     with (
