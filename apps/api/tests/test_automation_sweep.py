@@ -1,7 +1,7 @@
 """Scheduled stale-PR nudges and Dependabot auto-triage (#833): the sweep's rails and the org controls."""
 
 import json
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from contextlib import ExitStack
 from unittest.mock import patch
 
@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 from src.core.auth import UserOut, require_auth
 from src.core.db import User, get_db, set_session_tenant
-from src.repositories import automation_settings_repo, org_membership_repo, org_repo
+from src.repositories import automation_settings_repo, installation_repo, org_membership_repo, org_repo
 from src.routers.automation_schedules import router as schedules_router
 from src.services import automation_sweep, dependabot_triage, pr_nudge, token_resolution
 from src.services.automation_sweep import run_automation_sweep
@@ -37,7 +37,7 @@ def org(db):
 
 
 def _sweep(*, instance="off", mode="comment", token="itok", installed=True, **extra_patches):
-    """Run the sweep with config, installation and token stubbed; returns the patched collaborators."""
+    """Stub config and token. Pass installed=None to exercise the real installation lookup."""
     config = {"pr_nudge_cadence": instance, "dependabot_triage_cadence": instance, "pr_nudge_mode": mode}
     stack = ExitStack()
     mocks = {
@@ -47,7 +47,8 @@ def _sweep(*, instance="off", mode="comment", token="itok", installed=True, **ex
         "notify": stack.enter_context(patch("src.services.automation_sweep.notifications.notify_stale_prs")),
     }
     stack.enter_context(patch("src.services.automation_sweep.get_config", side_effect=lambda k, d="": config.get(k, d)))
-    stack.enter_context(patch("src.services.automation_sweep._has_installation", return_value=installed))
+    if installed is not None:
+        stack.enter_context(patch("src.services.automation_sweep._has_installation", return_value=installed))
     if token is None:
         stack.enter_context(patch("src.services.automation_sweep.resolve_org_token", side_effect=NoGitHubTokenAvailable("none")))
     else:
@@ -125,6 +126,29 @@ def test_an_org_without_an_app_installation_or_token_is_skipped(db, org):
         run_automation_sweep(db)
     m["nudge"].assert_not_called()
     m["triage"].assert_not_called()
+
+
+def test_suspended_installation_skips_automations_without_alerting_until_resumed(db, org):
+    set_session_tenant(db, org.tenant_id)
+    installation_repo.create(
+        db, account_login=org.github_login, account_type="Organization", auth_mode="app",
+        installation_id=456, org_id=org.id,
+    )
+    installation_repo.set_suspended(db, 456, datetime.now(timezone.utc), actor="github")
+    stack, m = _sweep(installed=None)
+    with stack, patch("src.services.automation_sweep.notifications.notify_scheduled_automation_failed") as alert:
+        m["token"].side_effect = NoGitHubTokenAvailable("suspended")
+        run_automation_sweep(db)
+        assert _actions(db, org) == [("installation.suspended", "github")]
+        alert.assert_not_called()
+        m["token"].assert_not_called()
+        m["notify"].assert_not_called()
+
+        installation_repo.set_suspended(db, 456, None, actor="github")
+        m["token"].side_effect = None
+        run_automation_sweep(db)
+        m["nudge"].assert_called_once()
+        m["triage"].assert_called_once()
 
 
 def test_a_repo_that_is_not_enabled_is_never_touched(db, org):

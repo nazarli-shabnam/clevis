@@ -269,7 +269,10 @@ def _due_since(db: Session, auto: Automation, tenant_id: int, cadence: str, now:
 def _has_installation(db: Session, org_id: int) -> bool:
     return (
         db.execute(
-            text("SELECT 1 FROM github_installations WHERE org_id = :o AND installation_id IS NOT NULL LIMIT 1"),
+            text(
+                "SELECT 1 FROM github_installations WHERE org_id = :o "
+                "AND installation_id IS NOT NULL AND suspended_at IS NULL LIMIT 1"
+            ),
             {"o": org_id},
         ).first()
         is not None
