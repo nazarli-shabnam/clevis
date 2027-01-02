@@ -1222,7 +1222,7 @@ export const api = {
     manifest: (body: { ui_origin: string; organization?: string; read_only?: boolean; name?: string; replace?: boolean }) =>
       post<GithubAppManifest>("/github-app/manifest", body),
     convert: (body: { code: string; state: string }) =>
-      post<{ slug: string; name: string | null; owner_login: string | null; pending: string }>(
+      post<{ slug: string; name: string | null; owner_login: string | null; owner_type: string | null; pending: string }>(
         "/github-app/manifest/preview",
         body,
       ),

@@ -77,6 +77,9 @@ class ConvertResponse(BaseModel):
     slug: str
     name: str | None = None
     owner_login: str | None = None
+    # GitHub's "User" or "Organization": a private App can be installed only by its owner, so the success screen
+    # must not tell someone who left the org field empty to install it on an organization (#2288).
+    owner_type: str | None = None
     pending: str
 
 
@@ -244,6 +247,7 @@ def convert_manifest(
         slug=str(data["slug"]),
         name=data.get("name"),
         owner_login=owner.get("login") if isinstance(owner, dict) else None,
+        owner_type=owner.get("type") if isinstance(owner, dict) else None,
         pending=pending,
     )
 

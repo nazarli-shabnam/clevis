@@ -24,6 +24,7 @@ UI = "http://localhost:3000"
 PEM = "-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----"
 GITHUB_ANSWER = {
     "id": 4242, "slug": "clevis-acme", "client_id": "Iv1.abc", "client_secret": "cs", "webhook_secret": "ws", "pem": PEM,
+    "owner": {"login": "acme", "type": "Organization"},
 }
 
 
@@ -272,6 +273,9 @@ def test_nothing_is_stored_until_the_admin_confirms_and_a_confirmation_cannot_be
     state = _manifest(client).json()["state"]
     preview = _preview(client, state).json()
     assert preview["slug"] == "clevis-acme" and PEM not in preview["pending"]
+    # The success screen tells a personally owned App's admin to install it personally (#2288), so the preview
+    # must say who owns the App.
+    assert (preview["owner_login"], preview["owner_type"]) == ("acme", "Organization")
     assert db.get(GitHubAppCredentials, 1) is None
 
     assert client.post("/github-app/manifest/confirm", json={"pending": "v2:forged"}).status_code == 422

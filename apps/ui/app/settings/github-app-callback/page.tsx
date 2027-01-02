@@ -7,12 +7,43 @@ import { CircleNotch, CheckCircle, Warning } from "@phosphor-icons/react"
 import { PageHeader } from "@/components/page-header"
 import { Button } from "@/components/ui/button"
 import { api } from "@/lib/api/client"
+import { githubWebUrl } from "@/lib/github-web"
 
 // GitHub redirects here (the manifest's redirect_url) after the admin clicks Create. The one-time `code` is
 // exchanged by the API, which says which App it got; nothing is stored until the admin confirms it, because a
 // link to this page can be made by someone else. Nothing readable and secret reaches the browser.
 type Status = "working" | "confirm" | "success" | "error"
-type PendingApp = { slug: string; name: string | null; owner_login: string | null; pending: string }
+// owner_type is optional: a setup page left open across a deploy may still hold a record written before the API
+// sent it.
+type PendingApp = { slug: string; name: string | null; owner_login: string | null; owner_type?: string | null; pending: string }
+
+/** The App is private (#2288): GitHub installs it only on the account that owns it, so the next step must match
+ * the owner GitHub reports instead of promising an organization install. */
+function NextStep({ app }: { app: PendingApp | null }) {
+  if (app?.owner_type === "Organization") {
+    return <>Next, install it on <strong>{app.owner_login ?? "the organization"}</strong> from Settings.</>
+  }
+  return (
+    <>
+      Next, install it on {app?.owner_type === "User" ? "your personal account" : "the account that owns it"} from
+      Settings. It is private, and GitHub installs a private App only on its owner, so an organization cannot install
+      it until you{" "}
+      {app?.slug ? (
+        <a
+          href={githubWebUrl(`settings/apps/${encodeURIComponent(app.slug)}/advanced`)}
+          target="_blank"
+          rel="noreferrer"
+          className="text-primary hover:underline"
+        >
+          make it public on its Advanced page
+        </a>
+      ) : (
+        "make it public on its Advanced page"
+      )}
+      .
+    </>
+  )
+}
 
 // The code is single-use and nothing is stored server-side yet, so a reload must not lose what it returned.
 // `pending` is encrypted by the API.
@@ -137,7 +168,9 @@ function GithubAppCallbackContent() {
               <p className="text-sm text-primary flex items-center gap-1.5">
                 <CheckCircle className="size-3.5" /> Created <strong>{app?.slug}</strong>. Clevis is using it now, with no restart.
               </p>
-              <p className="text-xs text-muted-foreground">Next, install it on your organization or personal account from Settings.</p>
+              <p className="text-xs text-muted-foreground">
+                <NextStep app={app} />
+              </p>
               <Button size="sm" onClick={() => router.replace("/settings")}>
                 Back to Settings
               </Button>
