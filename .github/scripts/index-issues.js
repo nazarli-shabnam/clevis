@@ -3,10 +3,14 @@
 
 const INDEX_TITLE = /^call for contributors:/i;
 const BATCH_SIZE = 50;
+const MAX_GRAPHQL_INT = 2147483647;
 const FENCE_RE = /^ {0,3}(`{3,}|~{3,})/;
-// Literal regex for leading task bullets: supports `,` (with optional leading whitespace), `&`, and `and` joiners.
+// Any unordered list item starting with an issue reference (`- #1`, `* #1`, `+ [ ] ~~#1~~`, etc.).
+const ISSUE_BULLET_START_RE = /^\s*[-*+]\s+(?:\[[ xX]\]\s+)?(?:~~#\d+~~|#\d+)(?!\w)/;
+const LEADING_SEP_REF_RE = /^\s*(?:[,/&|;+]|and\b|or\b)\s*(?:~~#\d+~~|#\d+)(?!\w)/i;
+// Literal regex for leading task bullets: supports `-`/`*`/`+`, `,` / `, and` / `, &` / `&` / `and` / `/` joiners, and `: description`.
 const BULLET_RE =
-  /^(\s*-\s+)(?:\[[ xX]\]\s+)?((?:~~#\d+~~|#\d+)(?:\s*\(claimed\))?(?:(?:\s*,\s*|\s+(?:&|and)\s+)(?:~~#\d+~~|#\d+)(?:\s*\(claimed\))?)*)(.*)$/;
+  /^(\s*[-*+]\s+)(?:\[[ xX]\]\s+)?((?:~~#\d+~~|#\d+)(?:\s*\(claimed\))?(?:(?:\s*,\s*(?:(?:&|and)\s+)?|\s*\/\s*|\s+(?:&|and)\s+)(?:~~#\d+~~|#\d+)(?:\s*\(claimed\))?)*)(.*)$/;
 
 function isIndexIssue(issue) {
   return Boolean(issue && !issue.pull_request && INDEX_TITLE.test(issue.title || ""));
@@ -16,7 +20,11 @@ function nextFence(fence, line) {
   const match = FENCE_RE.exec(line);
   if (!match) return fence;
   const marker = match[1];
-  if (!fence) return { char: marker[0], len: marker.length };
+  if (!fence) {
+    // CommonMark: backtick fence info strings cannot contain backticks (e.g. ```example``` is inline code).
+    if (marker[0] === "`" && line.slice(match[0].length).includes("`")) return fence;
+    return { char: marker[0], len: marker.length };
+  }
   if (marker[0] === fence.char && marker.length >= fence.len && /^ {0,3}[`~]+\s*$/.test(line)) {
     return null;
   }
@@ -27,12 +35,18 @@ function parseBullet(line) {
   const match = BULLET_RE.exec(line);
   if (!match) return null;
   const [, prefix, refsPart, rawRest] = match;
-  // Description text (if any) must start with whitespace so `#123foo` is never treated as a task ref.
-  if (rawRest && !/^\s/.test(rawRest)) return null;
+  // Description text (if any) must start with whitespace or `:`/`—`/`–` followed by whitespace/end so `#123foo` is rejected.
+  if (rawRest && !/^(?:\s|[:—–](?:\s|$))/.test(rawRest)) return null;
+  // If the remainder begins with another separator + `#N` (e.g. `or #3`), treat the bullet as unparsed so it cannot close stale.
+  if (rawRest && LEADING_SEP_REF_RE.test(rawRest)) return null;
   const numbers = [...refsPart.matchAll(/#(\d+)/g)].map((m) => Number(m[1]));
   if (!numbers.length) return null;
   const rest = (rawRest || "").replace(/\s+\(claimed\)\s*$/, "");
   return { prefix, numbers, rest };
+}
+
+function isUnparsedTaskBullet(line) {
+  return ISSUE_BULLET_START_RE.test(line);
 }
 
 function extractNumbers(body) {
@@ -52,7 +66,8 @@ function extractNumbers(body) {
 }
 
 // Rewrites one index body against a Map<number, { closed: boolean, claimed: boolean }>.
-// Unknown issue numbers (missing from `states`, e.g. deleted or PR numbers) stay open and unclaimed.
+// Unknown issue numbers (missing from `states`, e.g. deleted, PR, or out-of-range numbers) stay open and unclaimed.
+// Unparsed bullets that begin with an issue reference also count toward `remaining` so `allClosed` stays false.
 function rewriteBody(body, states) {
   const source = body || "";
   const eol = source.includes("\r\n") ? "\r\n" : "\n";
@@ -60,6 +75,7 @@ function rewriteBody(body, states) {
   let total = 0;
   let remaining = 0;
   let fence = null;
+  const unparsed = [];
 
   const updated = lines.map((line) => {
     const updatedFence = nextFence(fence, line);
@@ -68,7 +84,14 @@ function rewriteBody(body, states) {
       return line;
     }
     const parsed = parseBullet(line);
-    if (!parsed) return line;
+    if (!parsed) {
+      if (isUnparsedTaskBullet(line)) {
+        total += 1;
+        remaining += 1;
+        unparsed.push(line.trim());
+      }
+      return line;
+    }
     const { prefix, numbers, rest } = parsed;
     total += numbers.length;
     const tokens = numbers.map((n) => {
@@ -85,6 +108,7 @@ function rewriteBody(body, states) {
     body: updated.join(eol),
     total,
     remaining,
+    unparsed,
     allClosed: total > 0 && remaining === 0,
   };
 }
@@ -107,8 +131,21 @@ function isOnlyIssueNotFound(error) {
 
 async function fetchStates(github, repo, numbers, core) {
   const states = new Map();
-  for (let i = 0; i < numbers.length; i += BATCH_SIZE) {
-    const chunk = numbers.slice(i, i + BATCH_SIZE);
+  const valid = [];
+  const outOfRange = [];
+  for (const n of numbers) {
+    if (!Number.isSafeInteger(n) || n < 1 || n > MAX_GRAPHQL_INT) {
+      outOfRange.push(`#${n}`);
+    } else {
+      valid.push(n);
+    }
+  }
+  if (outOfRange.length && core?.warning) {
+    core.warning(`Out-of-range contributor index references skipped (kept open): ${outOfRange.join(", ")}`);
+  }
+
+  for (let i = 0; i < valid.length; i += BATCH_SIZE) {
+    const chunk = valid.slice(i, i + BATCH_SIZE);
     const fields = chunk
       .map((n) => `i${n}: issue(number: ${n}) { state assignees(first: 1) { totalCount } }`)
       .join(" ");
@@ -160,6 +197,11 @@ async function run({ github, context, core, dryRun }) {
     try {
       const current = issue.body || "";
       const next = rewriteBody(current, states);
+      if (next.unparsed.length && core?.warning) {
+        core.warning(
+          `#${issue.number}: unparsed task bullet(s) kept index open: ${next.unparsed.join(" | ")}`,
+        );
+      }
       const bodyChanged = next.body !== current;
       if (!bodyChanged && !next.allClosed) continue;
 

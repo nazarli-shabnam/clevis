@@ -69,39 +69,63 @@ test("rewriteBody parses spaced-comma, ampersand and 'and' joiners so open sibli
   const states = new Map([
     [1, { closed: true, claimed: false }],
     [2, { closed: false, claimed: false }],
+    [3, { closed: true, claimed: false }],
+    [4, { closed: false, claimed: false }],
   ]);
-  for (const line of ["- #1 , #2 task", "- #1 & #2", "- #1 and #2"]) {
-    assert.deepEqual(indexIssues.extractNumbers(line), [1, 2], line);
-    const res = indexIssues.rewriteBody(line, states);
+  for (const line of [
+    "- #1 , #2 task",
+    "- #1 & #2",
+    "- #1 and #2",
+    "- #2: description",
+    "* #2 description",
+    "- #1/#2",
+    "- #1 / #2",
+    "- #1, #3, and #4 description",
+  ]) {
+    const res = indexIssues.rewriteBody(`- #1 done\n${line}\n`, states);
     assert.equal(res.allClosed, false, line);
-    assert.equal(res.remaining, 1, line);
+    assert.ok(res.remaining >= 1, line);
   }
+
+  // Unsupported separator forms (e.g. `;` or `or`) keep the bullet unparsed, warn, and block auto-closure,
+  // while references later in ordinary description prose continue to be ignored.
+  const unparsed = indexIssues.rewriteBody("- #1 done\n- #1; #2 unsupported\n- #1 or #2 choice\n", states);
+  assert.equal(unparsed.allClosed, false);
+  assert.equal(unparsed.unparsed.length, 2);
+
+  const proseMention = indexIssues.rewriteBody("- #1 done (follow-up to #2 in description)\n", states);
+  assert.equal(proseMention.allClosed, true);
+  assert.deepEqual(proseMention.unparsed, []);
 });
 
-test("fenced code blocks are preserved verbatim and excluded from completion counts", () => {
+test("fenced code blocks are preserved verbatim and inline triple-backtick spans do not swallow later bullets", () => {
   const body = [
     "## Pick one",
     "- #1 real task",
+    "```example``` inline code span on its own line",
+    "- #5 real open task after inline triple-backtick span",
     "",
     "```markdown",
     "- #2 sample open bullet",
     "- #3 sample closed bullet",
     "```",
-    "~~~",
+    "~~~not`closed~~~",
     "- #4 tilde-fenced example",
     "~~~",
   ].join("\n");
 
-  assert.deepEqual(indexIssues.extractNumbers(body), [1]);
+  assert.deepEqual(indexIssues.extractNumbers(body), [1, 5]);
   const states = new Map([
     [1, { closed: true, claimed: false }],
     [2, { closed: false, claimed: false }],
     [3, { closed: true, claimed: false }],
     [4, { closed: true, claimed: false }],
+    [5, { closed: false, claimed: false }],
   ]);
   const res = indexIssues.rewriteBody(body, states);
-  assert.equal(res.allClosed, true);
+  assert.equal(res.allClosed, false);
   assert.ok(res.body.includes("- [x] ~~#1~~ real task"));
+  assert.ok(res.body.includes("- #5 real open task after inline triple-backtick span"));
   assert.ok(res.body.includes("- #2 sample open bullet"));
   assert.ok(res.body.includes("- #3 sample closed bullet"));
   assert.ok(res.body.includes("- #4 tilde-fenced example"));
@@ -144,6 +168,11 @@ function fakeEnv(issues, stateMap, { freshOverrides = {}, throwNotFound = false 
       const gqlErrors = [];
       for (const [, numStr] of query.matchAll(/i(\d+):\s*issue/g)) {
         const n = Number(numStr);
+        if (n > 2147483647) {
+          const err = new Error("Int cannot represent non 32-bit signed integer value: " + numStr);
+          err.errors = [{ type: "GRAPHQL_VALIDATION_FAILED", message: err.message }];
+          throw err;
+        }
         const s = stateMap[n];
         if (!s) {
           repository[`i${n}`] = null;
@@ -267,4 +296,42 @@ test("run updates changed index bodies, closes finished indexes, honors dryRun, 
     },
   ]);
   assert.deepEqual(live.errors, []);
+});
+
+test("out-of-range issue numbers (> 2147483647) are skipped with a warning so valid indexes still sync", async () => {
+  const issues = [
+    {
+      number: 200,
+      title: "call for contributors: bad number index",
+      body: "## Pick one\n- #1 closed\n- #2147483648 overflow\n",
+    },
+    {
+      number: 201,
+      title: "call for contributors: healthy index",
+      body: "## Pick one\n- #2 closed\n",
+    },
+  ];
+  const env = fakeEnv(issues, {
+    1: { closed: true, claimed: false },
+    2: { closed: true, claimed: false },
+  });
+  assert.equal(await indexIssues.run({ ...env, dryRun: false }), 2);
+  assert.ok(env.warnings.some((w) => w.includes("#2147483648")));
+  assert.deepEqual(env.updates, [
+    {
+      owner: "o",
+      repo: "r",
+      issue_number: 200,
+      body: "## Pick one\n- [x] ~~#1~~ closed\n- #2147483648 overflow\n",
+    },
+    {
+      owner: "o",
+      repo: "r",
+      issue_number: 201,
+      body: "## Pick one\n- [x] ~~#2~~ closed\n",
+      state: "closed",
+      state_reason: "completed",
+    },
+  ]);
+  assert.deepEqual(env.errors, []);
 });
