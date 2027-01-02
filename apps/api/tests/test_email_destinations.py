@@ -1,6 +1,7 @@
 """Email as an alert destination: recipient rules, SMTP gating, delivery, audit."""
 
 import json
+from datetime import datetime, timezone
 from unittest.mock import patch
 
 import pytest
@@ -114,6 +115,18 @@ def test_a_recipient_who_is_no_longer_a_verified_member_is_skipped_at_send_time(
     with SMTP_ON, patch("src.services.email.send_email") as send:
         client.post(f"/orgs/acme-mail/notification-destinations/{dest_id}/test")
     assert [c.args[0] for c in send.call_args_list] == ["mail-admin@e.com"]
+
+
+def test_a_disabled_account_gets_no_mail_and_cannot_be_chosen(db, acme):
+    client = _client(db, acme["admin"])
+    dest_id = _create(client, ["mail-admin@e.com", "mail-member@e.com"]).json()["id"]
+    db.get(User, acme["member"].id).disabled_at = datetime.now(timezone.utc)
+    db.commit()
+    with SMTP_ON, patch("src.services.email.send_email") as send:
+        client.post(f"/orgs/acme-mail/notification-destinations/{dest_id}/test")
+    assert [c.args[0] for c in send.call_args_list] == ["mail-admin@e.com"]
+    resp = _create(client, ["mail-member@e.com"])
+    assert resp.status_code == 422 and "mail-member@e.com" in resp.json()["detail"]
 
 
 def test_a_failed_send_is_reported_and_audited_as_failed(db, acme):

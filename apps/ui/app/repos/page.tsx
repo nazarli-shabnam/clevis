@@ -398,6 +398,7 @@ function ReposView() {
         // Both describe a specific org's repos, so they must not outlive a reload.
         setSelected(new Set())
         setProtection(new Map())
+        scoreMutation.reset()
         setScores(new Map())
         setScoredCounts(null)
         setWorstOnly(false)
@@ -504,16 +505,18 @@ function ReposView() {
   }
   const protectionChecked = protection.size > 0
 
-  // One matrix call scores every repository (up to the matrix's cap). A load for another org that finishes after
-  // a switch must not leave its scores on this one's rows.
   const scoreMutation = useMutation({
     mutationFn: (org: string) => api.security.matrix(org, loadedToken),
-    onSuccess: (data, org) => {
-      if (loadedOrgRef.current !== org) return
-      setScores(scoresFromMatrix(data.repos))
-      setScoredCounts({ scanned: data.repos_scanned, total: data.repos_total })
-    },
   })
+  function loadScores() {
+    // A per-call callback detaches on reset, even when the same owner reloads.
+    scoreMutation.mutate(loadedOrg, {
+      onSuccess: (data) => {
+        setScores(scoresFromMatrix(data.repos))
+        setScoredCounts({ scanned: data.repos_scanned, total: data.repos_total })
+      },
+    })
+  }
 
   // Exports exactly the rows on screen (every active filter and the chosen sort applied).
   function exportRepos() {
@@ -725,7 +728,7 @@ function ReposView() {
                     ? `Checking ${protectionProgress.done}/${protectionProgress.total}…`
                     : "Check protection"}
                 </Button>
-                <Button size="sm" variant="outline" disabled={scoreMutation.isPending} onClick={() => scoreMutation.mutate(loadedOrg)}>
+                <Button size="sm" variant="outline" disabled={scoreMutation.isPending} onClick={loadScores}>
                   {scoreMutation.isPending ? "Scoring…" : scoresLoaded ? "Reload scores" : "Load security scores"}
                 </Button>
                 {scoresLoaded && (

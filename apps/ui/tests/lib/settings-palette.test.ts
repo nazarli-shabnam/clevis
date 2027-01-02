@@ -30,10 +30,11 @@ describe("settingsCommands (#2055)", () => {
 
   it("adds the instance sections for a workspace admin and nothing else", () => {
     const cmds = settingsCommands({ isWorkspaceAdmin: true, org: null })
-    expect(hrefs(cmds).slice(-6)).toEqual([
+    expect(hrefs(cmds).slice(-7)).toEqual([
       "/settings#github-app",
       "/settings#system-status",
       "/settings#diagnostics",
+      "/settings#workspace-organizations",
       "/settings#users",
       "/settings#tokens",
       "/settings#instance",

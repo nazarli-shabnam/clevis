@@ -8,6 +8,16 @@ export interface SignInActivityOut {
   user_agent: string | null
 }
 
+export interface AdminOrganization {
+  login: string
+  admin_count: number
+  member_count: number
+  has_enabled_admin: boolean
+  has_installation: boolean
+  last_scan_at: string | null
+  last_webhook_at: string | null
+}
+
 /** One row of GET /admin/diagnostics (workspace admin): an instance-health fact with a status and a fix hint. */
 export interface DiagnosticCheck {
   id: string

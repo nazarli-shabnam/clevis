@@ -1,4 +1,4 @@
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
 
 import { invalidateInstallations, invalidateScanData, invalidateTokens } from "@/lib/query-invalidation";
@@ -12,23 +12,54 @@ describe("query invalidation helpers", () => {
     expect(spy.mock.calls.map(([f]) => f?.queryKey)).toEqual([["tokens"], ["my-orgs"]]);
   });
 
-  it("invalidateInstallations hits the personal, per-org and permissions families", () => {
+  it("invalidateInstallations refreshes personal, per-org, permissions and workspace views", async () => {
     const qc = new QueryClient();
     const spy = vi.spyOn(qc, "invalidateQueries");
-    invalidateInstallations(qc);
+    await invalidateInstallations(qc);
     expect(spy.mock.calls.map(([f]) => f?.queryKey)).toEqual([
       ["installations"],
       ["installations.org"],
       ["installations.permissions"],
+      ["admin-organizations"],
     ]);
   });
 
-  it("marks stale cache entries in all three installation families", async () => {
+  it.each([true, false])("discards an initial inventory read on disconnect (still open: %s)", async (open) => {
     const qc = new QueryClient();
+    const queryKey = ["admin-organizations"];
+    const before = [{ login: "acme", has_installation: true }];
+    const after = [{ login: "acme", has_installation: false }];
+    const pending = Promise.withResolvers<typeof before>();
+    const queryFn = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValue(after);
+    const observer = new QueryObserver(qc, { queryKey, queryFn, staleTime: Infinity });
+    const unsubscribe = observer.subscribe(() => {});
+    try {
+      expect(queryFn).toHaveBeenCalledTimes(1);
+      if (!open) observer.setOptions({ queryKey, queryFn, enabled: false });
+      await invalidateInstallations(qc);
+      pending.resolve(before);
+      await vi.waitFor(() => expect(qc.isFetching({ queryKey })).toBe(0));
+      if (!open) {
+        expect(queryFn).toHaveBeenCalledTimes(1);
+        expect(qc.getQueryData(queryKey)).toBeUndefined();
+        observer.setOptions({ queryKey, queryFn, enabled: true, staleTime: Infinity });
+      }
+      await vi.waitFor(() => expect(qc.getQueryData(queryKey)).toEqual(after));
+      expect(queryFn).toHaveBeenCalledTimes(2);
+    } finally {
+      unsubscribe();
+      qc.clear();
+    }
+  });
+
+  it("marks cached installation views stale even when closed", async () => {
+    const qc = new QueryClient();
+    qc.setQueryData(["admin-organizations"], [{ login: "acme", has_installation: true }]);
     qc.setQueryData(["installations"], []);
     qc.setQueryData(["installations.org", "acme"], []);
     qc.setQueryData(["installations.permissions", "org", "acme"], []);
     await invalidateInstallations(qc);
+    expect(qc.getQueryState(["admin-organizations"])?.isInvalidated).toBe(true);
     for (const key of [["installations"], ["installations.org", "acme"], ["installations.permissions", "org", "acme"]]) {
       expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
     }

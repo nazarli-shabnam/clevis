@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
 import { SectionError } from "@/components/section-error"
 import { api } from "@/lib/api/client"
+import { invalidateAdminOrganizations } from "@/lib/query-invalidation"
 import { useAuth } from "@/lib/auth-context"
 import type { AdminUserOut } from "@/lib/api/types"
 
@@ -55,6 +56,9 @@ export function AdminUsersCard() {
     onSuccess: (_data, { action }) => {
       setPending(null)
       setPassword("")
+      if (action === "disable" || action === "enable" || action === "remove") {
+        void invalidateAdminOrganizations(queryClient)
+      }
       // Handing the role over ends this account's admin rights; the page must stop offering admin tools.
       if (action === "handOver") updateUser({ is_workspace_admin: false })
     },

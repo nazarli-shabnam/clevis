@@ -386,6 +386,55 @@ describe("ReposPage filters", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't load scores: GitHub rate limit reached");
   });
 
+  it("keeps the latest scores if the same owner's earlier request finishes last (#2631)", async () => {
+    const matrix = (score: number) => ({
+      owner: "acme", repos: [{ repo: "api", score, unknown_dimensions: [] }], repos_scanned: 1, repos_total: 3,
+    });
+    let finishFirst!: (data: unknown) => void;
+    matrixMock.mockReset();
+    matrixMock.mockReturnValueOnce(new Promise((resolve) => { finishFirst = resolve; }));
+    matrixMock.mockResolvedValueOnce(matrix(90));
+    renderPage();
+    await loadReposByHand();
+    fireEvent.click(screen.getByRole("button", { name: "Load security scores" }));
+    expect(await screen.findByRole("button", { name: "Scoring…" })).toBeDisabled();
+
+    fireEvent.click(screen.getByRole("button", { name: /load repositories/i }));
+    fireEvent.click(await screen.findByRole("button", { name: "Load security scores" }));
+    await screen.findByText("90");
+    await act(async () => finishFirst(matrix(10)));
+    expect(screen.getByText("90")).toBeInTheDocument();
+    expect(screen.queryByText("10")).not.toBeInTheDocument();
+  });
+
+  it.each(["failed", "pending"])("clears a %s score request when another owner's repos load (#2631)", async (state) => {
+    let failScore: (error: Error) => void = () => {};
+    matrixMock.mockReset();
+    matrixMock.mockImplementationOnce(() => new Promise((_, reject) => { failScore = reject; }));
+    renderPage();
+    await loadReposByHand();
+    fireEvent.click(screen.getByRole("button", { name: "Load security scores" }));
+    expect(await screen.findByRole("button", { name: "Scoring…" })).toBeDisabled();
+    if (state === "failed") {
+      failScore(new Error("acme limit"));
+      expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't load scores: acme limit");
+    }
+
+    reposListMock.mockResolvedValueOnce({ org: "globex", total: 1, repos: [repo("globex-svc")] });
+    fireEvent.change(screen.getByPlaceholderText("e.g. octocat"), { target: { value: "globex" } });
+    fireEvent.click(screen.getByRole("button", { name: /load repositories/i }));
+    await screen.findByText("globex-svc");
+    expect(screen.queryByText(/Couldn't load scores/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Load security scores" })).toBeEnabled();
+
+    if (state === "pending") await act(async () => failScore(new Error("late acme failure")));
+    matrixMock.mockResolvedValueOnce({ repos: [], repos_scanned: 0, repos_total: 1 });
+    fireEvent.click(screen.getByRole("button", { name: "Load security scores" }));
+    await screen.findByRole("button", { name: "Reload scores" });
+    expect(matrixMock).toHaveBeenLastCalledWith("globex", "");
+    expect(screen.queryByText(/Couldn't load scores/)).not.toBeInTheDocument();
+  });
+
   it("drops the protection filter when repos are reloaded, so the list is not left empty", async () => {
     securityMock.mockReset();
     securityMock.mockResolvedValue({ repository: "x", branch_protection: "protected", secret_scanning: "unknown" });

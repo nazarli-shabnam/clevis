@@ -316,12 +316,12 @@ _EMAIL_SUBJECTS = {
 
 
 def verified_member_emails(db: Session, tenant_id: int) -> set[str]:
-    """Lower-cased emails of the org's members whose address is verified: the only people an email
-    destination may message, so the instance's SMTP can't be pointed at arbitrary addresses."""
+    """Lower-cased emails of the org's members whose address is verified and whose account is not disabled: the
+    only people an email destination may message, so the instance's SMTP can't be pointed at arbitrary addresses."""
     rows = db.execute(
         sql_text(
             "SELECT u.email FROM memberships m JOIN users u ON u.id = m.user_id "
-            "WHERE m.tenant_id = :t AND u.email IS NOT NULL AND u.email_verified = true"
+            "WHERE m.tenant_id = :t AND u.email IS NOT NULL AND u.email_verified = true AND u.disabled_at IS NULL"
         ),
         {"t": tenant_id},
     ).fetchall()

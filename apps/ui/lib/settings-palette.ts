@@ -17,6 +17,7 @@ const ADMIN_SETTINGS = [
   ["github-app", "GitHub App", "Create or configure the GitHub App"],
   ["system-status", "System status", "health, database, worker, queue, Redis, SMTP"],
   ["diagnostics", "Diagnostics", "self-test, connectivity, logs"],
+  ["workspace-organizations", "All organizations", "Workspace, admins, installations, last scan and webhook"],
   ["users", "Users", "Accounts, disable, sign out a user"],
   ["tokens", "Saved tokens", "Saved GitHub tokens (PAT)"],
   ["instance", "Instance configuration", "Registration, polling, retention, SLA windows"],

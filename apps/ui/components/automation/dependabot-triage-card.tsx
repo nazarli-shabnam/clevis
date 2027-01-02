@@ -22,6 +22,31 @@ interface Props {
   token: string
 }
 
+type DependabotTriageSetting = Awaited<ReturnType<typeof api.dependabotTriage.getRepo>>
+
+interface FormValues {
+  enabled: boolean
+  mode: Mode
+  mergeMethod: string
+  blocked: string
+  allowDevMinor: boolean
+}
+
+const toForm = (s: DependabotTriageSetting): FormValues => ({
+  enabled: s.enabled,
+  mode: s.mode,
+  mergeMethod: s.merge_method || "squash",
+  blocked: (s.blocked_packages ?? []).join(", "),
+  allowDevMinor: s.allow_dev_minor ?? false,
+})
+
+const sameForm = (a: FormValues, b: FormValues) =>
+  a.enabled === b.enabled &&
+  a.mode === b.mode &&
+  a.mergeMethod === b.mergeMethod &&
+  a.blocked === b.blocked &&
+  a.allowDevMinor === b.allowDevMinor
+
 export function DependabotTriageCard({ org, owner, repo, token }: Props) {
   const [enabled, setEnabled] = useState(false)
   const [mode, setMode] = useState<Mode>("approve_only")
@@ -42,18 +67,6 @@ export function DependabotTriageCard({ org, owner, repo, token }: Props) {
     enabled: ready,
     retry: false,
   })
-  // Hydrate once per repo, and never over a user edit in progress.
-  const hydratedFor = useRef<string | null>(null)
-  useEffect(() => {
-    if (!current.data || hydratedFor.current === repo.trim()) return
-    hydratedFor.current = repo.trim()
-    setEnabled(current.data.enabled)
-    setMode(current.data.mode)
-    setMergeMethod(current.data.merge_method || "squash")
-    setBlocked((current.data.blocked_packages ?? []).join(", "))
-    setAllowDevMinor(current.data.allow_dev_minor ?? false)
-  }, [current.data, repo])
-
   useEffect(() => {
     setConfirmRun(false)
   }, [enabled, mode, mergeMethod, blocked, allowDevMinor, repo])
@@ -70,8 +83,15 @@ export function DependabotTriageCard({ org, owner, repo, token }: Props) {
         ? "At most 100 blocked packages."
         : null
 
+  // The first setting that loads for a repo fills the form. A later one (a refetch, or a change made on the
+  // org settings page) fills it again only while the user has not edited it since it was
+  // last filled or saved.
+  const hydrated = useRef<{ repo: string; setting: DependabotTriageSetting; form: FormValues } | null>(null)
+  const repoKey = `${org.trim()}/${owner.trim()}/${repo.trim()}`
+  const form: FormValues = { enabled, mode, mergeMethod, blocked, allowDevMinor }
+
   const save = useMutation({
-    mutationFn: () =>
+    mutationFn: (_submitted: { from: typeof hydrated.current; form: FormValues }) =>
       api.dependabotTriage.setRepo(org.trim(), owner.trim(), repo.trim(), {
         enabled,
         mode,
@@ -80,11 +100,15 @@ export function DependabotTriageCard({ org, owner, repo, token }: Props) {
         allow_dev_minor: allowDevMinor,
       }),
     // The org settings page's schedule card counts the repos triage is enabled on.
-    onSuccess: () =>
-      Promise.all([
+    onSuccess: (_data, submitted) => {
+      // Edits are now measured from what was saved, so one made while the save was running is kept. Not
+      // when the form was filled anew since then, for another repo.
+      if (submitted.from && hydrated.current === submitted.from) hydrated.current.form = submitted.form
+      return Promise.all([
         queryClient.invalidateQueries({ queryKey: settingKey }),
         queryClient.invalidateQueries({ queryKey: ["automation-schedules", org.trim()] }),
-      ]),
+      ])
+    },
   })
 
   // The saved setting could not be read and nothing has ever loaded (403 for a non-admin, 404 for an
@@ -92,10 +116,15 @@ export function DependabotTriageCard({ org, owner, repo, token }: Props) {
   // (disabled / approve_only) as if they were the real setting, and Save would write them over it.
   const loadFailed = ready && current.isError && !current.data
   const loading = ready && current.isPending
+  // The cached setting may be out of date while it is read again, and stays so when that fails. Save would
+  // write it back over a change made elsewhere, so it waits for a fresh read.
+  const refreshFailed = ready && current.isError && !!current.data
+  const upToDate = current.isSuccess && current.fetchStatus === "idle"
 
   // A real run uses the *saved* setting server-side, so the run button reflects the saved
   // setting and is blocked while the form has unsaved changes.
   const saved = current.data
+  const savePending = save.isPending
   const dirty =
     !!saved &&
     (enabled !== saved.enabled ||
@@ -103,6 +132,25 @@ export function DependabotTriageCard({ org, owner, repo, token }: Props) {
       (mode === "approve_and_merge" && mergeMethod !== (saved.merge_method || "squash")) ||
       allowDevMinor !== (saved.allow_dev_minor ?? false) ||
       blockedList.join() !== (saved.blocked_packages ?? []).join())
+
+  useEffect(() => {
+    if (!saved) return
+    const last = hydrated.current?.repo === repoKey ? hydrated.current : null
+    if (last?.setting === saved) return
+    // While a save runs, the form keeps its values and its baseline. The read that follows the save brings the
+    // newest setting, and a failed save lets this run again.
+    if (last && savePending) return
+    const form: FormValues = { enabled, mode, mergeMethod, blocked, allowDevMinor }
+    const edited = !!last && !sameForm(form, last.form)
+    if (edited && dirty) return
+    const next = edited ? form : toForm(saved)
+    hydrated.current = { repo: repoKey, setting: saved, form: next }
+    setEnabled(next.enabled)
+    setMode(next.mode)
+    setMergeMethod(next.mergeMethod)
+    setBlocked(next.blocked)
+    setAllowDevMinor(next.allowDevMinor)
+  }, [saved, repoKey, savePending, dirty, enabled, mode, mergeMethod, blocked, allowDevMinor])
 
   const run = useMutation({
     mutationFn: (dryRun: boolean) =>
@@ -140,6 +188,15 @@ export function DependabotTriageCard({ org, owner, repo, token }: Props) {
         </div>
       ) : (
       <div className="p-4 flex flex-col gap-4">
+        {refreshFailed && (
+          <SectionError
+            message={`Couldn't refresh the saved setting, so saving is off: ${
+              current.error instanceof Error ? current.error.message : "request failed"
+            }`}
+            onRetry={() => current.refetch()}
+            retrying={current.isFetching}
+          />
+        )}
         <div className="flex flex-wrap items-center gap-4 text-xs">
           <label className="flex items-center gap-1.5">
             <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
@@ -170,7 +227,7 @@ export function DependabotTriageCard({ org, owner, repo, token }: Props) {
               </select>
             </label>
           )}
-          <Button size="sm" variant="outline" disabled={!ready || save.isPending || !!blockedError} onClick={() => save.mutate()}>
+          <Button size="sm" variant="outline" disabled={!ready || !upToDate || save.isPending || !!blockedError} onClick={() => save.mutate({ from: hydrated.current, form })}>
             {save.isPending ? "Saving…" : "Save settings"}
           </Button>
         </div>

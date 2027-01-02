@@ -82,17 +82,30 @@ def bulk_remediate(
         raise HTTPException(status_code=404, detail=f"No automated fix for check {body.check_id!r}")
 
     # require_org_role already ran set_tenant_session_context for this org's tenant.
-    try:
-        token = resolve_org_token(
-            db,
-            org_id=ctx.org.id,
-            account_login=ctx.org.github_login,
-            client_token=pick_client_token(body.token, x_github_token),
-        )
-    except NoGitHubTokenAvailable as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
     owner = ctx.org.github_login
+    org_id = ctx.org.id
+    tenant_id = ctx.org.tenant_id
+    client_token = pick_client_token(body.token, x_github_token)
+
+    def resolve_token(session: Session) -> str:
+        # The batch can take minutes over up to 100 repos, and an async run may also wait for a pool slot:
+        # a token minted with the 60 s request margin expired mid-run (#2516).
+        return resolve_org_token(
+            session,
+            org_id=org_id,
+            account_login=owner,
+            client_token=client_token,
+            for_job=True,
+        )
+
+    # An async run mints its token inside work(), so queue time does not spend the token's lifetime.
+    token: str | None = None
+    if not run_async:
+        try:
+            token = resolve_token(db)
+        except NoGitHubTokenAvailable as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     # Recorded before anything reaches GitHub, so a rejected or aborted batch is still audited.
     audit_repo.write(
         db,
@@ -103,10 +116,12 @@ def bulk_remediate(
         tenant_id=ctx.org.tenant_id,
     )
 
-    tenant_id = ctx.org.tenant_id
-
     def work(session: Session) -> BulkRemediateResponse:
-        client = GitHubClient(token)
+        try:
+            job_token = token or resolve_token(session)
+        except NoGitHubTokenAvailable as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        client = GitHubClient(job_token)
         run = check_remediation_bulk.plan_bulk if body.dry_run else check_remediation_bulk.apply_bulk
         items = run(client, body.check_id, owner, body.repos)
 
