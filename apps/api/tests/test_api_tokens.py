@@ -1455,10 +1455,11 @@ def test_org_rename_sync_key_collision_does_not_abort_or_certify_the_move(db, ac
     assert not response.json()["kinds"]["dependabot"]["synced"]
 
 
-def test_alert_summary_fails_closed_while_the_org_installation_is_suspended(db, acme):
+def test_alert_summary_requires_fresh_listings_after_unsuspend(db, acme):
     from datetime import datetime, timezone
 
     from src.repositories import installation_repo
+    from src.services.backfill_service import ALERT_SYNC_TTL
 
     org = acme["org"]
     token = _new_token(db, acme)
@@ -1478,10 +1479,74 @@ def test_alert_summary_fails_closed_while_the_org_installation_is_suspended(db, 
     now = datetime.now(timezone.utc)
     installation_repo.set_suspended(db, 456, now, actor="github")
     assert all(item["synced"] for item in summary().values())
-    installation_repo.set_suspended(db, 123, now, actor="github")
-    assert summary() == dict.fromkeys(("dependabot", "code_scanning"), {"synced": False, "severities": None})
-    installation_repo.set_suspended(db, 123, None, actor="github")
+    installation_repo.set_suspended(db, 456, None, actor="github")
     assert all(item["synced"] for item in summary().values())
+    installation_repo.set_suspended(db, 123, now, actor="github")
+    unknown = dict.fromkeys(("dependabot", "code_scanning"), {"synced": False, "severities": None})
+    assert summary() == unknown
+    installation_repo.set_suspended(db, 123, None, actor="github")
+    resumed_at = datetime.now(timezone.utc)
+    assert summary() == unknown
+
+    tenant = org.tenant_id
+    db.execute(text(f"SET LOCAL app.tenant_id = {tenant}"))
+    syncs = db.execute(text(
+        "SELECT synced_at FROM security_alert_syncs WHERE tenant_id = :t"
+    ), {"t": tenant}).scalars().all()
+    assert len(syncs) == 2 and all(at < resumed_at - ALERT_SYNC_TTL for at in syncs)
+
+    # A repeated unsuspend must not invalidate a listing completed after recovery.
+    db.execute(text(
+        "UPDATE security_alert_syncs SET synced_at = now() WHERE tenant_id = :t AND kind = 'dependabot'"
+    ), {"t": tenant})
+    db.commit()
+    assert installation_repo.set_suspended(db, 123, None, actor="github") is None
+    kinds = summary()
+    assert kinds["dependabot"]["synced"]
+    assert kinds["code_scanning"] == unknown["code_scanning"]
+
+
+@pytest.mark.parametrize("reused", [False, True], ids=["rename", "reused-name"])
+def test_unsuspend_keeps_a_relisted_old_name_in_alert_coverage(db, acme, reused):
+    from datetime import datetime, timezone
+
+    from src.repositories import installation_repo, repo_move_repo, security_alert_repo
+
+    org = acme["org"]
+    tenant = org.tenant_id
+    token = _new_token(db, acme)
+    installation_repo.upsert(
+        db, account_login="acme", account_type="Organization", auth_mode="app", installation_id=123, org_id=org.id,
+    )
+    _alert_sync(db, tenant, "dependabot", repo="acme/old")
+    repo_move_repo.record(db, tenant, 11, "acme/old", "acme/new")
+    security_alert_repo.rename_repo(db, tenant, "acme/old", "acme/new")
+    _alert_sync(db, tenant, "dependabot", repo="acme/new")
+
+    def refresh(repo):
+        db.execute(text(f"SET LOCAL app.tenant_id = {tenant}"))
+        db.execute(text(
+            "UPDATE security_alert_syncs SET synced_at = now() WHERE tenant_id = :t AND repo = :repo"
+        ), {"t": tenant, "repo": repo})
+        db.commit()
+
+    if reused:
+        refresh("acme/old")  # A different repository has since been listed under the old name.
+    installation_repo.set_suspended(db, 123, datetime.now(timezone.utc), actor="github")
+    installation_repo.set_suspended(db, 123, None, actor="github")
+    refresh("acme/new")
+
+    client = _client(db)
+
+    def synced():
+        response = client.get("/api/v1/orgs/acme/alerts/summary", headers=_bearer(token))
+        assert response.status_code == 200
+        return response.json()["kinds"]["dependabot"]["synced"]
+
+    if reused:
+        assert not synced()
+        refresh("acme/old")
+    assert synced()
 
 
 def test_alert_summary_matches_burndown_and_drives_the_action(db, acme, capsys):
