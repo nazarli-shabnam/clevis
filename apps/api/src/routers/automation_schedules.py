@@ -6,7 +6,7 @@ from typing import Literal
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
 from src.core.auth import UserOut, require_auth
@@ -70,9 +70,31 @@ class PrNudgeRepoSetting(BaseModel):
     enabled: bool
 
 
+# Each prefix spares a class of caches (e.g. "node-modules-"), so the list is bounded like the repo lists.
+_MAX_KEEP_PREFIXES = 20
+
+
 class StaleCacheRepoSetting(BaseModel):
     enabled: bool
     idle_days: int = Field(default=stale_cache_clear.DEFAULT_IDLE_DAYS, ge=1, le=stale_cache_clear.MAX_IDLE_DAYS)
+    # Caches that are never deleted, whatever their idle time: those of the default branch, and those whose key
+    # starts with one of the prefixes. Omitted (null) keeps whatever is saved, so an older client cannot reset it.
+    keep_default_branch: bool | None = None
+    keep_key_prefixes: list[str] | None = Field(default=None, max_length=_MAX_KEEP_PREFIXES)
+
+    @field_validator("keep_key_prefixes")
+    @classmethod
+    def _clean_prefixes(cls, v: list[str] | None) -> list[str] | None:
+        if v is None:
+            return None
+        cleaned: list[str] = []
+        for raw in v:
+            prefix = raw.strip()
+            if not prefix or len(prefix) > 100:
+                raise ValueError(f"a key prefix must be 1-100 characters: {raw.strip()[:120]!r}")
+            if prefix not in cleaned:
+                cleaned.append(prefix)
+        return cleaned
 
 
 class StaleCachePreview(BaseModel):
@@ -234,17 +256,28 @@ def set_stale_cache_repo(
     user: UserOut = Depends(require_auth),
     db: Session = Depends(get_db),
 ):
-    """Opt one repository in or out of the scheduled clear of Actions caches idle for `idle_days` or more."""
+    """Opt one repository in or out of the scheduled clear of Actions caches idle for `idle_days` or more, and set
+    which caches are never deleted."""
     assert_owner_matches_org(owner, ctx)
-    automation_settings_repo.upsert(
-        db, ctx.org.tenant_id, f"{owner}/{repo}", STALE_CACHE_FEATURE,
-        enabled=body.enabled, extra={"idle_days": body.idle_days},
-    )
+    key = f"{owner}/{repo}"
+    saved = automation_settings_repo.get(db, ctx.org.tenant_id, key, STALE_CACHE_FEATURE)
+    extra = dict(saved.extra or {}) if saved is not None else {}
+    extra["idle_days"] = body.idle_days
+    for name in ("keep_default_branch", "keep_key_prefixes"):
+        value = getattr(body, name)
+        if value is not None:  # null leaves the saved value alone, so an older client cannot reset it
+            extra[name] = value
+    automation_settings_repo.upsert(db, ctx.org.tenant_id, key, STALE_CACHE_FEATURE, enabled=body.enabled, extra=extra)
     audit_repo.write(
-        db, actor=user.email, action="stale_cache_clear.setting_saved", target=f"{owner}/{repo}",
-        payload={"enabled": body.enabled, "idle_days": body.idle_days}, tenant_id=ctx.org.tenant_id,
+        db, actor=user.email, action="stale_cache_clear.setting_saved", target=key,
+        payload={"enabled": body.enabled, **extra}, tenant_id=ctx.org.tenant_id,
     )
-    return body
+    return StaleCacheRepoSetting(
+        enabled=body.enabled,
+        idle_days=body.idle_days,
+        keep_default_branch=extra.get("keep_default_branch") is True,
+        keep_key_prefixes=extra.get("keep_key_prefixes") or [],
+    )
 
 
 @router.get(
@@ -259,14 +292,17 @@ def preview_stale_cache_clear(
     ctx: OrgContext = Depends(require_org_role(min_role="admin")),
     db: Session = Depends(get_db),
 ):
-    """What the scheduled clear would delete from this repository now. Writes nothing."""
+    """What the scheduled clear would delete from this repository now, applying the keep rules saved for it. Writes
+    nothing."""
     assert_owner_matches_org(owner, ctx)
+    saved = automation_settings_repo.get(db, ctx.org.tenant_id, f"{owner}/{repo}", STALE_CACHE_FEATURE)
+    keep = stale_cache_clear.KeepRules.from_extra(saved.extra if saved is not None else None)
     try:
         # Installation only, like the scheduled run, so the preview cannot show what that run could not reach.
         token = resolve_org_token(
             db, org_id=ctx.org.id, account_login=owner, client_token=None, allow_client_token=False, read_only=True
         )
-        stale = stale_cache_clear.find_stale(GitHubClient(token), owner, repo, idle_days)
+        stale = stale_cache_clear.find_stale(GitHubClient(token), owner, repo, idle_days, keep=keep)
     except NoGitHubTokenAvailable as exc:
         # A saved token is never used here, so don't suggest adding one.
         raise HTTPException(status_code=400, detail=str(exc).replace(SAVED_TOKEN_HINT, ""))
