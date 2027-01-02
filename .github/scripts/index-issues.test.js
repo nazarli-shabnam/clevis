@@ -65,6 +65,48 @@ test("rewriteBody marks closed and claimed items, ignores inline PR refs, and st
   ]);
 });
 
+test("rewriteBody parses spaced-comma, ampersand and 'and' joiners so open siblings block closure", () => {
+  const states = new Map([
+    [1, { closed: true, claimed: false }],
+    [2, { closed: false, claimed: false }],
+  ]);
+  for (const line of ["- #1 , #2 task", "- #1 & #2", "- #1 and #2"]) {
+    assert.deepEqual(indexIssues.extractNumbers(line), [1, 2], line);
+    const res = indexIssues.rewriteBody(line, states);
+    assert.equal(res.allClosed, false, line);
+    assert.equal(res.remaining, 1, line);
+  }
+});
+
+test("fenced code blocks are preserved verbatim and excluded from completion counts", () => {
+  const body = [
+    "## Pick one",
+    "- #1 real task",
+    "",
+    "```markdown",
+    "- #2 sample open bullet",
+    "- #3 sample closed bullet",
+    "```",
+    "~~~",
+    "- #4 tilde-fenced example",
+    "~~~",
+  ].join("\n");
+
+  assert.deepEqual(indexIssues.extractNumbers(body), [1]);
+  const states = new Map([
+    [1, { closed: true, claimed: false }],
+    [2, { closed: false, claimed: false }],
+    [3, { closed: true, claimed: false }],
+    [4, { closed: true, claimed: false }],
+  ]);
+  const res = indexIssues.rewriteBody(body, states);
+  assert.equal(res.allClosed, true);
+  assert.ok(res.body.includes("- [x] ~~#1~~ real task"));
+  assert.ok(res.body.includes("- #2 sample open bullet"));
+  assert.ok(res.body.includes("- #3 sample closed bullet"));
+  assert.ok(res.body.includes("- #4 tilde-fenced example"));
+});
+
 test("rewriteBody reports allClosed only when an index has items and all are closed", () => {
   const states = new Map([
     [10, { closed: true, claimed: false }],
@@ -78,14 +120,19 @@ test("rewriteBody reports allClosed only when an index has items and all are clo
   assert.equal(noBullets.allClosed, false);
 });
 
-function fakeEnv(issues, stateMap) {
+function fakeEnv(issues, stateMap, { freshOverrides = {}, throwNotFound = false } = {}) {
   const updates = [];
   const errors = [];
+  const warnings = [];
+  const byNumber = new Map(issues.map((i) => [i.number, i]));
   const github = {
     paginate: async (fn, args) => (await fn(args)).data,
     rest: {
       issues: {
         listForRepo: async () => ({ data: issues }),
+        get: async ({ issue_number }) => ({
+          data: freshOverrides[issue_number] || byNumber.get(issue_number),
+        }),
         update: async (args) => {
           updates.push(args);
           return { data: args };
@@ -94,27 +141,68 @@ function fakeEnv(issues, stateMap) {
     },
     graphql: async (query) => {
       const repository = {};
+      const gqlErrors = [];
       for (const [, numStr] of query.matchAll(/i(\d+):\s*issue/g)) {
         const n = Number(numStr);
         const s = stateMap[n];
-        repository[`i${n}`] = s
-          ? { state: s.closed ? "CLOSED" : "OPEN", assignees: { totalCount: s.claimed ? 1 : 0 } }
-          : null;
+        if (!s) {
+          repository[`i${n}`] = null;
+          if (throwNotFound) {
+            gqlErrors.push({ type: "NOT_FOUND", path: ["repository", `i${n}`], message: `Could not resolve #${n}` });
+          }
+        } else {
+          repository[`i${n}`] = {
+            state: s.closed ? "CLOSED" : "OPEN",
+            assignees: { totalCount: s.claimed ? 1 : 0 },
+          };
+        }
+      }
+      if (gqlErrors.length) {
+        const err = new Error("GraphqlResponseError");
+        err.errors = gqlErrors;
+        err.data = { repository };
+        throw err;
       }
       return { repository };
     },
   };
   const core = {
     info() {},
+    warning(msg) {
+      warnings.push(msg);
+    },
     setFailed(msg) {
       errors.push(msg);
     },
   };
   const context = { repo: { owner: "o", repo: "r" } };
-  return { github, core, context, updates, errors };
+  return { github, core, context, updates, errors, warnings };
 }
 
-test("run updates changed index bodies, closes finished indexes, and honors dryRun", async () => {
+test("fetchStates tolerates partial GraphQL NOT_FOUND errors and rethrows other GraphQL failures", async () => {
+  const env = fakeEnv([], { 1: { closed: true, claimed: false } }, { throwNotFound: true });
+  const states = await indexIssues.fetchStates(env.github, env.context.repo, [1, 999], env.core);
+  assert.deepEqual(states.get(1), { closed: true, claimed: false });
+  assert.equal(states.has(999), false);
+  assert.equal(env.warnings.length, 1);
+  assert.match(env.warnings[0], /#999/);
+
+  // Unresolved #999 keeps the index open while closed #1 is still marked.
+  const rewritten = indexIssues.rewriteBody("- #1 closed\n- #999 missing\n", states);
+  assert.equal(rewritten.allClosed, false);
+  assert.equal(rewritten.body, "- [x] ~~#1~~ closed\n- #999 missing\n");
+
+  const brokenGithub = {
+    graphql: async () => {
+      const err = new Error("FORBIDDEN");
+      err.errors = [{ type: "FORBIDDEN", path: ["repository"] }];
+      throw err;
+    },
+  };
+  await assert.rejects(indexIssues.fetchStates(brokenGithub, { owner: "o", repo: "r" }, [1], env.core), /FORBIDDEN/);
+});
+
+test("run updates changed index bodies, closes finished indexes, honors dryRun, and skips concurrently edited bodies", async () => {
   const issues = [
     {
       number: 100,
@@ -136,18 +224,31 @@ test("run updates changed index bodies, closes finished indexes, and honors dryR
       title: "fix(api): regular issue",
       body: "- #1 first\n",
     },
+    {
+      number: 104,
+      title: "call for contributors: edited mid-run",
+      body: "## Pick one\n- #3 done\n",
+    },
   ];
   const stateMap = {
     1: { closed: true, claimed: false },
     2: { closed: false, claimed: true },
     3: { closed: true, claimed: false },
   };
+  const freshOverrides = {
+    104: {
+      number: 104,
+      state: "open",
+      title: "call for contributors: edited mid-run",
+      body: "## Pick one\n- #3 done\n- #99 newly added by maintainer\n",
+    },
+  };
 
-  const dry = fakeEnv(issues, stateMap);
-  assert.equal(await indexIssues.run({ ...dry, dryRun: true }), 2);
+  const dry = fakeEnv(issues, stateMap, { freshOverrides });
+  assert.equal(await indexIssues.run({ ...dry, dryRun: true }), 3);
   assert.deepEqual(dry.updates, []);
 
-  const live = fakeEnv(issues, stateMap);
+  const live = fakeEnv(issues, stateMap, { freshOverrides });
   assert.equal(await indexIssues.run({ ...live, dryRun: false }), 2);
   assert.deepEqual(live.updates, [
     {

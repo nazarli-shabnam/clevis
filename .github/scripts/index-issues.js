@@ -3,11 +3,24 @@
 
 const INDEX_TITLE = /^call for contributors:/i;
 const BATCH_SIZE = 50;
-const REF_TOKEN = "(?:~~#\\d+~~|#\\d+)(?:\\s*\\(claimed\\))?";
-const BULLET_RE = new RegExp(`^(\\s*-\\s+)(?:\\[[ xX]\\]\\s+)?(${REF_TOKEN}(?:,\\s*${REF_TOKEN})*)(.*)$`);
+const FENCE_RE = /^ {0,3}(`{3,}|~{3,})/;
+// Literal regex for leading task bullets: supports `,` (with optional leading whitespace), `&`, and `and` joiners.
+const BULLET_RE =
+  /^(\s*-\s+)(?:\[[ xX]\]\s+)?((?:~~#\d+~~|#\d+)(?:\s*\(claimed\))?(?:(?:\s*,\s*|\s+(?:&|and)\s+)(?:~~#\d+~~|#\d+)(?:\s*\(claimed\))?)*)(.*)$/;
 
 function isIndexIssue(issue) {
   return Boolean(issue && !issue.pull_request && INDEX_TITLE.test(issue.title || ""));
+}
+
+function nextFence(fence, line) {
+  const match = FENCE_RE.exec(line);
+  if (!match) return fence;
+  const marker = match[1];
+  if (!fence) return { char: marker[0], len: marker.length };
+  if (marker[0] === fence.char && marker.length >= fence.len && /^ {0,3}[`~]+\s*$/.test(line)) {
+    return null;
+  }
+  return fence;
 }
 
 function parseBullet(line) {
@@ -24,7 +37,13 @@ function parseBullet(line) {
 
 function extractNumbers(body) {
   const seen = new Set();
+  let fence = null;
   for (const rawLine of (body || "").split(/\r?\n/)) {
+    const updatedFence = nextFence(fence, rawLine);
+    if (fence || updatedFence) {
+      fence = updatedFence;
+      continue;
+    }
     const parsed = parseBullet(rawLine);
     if (!parsed) continue;
     for (const n of parsed.numbers) seen.add(n);
@@ -33,15 +52,21 @@ function extractNumbers(body) {
 }
 
 // Rewrites one index body against a Map<number, { closed: boolean, claimed: boolean }>.
-// Unknown issue numbers (missing from `states`, e.g. deleted) are left open and unclaimed rather than crashing.
+// Unknown issue numbers (missing from `states`, e.g. deleted or PR numbers) stay open and unclaimed.
 function rewriteBody(body, states) {
   const source = body || "";
   const eol = source.includes("\r\n") ? "\r\n" : "\n";
   const lines = source.split(/\r?\n/);
   let total = 0;
   let remaining = 0;
+  let fence = null;
 
   const updated = lines.map((line) => {
+    const updatedFence = nextFence(fence, line);
+    if (fence || updatedFence) {
+      fence = updatedFence;
+      return line;
+    }
     const parsed = parseBullet(line);
     if (!parsed) return line;
     const { prefix, numbers, rest } = parsed;
@@ -64,7 +89,23 @@ function rewriteBody(body, states) {
   };
 }
 
-async function fetchStates(github, repo, numbers) {
+function isOnlyIssueNotFound(error) {
+  return Boolean(
+    error &&
+      Array.isArray(error.errors) &&
+      error.errors.length > 0 &&
+      error.data?.repository &&
+      error.errors.every(
+        (entry) =>
+          entry?.type === "NOT_FOUND" &&
+          Array.isArray(entry.path) &&
+          entry.path[0] === "repository" &&
+          /^i\d+$/.test(String(entry.path[1] || "")),
+      ),
+  );
+}
+
+async function fetchStates(github, repo, numbers, core) {
   const states = new Map();
   for (let i = 0; i < numbers.length; i += BATCH_SIZE) {
     const chunk = numbers.slice(i, i + BATCH_SIZE);
@@ -72,14 +113,27 @@ async function fetchStates(github, repo, numbers) {
       .map((n) => `i${n}: issue(number: ${n}) { state assignees(first: 1) { totalCount } }`)
       .join(" ");
     const query = `query($owner: String!, $repo: String!) { repository(owner: $owner, name: $repo) { ${fields} } }`;
-    const repository = (await github.graphql(query, repo)).repository || {};
+    let repository;
+    try {
+      repository = (await github.graphql(query, repo)).repository || {};
+    } catch (error) {
+      if (!isOnlyIssueNotFound(error)) throw error;
+      repository = error.data.repository || {};
+    }
+    const unresolved = [];
     for (const n of chunk) {
       const node = repository[`i${n}`];
-      if (!node) continue;
+      if (!node) {
+        unresolved.push(`#${n}`);
+        continue;
+      }
       states.set(n, {
         closed: node.state === "CLOSED",
         claimed: (node.assignees?.totalCount || 0) > 0,
       });
+    }
+    if (unresolved.length && core?.warning) {
+      core.warning(`Unresolved contributor index references (kept open): ${unresolved.join(", ")}`);
     }
   }
   return states;
@@ -99,7 +153,7 @@ async function run({ github, context, core, dryRun }) {
   }
 
   const allNumbers = [...new Set(indexes.flatMap((issue) => extractNumbers(issue.body)))];
-  const states = allNumbers.length ? await fetchStates(github, repo, allNumbers) : new Map();
+  const states = allNumbers.length ? await fetchStates(github, repo, allNumbers, core) : new Map();
 
   let changed = 0;
   for (const issue of indexes) {
@@ -108,12 +162,23 @@ async function run({ github, context, core, dryRun }) {
       const next = rewriteBody(current, states);
       const bodyChanged = next.body !== current;
       if (!bodyChanged && !next.allClosed) continue;
-      changed += 1;
 
       const actions = [bodyChanged && "update body", next.allClosed && "close index"].filter(Boolean);
-      core.info(`${dryRun ? "[dry run] would " : ""}${actions.join(" and ")} on #${issue.number}`);
-      if (dryRun) continue;
+      if (dryRun) {
+        changed += 1;
+        core.info(`[dry run] would ${actions.join(" and ")} on #${issue.number}`);
+        continue;
+      }
 
+      // Re-read just before writing so a concurrent edit is neither overwritten nor closed stale.
+      const { data: fresh } = await github.rest.issues.get({ ...repo, issue_number: issue.number });
+      if (fresh.state !== "open" || (fresh.body || "") !== current) {
+        core.info(`Skipping #${issue.number}: modified or closed during sync.`);
+        continue;
+      }
+
+      changed += 1;
+      core.info(`${actions.join(" and ")} on #${issue.number}`);
       const update = { ...repo, issue_number: issue.number };
       if (bodyChanged) update.body = next.body;
       if (next.allClosed) {
