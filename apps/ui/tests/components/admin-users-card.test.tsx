@@ -66,6 +66,26 @@ describe("AdminUsersCard (#1510)", () => {
     expect(screen.getByRole("button", { name: "Enable u3@x.com" })).toBeInTheDocument()
   })
 
+  it("opens every confirmation fresh and focused, without the previous password or error (#2530)", async () => {
+    listMock.mockResolvedValue([user(2), user(3), user(4)])
+    makeAdminMock.mockRejectedValue(new Error("Wrong password"))
+    renderCard()
+
+    fireEvent.click(await screen.findByRole("button", { name: "Make u2@x.com a workspace admin" }))
+    const panel = screen.getByRole("alertdialog")
+    expect(panel).toHaveFocus()
+    fireEvent.change(screen.getByLabelText("Your password"), { target: { value: "pw-123456789" } })
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }))
+    expect(await screen.findByText("Wrong password")).toBeInTheDocument()
+
+    // Handing the role to another account must not inherit the password or the failed error.
+    fireEvent.click(screen.getByRole("button", { name: "Hand the admin role over to u3@x.com" }))
+    expect(screen.getByLabelText("Your password")).toHaveValue("")
+    expect(screen.queryByText("Wrong password")).toBeNull()
+    const confirm = screen.getAllByRole("button", { name: "Confirm" }).at(-1)!
+    expect(confirm).toBeDisabled()
+  })
+
   it("asks for confirmation, then calls the action and refreshes the list", async () => {
     listMock.mockResolvedValue([user(2, { email_verified: false })])
     renderCard()
