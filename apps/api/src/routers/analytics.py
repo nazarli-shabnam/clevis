@@ -45,6 +45,7 @@ from src.schemas.analytics import (
     HygieneScoringUpdate,
     ScoreSummary,
     ScoringExclusions,
+    ScoringExclusionsInput,
     ScoringPreview,
     ScoringPreviewRequest,
     TargetScore,
@@ -427,7 +428,7 @@ def get_scoring_exclusions(ctx: OrgContext = Depends(require_org_role(min_role="
 
 @router.put("/orgs/{org_login}/scoring-exclusions", response_model=ScoringExclusions)
 def set_scoring_exclusions(
-    body: ScoringExclusions,
+    body: ScoringExclusionsInput,
     ctx: OrgContext = Depends(require_org_role(min_role="admin")),
     user: UserOut = Depends(require_auth),
     db: Session = Depends(get_db),

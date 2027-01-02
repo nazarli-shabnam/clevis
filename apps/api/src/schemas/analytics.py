@@ -87,6 +87,21 @@ class HygieneScoringSettings(BaseModel):
 _EXCLUSION_PATTERN = re.compile(r"^[a-z0-9._*?-]{1,100}$")
 
 
+def _clean_exclusion_patterns(v: list[str]) -> list[str]:
+    out: list[str] = []
+    for raw in v:
+        p = raw.strip().lower()
+        if not _EXCLUSION_PATTERN.match(p):
+            raise ValueError(
+                f"'{raw.strip()[:40]}' is not a repository name or pattern (letters, digits, . _ - and the wildcards * ?)"
+            )
+        if not p.strip("*?"):
+            raise ValueError("a pattern needs at least one letter, digit or . _ - (a bare * would leave out every repository)")
+        if p not in out:
+            out.append(p)
+    return out
+
+
 class ScoringExclusions(BaseModel):
     """Repository names or ``*``/``?`` globs left out of an org's scans. Stored lower-case, de-duplicated, in the
     order given (GitHub repository names are case-insensitive)."""
@@ -96,18 +111,19 @@ class ScoringExclusions(BaseModel):
     @field_validator("patterns")
     @classmethod
     def _clean(cls, v: list[str]) -> list[str]:
-        out: list[str] = []
-        for raw in v:
-            p = raw.strip().lower()
-            if not _EXCLUSION_PATTERN.match(p):
-                raise ValueError(
-                    f"'{raw.strip()[:40]}' is not a repository name or pattern (letters, digits, . _ - and the wildcards * ?)"
-                )
-            if not p.strip("*?"):
-                raise ValueError("a pattern needs at least one letter, digit or . _ - (a bare * would leave out every repository)")
-            if p not in out:
-                out.append(p)
-        return out
+        return _clean_exclusion_patterns(v)
+
+
+class ScoringExclusionsInput(BaseModel):
+    """The PUT body. ``patterns`` is required here: a body that lost it (``{}``, a misspelt field) would otherwise
+    read as the default empty list and wipe what the org excluded. ``{"patterns": []}`` still clears it (#2534)."""
+
+    patterns: list[str] = Field(max_length=50)
+
+    @field_validator("patterns")
+    @classmethod
+    def _clean(cls, v: list[str]) -> list[str]:
+        return _clean_exclusion_patterns(v)
 
 
 class TargetScore(BaseModel):
