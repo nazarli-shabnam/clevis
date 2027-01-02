@@ -63,7 +63,7 @@ describe("SignInActivityCard (#1511)", () => {
       .filter((file) => file.endsWith(".py"))
       .map((file) => readFileSync(join(api, file), "utf8"))
       .filter((source) => source.includes("auth_audit.record("))
-    const recorded = new Set(sources.flatMap((source) => source.match(/(?<=")auth\.[a-z_]+(?=")/g) ?? []))
+    const recorded = new Set(sources.flatMap((source) => source.match(/(?<=["'])auth\.[a-z_]+(?=["'])/g) ?? []))
 
     expect(recorded).toContain("auth.mfa_failed") // the scan finds the API's events
     expect([...recorded].filter((event) => !(event in EVENT_LABELS))).toEqual([])
