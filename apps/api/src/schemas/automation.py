@@ -41,6 +41,28 @@ class RunsResponse(BaseModel):
     runs: list[RunSummary]
 
 
+class WorkflowInputField(BaseModel):
+    """One `on.workflow_dispatch.inputs` entry, as GitHub reads it from the workflow YAML."""
+    name: str
+    description: str = ""
+    # string | choice | boolean | environment (GitHub's set; kept open in case it grows).
+    type: str = "string"
+    required: bool = False
+    # A dispatch sends strings, so `false` becomes "false" and a number its digits.
+    default: str | None = None
+    options: list[str] = []
+
+
+class WorkflowInputsResponse(BaseModel):
+    repository: str
+    workflow_id: int
+    ref: str
+    inputs: list[WorkflowInputField]
+    # Why the inputs are not shown (the file could not be read at this ref, or has no dispatch trigger).
+    # Dispatch still works as before, with no inputs, so the caller can show this and carry on.
+    note: str | None = None
+
+
 class DispatchInput(BaseModel):
     # Optional: falls back to a GitHub App installation token when one is connected
     # for this owner (see src.services.token_resolution).

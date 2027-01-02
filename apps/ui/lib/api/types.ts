@@ -1129,6 +1129,26 @@ export interface RunsResponse {
   runs: RunSummary[]
 }
 
+export interface WorkflowInputField {
+  name: string
+  description: string
+  // string | choice | boolean | environment (GitHub's set; kept open).
+  type: string
+  required: boolean
+  // A dispatch sends strings, so a boolean default arrives as "true"/"false".
+  default: string | null
+  options: string[]
+}
+
+export interface WorkflowInputsResponse {
+  repository: string
+  workflow_id: number
+  ref: string
+  inputs: WorkflowInputField[]
+  // Why the inputs are not shown (unreadable file, or no dispatch trigger); dispatch still works as before.
+  note: string | null
+}
+
 export interface DispatchResponse {
   dispatched: boolean
   message: string | null

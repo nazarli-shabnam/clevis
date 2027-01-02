@@ -77,6 +77,26 @@ export default function AutomationPage() {
   // After a dispatch, runs are refetched until a run that wasn't there before appears, or this time passes.
   const [followUntil, setFollowUntil] = useState<number | null>(null)
   const knownRunIds = useRef<Set<number>>(new Set())
+  // What a dispatch of the selected workflow has to fill in. Empty for a workflow without inputs, so the card
+  // stays exactly as it was; a file the API cannot read is a note, and dispatch then behaves as before (#2537).
+  const dispatchInputsQuery = useQuery({
+    queryKey: ["workflow-inputs", owner.trim(), repo.trim(), selectedWorkflow?.id, ref.trim()],
+    queryFn: () => api.automation.inputs(owner.trim(), repo.trim(), selectedWorkflow!.id, ref.trim(), token),
+    enabled: !!selectedWorkflow && !!owner.trim() && !!repo.trim() && !!ref.trim(),
+  })
+  const dispatchInputs = dispatchInputsQuery.data?.inputs ?? []
+  const [inputValues, setInputValues] = useState<Record<string, string>>({})
+  // Reset only when the form itself changes (another workflow, ref or edited inputs): a refetch of the same form
+  // must keep what the user typed, and a changed form drops the armed confirmation typed for the old one.
+  const inputSignature = JSON.stringify(dispatchInputs)
+  useEffect(() => {
+    const next: Record<string, string> = {}
+    for (const field of dispatchInputs) if (field.default != null) next[field.name] = field.default
+    setInputValues(next)
+    setDispatchArmed(false)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [inputSignature])
+  const missingInput = dispatchInputs.some((field) => field.required && !(inputValues[field.name] ?? "").trim())
 
   const { scope } = useActiveScope()
   // Repos picked on the Repositories page arrive as ?owner=x&repos=a,b; they only apply to that owner.
@@ -182,7 +202,11 @@ export default function AutomationPage() {
   const dispatchMutation = useMutation({
     mutationFn: () => {
       if (!selectedWorkflow) throw new Error("No workflow selected")
-      return api.automation.dispatch(owner.trim(), repo.trim(), selectedWorkflow.id, { token, ref: ref.trim() })
+      return api.automation.dispatch(owner.trim(), repo.trim(), selectedWorkflow.id, {
+        token,
+        ref: ref.trim(),
+        ...(dispatchInputs.length ? { inputs: inputValues } : {}),
+      })
     },
     onSuccess: () => {
       setDispatchArmed(false)
@@ -435,6 +459,67 @@ export default function AutomationPage() {
                   <label htmlFor="automation-ref" className="text-xs font-medium text-foreground block mb-1.5">Ref (branch/tag)</label>
                   <Input id="automation-ref" value={ref} onChange={(e) => handleRefChange(e.target.value)} />
                 </div>
+                {dispatchInputs.length > 0 && (
+                  <div className="flex flex-col gap-2">
+                    {dispatchInputs.map((field) => (
+                      <div key={field.name}>
+                        <label
+                          htmlFor={`dispatch-input-${field.name}`}
+                          className="text-xs font-medium text-foreground block mb-1"
+                        >
+                          {field.name}
+                          {field.required && <span className="text-destructive"> *</span>}
+                        </label>
+                        {field.description && (
+                          <p className="text-[0.6875rem] text-muted-foreground mb-1">{field.description}</p>
+                        )}
+                        {field.type === "choice" || field.type === "boolean" ? (
+                          <select
+                            id={`dispatch-input-${field.name}`}
+                            className="w-full bg-card border border-border rounded-md px-2 py-1.5 text-xs"
+                            value={inputValues[field.name] ?? ""}
+                            onChange={(e) => {
+                              const value = e.currentTarget.value
+                              setInputValues((prev) => ({ ...prev, [field.name]: value }))
+                            }}
+                          >
+                            <option value="">Select…</option>
+                            {(field.type === "boolean" ? ["true", "false"] : field.options).map((option) => (
+                              <option key={option} value={option}>{option}</option>
+                            ))}
+                          </select>
+                        ) : (
+                          <Input
+                            id={`dispatch-input-${field.name}`}
+                            value={inputValues[field.name] ?? ""}
+                            onChange={(e) => {
+                              const value = e.currentTarget.value
+                              setInputValues((prev) => ({ ...prev, [field.name]: value }))
+                            }}
+                          />
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {dispatchInputsQuery.data?.note && (
+                  <p className="text-xs text-muted-foreground">{dispatchInputsQuery.data.note}</p>
+                )}
+                {dispatchInputsQuery.isLoading && (
+                  <p className="text-xs text-muted-foreground">Loading the workflow&apos;s inputs…</p>
+                )}
+                {dispatchInputsQuery.isError && (
+                  <p className="text-xs text-destructive flex items-center gap-1.5">
+                    <Warning className="size-3 shrink-0" />
+                    Inputs could not be loaded ({dispatchInputsQuery.error.message}); dispatch still works without them.
+                    <button type="button" className="font-medium underline" onClick={() => dispatchInputsQuery.refetch()}>
+                      Retry
+                    </button>
+                  </p>
+                )}
+                {missingInput && (
+                  <p className="text-xs text-yellow-400/80">Fill the required inputs before dispatching.</p>
+                )}
                 <Button
                   onClick={() => {
                     if (dispatchArmed) {
@@ -444,7 +529,9 @@ export default function AutomationPage() {
                       setDispatchArmed(true)
                     }
                   }}
-                  disabled={dispatchMutation.isPending || !ref.trim() || writesBlocked}
+                  disabled={
+                    dispatchMutation.isPending || !ref.trim() || writesBlocked || missingInput || dispatchInputsQuery.isLoading
+                  }
                 >
                   <Play className="size-3.5" />
                   {dispatchArmed ? "Confirm dispatch" : "Dispatch workflow"}
