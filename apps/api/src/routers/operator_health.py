@@ -35,7 +35,9 @@ STREAM_KEY = "webhook_events"
 GROUP_NAME = "event_processors"
 HEARTBEAT_KEY = "worker:event_consumer:heartbeat"
 
-_JOB_STATUSES = ("queued", "processing", "failed", "done")
+# API jobs (async scans, bulk fixes, triage) are inserted as "running" and run in the API process, so they never
+# pass through "processing"; without them here every gauge read 0 while one was running (#2524).
+_JOB_STATUSES = ("queued", "processing", "running", "failed", "done")
 _DELIVERY_STATUSES = ("queued", "queue_failed", "queue_abandoned", "processed", "dropped")
 
 

@@ -87,7 +87,8 @@ def test_reports_job_and_delivery_numbers(http, db, token):
     db.query(Job).delete()
     db.query(WebhookDelivery).delete()
     queued = Job(job_type="github.backfill_repo_events", payload="{}", status="queued")
-    db.add_all([queued, Job(job_type="x", payload="{}", status="failed")])
+    # API jobs are inserted as "running" and never pass through "processing" (#2524).
+    db.add_all([queued, Job(job_type="x", payload="{}", status="failed"), Job(job_type="analytics.scan", payload="{}", status="running")])
     db.flush()
     queued.created_at = now - timedelta(seconds=600)
     db.add_all(
@@ -104,6 +105,7 @@ def test_reports_job_and_delivery_numbers(http, db, token):
     assert _value(body, 'clevis_jobs{status="queued"}') == 1
     assert _value(body, 'clevis_jobs{status="failed"}') == 1
     assert _value(body, 'clevis_jobs{status="processing"}') == 0
+    assert _value(body, 'clevis_jobs{status="running"}') == 1
     assert 590 <= _value(body, "clevis_jobs_oldest_queued_age_seconds") <= 700
     assert _value(body, 'clevis_webhook_deliveries{status="queue_failed"}') == 1
     assert _value(body, 'clevis_webhook_deliveries{status="processed"}') == 1
