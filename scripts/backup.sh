@@ -12,6 +12,8 @@
 # Your .env is not included: keep it with the archive (the DB_* and GITHUB_APP_* values are not stored in the stack).
 set -eu
 umask 077
+# Git Bash on Windows would rewrite container paths such as /v into V:/ before docker sees them.
+export MSYS_NO_PATHCONV=1
 
 # Made absolute before the cd below, so a relative directory means the one it was typed in.
 OUT_DIR=${1:-}
