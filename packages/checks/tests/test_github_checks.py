@@ -401,7 +401,7 @@ def test_get_all_pages_does_not_raise_when_the_last_allowed_page_is_the_last_pag
     assert len(results) == _MAX_PAGES
 
 
-def test_force_push_check_raises_rather_than_passing_when_rulesets_exceed_the_page_cap():
+def test_force_push_check_errors_rather_than_passing_when_rulesets_exceed_the_page_cap():
     # Classic protection allows force pushes, so the ruleset listing decides. If that listing is
     # cut off at the page cap the answer is unknown -- it must not read as "no blocking rule".
     def fake_get(url, headers):
@@ -412,8 +412,11 @@ def test_force_push_check_raises_rather_than_passing_when_rulesets_exceed_the_pa
         patch("checks.github_checks._get", return_value={"allow_force_pushes": {"enabled": True}}),
         patch("httpx.Client.get", side_effect=fake_get),
     ):
-        with pytest.raises(PaginationTruncatedError):
-            DefaultBranchNoForcePushCheck().run(owner="acme", token="tok", repos=[{"name": "api", "default_branch": "main"}])
+        result = DefaultBranchNoForcePushCheck().run(
+            owner="acme", token="tok", repos=[{"name": "api", "default_branch": "main"}]
+        )
+    assert result["status"] == "error"
+    assert result["value"] == {"repos_checked": 0, "force_push_allowed": 0, "unknown": 1}
 
 
 # ── DependabotAlertsCheck ────────────────────────────────────────────────────
@@ -992,6 +995,55 @@ def test_force_push_visible_violation_still_fails_despite_unknowns():
         result = DefaultBranchNoForcePushCheck().run(owner="acme", token="tok", repos=repos)
     assert result["status"] == "fail"
     assert result["value"]["unknown"] == 1
+
+
+def test_force_push_rules_pagination_truncated_marks_repo_unknown_without_hiding_violations():
+    repos = [{"name": "a", "default_branch": "main"}, {"name": "b", "default_branch": "main"}]
+
+    def fake_get(url, token):
+        return {"allow_force_pushes": {"enabled": True}}
+
+    def fake_get_all_pages(base_url, path, token, **kwargs):
+        if "/repos/acme/b/" in path:
+            raise PaginationTruncatedError(path, [])
+        return []
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("checks.github_checks._get", fake_get)
+        mp.setattr("checks.github_checks._get_all_pages", fake_get_all_pages)
+        result = DefaultBranchNoForcePushCheck().run(owner="acme", token="tok", repos=repos)
+    assert result["status"] == "fail"
+    assert result["value"]["unknown"] == 1
+    assert result["value"]["force_push_allowed"] == 1
+    assert result["value"]["repos"] == ["a"]
+
+
+def test_dependabot_and_code_scanning_read_timeout_does_not_hide_other_repo_findings():
+    repos = [{"name": "slow", "default_branch": "main"}, {"name": "vuln", "default_branch": "main"}]
+
+    def fake_dependabot_pages(base_url, path, token, **kwargs):
+        if "/repos/acme/slow/" in path:
+            raise httpx.ReadTimeout("timed out")
+        return [{"security_advisory": {"severity": "critical"}}]
+
+    def fake_code_scanning_pages(base_url, path, token, **kwargs):
+        if "/repos/acme/slow/" in path:
+            raise httpx.ReadTimeout("timed out")
+        return [{"number": 1}]
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("checks.github_checks._get_all_pages", fake_dependabot_pages)
+        dep_result = DependabotAlertsCheck().run(owner="acme", token="tok", repos=repos)
+    assert dep_result["status"] == "fail"
+    assert dep_result["value"]["critical"] == 1
+    assert dep_result["value"]["repos"] == ["vuln"]
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("checks.github_checks._get_all_pages", fake_code_scanning_pages)
+        cs_result = CodeScanningCheck().run(owner="acme", token="tok", repos=repos)
+    assert cs_result["status"] == "fail"
+    assert cs_result["value"]["open"] == 1
+    assert cs_result["value"]["repos"] == ["vuln"]
 
 
 def test_empty_repo_without_a_default_branch_is_skipped_by_branch_checks():

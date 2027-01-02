@@ -651,7 +651,7 @@ class DefaultBranchNoForcePushCheck(Check):
                     if no_classic_protection and not _branch_exists(base_url, repo_owner, repo_name, branch, token):
                         continue  # empty repo: no default branch to protect
                     ruleset_blocks = _has_non_fast_forward_rule(base_url, repo_owner, repo_name, branch, token)
-                except httpx.HTTPError:
+                except (httpx.HTTPError, PaginationTruncatedError):
                     unknown += 1
                     continue
                 if not ruleset_blocks:

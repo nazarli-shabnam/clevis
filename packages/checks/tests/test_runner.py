@@ -149,7 +149,7 @@ def test_a_truncated_ruleset_listing_errors_that_check_instead_of_passing_it():
 
     force_push = next(c for c in result["checks"] if c["id"] == "repository_default_branch_no_force_push")
     assert force_push["status"] == "error"
-    assert force_push["value"] == "Check failed: repository_default_branch_no_force_push"
+    assert force_push["value"] == {"repos_checked": 0, "force_push_allowed": 0, "unknown": 2}
     # An unrelated check in the same run is not dragged down with it.
     mfa = next(c for c in result["checks"] if c["id"] == "organization_members_mfa_required")
     assert mfa["status"] == "pass"
