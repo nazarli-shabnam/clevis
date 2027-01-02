@@ -21,14 +21,27 @@ export function invalidateWaivers(queryClient: QueryClient, orgLogin: string) {
 /** A local calendar day as the YYYY-MM-DD an <input type="date"> uses (not the UTC day toISOString gives). */
 const localDay = (d: Date) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
-const dayInput = (days: number) => localDay(new Date(Date.now() + days * 86_400_000))
+
+// Move by calendar dates: the local day at a clock change can be 23 or 25 hours long.
+function dayInput(days: number, from = new Date()): string {
+  return localDay(new Date(from.getFullYear(), from.getMonth(), from.getDate() + days))
+}
 
 /** The latest day an admin can pick: the waiver expires at 23:59:59 local on the chosen day and the API
  * allows at most MAX_WAIVER_DAYS from now, so take the limit's local day, or the day before if its end is past it. */
 function latestExpiryDay(): string {
   const limit = new Date(Date.now() + MAX_WAIVER_DAYS * 86_400_000)
   const endOfLimitDay = new Date(limit.getFullYear(), limit.getMonth(), limit.getDate(), 23, 59, 59)
-  return endOfLimitDay.getTime() <= limit.getTime() ? localDay(limit) : localDay(new Date(limit.getTime() - 86_400_000))
+  return endOfLimitDay.getTime() <= limit.getTime() ? localDay(limit) : dayInput(-1, limit)
+}
+
+export function waiverExpiryBounds() {
+  return { min: dayInput(1), max: latestExpiryDay() }
+}
+
+/** Waivers expire at the end of the selected local day. */
+export function waiverExpiryIso(day: string) {
+  return new Date(`${day}T23:59:59`).toISOString()
 }
 
 /** Whole days until `iso` (rounded up, so "later today" is 1), or 0 once it has passed. */
@@ -101,8 +114,7 @@ export function WaiverForm({ orgLogin, editing, fixedCheckId, initialRepos, comp
   // reading `coverage` when it settles could report on repos that were never submitted.
   const save = useMutation({
     mutationFn: async (_covers: boolean | undefined): Promise<unknown> => {
-      // End of the chosen day, local time.
-      const expires_at = new Date(`${until}T23:59:59`).toISOString()
+      const expires_at = waiverExpiryIso(until)
       if (asRequest) return api.waiverRequests.create(orgLogin, { check_id: checkId, repos: enteredRepos, reason, expires_at })
       const body = { check_id: checkId, repos: enteredRepos, reason, owner, expires_at }
       return editing ? api.waivers.update(orgLogin, editing.id, body) : api.waivers.create(orgLogin, body)
@@ -176,7 +188,7 @@ export function WaiverForm({ orgLogin, editing, fixedCheckId, initialRepos, comp
       )}
       <div>
         <label htmlFor={`${idPrefix}-until`} className="text-xs font-medium block mb-1.5">Expires</label>
-        <Input id={`${idPrefix}-until`} type="date" min={dayInput(1)} max={latestExpiryDay()} value={until} onChange={(e) => setUntil(e.target.value)} />
+        <Input id={`${idPrefix}-until`} type="date" {...waiverExpiryBounds()} value={until} onChange={(e) => setUntil(e.target.value)} />
       </div>
       <div className="flex items-end gap-2">
         <Button type="submit" disabled={!canSubmit}>
