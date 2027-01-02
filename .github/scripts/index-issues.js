@@ -5,12 +5,14 @@ const INDEX_TITLE = /^call for contributors:/i;
 const BATCH_SIZE = 50;
 const MAX_GRAPHQL_INT = 2147483647;
 const FENCE_RE = /^ {0,3}(`{3,}|~{3,})/;
-// Any unordered list item starting with an issue reference (`- #1`, `* #1`, `+ [ ] ~~#1~~`, etc.).
-const ISSUE_BULLET_START_RE = /^\s*[-*+]\s+(?:\[[ xX]\]\s+)?(?:~~#\d+~~|#\d+)(?!\w)/;
+// Any unordered list item starting with an issue reference (`- #1`, `* [#1](url)`, `- owner/repo#1`, etc.).
+const ISSUE_BULLET_START_RE =
+  /^\s*[-*+]\s+(?:\[[ xX]\]\s+)?(?:(?:~~)?#\d+(?:~~)?(?!\w)|\[(?:~~)?(?:[\w.-]+\/[\w.-]+)?#\d+(?:~~)?\]\([^)\r\n]+\)|https?:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+|(?:~~)?[\w.-]+\/[\w.-]+#\d+(?:~~)?(?!\w))/;
+const UNCHECKED_TASK_BULLET_RE = /^\s*[-*+]\s+\[\s\]\s+\S/;
 const LEADING_SEP_REF_RE = /^\s*(?:[,/&|;+]|and\b|or\b)\s*(?:~~#\d+~~|#\d+)(?!\w)/i;
-// Literal regex for leading task bullets: supports `-`/`*`/`+`, `,` / `, and` / `, &` / `&` / `and` / `/` joiners, and `: description`.
+// Literal regex for leading task bullets: supports `-`/`*`/`+`, optional checkbox, `,` / `, and` / `, &` / `&` / `and` / `/` joiners, and `: description`.
 const BULLET_RE =
-  /^(\s*[-*+]\s+)(?:\[[ xX]\]\s+)?((?:~~#\d+~~|#\d+)(?:\s*\(claimed\))?(?:(?:\s*,\s*(?:(?:&|and)\s+)?|\s*\/\s*|\s+(?:&|and)\s+)(?:~~#\d+~~|#\d+)(?:\s*\(claimed\))?)*)(.*)$/;
+  /^(\s*[-*+]\s+)(\[[ xX]\]\s+)?((?:~~#\d+~~|#\d+)(?:\s*\(claimed\))?(?:(?:\s*,\s*(?:(?:&|and)\s+)?|\s*\/\s*|\s+(?:&|and)\s+)(?:~~#\d+~~|#\d+)(?:\s*\(claimed\))?)*)(.*)$/;
 
 function isIndexIssue(issue) {
   return Boolean(issue && !issue.pull_request && INDEX_TITLE.test(issue.title || ""));
@@ -34,7 +36,7 @@ function nextFence(fence, line) {
 function parseBullet(line) {
   const match = BULLET_RE.exec(line);
   if (!match) return null;
-  const [, prefix, refsPart, rawRest] = match;
+  const [, prefix, boxPart, refsPart, rawRest] = match;
   // Description text (if any) must start with whitespace or `:`/`—`/`–` followed by whitespace/end so `#123foo` is rejected.
   if (rawRest && !/^(?:\s|[:—–](?:\s|$))/.test(rawRest)) return null;
   // If the remainder begins with another separator + `#N` (e.g. `or #3`), treat the bullet as unparsed so it cannot close stale.
@@ -42,11 +44,16 @@ function parseBullet(line) {
   const numbers = [...refsPart.matchAll(/#(\d+)/g)].map((m) => Number(m[1]));
   if (!numbers.length) return null;
   const rest = (rawRest || "").replace(/\s+\(claimed\)\s*$/, "");
-  return { prefix, numbers, rest };
+  const hadUncheckedBox = Boolean(boxPart && /^\[\s\]/.test(boxPart));
+  return { prefix, hadUncheckedBox, numbers, rest };
 }
 
 function isUnparsedTaskBullet(line) {
   return ISSUE_BULLET_START_RE.test(line);
+}
+
+function isUncheckedCheckboxBullet(line) {
+  return UNCHECKED_TASK_BULLET_RE.test(line);
 }
 
 function extractNumbers(body) {
@@ -67,7 +74,7 @@ function extractNumbers(body) {
 
 // Rewrites one index body against a Map<number, { closed: boolean, claimed: boolean }>.
 // Unknown issue numbers (missing from `states`, e.g. deleted, PR, or out-of-range numbers) stay open and unclaimed.
-// Unparsed bullets that begin with an issue reference also count toward `remaining` so `allClosed` stays false.
+// Unparsed issue bullets and unchecked `[ ]` task items also count toward `remaining` so `allClosed` stays false.
 function rewriteBody(body, states) {
   const source = body || "";
   const eol = source.includes("\r\n") ? "\r\n" : "\n";
@@ -89,10 +96,13 @@ function rewriteBody(body, states) {
         total += 1;
         remaining += 1;
         unparsed.push(line.trim());
+      } else if (isUncheckedCheckboxBullet(line)) {
+        total += 1;
+        remaining += 1;
       }
       return line;
     }
-    const { prefix, numbers, rest } = parsed;
+    const { prefix, hadUncheckedBox, numbers, rest } = parsed;
     total += numbers.length;
     const tokens = numbers.map((n) => {
       const info = states.get(n);
@@ -101,7 +111,8 @@ function rewriteBody(body, states) {
       return info?.claimed ? `#${n} (claimed)` : `#${n}`;
     });
     const allClosed = numbers.every((n) => states.get(n)?.closed);
-    return `${prefix}${allClosed ? "[x] " : ""}${tokens.join(", ")}${rest}`;
+    const box = allClosed ? "[x] " : hadUncheckedBox ? "[ ] " : "";
+    return `${prefix}${box}${tokens.join(", ")}${rest}`;
   });
 
   return {

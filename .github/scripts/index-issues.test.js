@@ -65,32 +65,54 @@ test("rewriteBody marks closed and claimed items, ignores inline PR refs, and st
   ]);
 });
 
-test("rewriteBody parses spaced-comma, ampersand and 'and' joiners so open siblings block closure", () => {
+test("rewriteBody parses spaced-comma, ampersand, slash, colon, star and unchecked checkbox bullets", () => {
   const states = new Map([
     [1, { closed: true, claimed: false }],
-    [2, { closed: false, claimed: false }],
+    [2, { closed: false, claimed: true }],
     [3, { closed: true, claimed: false }],
     [4, { closed: false, claimed: false }],
   ]);
-  for (const line of [
-    "- #1 , #2 task",
-    "- #1 & #2",
-    "- #1 and #2",
-    "- #2: description",
-    "* #2 description",
-    "- #1/#2",
-    "- #1 / #2",
-    "- #1, #3, and #4 description",
-  ]) {
-    const res = indexIssues.rewriteBody(`- #1 done\n${line}\n`, states);
+  const supportedCases = [
+    { line: "- #1 , #2 task", nums: [1, 2], rewritten: "- ~~#1~~, #2 (claimed) task" },
+    { line: "- #1 & #2", nums: [1, 2], rewritten: "- ~~#1~~, #2 (claimed)" },
+    { line: "- #1 and #2", nums: [1, 2], rewritten: "- ~~#1~~, #2 (claimed)" },
+    { line: "- #2: description", nums: [2], rewritten: "- #2 (claimed): description" },
+    { line: "* #2 description", nums: [2], rewritten: "* #2 (claimed) description" },
+    { line: "- #1/#2", nums: [1, 2], rewritten: "- ~~#1~~, #2 (claimed)" },
+    { line: "- #1 / #2", nums: [1, 2], rewritten: "- ~~#1~~, #2 (claimed)" },
+    { line: "- #1, #3, and #4 description", nums: [1, 3, 4], rewritten: "- ~~#1~~, ~~#3~~, #4 description" },
+    { line: "- [ ] #2 task with box", nums: [2], rewritten: "- [ ] #2 (claimed) task with box" },
+    { line: "- [ ] #1, #2 mixed box", nums: [1, 2], rewritten: "- [ ] ~~#1~~, #2 (claimed) mixed box" },
+  ];
+  for (const { line, nums, rewritten } of supportedCases) {
+    assert.deepEqual(indexIssues.extractNumbers(line), nums, line);
+    const res = indexIssues.rewriteBody(line, states);
+    assert.deepEqual(res.unparsed, [], line);
+    assert.equal(res.body, rewritten, line);
     assert.equal(res.allClosed, false, line);
-    assert.ok(res.remaining >= 1, line);
+    assert.equal(res.remaining, 1, line);
   }
 
-  // Unsupported separator forms (e.g. `;` or `or`) keep the bullet unparsed, warn, and block auto-closure,
+  // An unchecked `[ ]` item upgrades to `[x]` when all of its issues close, while plain `- #1` stays plain when open.
+  assert.equal(indexIssues.rewriteBody("- [ ] #1 task", states).body, "- [x] ~~#1~~ task");
+  assert.equal(indexIssues.rewriteBody("- #4 plain open", states).body, "- #4 plain open");
+
+  // Unsupported separator forms, linked/cross-repo issue bullets, and unchecked free-text tasks block auto-closure,
   // while references later in ordinary description prose continue to be ignored.
-  const unparsed = indexIssues.rewriteBody("- #1 done\n- #1; #2 unsupported\n- #1 or #2 choice\n", states);
-  assert.equal(unparsed.allClosed, false);
+  for (const extraLine of [
+    "- #1; #2 unsupported",
+    "- #1 or #2 choice",
+    "- [ ] write the docs",
+    "- [ ] [#2](https://github.com/o/r/issues/2) linked task",
+    "- [#2](https://github.com/o/r/issues/2) linked task without box",
+    "- owner/repo#2 cross-repo task",
+  ]) {
+    const blocked = indexIssues.rewriteBody(`- #1 done\n${extraLine}\n`, states);
+    assert.equal(blocked.allClosed, false, extraLine);
+    assert.ok(blocked.remaining >= 1, extraLine);
+  }
+
+  const unparsed = indexIssues.rewriteBody("- #1 done\n- #1; #2 unsupported\n- owner/repo#2 external\n", states);
   assert.equal(unparsed.unparsed.length, 2);
 
   const proseMention = indexIssues.rewriteBody("- #1 done (follow-up to #2 in description)\n", states);
