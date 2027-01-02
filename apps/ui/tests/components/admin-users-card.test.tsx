@@ -10,10 +10,12 @@ const removeMock = vi.fn()
 const makeAdminMock = vi.fn()
 const revokeAdminMock = vi.fn()
 const updateUserMock = vi.fn()
+const adminVerifyEmailMock = vi.fn()
 
 vi.mock("@/lib/auth-context", () => ({ useAuth: () => ({ user: { id: 1 }, updateUser: updateUserMock }) }))
 vi.mock("@/lib/api/client", () => ({
   api: {
+    auth: { adminVerifyEmail: (...a: unknown[]) => adminVerifyEmailMock(...a) },
     adminUsers: {
       list: (...a: unknown[]) => listMock(...a),
       revokeSessions: (...a: unknown[]) => revokeMock(...a),
@@ -43,7 +45,8 @@ function renderCard() {
 }
 
 beforeEach(() => {
-  ;[listMock, revokeMock, disableMock, enableMock, removeMock, makeAdminMock, revokeAdminMock, updateUserMock].forEach((m) => m.mockReset())
+  ;[listMock, revokeMock, disableMock, enableMock, removeMock, makeAdminMock, revokeAdminMock, updateUserMock, adminVerifyEmailMock].forEach((m) => m.mockReset())
+  adminVerifyEmailMock.mockResolvedValue({ ok: true, already_verified: false })
   ;[revokeMock, disableMock, enableMock, removeMock, makeAdminMock, revokeAdminMock].forEach((m) => m.mockResolvedValue({ ok: true }))
 })
 afterEach(cleanup)
@@ -169,6 +172,39 @@ describe("AdminUsersCard (#1510)", () => {
     fireEvent.change(screen.getByLabelText("Your password"), { target: { value: "pw-pw-pw-pw-1" } })
     fireEvent.click(screen.getByRole("button", { name: "Confirm" }))
     await waitFor(() => expect(revokeAdminMock).toHaveBeenCalledWith(2, "pw-pw-pw-pw-1"))
+  })
+
+  it("offers Mark verified on an unverified row and refreshes after confirming", async () => {
+    listMock.mockResolvedValue([user(2, { email_verified: false })])
+    renderCard()
+
+    fireEvent.click(await screen.findByRole("button", { name: "Mark u2@x.com as verified" }))
+    expect(screen.getByRole("alertdialog")).toHaveTextContent("Only do this after confirming they own that address")
+
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }))
+    await waitFor(() => expect(adminVerifyEmailMock).toHaveBeenCalledWith("u2@x.com"))
+    await waitFor(() => expect(listMock).toHaveBeenCalledTimes(2))
+  })
+
+  it("shows the server's refusal when SMTP is configured", async () => {
+    listMock.mockResolvedValue([user(2, { email_verified: false })])
+    adminVerifyEmailMock.mockRejectedValueOnce(
+      new Error("Email is configured on this server: the user can verify with the emailed link"),
+    )
+    renderCard()
+
+    fireEvent.click(await screen.findByRole("button", { name: "Mark u2@x.com as verified" }))
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }))
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Email is configured on this server")
+  })
+
+  it("does not offer Mark verified on a verified account", async () => {
+    listMock.mockResolvedValue([user(2)])
+    renderCard()
+
+    await screen.findByText("u2@x.com")
+    expect(screen.queryByRole("button", { name: /Mark u2@x.com as verified/ })).toBeNull()
   })
 
   it("offers 'Remove admin' only on another admin, never on the caller or a non-admin", async () => {
