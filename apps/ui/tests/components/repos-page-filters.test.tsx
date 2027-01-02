@@ -386,6 +386,27 @@ describe("ReposPage filters", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't load scores: GitHub rate limit reached");
   });
 
+  it("keeps the latest scores if the same owner's earlier request finishes last (#2631)", async () => {
+    const matrix = (score: number) => ({
+      owner: "acme", repos: [{ repo: "api", score, unknown_dimensions: [] }], repos_scanned: 1, repos_total: 3,
+    });
+    let finishFirst!: (data: unknown) => void;
+    matrixMock.mockReset();
+    matrixMock.mockReturnValueOnce(new Promise((resolve) => { finishFirst = resolve; }));
+    matrixMock.mockResolvedValueOnce(matrix(90));
+    renderPage();
+    await loadReposByHand();
+    fireEvent.click(screen.getByRole("button", { name: "Load security scores" }));
+    expect(await screen.findByRole("button", { name: "Scoring…" })).toBeDisabled();
+
+    fireEvent.click(screen.getByRole("button", { name: /load repositories/i }));
+    fireEvent.click(await screen.findByRole("button", { name: "Load security scores" }));
+    await screen.findByText("90");
+    await act(async () => finishFirst(matrix(10)));
+    expect(screen.getByText("90")).toBeInTheDocument();
+    expect(screen.queryByText("10")).not.toBeInTheDocument();
+  });
+
   it.each(["failed", "pending"])("clears a %s score request when another owner's repos load (#2631)", async (state) => {
     let failScore: (error: Error) => void = () => {};
     matrixMock.mockReset();
