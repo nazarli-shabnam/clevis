@@ -163,6 +163,22 @@ def _effective_status(invitation) -> str:
     return "expired" if _is_expired(invitation) else invitation.status
 
 
+def _declined_ids(invitations: list, declines: list[tuple[dict, datetime]]) -> set[int]:
+    """The revoked invitations that the invitee turned down. Audit rows from before they held an ``invitation_id``
+    count for the newest invitation their address had at that time, so an older one that an admin revoked stays
+    "revoked"."""
+    ids = set()
+    for payload, at in declines:
+        declined_id = payload.get("invitation_id")
+        if declined_id is None:
+            address = payload["email"].lower()
+            sent = [inv for inv in invitations if inv.email.lower() == address and inv.created_at <= at]
+            newest = max(sent, key=lambda inv: inv.created_at, default=None)
+            declined_id = newest.id if newest is not None else None
+        ids.add(declined_id)
+    return {inv.id for inv in invitations if inv.id in ids and inv.status == "revoked"}
+
+
 def _expire(db: Session, invitation) -> None:
     invitation.status = "expired"
     db.commit()
@@ -307,6 +323,7 @@ def list_invitations(
     db: Session = Depends(get_db),
 ):
     invitations = invitation_repo.list_for_org(db, org_id=ctx.org.id)
+    declined = _declined_ids(invitations, audit_repo.list_invitation_declines(db, ctx.org.tenant_id))
     return [
         InvitationOut(
             id=inv.id,
@@ -317,6 +334,7 @@ def list_invitations(
             created_at=inv.created_at,
             accepted_at=inv.accepted_at,
             expires_at=inv.expires_at,
+            declined=inv.id in declined,
         )
         for inv in invitations
     ]
@@ -553,7 +571,8 @@ def decline_invitation(
     invitation.status = "revoked"
     org = db.query(Org).filter(Org.id == invitation.org_id).first()
     audit_repo.write(
-        db, user.email, "invitation.decline", org.github_login, {"email": invitation.email},
+        db, user.email, "invitation.decline", org.github_login,
+        {"email": invitation.email, "invitation_id": invitation.id},
         tenant_id=org.tenant_id, commit=False,
     )
     db.commit()

@@ -83,6 +83,16 @@ def list_for_tenant(
     return q.order_by(AuditLog.id.desc()).limit(limit).all()
 
 
+def list_invitation_declines(db: Session, tenant_id: int) -> list[tuple[dict, datetime]]:
+    """(payload, when) of each invitation to the tenant's org that its invitee declined."""
+    rows = (
+        db.query(AuditLog.payload, AuditLog.created_at)
+        .filter(AuditLog.tenant_id == tenant_id, AuditLog.action == "invitation.decline")
+        .all()
+    )
+    return [(json.loads(payload), created_at) for payload, created_at in rows]
+
+
 def list_for_admin(
     db: Session,
     *,

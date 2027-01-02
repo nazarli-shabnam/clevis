@@ -204,6 +204,19 @@ describe("OrgMembersPage invitations", () => {
     await waitFor(() => expect(within(row).queryByText(/old one no longer works/i)).toBeNull());
   });
 
+  it("shows an invitation that its invitee turned down as declined (#2639)", async () => {
+    listMock.mockResolvedValue([
+      { ...invitation(1, "bob@example.com", "revoked", inFuture(2 * DAY)), declined: true },
+      invitation(2, "eve@example.com", "revoked", inFuture(2 * DAY)),
+    ]);
+    renderPage();
+
+    const row = (await screen.findByText("bob@example.com")).closest("tr")!;
+    expect(within(row).getByText("declined")).toBeInTheDocument();
+    expect(within(row).queryByText("revoked")).toBeNull();
+    expect(within(screen.getByText("eve@example.com").closest("tr")!).getByText("revoked")).toBeInTheDocument();
+  });
+
   it("filters invitations by expiry and revokes the selected pending ones after one confirm (#1126)", async () => {
     listMock.mockResolvedValue([
       invitation(1, "soon@example.com", "pending", inFuture(2 * DAY)),

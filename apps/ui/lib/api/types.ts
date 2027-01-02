@@ -813,6 +813,8 @@ export interface InvitationOut {
   created_at: string
   accepted_at: string | null
   expires_at: string
+  /** Set by the list on a "revoked" invitation that the invitee turned down. */
+  declined?: boolean
 }
 
 /** Present only when the invite asked to be emailed; "failed" still leaves a valid invitation and link. */

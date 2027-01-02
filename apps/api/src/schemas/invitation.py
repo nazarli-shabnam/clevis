@@ -66,6 +66,8 @@ class InvitationOut(BaseModel):
     created_at: datetime
     accepted_at: datetime | None
     expires_at: datetime
+    # Only the list sets it: a "revoked" invitation that the invitee turned down, not an admin.
+    declined: bool = False
 
 
 class InvitationCreateResponse(BaseModel):
