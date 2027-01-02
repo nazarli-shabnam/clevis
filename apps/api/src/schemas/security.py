@@ -114,3 +114,23 @@ class DependabotBurndownResponse(BaseModel):
     # Repositories with open alerts; ``repos`` holds only the worst 50 of them.
     repos_total: int
     trend: list[BurndownPoint]
+
+
+class OrgSecretAlert(BaseModel):
+    repo: str
+    number: int
+    secret_type: str
+    secret_type_display: str
+    created_at: datetime
+    age_days: int
+    # GitHub's page for this alert. The secret value itself is never part of the response.
+    url: str
+
+
+class OrgSecretAlertsResponse(BaseModel):
+    org: str
+    alerts: list[OrgSecretAlert]
+    # Open alerts in the org, including any past the requested page.
+    total: int
+    # Repos Clevis knows whose secret-alert list was never read in full: their alerts are unknown, not absent.
+    unsynced_repos: list[str]

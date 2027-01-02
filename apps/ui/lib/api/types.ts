@@ -1298,6 +1298,28 @@ export interface SecretScanningResponse {
   truncated?: boolean
 }
 
+// One open secret-scanning alert in GET /orgs/{org}/security/secret-alerts. Metadata only: the response
+// never carries the secret value.
+export interface OrgSecretAlert {
+  repo: string
+  number: number
+  secret_type: string
+  secret_type_display: string
+  created_at: string
+  age_days: number
+  /** GitHub's page for this alert. */
+  url: string
+}
+
+export interface OrgSecretAlertsResponse {
+  org: string
+  alerts: OrgSecretAlert[]
+  /** Open alerts in the org, including any past this page (oldest first). */
+  total: number
+  /** Repos whose secret-alert list was never read in full: their alerts are unknown, not absent. */
+  unsynced_repos: string[]
+}
+
 // Response from POST /me/repos/{owner}/{repo}/issues.
 export interface CreateIssueResponse {
   number: number

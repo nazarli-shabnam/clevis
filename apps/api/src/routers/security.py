@@ -18,11 +18,14 @@ from sqlalchemy.orm import Session
 
 from src.core.path_params import Owner, Repo
 from src.core.auth import UserOut, require_auth
+from src.core.config import settings
 from src.core.db import SecurityAlert, SecurityAlertSync, get_db
 from src.core.rbac import OrgContext, require_org_role, set_tenant_session_context
 from src.repositories import installation_repo, org_repo, tenant_repo
 from src.schemas.security import (
     DependabotBurndownResponse,
+    OrgSecretAlert,
+    OrgSecretAlertsResponse,
     MatrixSummary,
     RepoSecurityRow,
     SecretAlert,
@@ -30,7 +33,7 @@ from src.schemas.security import (
     SecurityMatrixResponse,
     VulnCounts,
 )
-from src.services import dependabot_burndown
+from src.services import dependabot_burndown, github_paths
 from src.services.backfill_service import ALERT_SYNC_TTL
 from src.services.analytics_service import get_account_type
 from src.services.github_client import GitHubClient, github_error as _github_error, list_owner_repos
@@ -404,6 +407,69 @@ def personal_secret_scanning(
         if isinstance(a, dict) and "number" in a and "created_at" in a
     ]
     return SecretScanningResponse(repository=f"{owner}/{repo}", alerts=alerts, source="github", truncated=truncated)
+
+
+@router.get("/orgs/{org_login}/security/secret-alerts", response_model=OrgSecretAlertsResponse)
+def org_secret_alerts(
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    ctx: OrgContext = Depends(require_org_role(min_role="admin")),
+    db: Session = Depends(get_db),
+):
+    """Every open leaked secret across the org, oldest first, from the ingested alert rows.
+
+    Admin only, as GitHub itself restricts these. The rows never carry the secret value: the backfill
+    asks for ``hide_secret`` and the webhook payload has no literal either, so this lists metadata only.
+    A repo whose alert list was never read in full is reported as unsynced -- its alerts are unknown,
+    not absent."""
+    tenant_id = ctx.org.tenant_id
+    open_secrets = db.query(SecurityAlert).filter(
+        SecurityAlert.tenant_id == tenant_id,
+        SecurityAlert.kind == "secret_scanning",
+        SecurityAlert.state == "open",
+    )
+    total = open_secrets.count()
+    rows = (
+        open_secrets.order_by(SecurityAlert.created_at.asc(), SecurityAlert.id.asc())
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
+    now = datetime.now(timezone.utc)
+    alerts = []
+    for r in rows:
+        details = r.details or {}
+        secret_type = str(details.get("secret_type") or "")
+        alerts.append(
+            OrgSecretAlert(
+                repo=r.repo,
+                number=r.number,
+                secret_type=secret_type,
+                secret_type_display=str(details.get("secret_type_display_name") or secret_type),
+                created_at=r.created_at,
+                age_days=max(0, (now - r.created_at).days),
+                # GitHub's own alert page: a permalink, no token and no secret value.
+                url=f"{github_paths.web_base(settings.github_api_base)}/{r.repo}/security/secret-scanning/{r.number}",
+            )
+        )
+
+    # Repos Clevis knows (from any ingested alert or sync row) minus those whose open secret alerts were
+    # read in full within ALERT_SYNC_TTL. Names compare case-insensitively, as GitHub's do.
+    known = {repo for (repo,) in db.query(SecurityAlert.repo).filter(SecurityAlert.tenant_id == tenant_id).distinct()}
+    known |= {
+        repo
+        for (repo,) in db.query(SecurityAlertSync.repo).filter(SecurityAlertSync.tenant_id == tenant_id)
+    }
+    fresh = {
+        repo.lower()
+        for (repo,) in db.query(SecurityAlertSync.repo).filter(
+            SecurityAlertSync.tenant_id == tenant_id,
+            SecurityAlertSync.kind == "secret_scanning",
+            SecurityAlertSync.synced_at >= now - ALERT_SYNC_TTL,
+        )
+    }
+    unsynced = sorted(repo for repo in known if repo.lower() not in fresh)
+    return OrgSecretAlertsResponse(org=ctx.org.github_login, alerts=alerts, total=total, unsynced_repos=unsynced)
 
 
 @router.get("/orgs/{org_login}/security/dependabot-burndown", response_model=DependabotBurndownResponse)
