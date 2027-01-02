@@ -82,3 +82,14 @@ def test_every_check_has_how_to_fix_guidance():
         assert g.role and g.scope in {"org", "repo"}, check_id
         if g.settings_path:
             assert "{owner}" in g.settings_path and (g.scope == "org" or "{repo}" in g.settings_path), check_id
+
+
+def test_stale_branches_guidance_uses_live_repositories_docs_path():
+    from checks.guidance import GUIDANCE
+
+    assert GUIDANCE["repository_no_stale_branches"].docs_url == (
+        "https://docs.github.com/en/repositories/"
+        "configuring-branches-and-merges-in-your-repository/"
+        "managing-branches-in-your-repository/"
+        "deleting-and-restoring-branches-in-a-pull-request"
+    )

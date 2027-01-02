@@ -64,7 +64,7 @@ GUIDANCE: dict[str, Guidance] = {
     ),
     "repository_no_stale_branches": Guidance(
         ("Open the repository's Branches -> Stale tab.", "Merge branches that still matter; delete the rest."),
-        _D + "pull-requests/collaborating-with-pull-requests/proposing-changes-to-your-work-with-pull-requests/deleting-and-restoring-branches-in-a-pull-request",
+        _D + "repositories/configuring-branches-and-merges-in-your-repository/managing-branches-in-your-repository/deleting-and-restoring-branches-in-a-pull-request",
         "Write access", "repo", "{owner}/{repo}/branches/stale",
     ),
     "repository_actions_pinned_to_sha": Guidance(
