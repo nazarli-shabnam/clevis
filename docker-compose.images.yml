@@ -1,0 +1,9 @@
+# Use the published API and worker with a UI built for this deployment.
+# Reset the inherited builds so even "up --build" builds only the UI.
+services:
+  api:
+    build: !reset null
+    image: ghcr.io/nazarli-shabnam/clevis-api:${CLEVIS_VERSION:-latest}
+  worker:
+    build: !reset null
+    image: ghcr.io/nazarli-shabnam/clevis-worker:${CLEVIS_VERSION:-latest}
