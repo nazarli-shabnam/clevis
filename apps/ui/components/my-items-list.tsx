@@ -22,6 +22,33 @@ interface MyItemsListProps {
   truncated?: boolean
 }
 
+interface PagerProps {
+  page: number
+  lastPage: number
+  totalCount: number
+  truncated: boolean
+  onPageChange: (page: number) => void
+  canGoForward: boolean
+}
+
+function Pager({ page, lastPage, totalCount, truncated, onPageChange, canGoForward }: PagerProps) {
+  return (
+    <div className="px-4 py-3 border-t border-border flex items-center justify-between">
+      <span className="text-xs text-muted-foreground">
+        Page {page} of {lastPage} · {truncated ? `first ${totalCount} reachable (GitHub search limit)` : `${totalCount} total`}
+      </span>
+      <div className="flex gap-2">
+        <Button size="sm" variant="outline" disabled={page <= 1} onClick={() => onPageChange(page - 1)}>
+          Prev
+        </Button>
+        <Button size="sm" variant="outline" disabled={!canGoForward} onClick={() => onPageChange(page + 1)}>
+          Next
+        </Button>
+      </div>
+    </div>
+  )
+}
+
 // Full-page version of the Overview's MyViewRow, with Prev/Next paging.
 export function MyItemsList({
   items,
@@ -56,6 +83,14 @@ export function MyItemsList({
             token) to see your {emptyNoun} here.
           </p>
         </div>
+      ) : items.length === 0 && page > 1 ? (
+        // Paging past a shrunken list (a PR was merged) is not "none": keep the pager so Prev works.
+        <>
+          <p className="px-4 py-6 text-sm text-muted-foreground">
+            No {emptyNoun} on this page. They may have moved since the last count.
+          </p>
+          <Pager page={page} lastPage={lastPage} totalCount={totalCount} truncated={truncated} onPageChange={onPageChange} canGoForward={false} />
+        </>
       ) : items.length === 0 ? (
         <EmptyStateInline noun={emptyNoun} />
       ) : (
@@ -81,24 +116,14 @@ export function MyItemsList({
               </a>
             ))}
           </div>
-          <div className="px-4 py-3 border-t border-border flex items-center justify-between">
-            <span className="text-xs text-muted-foreground">
-              Page {page} of {lastPage} · {truncated ? `first ${totalCount} reachable (GitHub search limit)` : `${totalCount} total`}
-            </span>
-            <div className="flex gap-2">
-              <Button size="sm" variant="outline" disabled={page <= 1} onClick={() => onPageChange(page - 1)}>
-                Prev
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={page * perPage >= totalCount}
-                onClick={() => onPageChange(page + 1)}
-              >
-                Next
-              </Button>
-            </div>
-          </div>
+          <Pager
+            page={page}
+            lastPage={lastPage}
+            totalCount={totalCount}
+            truncated={truncated}
+            onPageChange={onPageChange}
+            canGoForward={page * perPage < totalCount}
+          />
         </>
       )}
     </div>
