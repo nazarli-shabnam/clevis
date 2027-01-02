@@ -9,7 +9,7 @@ const LABEL = "ready for review";
 const NOT_REVIEWED = /(rate limited|review in progress|review paused|skip review) by coderabbit\.ai/;
 
 const THREADS = `pageInfo { hasNextPage endCursor }
-  nodes { id isResolved isOutdated path comments(first: 50) { nodes { url author { login } } } }`;
+  nodes { id isResolved isOutdated path comments(first: 50) { pageInfo { hasNextPage } nodes { url author { login } } } }`;
 
 const QUERY = `query($owner: String!, $repo: String!, $after: String) {
   repository(owner: $owner, name: $repo) {
@@ -36,10 +36,10 @@ const RESOLVE = `mutation($id: ID!) {
 
 // A reply from anyone but CodeRabbit or the PR author keeps a thread open, also after someone unresolves it.
 // GraphQL names the app without the "[bot]" that REST adds.
-// ponytail: reads the first 50 replies; page them if a thread ever gets longer.
+// ponytail: only 50 comments are read, so a longer thread stays open; page them if that ever matters.
 function outdated(t, author) {
   const [first, ...replies] = t.comments.nodes.map((c) => c.author?.login);
-  return !t.isResolved && t.isOutdated && first === "coderabbitai" && replies.every((l) => l === first || (l && l === author));
+  return !t.isResolved && t.isOutdated && !t.comments.pageInfo?.hasNextPage && first === "coderabbitai" && replies.every((l) => l === first || (l && l === author));
 }
 
 // Ours, oldest first (the order the API lists them in).

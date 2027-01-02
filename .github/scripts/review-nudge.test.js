@@ -169,4 +169,10 @@ test("leaves an outdated thread open once a third person has replied", async () 
   const gh = fake([pr({ threads: [replied("t1", "dev", "coderabbitai"), replied("t2", "dev", "boss")] })]);
   await run(gh.args);
   assert.deepEqual(gh.log, ["resolve t1", "post 1"]);
+
+  const long = replied("t3");
+  long.comments.pageInfo = { hasNextPage: true };
+  const cut = fake([pr({ threads: [long] })]);
+  await run(cut.args);
+  assert.deepEqual(cut.log, ["post 1"]);
 });
