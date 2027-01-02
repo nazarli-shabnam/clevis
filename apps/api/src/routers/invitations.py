@@ -163,6 +163,18 @@ def _effective_status(invitation) -> str:
     return "expired" if _is_expired(invitation) else invitation.status
 
 
+def _declined_ids(invitations: list, declines: list[tuple[str, datetime]]) -> set[int]:
+    """The revoked invitations that the invitee turned down. A decline belongs to the newest invitation its address
+    had at that time, so an older one that an admin revoked stays "revoked"."""
+    ids = set()
+    for address, at in declines:
+        sent = [inv for inv in invitations if inv.email.lower() == address.lower() and inv.created_at <= at]
+        newest = max(sent, key=lambda inv: inv.created_at, default=None)
+        if newest is not None and newest.status == "revoked":
+            ids.add(newest.id)
+    return ids
+
+
 def _expire(db: Session, invitation) -> None:
     invitation.status = "expired"
     db.commit()
@@ -307,6 +319,7 @@ def list_invitations(
     db: Session = Depends(get_db),
 ):
     invitations = invitation_repo.list_for_org(db, org_id=ctx.org.id)
+    declined = _declined_ids(invitations, audit_repo.list_invitation_declines(db, ctx.org.tenant_id))
     return [
         InvitationOut(
             id=inv.id,
@@ -317,6 +330,7 @@ def list_invitations(
             created_at=inv.created_at,
             accepted_at=inv.accepted_at,
             expires_at=inv.expires_at,
+            declined=inv.id in declined,
         )
         for inv in invitations
     ]

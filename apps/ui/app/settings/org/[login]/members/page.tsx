@@ -949,7 +949,7 @@ function OrgMembersPageForOrg() {
                           )}
                         </td>
                         <td className="px-4 py-2.5 text-muted-foreground">
-                          {effectiveInvitationStatus(inv, now)}
+                          {inv.declined ? "declined" : effectiveInvitationStatus(inv, now)}
                           {inv.role === "admin" && " · as admin"}
                         </td>
                         <ExpiryCell inv={inv} now={now} />

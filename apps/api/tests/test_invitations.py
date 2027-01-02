@@ -1154,3 +1154,35 @@ def test_only_the_verified_invitee_can_decline_and_it_cannot_then_be_accepted(db
     assert client.post("/invitations/nope/decline").status_code == 404
     row = db.query(AuditLog).filter(AuditLog.action == "invitation.decline").one()
     assert row.actor == "shy@example.com"
+
+
+def test_the_list_tells_a_declined_invitation_from_a_revoked_one(db, acme_org):
+    admin = _client(db, acme_org["admin"])
+
+    def invite(email):
+        return admin.post("/orgs/acme/invitations", json={"email": email}).json()
+
+    withdrawn = invite("Bob@acme.com")
+    assert admin.post(f"/orgs/acme/invitations/{withdrawn['invitation']['id']}/revoke").status_code == 200
+    declined = invite("bob@acme.com")
+    assert _client(db, acme_org["invitee"]).post(f"/invitations/{_token(declined)}/decline").status_code == 204
+    pending = invite("bob@acme.com")
+    # The fixture's single transaction gives every row the same now(): put them in the order of the steps above.
+    start = datetime.now(timezone.utc) - timedelta(hours=4)
+    for hour, created in ((0, withdrawn), (1, declined), (3, pending)):
+        db.query(Invitation).filter(Invitation.id == created["invitation"]["id"]).update(
+            {"created_at": start + timedelta(hours=hour)}
+        )
+    db.query(AuditLog).filter(AuditLog.action == "invitation.decline").update({"created_at": start + timedelta(hours=2)})
+    db.commit()
+
+    listed = {row["id"]: (row["status"], row["declined"]) for row in admin.get("/orgs/acme/invitations").json()}
+    assert listed == {
+        withdrawn["invitation"]["id"]: ("revoked", False),
+        declined["invitation"]["id"]: ("revoked", True),
+        pending["invitation"]["id"]: ("pending", False),
+    }
+
+    assert admin.post(f"/orgs/acme/invitations/{pending['invitation']['id']}/revoke").status_code == 200
+    again = {row["id"]: row["declined"] for row in admin.get("/orgs/acme/invitations").json()}
+    assert again[pending["invitation"]["id"]] is False
